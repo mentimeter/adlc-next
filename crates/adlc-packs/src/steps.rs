@@ -1755,7 +1755,7 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
             restart,
         )
     };
-    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(&commit) {
         return Err(unreadable("the run log names no commit"));
     }
     let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.run);

@@ -962,3 +962,50 @@ fn start_keeps_a_shallow_clone_of_the_default_branch_that_is_the_run_branch() {
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
 }
+
+#[test]
+fn start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one() {
+    let repo = signal_start_repo();
+    let remote = repo.bare();
+    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
+    // Like a ruleset that blocks deletion: origin keeps the mirror probe branch.
+    git(&remote, &["config", "receive.denyDeletes", "true"]);
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let reply = call(&engine, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let probes = git(
+        &remote,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/adlc/probe/",
+        ],
+    );
+    assert_eq!(probes.lines().count(), 1, "{probes}");
+    let branch = probes.trim().strip_prefix("refs/heads/").unwrap();
+    let notice = reply["notice"].as_str().unwrap_or_default();
+    let expected = format!(
+        "Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin. Keep adlc/** out of push-triggered workflows. To refuse instead, set publication.branchMirror to false in .adlc/config.json. Origin kept the probe branch {branch}. It is harmless, and the next probe reuses it."
+    );
+    assert!(notice.contains(&expected), "{reply}");
+    assert!(!notice.contains("No action is needed"), "{reply}");
+    // A second run on the same origin reuses the kept branch.
+    git(&repo.0, &["switch", "--quiet", "-c", "second"]);
+    let second = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let again = adlc_models::stub::without_provider_env(|| {
+        second.handle(&json!({"session": "second-run", "op": "start", "request": "Clarify more"}))
+    });
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(
+        git(
+            &remote,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads/adlc/probe/"
+            ]
+        ),
+        probes,
+        "start adds no second probe branch"
+    );
+}

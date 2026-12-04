@@ -5992,9 +5992,10 @@ impl Owner {
             .arg("--version")
             .output();
         if !script.is_ok_and(|output| output.status.success()) {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "Install script (util-linux) to run the remote reopen test"
+            adlc_conformance::test_env::skip(
+                "the remote reopen test",
+                "the program `script`",
+                "Install script (util-linux).",
             );
             return None;
         }

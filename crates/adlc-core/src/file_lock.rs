@@ -26,3 +26,24 @@ impl Drop for Held {
         let _ = self.0.unlock();
     }
 }
+
+/// Opens or creates the lock file at `path` and waits for its exclusive lock.
+/// Never follows a link at `path`.
+pub(crate) fn exclusive(path: &std::path::Path) -> std::io::Result<Held> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    file.lock()?;
+    Ok(Held::new(file))
+}

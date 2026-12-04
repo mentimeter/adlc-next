@@ -6,9 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 pub fn run(test: &str, bin: &Path, cwd: &Path, actions: &[Value]) -> Option<Vec<Value>> {
-    if Command::new("node").arg("--version").output().is_err() {
-        assert!(std::env::var_os("CI").is_none(), "node is required in CI");
-        core::say(&format!("skipped: node not found ({test})"));
+    if crate::test_env::skip_without_program(test, "node", &["--version"], "Install Node 24.") {
         return None;
     }
     let driver = crate::vectors::repo_root().join("adapters/opencode/test/drive.mjs");
@@ -34,12 +32,14 @@ pub fn outside_git(test: &str, path: &Path) -> Option<PathBuf> {
         let dot = dir.join(".git");
         match dot.symlink_metadata() {
             Ok(_) => {
-                let message = format!(
-                    "fixture needs a Git-free temp directory; found {} ({test})",
-                    dot.display()
+                crate::test_env::skip(
+                    test,
+                    &format!(
+                        "a temporary folder outside any git checkout; found {}",
+                        dot.display()
+                    ),
+                    "Set TMPDIR to a folder outside any git checkout.",
                 );
-                assert!(std::env::var_os("CI").is_none(), "{message}");
-                core::say(&format!("skipped: {message}"));
                 return None;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,

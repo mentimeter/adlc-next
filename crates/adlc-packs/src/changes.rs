@@ -218,7 +218,7 @@ pub fn base(run_dir: &Path) -> Result<String, PackError> {
     let text = std::fs::read_to_string(run_dir.join("base"))
         .map_err(|e| state_error(format!("Cannot read the run base: {e}.")))?;
     let id = text.trim();
-    if ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(id) {
         return Err(state_error("The run base is not a git object id.".into()));
     }
     Ok(id.into())

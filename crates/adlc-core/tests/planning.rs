@@ -837,6 +837,8 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "Core runs the test command; checks add filters.",
         "keep steps/size/tests; append-only signals add steps (unsure:",
         "paths only where asked; others/code/commands below",
+        "Under ## Changed tests after Out of scope, list each expected existing test edit",
+        "Decisions: sections changed above ---, else noChange:true, specSection:null.",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
     }
@@ -846,6 +848,8 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "keep steps/size/tests; append-only signals (unsure:",
         "don't repeat any part in checks",
         "product managers; other paths",
+        "Under ## Changed tests above ---",
+        "Decisions: sections above --- or noChange:true",
     ] {
         assert!(!brief.contains(contradiction), "{contradiction}: {brief}");
     }
@@ -2723,12 +2727,11 @@ fn broken_models_config_is_not_needed_without_model_per_dispatch() {
 fn start_failure_leaves_no_run_directory() {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
-    let uid = Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success());
-    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
-        eprintln!("skipped: root can write to directories created with umask 0222");
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "start_failure_leaves_no_run_directory",
+    ) {
         return;
     }
 

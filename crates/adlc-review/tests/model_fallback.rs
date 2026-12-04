@@ -127,7 +127,7 @@ fn slow_first_review_failure_leaves_no_time_for_another_call() {
     let repo = Repo::default();
     let stub = Stub::with_catalogue(
         vec![
-            Response::stall(std::time::Duration::from_secs(6)),
+            Response::stall(std::time::Duration::from_secs(1)),
             completion(),
         ],
         Response::json(
@@ -135,11 +135,12 @@ fn slow_first_review_failure_leaves_no_time_for_another_call() {
             json!({"data":[{"id":"globex/one"},{"id":"globex/two"}]}),
         ),
     );
-    // The step budget ends 10 s from now: after a 6 s failure, less than a mid call limit is left.
+    // The step budget ends 60 s from now: after the first call fails, less than a mid call limit
+    // (180 s) is left. The budget leaves room for a loaded host, so the call fails, not times out.
     let key = ["synthetic", "value"].join("-");
     let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url())
         .unwrap()
-        .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        .with_deadline(std::time::Instant::now() + std::time::Duration::from_secs(60));
     let result = run_reviewers(
         &provider,
         &config(false),
@@ -151,6 +152,12 @@ fn slow_first_review_failure_leaves_no_time_for_another_call() {
     .remove(0);
     assert!(matches!(result.status, Status::Failed));
     assert_eq!(models(&stub), ["globex/one"]);
+    let error = result.error.unwrap();
+    let error = error.to_lowercase();
+    assert!(
+        !error.contains("timed out") && !error.contains("deadline"),
+        "{error}"
+    );
 }
 
 #[test]

@@ -211,11 +211,11 @@ impl Daemon {
             }
         }
         let Some(daemon) = daemon else {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "git daemon did not start in five attempts"
+            adlc_conformance::test_env::skip(
+                name,
+                "a git daemon that starts; it did not start in five attempts",
+                "Install git-daemon, or free local ports for it.",
             );
-            eprintln!("skipped: git daemon did not start ({name})");
             return None;
         };
         git(&repo.0, &["remote", "set-url", "origin", &daemon.url]);
@@ -483,6 +483,11 @@ fn mirror_probe_pushes_an_empty_tree_and_keeps_the_mirror_when_origin_keeps_it()
             );
             assert!(text.contains("No action is needed."), "{text}");
             assert!(!text.contains("git push origin :"), "{text}");
+            assert_eq!(
+                adlc_evidence::kept_probe_ref(&text),
+                Some(remote_mirror_refs(&remote).trim()),
+                "{text}"
+            );
         }
         other => panic!("expected the branch mirror with a kept probe ref: {other:?}"),
     }

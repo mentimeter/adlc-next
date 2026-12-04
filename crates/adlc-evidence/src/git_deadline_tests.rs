@@ -18,7 +18,12 @@ fn git_deadline_kills_and_reaps_the_child() {
     })
     .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // The child sleeps 30 s. The bound leaves room for a loaded host; the kill is checked below.
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
     let pid = std::fs::read_to_string(&marker).unwrap();
     let alive = Command::new("kill")
         .args(["-0", pid.trim()])

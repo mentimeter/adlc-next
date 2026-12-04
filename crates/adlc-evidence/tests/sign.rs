@@ -158,12 +158,9 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
             "0",
         ]);
     let output = match run_command(&mut command, &[], COMMAND_TIMEOUT) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::env::var_os("CI").is_none() => {
-            eprintln!("Skipping GPG signing: install gpg.");
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip("GPG signing", "the program `gpg`", "Install gpg.");
             return;
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            panic!("Install gpg to run signing tests in CI: {error}");
         }
         Err(error) => panic!("{error}"),
         Ok(output) => output,

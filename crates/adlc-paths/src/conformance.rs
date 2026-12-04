@@ -198,6 +198,11 @@ pub fn tool_before_reply(input: &Value) -> Value {
             may_write: list_field(context, "mayWrite", place)?,
             frozen: list_field(context, "frozen", place)?,
             harness_owned: list_field(context, "harnessOwned", place)?,
+            scratchpad: match context.get("scratchpad") {
+                None => None,
+                Some(Value::String(folder)) => Some(folder.clone()),
+                Some(_) => return Err("field `context.scratchpad` must be a string".into()),
+            },
         };
         let tool = string_field(request, "tool", "request.")?;
         let args = request

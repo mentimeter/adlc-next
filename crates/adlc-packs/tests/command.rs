@@ -99,7 +99,11 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
     }).map(|perl| (perl, "detach.pl", "use POSIX qw(setsid);\nmy $pid = fork();\ndie 'fork failed' unless defined $pid;\nif ($pid == 0) {\n    setsid() >= 0 or die 'setsid failed';\n    open my $out, '>', 'detached.pid' or die 'pid file failed';\n    print $out $$;\n    close $out;\n    sleep 30;\n} else { sleep 30; }\n"))
         .or_else(|| lookup.find("python3").ok().map(|python| (python, "detach.py", "import os, time\nif os.fork() == 0:\n    os.setsid()\n    open('detached.pid', 'w').write(str(os.getpid()))\n    time.sleep(30)\nelse:\n    time.sleep(30)\n")));
     let Some((program, file, source)) = runtime else {
-        eprintln!("skipped: perl with POSIX or python3 is needed for a setsid-detached descendant");
+        adlc_conformance::test_env::skip(
+            "detached_descendant_cannot_hold_output_readers_past_timeout",
+            "perl with POSIX or python3, for a setsid-detached descendant",
+            "Install perl or python3.",
+        );
         return;
     };
     std::fs::write(top.join(file), source).unwrap();
@@ -109,19 +113,21 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
         &format!("#!/bin/sh\nexec '{}' {file}\n", program.display()),
         0o755,
     );
-    // A watchdog also bounds this regression on the unfixed implementation.
-    // Kill the detached child even if the core gets stuck joining its readers.
+    // A watchdog bounds this regression on the unfixed implementation: after 20 s it kills the
+    // detached child, even if the core is stuck joining its readers.
+    let pid_file = top.join("detached.pid");
     for _ in 0..3 {
-        let cleanup_top = top.path.clone();
-        let cleanup = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
-            let Ok(pid) = std::fs::read_to_string(cleanup_top.join("detached.pid")) else {
-                return false;
-            };
-            let _ = Command::new("/bin/kill")
-                .args(["-KILL", pid.trim()])
-                .status();
-            true
+        let _ = std::fs::remove_file(&pid_file);
+        let (done, until_done) = std::sync::mpsc::channel::<()>();
+        let watched = pid_file.clone();
+        let watchdog = std::thread::spawn(move || {
+            if until_done.recv_timeout(Duration::from_secs(20)).is_err()
+                && let Ok(pid) = std::fs::read_to_string(&watched)
+            {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", pid.trim()])
+                    .status();
+            }
         });
         let start = Instant::now();
         let result = run(
@@ -133,15 +139,40 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
             },
         );
         let elapsed = start.elapsed();
-        if !cleanup.join().unwrap() {
+        // The child writes its pid right after the fork. Give a busy host time to get there.
+        let wait_for_pid = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Ok(pid) = std::fs::read_to_string(&pid_file)
+                && !pid.trim().is_empty()
+            {
+                break Some(pid.trim().to_owned());
+            }
+            if Instant::now() >= wait_for_pid {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // The event: the core returned while the detached child still held the output pipes.
+        let held = pid.as_ref().is_some_and(|pid| {
+            Command::new("/bin/kill")
+                .args(["-0", pid])
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+        if let Some(pid) = &pid {
+            let _ = Command::new("/bin/kill").args(["-KILL", pid]).status();
+        }
+        let _ = done.send(());
+        watchdog.join().unwrap();
+        if pid.is_none() {
             // On a busy host the parent may be killed before the interpreter
             // forks. Retry setup; never pass without exercising a detached child.
             continue;
         }
         assert_eq!(result.unwrap().exit, Exit::TimedOut);
         assert!(
-            elapsed < Duration::from_secs(2),
-            "output readers held the core for {elapsed:?}"
+            held && elapsed < Duration::from_secs(15),
+            "output readers held the core until the detached child ended ({elapsed:?})"
         );
         return;
     }

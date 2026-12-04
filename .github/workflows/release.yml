@@ -121,6 +121,10 @@ jobs:
       - name: Install Linux build and execution tools
         if: runner.os == 'Linux'
         run: |
+          # Not pinned to versions: the Ubuntu archive drops old package versions, so a pin
+          # breaks the build at the next security update. The runner image (ubuntu-24.04) and
+          # the signed Ubuntu archive fix the source. The checks below prove the result: a
+          # static binary, its version and the path_rules conformance run under emulation.
           sudo apt-get update
           sudo apt-get install --yes musl-tools qemu-user-static binfmt-support
           if [[ "$T" == aarch64-unknown-linux-musl ]]; then
@@ -135,7 +139,8 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-musl'
         run: |
           archive="$RUNNER_TEMP/zig.tar.xz"
-          curl --fail --location --retry 3 https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz --output "$archive"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            --output "$archive" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
           echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  '"$archive" | sha256sum --check --strict
           mkdir -p "$RUNNER_TEMP/zig"
           tar -xJf "$archive" --strip-components=1 -C "$RUNNER_TEMP/zig"
