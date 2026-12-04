@@ -642,7 +642,6 @@ impl Drop for Simulation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn repo(rule: &str) -> crate::testutil::Scratch {
         let top = crate::testutil::temp_dir("run-documents");
@@ -650,7 +649,7 @@ mod tests {
             vec!["init", "--quiet", "--initial-branch=master"],
             vec!["config", "core.excludesFile", "empty-excludes"],
         ] {
-            let output = Command::new("git")
+            let output = adlc_conformance::test_env::git()
                 .current_dir(&top)
                 .env("GIT_CONFIG_GLOBAL", top.join("absent-global"))
                 .env("GIT_CONFIG_NOSYSTEM", "1")

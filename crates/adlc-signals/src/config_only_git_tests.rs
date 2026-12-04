@@ -1,10 +1,6 @@
 use crate::{config_only_between, config_only_diff, diff_between};
 use adlc_conformance::fixture::Scratch;
-use std::{
-    io::Write,
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{io::Write, path::Path, process::Stdio};
 
 const RUN: &str = "RUN-123";
 
@@ -19,7 +15,7 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str], input: Option<&str>) -> String {
-        let mut command = Command::new("git");
+        let mut command = adlc_conformance::test_env::git();
         for (key, _) in std::env::vars_os() {
             if key.to_string_lossy().starts_with("GIT_") {
                 command.env_remove(key);

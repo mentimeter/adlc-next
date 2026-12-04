@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -57,7 +57,43 @@ pub fn read(path: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(list.repos)
 }
 
+/// Whether `ADLC_NEXT_REPOS` names the list. Such a path can name any file.
+pub fn named_by_environment() -> bool {
+    std::env::var_os("ADLC_NEXT_REPOS").is_some_and(|path| !path.is_empty())
+}
+
+/// Adds `common_dir` to the list in the personal state folder. An invalid list is archived
+/// next to it, then replaced.
 pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
+    add(path, common_dir, true)
+}
+
+/// Adds `common_dir` to a list that `ADLC_NEXT_REPOS` names. The path can name any file, so
+/// this never archives or replaces a file that is not a regular file with a valid list.
+pub fn add_named(path: &Path, common_dir: &Path) -> io::Result<()> {
+    add(path, common_dir, false)
+}
+
+fn not_a_list(path: &Path, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "ADLC_NEXT_REPOS names {}, which {why}. Point ADLC_NEXT_REPOS at a repository list, or unset it.",
+            path.display()
+        ),
+    )
+}
+
+fn add(path: &Path, common_dir: &Path, repair: bool) -> io::Result<()> {
+    if !repair {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err(not_a_list(path, "is not a regular file"));
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
     // Display JSON may replace invalid bytes, but the persistent index must
     // round-trip each path. Decline before creating any personal-state files.
     if common_dir.to_str().is_none() {
@@ -83,6 +119,9 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
     let _lock = crate::file_lock::Held::new(lock);
     let mut repos = match read(path) {
         Ok(repos) => repos,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData && !repair => {
+            return Err(not_a_list(path, "does not hold a repository list"));
+        }
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
             archive_invalid(path)?;
             vec![]
@@ -95,9 +134,28 @@ pub fn add_at(path: &Path, common_dir: &Path) -> io::Result<()> {
     repos.push(common_dir);
     repos.sort();
     repos.dedup();
-    let mut bytes = serde_json::to_vec(&List { repos }).map_err(io::Error::other)?;
-    bytes.push(b'\n');
-    adlc_evidence::write_atomic(path, &bytes)
+    let tmp = suffixed(path, ".tmp");
+    // A named path's neighbour may be any file: never truncate or remove one that exists.
+    let mut file = if repair {
+        File::create(&tmp)?
+    } else {
+        OpenOptions::new().write(true).create_new(true).open(&tmp)?
+    };
+    let result = (|| {
+        serde_json::to_writer(&mut file, &List { repos }).map_err(io::Error::other)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 fn archive_invalid(path: &Path) -> io::Result<()> {

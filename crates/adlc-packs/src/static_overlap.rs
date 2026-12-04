@@ -41,7 +41,7 @@ pub(crate) fn snapshot_digest(snapshot: &Value) -> String {
 
 /// The digest of `.adlc/config.json`, or `none` without the file.
 fn config_digest(top: &Path) -> Result<String, PackError> {
-    match std::fs::read(top.join(".adlc/config.json")) {
+    match adlc_paths::config::read_regular(&top.join(".adlc/config.json")) {
         Ok(bytes) => Ok(format!(
             "sha256:{}",
             adlc_evidence::lower_hex(&Sha256::digest(bytes))

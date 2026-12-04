@@ -575,7 +575,7 @@ fn touch_later(path: &std::path::Path) {
 
 /// Runs `git diff --exit-code HEAD` without letting git refresh the index.
 fn unrefreshed_diff(top: &std::path::Path) -> std::process::Output {
-    std::process::Command::new("git")
+    adlc_conformance::test_env::git()
         .args([
             "--no-optional-locks",
             "-c",
@@ -604,6 +604,7 @@ fn clean_crlf_review_is_independent_of_global_autocrlf() {
             ])
             .env(CHILD, "1")
             .env("GIT_CONFIG_GLOBAL", &config)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap();
@@ -921,6 +922,9 @@ fn changed_worktree_after_review_is_refused_without_statement() {
 
 #[test]
 fn not_run_is_recorded_once_and_owner_continuation_never_promotes_it_to_pass() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let run = Run::new(unavailable, false);
     run.call("done");
     // An older binary saved an unavailable review when no key was configured.
@@ -1360,6 +1364,9 @@ fn rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate() {
 
 #[test]
 fn only_a_person_waiver_records_a_continue_past_a_not_run_step() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let run = Run::new(unavailable, false);
     run.call("done");
     // The review saved as not run, as when no review provider key is configured.

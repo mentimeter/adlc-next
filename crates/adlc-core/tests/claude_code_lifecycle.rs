@@ -186,6 +186,14 @@ fn enable_creates_the_settings_file_and_uninstall_removes_only_the_adapter() {
     bed.ok(&["enable"]);
     let settings = Bed::read(&bed.user_settings());
     assert_eq!(settings, serde_json::from_str::<Value>(ADAPTER).unwrap());
+    // The hook runs the core from an absolute pin, never from a bare program name.
+    let pin = Bed::read(&bed.home.join(".claude/adlc-next/binary.json"));
+    let pin = Path::new(pin.as_str().unwrap());
+    assert!(pin.is_absolute() && pin.is_file(), "{}", pin.display());
+    assert_eq!(
+        pin.canonicalize().unwrap(),
+        Path::new(support::BIN).canonicalize().unwrap()
+    );
 
     // The user adds a hook after enable. Uninstall keeps it.
     let mut changed = settings.clone();

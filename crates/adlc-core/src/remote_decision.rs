@@ -617,6 +617,14 @@ fn apply(
     if let Err((why, reason)) = checked {
         return refused(why, reason);
     }
+    // The owner read the plan on the run base of that time. A rebase moves the base, so an
+    // approval signed before the last move does not cover the plan on the newer base.
+    if decision.action == Action::Approve && signed_before_rebase(&st, &decision.issued) {
+        return refused(
+            Refused::Plan,
+            "The owner signed this approval before the run moved onto a newer base. Sign a new approval for the plan on that base.".into(),
+        );
+    }
     match decision.action {
         Action::Approve => {
             // A delegation is for the key that signs this run's statements, or for none.
@@ -786,14 +794,36 @@ fn apply(
     }
 }
 
+/// Whether a decision `issued` at that time was signed before the run's last rebase. An
+/// unreadable time counts as before.
+fn signed_before_rebase(st: &RunState, issued: &str) -> bool {
+    let Some(rebase) = st.rebases.last() else {
+        return false;
+    };
+    remote::seconds(issued).is_none_or(|seconds| seconds.saturating_mul(1000) < rebase.at)
+}
+
+/// Whether a branch name holds only letters, digits, `.`, `_`, `-` and `/`, and does not start
+/// with `-`. Such a name means the same in every shell, without quotes.
+fn plain_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && !branch.starts_with('-')
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+}
+
 /// The `approveElsewhere` field of a CLI plan-approval packet: the exact commands that
 /// the owner runs on their own machine. The core first pushes the run branch to the plan
-/// commit, fast-forward only, so the owner can read the plan. `None` without origin.
+/// commit, fast-forward only, so the owner can read the plan. `None` without origin, and for
+/// a branch name outside the plain set of [`plain_branch`].
 pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     if !crate::publication::has_origin(repo).unwrap_or(false) {
         return None;
     }
-    let branch = st.branch.as_deref()?;
+    // The owner pastes the command into a shell, so the branch name must not hold any
+    // character that a shell reads as syntax.
+    let branch = st.branch.as_deref().filter(|branch| plain_branch(branch))?;
     let run = &st.run;
     let pushed = crate::statements::head(repo)
         .and_then(|head| crate::publication::publish_plan(repo, st, &head));
@@ -1587,7 +1617,54 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Generations, current_generation, escaped, generations, only_remote, prune};
+    use super::{
+        Generations, current_generation, escaped, generations, only_remote, plain_branch, prune,
+        signed_before_rebase,
+    };
+
+    #[test]
+    fn an_approval_signed_before_the_last_rebase_is_void() {
+        let mut st: crate::state::RunState = serde_json::from_value(serde_json::json!({
+            "run": "T-1", "request": "Synthetic request", "session": "s", "open": 0,
+            "status": "open", "waiting_for": "owner", "questions": [], "answers": [], "flail": {},
+        }))
+        .unwrap();
+        let issued = "2026-01-01T00:00:10Z";
+        let at = adlc_signals::remote::seconds(issued).unwrap() * 1000;
+        assert!(!signed_before_rebase(&st, issued));
+        st.rebases.push(crate::state::Rebase {
+            from: "a".repeat(40),
+            to: "b".repeat(40),
+            step: "plan-approval".into(),
+            at: at + 1,
+        });
+        assert!(signed_before_rebase(&st, issued));
+        assert!(signed_before_rebase(&st, "not a time"));
+        st.rebases.last_mut().unwrap().at = at;
+        assert!(!signed_before_rebase(&st, issued));
+    }
+
+    #[test]
+    fn only_a_plain_branch_name_goes_into_a_command_to_paste() {
+        for branch in ["feature/add-note", "fix_1.2", "a-b"] {
+            assert!(plain_branch(branch), "{branch}");
+        }
+        for branch in [
+            "",
+            "-x",
+            "a;touch x",
+            "$(touch x)",
+            "a`b`",
+            "a'b",
+            "a\"b",
+            "a&b",
+            "a|b",
+            "a>b",
+            "caf\u{e9}",
+        ] {
+            assert!(!plain_branch(branch), "{branch}");
+        }
+    }
 
     #[test]
     fn only_the_remote_route_is_left_when_the_base_requires_it_or_a_cloud_session_has_no_chat_approval()

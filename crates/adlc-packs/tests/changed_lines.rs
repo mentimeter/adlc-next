@@ -1,8 +1,7 @@
 mod support;
 use adlc_packs::changes;
-use std::process::Command;
 fn git(top: &std::path::Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(top)
         .output()

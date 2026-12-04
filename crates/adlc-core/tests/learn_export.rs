@@ -12,7 +12,7 @@ use adlc_core::learn::sanitize::{SECTION_END, SECTION_START};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 
 const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
 
@@ -171,7 +171,7 @@ fn export_vectors_pass() {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .output()
