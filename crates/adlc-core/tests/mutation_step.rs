@@ -222,6 +222,22 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
             .unwrap()
             .contains("retired-mutant")
     );
+    // The owner sees each explained survivor.
+    let expected: Vec<Value> = survivors
+        .iter()
+        .map(|m| {
+            json!({
+                "mutant": m["id"], "path": m["file"], "line": m["line"],
+                "original": m["original"], "replacement": m["replacement"],
+                "reason": "Any fee below 100 is acceptable for this synthetic case.",
+            })
+        })
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(
+        s.ask("status", json!({}))["mutationExplanations"],
+        json!(expected)
+    );
 }
 #[test]
 fn new_exact_test_kills_survivors_and_is_frozen() {

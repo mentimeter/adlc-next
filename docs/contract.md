@@ -1407,7 +1407,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
-| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained | `behavior-change`, including `base-proof` runs |
+| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
@@ -2587,6 +2587,35 @@ The core counts `unviable` separately, not as a fault that tests caught. Only un
 mutation step. The Rust [`type-error-is-unviable` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that
 distinction.
 
+#### Mutation: explained survivors
+
+An explanation is a `{mutant, reason}` entry in the run's `mutation.json`. It lets one surviving mutant pass without a
+test that kills it. The reason is not blank and has at most 2000 characters. The first valid reason for a mutant counts.
+
+- A run can explain at most 10 survivors. With more, the step is `not-ready` with the cause `mutants-survived`, and the
+  next action asks for tests.
+- A passing check records each explained survivor in the `explained` list of the statement's `mutation` evidence
+  record. So the reasons are on the evidence ref, and not only in run data.
+- Each entry has `mutant`, `path`, `line`, `original`, `replacement` and `reason`. The reason has no white space at
+  its ends.
+- The `tests` reviewer judges each reason (see "`tests` reviewer: `mutationExplanations`").
+
+The core shows the explained survivors of the last passing check to the owner:
+
+| Where | What it shows |
+| --- | --- |
+| `status` | `mutationExplanations`, the list of entries. Absent when the run has none. |
+| The `pull-request` instruction | Each entry, with an instruction to list them in a section of the description. |
+| The finished packet | `mutationExplanations`, and an instruction to list each entry for the owner. |
+
+The core scrubs each text field that it shows, like other packet text. The checks are:
+
+- `only_survivors_with_a_valid_reason_are_recorded` and `more_explained_survivors_than_the_cap_are_refused` in
+  [`explained_tests.rs`](../crates/adlc-packs/src/mutation/explained_tests.rs),
+- `a_pass_on_explanations_records_each_explained_survivor` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs),
+- `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` in
+  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs).
+
 #### Mutation: restoring the source
 
 Before the core writes a mutant:
@@ -2859,6 +2888,9 @@ The summary, `status` (`mutation`) and the passing statement's `mutation` eviden
 | `skipped` | The files skipped, by reason |
 | `ms` | Time spent in this step across calls, including a call that only reads a complete saved result |
 
+The evidence record also has `explained` when a survivor passed on an explanation (see "Mutation: explained
+survivors"). The summary and `status` (`mutation`) do not carry it.
+
 When no mutant is pending, `run` + `carriedOver` + `cached` = `selected`. A result saved by a different build is never
 reused or counted as `cached`: a new build starts a fresh run. `rechecked` and `new` count all mutants of the result, so
 they stay the same across resumes. Without usable hints, `new` = `selected`.
@@ -2982,6 +3014,9 @@ The core includes the `tests` reviewer, even when no signal chose it, when the i
 
 The choice and the `why` preview name `approved-test` as a reason.
 
+The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
+(§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
+
 Later rounds run the reviewers that raised confirmed findings, on the fix's diff. When a fix changes a listed test or a
 possible moved destination, the `tests` reviewer also runs on that fix. It runs even if it raised no confirmed findings.
 
@@ -3070,6 +3105,24 @@ The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/harness.rs).
 
+#### `tests` reviewer: `mutationExplanations`
+
+The `tests` reviewer's packet lists in `mutationExplanations` the explained survivors that the last passing `mutation`
+statement records (§6, "Mutation: explained survivors"). The core reads them from the statement's `mutation` evidence
+record, and nothing else. So the packet hash rebuilds from evidence.
+
+- Each entry has `mutant`, `path`, `line`, `original`, `replacement` and `reason`. The list has at most 10 entries, in
+  the record's order.
+- The list keeps an entry only when the packet's diff holds its `path` and `line`. So a finding can cite each entry.
+- The core scrubs each text field like other packet text. It leaves out an entry whose path the scrubber would change.
+- The reviewer reports a reason that does not show that no test can kill the mutant, or that hides untested behavior.
+  The finding cites the entry's `path` and `line`.
+- The field is absent when no entry stays, or when the core cannot read the run's statements or the record.
+
+The checks are `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` and
+`a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field` in
+[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+
 #### `tests` reviewer: `flakyTests`
 
 The `tests` reviewer's packet lists in `flakyTests` each flaky pass that a passing `build` or `static-checks`
@@ -3086,10 +3139,10 @@ The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
 
 #### `tests` reviewer: evidence and packet hashes
 
-When `testNeighbors`, `changedTests` or `flakyTests` is present, the round records a second `review-packet` evidence
-entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other reviewers' packets and their
-recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`, `mutationTests` or
-`flakyTests`.
+When `testNeighbors`, `changedTests`, `flakyTests` or `mutationExplanations` is present, the round records a second
+`review-packet` evidence entry for the `tests` reviewer's packet. That entry is marked `"reviewer": "tests"`. Other
+reviewers' packets and their recorded packet hash never carry `testNeighbors`, `changedTests`, `testMoveCandidates`,
+`mutationTests`, `mutationExplanations` or `flakyTests`.
 
 #### `tests` reviewer: `## Outside states`
 

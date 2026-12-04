@@ -4373,6 +4373,10 @@ impl Engine {
         if !follow_ups.is_empty() {
             reply["followUps"] = json!(follow_ups);
         }
+        let explained = crate::mutation_explanations::list(&dir);
+        if !explained.is_empty() {
+            reply["mutationExplanations"] = json!(explained);
+        }
         let premortem = crate::premortem_step::list(&dir);
         if !premortem.is_empty() {
             reply["premortem"] = json!(premortem);
@@ -4497,6 +4501,14 @@ impl Engine {
             )
         {
             instruction.push_str(&follow_ups);
+        }
+        if finished
+            && let Some(explained) = crate::mutation_explanations::sentence(
+                &state_dir,
+                " Then list these surviving mutants for the owner. The run explained them and did not kill them with a test:",
+            )
+        {
+            instruction.push_str(&explained);
         }
         if finished
             && let Some(premortem) = crate::premortem_step::sentence(
@@ -5133,6 +5145,10 @@ impl Engine {
             let follow_ups = crate::follow_ups::list(&state_dir);
             if !follow_ups.is_empty() {
                 packet["followUps"] = json!(follow_ups);
+            }
+            let explained = crate::mutation_explanations::list(&state_dir);
+            if !explained.is_empty() {
+                packet["mutationExplanations"] = json!(explained);
             }
             let premortem = crate::premortem_step::list(&state_dir);
             if !premortem.is_empty() {

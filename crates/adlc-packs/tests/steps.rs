@@ -837,6 +837,52 @@ fn rejected_explanations_name_the_mutant_and_reason_limits() {
 }
 
 #[test]
+fn a_pass_on_explanations_records_each_explained_survivor() {
+    let s = mutation_ready("mutation-explained-record");
+    mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(adlc_packs::mutation::explained_survivors(&s.state).is_empty());
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("mutation/result.json")).unwrap())
+            .unwrap();
+    let survivors: Vec<&Value> = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "survived")
+        .collect();
+    assert!(!survivors.is_empty() && survivors.len() <= adlc_packs::mutation::MAX_EXPLAINED);
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    let notes: Vec<Value> = survivors
+        .iter()
+        .map(|m| json!({"mutant":m["id"],"reason":" No test can observe this synthetic case. "}))
+        .collect();
+    std::fs::write(
+        &path,
+        json!({"schema":"adlc.mutation-notes/1","explanations":notes}).to_string(),
+    )
+    .unwrap();
+    let expected: Vec<Value> = survivors
+        .iter()
+        .map(|m| {
+            json!({
+                "mutant": m["id"], "path": m["file"], "line": m["line"],
+                "original": m["original"], "replacement": m["replacement"],
+                "reason": "No test can observe this synthetic case.",
+            })
+        })
+        .collect();
+    // The totals of a pass are the statement's `mutation` evidence record.
+    let totals = adlc_packs::mutation::check_with_totals(&s.ctx()).unwrap();
+    assert_eq!(totals["explained"], json!(expected));
+    assert_eq!(
+        adlc_packs::mutation::explained_survivors(&s.state),
+        expected
+    );
+    // Status totals keep their shape.
+    assert!(adlc_packs::mutation::totals(&s.state).is_some());
+}
+
+#[test]
 fn test_first_refuses_a_test_that_rewrites_itself_before_panicking() {
     if !support::isolate_cargo("test_first_refuses_a_test_that_rewrites_itself_before_panicking") {
         return;

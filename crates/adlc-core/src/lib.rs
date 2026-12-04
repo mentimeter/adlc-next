@@ -45,6 +45,7 @@ pub mod lookup;
 mod machine_lock;
 mod models;
 mod mutant_leftover;
+mod mutation_explanations;
 mod named_issue;
 mod native_question;
 mod plan_hygiene;

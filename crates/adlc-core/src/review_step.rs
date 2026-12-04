@@ -357,6 +357,7 @@ pub(crate) fn why(
                 )
                 .map_err(failure)?;
             }
+            adlc_review::choose::include_mutation_explanations(top, run, &mut choices);
             (choices, "would-run")
         }
     };
