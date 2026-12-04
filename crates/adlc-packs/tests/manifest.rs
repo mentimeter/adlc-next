@@ -466,7 +466,8 @@ fn mutation_package_form_options_and_dependents_are_checked() {
 #[test]
 fn mutation_stop_at_names_each_line_and_runs_one_test_alone() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
-    let valid = json!({"prefix":"case ","suffix":" failed","passed":" passed","alone":["--only","{test}"]});
+    let valid =
+        json!({"prefix":"case ","suffix":" failed","passed":" passed","alone":["--only","{test}"]});
     value["mutation"]["stopAt"] = valid.clone();
     assert!(parse("rust", &value.to_string()).is_ok());
     for (key, invalid) in [
