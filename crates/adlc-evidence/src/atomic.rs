@@ -66,17 +66,10 @@ pub fn sync_dir(dir: &Path) {
 mod tests {
     use super::*;
 
-    fn scratch(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "adlc-atomic-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    use adlc_conformance::fixture::Scratch;
+
+    fn scratch(label: &str) -> Scratch {
+        Scratch::temp(&format!("atomic-{label}"))
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -96,7 +89,6 @@ mod tests {
         write_atomic(&path, b"two").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         assert_eq!(names(&dir), ["value.json"]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]
@@ -111,7 +103,6 @@ mod tests {
         let meta = std::fs::symlink_metadata(dir.join("value.json")).unwrap();
         assert!(meta.file_type().is_file());
         assert_eq!(names(&dir), ["outside.json", "value.json"]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -127,7 +118,6 @@ mod tests {
             write_atomic(&missing, b"x").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -151,6 +141,5 @@ mod tests {
         assert_eq!(bytes.len(), 4096);
         assert!(bytes.iter().all(|b| *b == bytes[0]));
         assert_eq!(names(&dir), ["value.json"]);
-        let _ = std::fs::remove_dir_all(dir);
     }
 }
