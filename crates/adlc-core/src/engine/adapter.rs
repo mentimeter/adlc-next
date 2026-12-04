@@ -1373,6 +1373,17 @@ impl Engine {
             return Ok(titled_open(st, reply));
         }
         if st.waiting_for != WaitingFor::Agent {
+            // A turn end leaves no native prompt open. While an owner question that the
+            // prompt asks is open, give the prompt again, so the owner is asked on each
+            // turn end. The nudge only re-asks; the owner answers in the prompt.
+            let step = state::step_id(dir, st.open).unwrap_or_default();
+            if let Some(nudge) = crate::native_question::reask_nudge(st, &step, dir) {
+                let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+                stage_turn_reply(st, session, commit, &mut reply);
+                persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+                finish_turn_reply(dir, st, session, commit)?;
+                return Ok(reply);
+            }
             return Ok(titled_open(st, silent));
         }
         let Some(step) = self.open_step(st, repo) else {

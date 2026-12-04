@@ -162,6 +162,11 @@ macro_rules! run_branch_origin {
 /// and the turn-end nudge share this sentence.
 pub const RUN_BRANCH_ORIGIN: &str = run_branch_origin!();
 
+/// The next action of a `git fetch` denial (contract section 8, "`git fetch`"). A fetch can
+/// run repository hooks and remote helpers, and the configured refspecs can write local
+/// branches, so the guard does not prove any fetch safe.
+pub const GIT_FETCH_NEXT: &str = "Read the refs that are already here instead, such as `origin/main`, with `git log`, `git show` or `git diff`. When `start` can read origin, it refuses a run base that is behind origin, so the run base matches origin as of the run's start. If you need newer commits from origin, ask the owner to run git fetch in their terminal, then read the fetched refs.";
+
 /// The next action when an agent tries to push while the run waits for the owner.
 pub const OWNER_WAIT_PUSH_NEXT: &str = concat!(
     "Do not push while the run waits for the owner. Pushing waits until a later step: the core pushes the run branch itself when the owner needs it. ",
@@ -1168,9 +1173,8 @@ const RESUME_TOOL: (&str, &str) = ("claude-code", "SendMessage");
 /// Claude Code's `SendMessage` in `questions` or `plan-approval`, when it resumes the
 /// caller's own subagent (contract 8, "Resuming the run's subagent"). `own` says whether
 /// an agent id names such a subagent in a step whose packet dispatches it now, or why it
-/// does not. `None` leaves the call to the other rules, which deny it in these steps. A
-/// resume of an agent that `own` does not accept gets the step's denial, with the reason
-/// from `own` first.
+/// does not. `None` leaves the call to the other rules. Any other `SendMessage` call in
+/// these steps gets the step's denial, with the first resume rule that fails first.
 pub fn own_agent_resume(
     ctx: &StepContext,
     tool: &str,
@@ -1183,37 +1187,77 @@ pub fn own_agent_resume(
         return None;
     }
     let object = args.as_object()?;
-    if !object.iter().all(|(key, value)| {
-        matches!(key.as_str(), "to" | "message" | "summary") && value.is_string()
-    }) || !object.contains_key("message")
-    {
-        return None;
+    let to = object.get("to").and_then(Value::as_str);
+    let checked = resume_form(object).and_then(|agent| own(agent).map(|()| agent));
+    match checked {
+        Ok(_) => Some(signing_scan(ctx, args, true).unwrap_or(Decision::Allow)),
+        Err(why) => Some(resume_denial(ctx, tool, args, to, &why)),
     }
-    let agent = object.get("to")?.as_str()?;
+}
+
+/// The agent id of a call in the resume form, or the first rule of the form that fails.
+fn resume_form(object: &serde_json::Map<String, Value>) -> Result<&str, String> {
+    if let Some((key, _)) = object.iter().find(|(key, value)| match key.as_str() {
+        "to" | "message" | "summary" => !value.is_string(),
+        // An idle notice without a message changes nothing the guard reads.
+        "notify_when_idle" => value.as_bool() != Some(false),
+        _ => true,
+    }) {
+        return Err(format!(
+            "The call has the argument `{key}`. A resume takes only `to`, `message` and an optional `summary`, all text."
+        ));
+    }
+    if !object.contains_key("message") {
+        return Err("The call has no `message`.".into());
+    }
+    let Some(agent) = object.get("to").and_then(Value::as_str) else {
+        return Err("The call has no `to`.".into());
+    };
     if !own_agent_id(agent) {
-        return None;
-    }
-    if let Err(why) = own(agent) {
-        return Some(
-            match decide_guarded(
-                ctx,
-                &[],
-                tool,
-                args,
-                None,
-                TestConfigRepair::Inactive,
-                false,
-            ) {
-                Decision::Deny { reason, next } => Decision::Deny {
-                    reason: format!("SendMessage cannot resume `{agent}` here: {why} {reason}"),
-                    next,
-                },
-                other => other,
-            },
+        return Err(
+            "`to` is not an agent id: an agent id has only letters, digits, `-` and `_`, at most 128 characters. A name with a ` [ref]` or a session is not the run's planner."
+                .into(),
         );
     }
-    Some(signing_scan(ctx, args, true).unwrap_or(Decision::Allow))
+    Ok(agent)
 }
+
+/// The step's denial for a `SendMessage` call that does not resume the run's planner. A
+/// signing denial stays as it is.
+fn resume_denial(
+    ctx: &StepContext,
+    tool: &str,
+    args: &Value,
+    to: Option<&str>,
+    why: &str,
+) -> Decision {
+    if let Some(denial) = signing_scan(ctx, args, true) {
+        return denial;
+    }
+    // A `to` longer than an agent id is not repeated, so the reason stays short.
+    let target = to
+        .filter(|to| to.len() <= 128)
+        .map_or_else(|| "an agent".to_string(), |to| format!("`{to}`"));
+    match decide_guarded(
+        ctx,
+        &[],
+        tool,
+        args,
+        None,
+        TestConfigRepair::Inactive,
+        false,
+    ) {
+        Decision::Deny { reason, next } => Decision::Deny {
+            reason: format!("SendMessage cannot resume {target} here: {why} {reason}"),
+            next: format!("{next} {RESUME_NEXT}"),
+        },
+        other => other,
+    }
+}
+
+/// How to resume the run's planner, for a `SendMessage` denial in `questions` and
+/// `plan-approval`.
+pub const RESUME_NEXT: &str = "To resume the planner that this session dispatched, call SendMessage with only `to`, `message` and an optional `summary`. Set `to` to the agent id from the planner's dispatch result, not its name. If the run waits for the owner, resume it after the owner answers and the packet dispatches the planner.";
 
 /// An agent id as Claude Code reports it: letters, digits, `-` and `_`, at most 128.
 pub fn own_agent_id(agent: &str) -> bool {
@@ -1980,8 +2024,7 @@ fn decide_unknown(
                 "`git fetch` writes refs and `FETCH_HEAD` under `.git`, and step `{}` {limit}.",
                 ctx.step
             ),
-            "Ask the owner to run git fetch in their terminal. Then read the fetched refs with git log or git diff."
-                .into(),
+            GIT_FETCH_NEXT.into(),
         );
     }
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
