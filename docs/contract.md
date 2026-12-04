@@ -10193,10 +10193,10 @@ guard reads its path-like values as write targets and judges them by the normal 
   `args`, `run` or `bin` (`EXEC_KEYS` in [tools.rs](../crates/adlc-paths/src/tools.rs)). The guard compares names as
   for path keys and reads them at any depth, also inside an object or a list under a content key.
 - The list of command keys is a heuristic. A tool can name its command with a key that is not on the list.
-- A string under a command key that is not empty or blank makes the call a command whose writes the guard cannot
-  read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules first. Then a
-  step with frozen files or a narrow `mayWrite` denies the call. A broad step scans its command (see "Broad steps:
-  tools the guard cannot read").
+- A string or an object key under a command key that is not empty or blank makes the call a command whose writes the
+  guard cannot read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules
+  first. Then a step with frozen files or a narrow `mayWrite` denies the call. A broad step scans its command (see
+  "Broad steps: tools the guard cannot read").
 - An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
   The guard proves that its `code` runs nothing else, in every step.
 - An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
@@ -11564,24 +11564,50 @@ A broad step scans a tool call that the guard reads as an unknown command, when 
 the call has a command key. Examples are PowerShell, an opaque tool, and an unmapped tool such as an MCP tool. A
 command key is a name in `EXEC_KEYS` (see "How `tool-before` reads a call").
 
-- Each value under a command key is one command. Its strings, at any depth, are joined with spaces. So an argv list
-  such as `["rm","-rf",".git"]` is one command.
+- Each value under a command key is one command. Its strings and object keys, at any depth, are joined with spaces.
+  So an argv list such as `["rm","-rf",".git"]` is one command.
 - Command keys count at any depth, also inside an object or a list under a content key.
-- The step denies the call when the broad-step scan of an unknown shell command denies the command text. A top-level
-  `workdir` or `cwd` string is the working folder of the scan.
-- The guard does not know the language of the command, so it fails closed:
-  - It denies the call when a path segment of the text names `.git`, in any letter case and with trailing dots or
-    spaces. The separators are `/`, `\`, white space and code punctuation. So `'.git'`, `.\.GIT` and `root+'/.git'`
-    are denied, and `.gitignore` is not. This covers the run folder, which is below `.git`.
-  - It scans the text again with code punctuation, such as brackets, commas, quotes and backticks, read as word
-    breaks (`FOREIGN_BREAKS` in [broad.rs](../crates/adlc-paths/src/broad.rs)). So a quoted absolute path, a `..`
-    segment or a `~` path inside code is denied.
-  - The scan reads only the literal text. A path that the code builds at run time, such as `'.g' + 'it'`, is not
-    seen.
-- Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
+- The step denies the call when the broad-step scan of an unknown shell command denies the command text. So the same
+  text gets the same answer from the shell tool and from another tool.
+- A working-folder key, such as `cwd`, `workdir` or `workingDirectory`, counts at any depth (`WORKDIR_KEYS` in
+  [tools.rs](../crates/adlc-paths/src/tools.rs)). The scan runs from each of its values. A value with `$`, `%` or `~`
+  is denied, and so is a call with more than 4 working folders.
+- A command text longer than 64 KiB, arguments nested more than 8 levels deep, or more than 1,024 strings deny the
+  call.
 - The next action is "Run the command with the shell tool, so the core can read it. Name only paths inside the
   worktree, and none in `.git`."
 - A tool call with no command key keeps the broad-step allow. Its path-like values still pass the normal rules.
+
+The guard does not know the language of the command, so it fails closed. It reads the text twice more: as written, and
+with the PowerShell `` ` `` and cmd `^` escapes removed. It denies the call when the text:
+
+- has a path segment that names `.git`, or its Windows short name `git~1`, in any letter case and with trailing dots or
+  spaces. The separators are `/`, `\`, white space and code punctuation. So `'.git'`, `.\.GIT` and `root+'/.git'` are
+  denied, and `.gitignore` is not. This covers the run folder, which is below `.git`;
+- has a glob segment with a letter of `git` that matches `.git` without the shell's leading-dot rule, such as `.g*`,
+  `*git` or `[.]git`. PowerShell globs have no such rule;
+- spells the dot of `.git` with an escape: `\x2e`, `.`, `\056` or `%2e`;
+- has a PowerShell `$env:NAME` or cmd `%NAME%` variable before `/` or `\`, or one whose name holds `home`, `profile` or
+  `appdata`;
+- has a UNC or device path that starts with `\\`, a provider path such as `HKCU:\` or `X::\`, or a rooted `\name\…`
+  path;
+- has a word that the broad path checks deny after code punctuation is read as a word break (`FOREIGN_BREAKS` in
+  [broad.rs](../crates/adlc-paths/src/broad.rs)). So a quoted absolute path, a `..` segment or a `~` path inside code is
+  denied. In this pass, `name:` with no separator after the colon is a key, not a drive path.
+
+For a tool whose name holds `powershell` or `pwsh`, or that is named `cmd`, a word that starts with one `\` and a
+drive-relative `C:name` are paths outside the worktree too.
+
+These are known limits of the scan:
+
+- The scan reads only the literal text. A path that the code builds at run time, such as `'.g' + 'it'`, an
+  environment lookup or the output of `git rev-parse`, is not seen.
+- A glob with no letter of `git`, such as PowerShell `*` with `-Force`, can match `.git`. It stays allowed.
+- Words made only of `/`, such as `'/'`, stay allowed, as in the shell scan.
+- Without a PowerShell or cmd tool name, a rooted path with one segment, such as `\x`, stays allowed. In other
+  languages `\n` and similar escapes look the same.
+- The shell scan reads code as shell words. So ordinary code can be denied, such as `lambda x: x`, `open('/dev/null',
+  'w')` or `print('~')`. The shell tool gets the same answer for the same text.
 
 The `tool-before.broad-unmapped-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl)
 and the `claude-code-tools.powershell-broad-*` vectors in

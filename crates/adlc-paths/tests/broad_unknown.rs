@@ -653,6 +653,87 @@ fn unknown_tools_with_a_command_key_get_the_broad_scan() {
             "mcp__box__exec",
             json!({"command":"make","cwd":"$HOME"}),
         ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"job":{"cmd":"rm -rf x","CWD":"$GIT_DIR"}}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Remove-Item -Recurse -Force .\.g*"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Remove-Item -Recurse -Force .\[.]git"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": "Remove-Item -Recurse -Force .`git"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Remove-Item -Recurse $env:USERPROFILE\x"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Remove-Item -Recurse -Force \Windows"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Set-Location \; Remove-Item x"}),
+        ),
+        (&claude, "PowerShell", json!({"command": "Remove-Item C:x"})),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": "Remove-Item -Recurse GIT~1"}),
+        ),
+        (
+            &context(),
+            "mcp__win__cmd",
+            json!({"command": r"del %USERPROFILE%\x"}),
+        ),
+        (
+            &context(),
+            "mcp__win__cmd",
+            json!({"command": "rd /s .g^it"}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"command": r"copy x \\server\share\x"}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"command": r"reg add HKCU:\Software\x"}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"command": r"del \Windows\x"}),
+        ),
+        (
+            &context(),
+            "mcp__py__run",
+            json!({"code": r"shutil.rmtree('\x2egit')"}),
+        ),
+        (
+            &context(),
+            "mcp__py__run",
+            json!({"code": "x".repeat(70 * 1024)}),
+        ),
+        (
+            &context(),
+            "mcp__box__exec",
+            json!({"command": {"rm -rf .git": true}}),
+        ),
     ] {
         let Decision::Deny { reason, next } = decide(ctx, tool, &args) else {
             panic!("allowed {tool} {args}");
@@ -676,6 +757,19 @@ fn unknown_tools_with_a_command_key_get_the_broad_scan() {
             json!({"code":"fetch('https://example.com/a')"}),
         ),
         ("custom", json!({"command":"  "})),
+        ("mcp__py__run", json!({"code":"x = {k: v for k in y}"})),
+        ("mcp__py__run", json!({"code":"print('%s/%s' % (a, b))"})),
+        ("mcp__py__run", json!({"code": r"print('\n\n'.join(x))"})),
+        ("mcp__rs__run", json!({"code":"std::fs::read(x)"})),
+        (
+            "mcp__js__run",
+            json!({"code":"a.filter(x => x.ok).map(String)"}),
+        ),
+        ("mcp__box__exec", json!({"command":"ls *.txt","cwd":"src"})),
+        (
+            "PowerShell",
+            json!({"command":"$env:PATH += ';x'; Get-ChildItem src"}),
+        ),
     ] {
         assert_eq!(
             decide(&context(), tool, &args),

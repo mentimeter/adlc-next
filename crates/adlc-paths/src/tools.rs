@@ -628,6 +628,13 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
             }
             Value::Object(object) => {
                 for (name, value) in object {
+                    // A key inside a command value can hold the command too.
+                    if let Some(key) = under_exec_key
+                        && !name.trim().is_empty()
+                        && found.command_key.is_none()
+                    {
+                        found.command_key = Some(key.to_string());
+                    }
                     let key = command_key(name);
                     let exec = if EXEC_KEYS.contains(&key.as_str()) {
                         Some(name.as_str())
@@ -700,7 +707,13 @@ pub(crate) fn exec_texts(args: &Value) -> Result<Vec<String>, String> {
                 }
             }
             Value::Object(object) => {
-                for value in object.values() {
+                // A tool can read its command from a key, so keys count as text too.
+                for (key, value) in object {
+                    *count += 1;
+                    if *count > 1024 {
+                        return Err(too_many());
+                    }
+                    out.push(key);
                     strings(value, depth + 1, count, out)?;
                 }
             }
@@ -744,6 +757,47 @@ pub(crate) fn exec_texts(args: &Value) -> Result<Vec<String>, String> {
     let mut texts = Vec::new();
     walk(args, 0, &mut 0, &mut texts)?;
     Ok(texts)
+}
+
+/// Argument names that set the working folder of a command, compared after `command_key`.
+const WORKDIR_KEYS: &[&str] = &[
+    "workdir",
+    "cwd",
+    "workingdir",
+    "workingdirectory",
+    "currentdir",
+    "currentdirectory",
+    "chdir",
+    "dir",
+];
+
+/// The string values under a working-folder key of a call, at any depth. A broad step
+/// scans a tool's command from each of them. The depth and string limits of
+/// `exec_texts` apply.
+pub(crate) fn workdir_values(args: &Value) -> Vec<&str> {
+    fn walk<'a>(value: &'a Value, depth: usize, out: &mut Vec<&'a str>) {
+        if depth > 8 {
+            return;
+        }
+        match value {
+            Value::Array(values) => values.iter().for_each(|value| walk(value, depth + 1, out)),
+            Value::Object(object) => {
+                for (name, value) in object {
+                    if WORKDIR_KEYS.contains(&command_key(name).as_str())
+                        && let Some(dir) = value.as_str()
+                        && !out.contains(&dir)
+                    {
+                        out.push(dir);
+                    }
+                    walk(value, depth + 1, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(args, 0, &mut out);
+    out
 }
 
 /// Whether a string under a key that is not a path key still names a path: an
