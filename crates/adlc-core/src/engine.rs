@@ -1992,6 +1992,19 @@ impl Engine {
                 "Check out a branch, then call start again.",
             ));
         };
+        // Evidence can publish to the branch mirror refs/heads/adlc/*. A run branch there would
+        // be pushed into that namespace.
+        if adlc_evidence::in_branch_mirror(branch) {
+            return Err(Refusal::new(
+                "publication-refused",
+                format!(
+                    "The run branch `{}` is inside the branch mirror refs/heads/adlc/*, which holds run evidence.",
+                    crate::remote_run::one_line(branch)
+                ),
+                "Rename the branch outside adlc/, for example with `git branch -m <new name>`, then call start again.",
+            )
+            .for_owner());
+        }
         // A run that does not load may be the open run of this branch. Do not
         // open a second run beside it.
         if state::find_run(&repo.common_dir, branch).is_none_or(|run| run.status != RunStatus::Open)
@@ -6095,6 +6108,34 @@ mod tests {
             record_eval_question_denial(&repo, run).unwrap();
             let saved = state::load(&repo.common_dir, run).unwrap();
             assert_eq!(saved.interventions, st.interventions);
+        }
+    }
+
+    #[test]
+    fn start_refuses_a_branch_inside_the_branch_mirror() {
+        let top = temp_repo("mirror-branch-start");
+        git::git(&top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        let home = git::git(&top, &["symbolic-ref", "--short", "HEAD"]).unwrap();
+        for branch in ["adlc/feature", "adlc"] {
+            git::git(&top, &["checkout", "-q", "-b", branch]).unwrap();
+            let refused = ask(
+                &engine(&top),
+                "start",
+                json!({"request":"Synthetic request"}),
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "publication-refused",
+                "{refused}"
+            );
+            assert!(
+                refused["refusal"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("refs/heads/adlc/*"),
+                "{refused}"
+            );
+            git::git(&top, &["checkout", "-q", home.trim()]).unwrap();
+            git::git(&top, &["branch", "-q", "-D", branch]).unwrap();
         }
     }
 

@@ -4,6 +4,7 @@
 //! 2. Accept: after the builder commits, the owner confirms the exact diff.
 //! 3. Re-freeze: `done build` proves the new tests still fail on the code frozen at
 //!    `test-first`, freezes them again and records a new `test-first` statement.
+use crate::remote_run::one_line;
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -244,7 +245,7 @@ fn changed(
 fn file_list(files: &[String]) -> String {
     files
         .iter()
-        .map(|file| format!("- {file}"))
+        .map(|file| format!("- {}", one_line(file)))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -286,10 +287,11 @@ pub(crate) fn unlock(
         ));
     }
     let detail = format!(
-        "Run: {}\nStep: build\nFrozen at test-first: {}\nFrozen tests to change:\n{}\nReason: {reason}\n\nThe builder may then change only these frozen tests. The ticket and the config stay frozen. After the change is committed, you see its diff and confirm again. The core freezes the tests again only if they still fail on the code frozen at test-first. The certificate records the reason.",
+        "Run: {}\nStep: build\nFrozen at test-first: {}\nFrozen tests to change:\n{}\n\nThe builder may then change only these frozen tests. The ticket and the config stay frozen. After the change is committed, you see its diff and confirm again. The core freezes the tests again only if they still fail on the code frozen at test-first. The certificate records the reason.\n\nReason: {}",
         st.run,
         previous,
         file_list(&files),
+        one_line(reason),
     );
     Ok((
         detail,
@@ -350,12 +352,21 @@ pub(crate) fn accept(
     }
     let digest = adlc_evidence::refreeze_digest(&change);
     let shown = adlc_evidence::refreeze_cut_diff(&repo.top, &refreeze.previous, "HEAD", &files);
-    let command = format!("git diff {} HEAD -- {}", refreeze.previous, files.join(" "));
+    let command = format!(
+        "git diff {} HEAD -- {}",
+        refreeze.previous,
+        files
+            .iter()
+            .map(|file| one_line(file))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     let head = format!(
-        "Run: {}\nStep: build\nReason: {}\nNote: {note}\nChange digest: {digest}\nChanged frozen tests:\n{}\nSee the whole diff with: {command}\nThe core freezes these tests again only if they still fail on the code frozen at test-first.",
+        "Run: {}\nStep: build\nChange digest: {digest}\nChanged frozen tests:\n{}\nSee the whole diff with: {command}\nThe core freezes these tests again only if they still fail on the code frozen at test-first.\nReason: {}\nNote: {}",
         st.run,
-        refreeze.reason,
         file_list(&files),
+        one_line(&refreeze.reason),
+        one_line(note),
     );
     Ok((
         format!("{head}\n\n{shown}"),
