@@ -183,16 +183,27 @@ fn uses(code: &str, bytes: &[u8], test: &str) -> bool {
     let tail = (tail.len() == 2).then(|| format!("/{}/{}", tail[1], tail[0]));
     let spans = test_spans(code, bytes);
     let lines: Vec<&str> = text.lines().collect();
+    // In Rust, the text without comments and string text, for the `#[cfg(test)]` rules.
+    let rust = code.ends_with(".rs");
+    let code_text = if rust {
+        code_only(&text)
+    } else {
+        String::new()
+    };
+    let code_lines: Vec<&str> = code_text.lines().collect();
     for (index, line) in lines.iter().enumerate() {
         if !IMPORT_WORDS.iter().any(|word| line.contains(word)) {
             continue;
         }
         // A line of an inline test module, or under `#[cfg(test)]`, is for tests only.
         let at = line.as_ptr() as usize - text.as_ptr() as usize;
-        if spans.iter().any(|span| span.contains(&at)) || tests_only(&lines, index) {
+        if spans.iter().any(|span| span.contains(&at))
+            || (rust && code_lines.len() == lines.len() && tests_only(&code_lines, index))
+        {
             continue;
         }
-        for quoted in quoted(line) {
+        let statement = statement(&lines, index);
+        for quoted in quoted(&statement) {
             let quoted = quoted.replace('\\', "/");
             let relative = quoted.starts_with("./") || quoted.starts_with("../");
             if resolve(dir, &quoted).is_some_and(|named| names(&named, test)) {
@@ -224,29 +235,200 @@ fn test_spans(code: &str, bytes: &[u8]) -> Vec<Range<usize>> {
     }
 }
 
-/// Whether line `index` is an attribute line in a group of attribute lines that holds
-/// `#[cfg(test)]`, such as `#[path = "…"]` under `#[cfg(test)]`.
+/// Whether line `index` of the Rust text `lines`, without comments and string text, is an
+/// attribute line in a group of attribute lines that holds `#[cfg(test)]`, such as
+/// `#[path = "…"]` under `#[cfg(test)]`. A group can hold blank lines, so comment lines in it
+/// do not count. A line with other code ends the group.
 fn tests_only(lines: &[&str], index: usize) -> bool {
-    fn attribute(line: &str) -> bool {
-        let line = line.trim();
-        line.starts_with("#[") || line.starts_with("//")
+    fn group(line: &&&str) -> bool {
+        line.trim().is_empty() || attribute_line(line).is_some()
     }
-    fn marked(line: &str) -> bool {
-        line.chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .contains("#[cfg(test)]")
+    fn marked(line: &&str) -> bool {
+        attribute_line(line).is_some_and(|attributes| attributes.iter().any(|a| a == MARKER))
     }
-    attribute(lines[index])
-        && (lines[..=index]
-            .iter()
-            .rev()
-            .take_while(|line| attribute(line))
-            .any(|line| marked(line))
-            || lines[index..]
+    attribute_line(lines[index]).is_some()
+        && (lines[..=index].iter().rev().take_while(group).any(marked)
+            || lines[index..].iter().take_while(group).any(marked))
+}
+
+/// The attribute that marks Rust code for tests only, without whitespace.
+const MARKER: &str = "#[cfg(test)]";
+
+/// The attributes at the start of the Rust text `text`, each without whitespace, and the text
+/// after them. An attribute that does not end on the text ends the list.
+fn leading_attributes(text: &str) -> (Vec<String>, &str) {
+    let mut found = Vec::new();
+    let mut rest = text.trim_start();
+    while rest.starts_with("#[") {
+        let mut depth = 0usize;
+        let mut end = None;
+        for (at, c) in rest.char_indices() {
+            match c {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(at + 1);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else {
+            break;
+        };
+        found.push(rest[..end].chars().filter(|c| !c.is_whitespace()).collect());
+        rest = rest[end..].trim_start();
+    }
+    (found, rest)
+}
+
+/// The attributes of a line that holds only whole attributes, each without whitespace.
+fn attribute_line(line: &str) -> Option<Vec<String>> {
+    let (attributes, rest) = leading_attributes(line);
+    (!attributes.is_empty() && rest.trim().is_empty()).then_some(attributes)
+}
+
+/// The Rust text `text` with each comment and the text of each string or character literal
+/// replaced by spaces. Line breaks stay, so line and byte positions stay. A comment or a
+/// literal that does not end runs to the end of the text.
+fn code_only(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let blank = |out: &mut Vec<u8>, range: Range<usize>| {
+        for b in &mut out[range] {
+            if *b != b'\n' {
+                *b = b' ';
+            }
+        }
+    };
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        if rest.starts_with(b"//") {
+            let end = rest
                 .iter()
-                .take_while(|line| attribute(line))
-                .any(|line| marked(line)))
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |n| at + n);
+            blank(&mut out, at..end);
+            at = end;
+        } else if rest.starts_with(b"/*") {
+            let mut depth = 0usize;
+            let mut end = at;
+            while end < bytes.len() {
+                if bytes[end..].starts_with(b"/*") {
+                    depth += 1;
+                    end += 2;
+                } else if bytes[end..].starts_with(b"*/") {
+                    depth -= 1;
+                    end += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    end += 1;
+                }
+            }
+            let end = end.min(bytes.len());
+            blank(&mut out, at..end);
+            at = end;
+        } else if bytes[at] == b'r'
+            && (at == 0
+                || !word(bytes[at - 1])
+                || (bytes[at - 1] == b'b' && (at < 2 || !word(bytes[at - 2]))))
+            && let Some(hashes) = rest[1..].iter().position(|&b| b != b'#')
+            && rest.get(1 + hashes) == Some(&b'"')
+        {
+            // A raw string: `r"…"`, `r#"…"#` and so on.
+            let close: Vec<u8> = std::iter::once(b'"')
+                .chain(std::iter::repeat_n(b'#', hashes))
+                .collect();
+            let start = at + hashes + 2;
+            let end = bytes[start..]
+                .windows(close.len())
+                .position(|window| window == close.as_slice())
+                .map_or(bytes.len(), |n| start + n);
+            blank(&mut out, start..end);
+            at = (end + close.len()).min(bytes.len());
+        } else if bytes[at] == b'"' {
+            let mut end = at + 1;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += if bytes[end] == b'\\' { 2 } else { 1 };
+            }
+            let end = end.min(bytes.len());
+            blank(&mut out, at + 1..end);
+            at = end + 1;
+        } else if bytes[at] == b'\'' {
+            // A character literal, not a lifetime or a label: an escape, or one character and
+            // then a quote.
+            let after = &text[at + 1..];
+            let mut chars = after.char_indices();
+            let literal = match chars.next() {
+                Some((_, '\\')) => after
+                    .char_indices()
+                    .skip(2)
+                    .find(|(_, c)| *c == '\'')
+                    .map(|(n, _)| at + 1 + n),
+                Some((_, c)) if c != '\'' && c != '\n' => chars
+                    .next()
+                    .filter(|(_, next)| *next == '\'')
+                    .map(|(n, _)| at + 1 + n),
+                _ => None,
+            };
+            match literal {
+                Some(end) => {
+                    blank(&mut out, at + 1..end);
+                    at = end + 1;
+                }
+                None => at += 1,
+            }
+        } else {
+            at += 1;
+        }
+    }
+    // Only ASCII bytes became spaces, and each byte of a multi-byte character inside a comment
+    // or a literal did, so the text stays UTF-8 when the input was.
+    String::from_utf8(out).unwrap_or_default()
+}
+
+/// The statement that starts on line `index`: the line, with each next line joined while a
+/// bracket is open or the text ends with an import word, up to [`STATEMENT_LINES`] lines. So
+/// `require(` with the path on the next line is one statement.
+fn statement(lines: &[&str], index: usize) -> String {
+    let mut joined = lines[index].to_string();
+    for next in lines.iter().skip(index + 1).take(STATEMENT_LINES - 1) {
+        let open = depth(&joined) > 0;
+        let trimmed = joined.trim_end();
+        let word = IMPORT_WORDS.iter().any(|word| trimmed.ends_with(word));
+        if !open && !word {
+            break;
+        }
+        joined.push(' ');
+        joined.push_str(next);
+    }
+    joined
+}
+
+/// The most lines that one import statement joins.
+const STATEMENT_LINES: usize = 10;
+
+/// The count of open brackets in `text` minus the closed ones, outside quoted text.
+fn depth(text: &str) -> i64 {
+    let mut depth = 0i64;
+    let mut quote = None;
+    for c in text.chars() {
+        match (quote, c) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'' | '`') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth -= 1,
+            _ => {}
+        }
+    }
+    depth
 }
 
 /// Each text between two equal quote characters on `line`, without whitespace.
@@ -267,6 +449,17 @@ fn quoted(line: &str) -> Vec<&str> {
         rest = &after[end + 1..];
     }
     found
+}
+
+/// Whether the Rust text `text` is empty or only a visibility, such as `pub(crate)`.
+fn visibility(text: &str) -> bool {
+    let text = text.trim();
+    let Some(scope) = text.strip_prefix("pub") else {
+        return text.is_empty();
+    };
+    let scope = scope.trim();
+    scope.is_empty()
+        || (scope.starts_with('(') && scope.ends_with(')') && scope.matches(')').count() == 1)
 }
 
 /// Whether the Rust file `code` declares the module of the Rust file `test` with a
@@ -296,6 +489,9 @@ fn declares_module(code: &str, spans: &[Range<usize>], text: &str, test: &str) -
     }
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let needle = format!("mod {name}");
+    // The `#[cfg(test)]` rules read the text without comments and string text. The search for
+    // the declaration reads the whole text, so a declaration that only looks like one counts.
+    let code_text = code_only(text);
     text.match_indices(&needle).any(|(at, _)| {
         let before = at.checked_sub(1).map(|i| text.as_bytes()[i]);
         let after = text[at + needle.len()..].trim_start();
@@ -305,19 +501,27 @@ fn declares_module(code: &str, spans: &[Range<usize>], text: &str, test: &str) -
         if spans.iter().any(|span| span.contains(&at)) {
             return false;
         }
-        // The attributes right before the declaration: the start of its line and the
-        // attribute and comment lines above it.
-        let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
-        let mut attributes: String = text[line_start..at].to_string();
-        for line in text[..line_start].lines().rev() {
-            let line = line.trim();
-            if !(line.starts_with("#[") || line.starts_with("//")) {
-                break;
-            }
-            attributes.push_str(line);
+        if code_text.len() != text.len() {
+            return true;
         }
-        let attributes: String = attributes.chars().filter(|c| !c.is_whitespace()).collect();
-        !attributes.contains("#[cfg(test)]")
+        // The attributes right before the declaration: the start of its line, which may hold
+        // only attributes and a visibility, and the attribute lines above it. Blank lines and
+        // comment lines between them do not count. A line with other code ends them.
+        let line_start = code_text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let (mut attributes, rest) = leading_attributes(&code_text[line_start..at]);
+        if !visibility(rest) {
+            return true;
+        }
+        for line in code_text[..line_start].lines().rev() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Some(more) = attribute_line(line) else {
+                break;
+            };
+            attributes.extend(more);
+        }
+        !attributes.iter().any(|attribute| attribute == MARKER)
     })
 }
 
@@ -426,6 +630,83 @@ mod tests {
             b"mod tests;\n",
             "src/store/tests/mod.rs"
         ));
+    }
+
+    #[test]
+    fn a_marker_in_a_comment_or_a_string_does_not_make_a_line_for_tests_only() {
+        let test = "src/store/tests.rs";
+        for text in [
+            "// #[cfg(test)]\nmod tests;\n",
+            "//#[cfg(test)]\npub mod tests;\n",
+            "/// #[cfg(test)]\nmod tests;\n",
+            "/* #[cfg(test)] */\nmod tests;\n",
+            "/* #[cfg(test)] */ mod tests;\n",
+            "/*\n#[cfg(test)]\n// */\nmod tests;\n",
+            "/* /* nested */\n#[cfg(test)]\n*/\nmod tests;\n",
+            "#[allow(unused)] // #[cfg(test)]\nmod tests;\n",
+            "const S: &str = \"\n#[cfg(test)]\";\nmod tests;\n",
+            "const S: &str = r#\"\n#[cfg(test)]\"#;\nmod tests;\n",
+            "#[cfg(test)] fn helper() {}\nmod tests;\n",
+            "#[cfg(test)] pub fn helper() {} mod tests;\n",
+            "#[cfg(test)]\nfn helper() {}\nmod tests;\n",
+            "// #[cfg(test)]\n#[path = \"tests.rs\"]\nmod logic;\n",
+            "/* #[cfg(test)] */\n#[path = \"tests.rs\"]\nmod logic;\n",
+            "#[cfg(test)]\nfn helper() {}\n#[path = \"tests.rs\"]\nmod logic;\n",
+            "const S: &str = \"\n#[cfg(test)]\";\n#[path = \"tests.rs\"]\nmod logic;\n",
+        ] {
+            assert!(uses("src/store/mod.rs", text.as_bytes(), test), "{text}");
+        }
+        for text in [
+            "#[cfg(test)] // the cases\nmod tests;\n",
+            "#[cfg(test)]\n\n// The cases.\nmod tests;\n",
+            "#[cfg(test)]\n/* The cases. */\npub(crate) mod tests;\n",
+            "const C: char = '\"';\n#[cfg(test)]\nmod tests;\n",
+            "fn a<'a>(x: &'a str) {}\n#[cfg(test)]\nmod tests;\n",
+            "/// Docs.\n#[cfg(test)]\n/// More.\n#[path = \"tests.rs\"]\nmod unit;\n",
+            "#[path = \"tests.rs\"]\n// The cases.\n#[cfg(test)]\nmod unit;\n",
+        ] {
+            assert!(!uses("src/store/mod.rs", text.as_bytes(), test), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_import_with_its_path_on_the_next_line_is_found() {
+        let test = "src/__tests__/impl.ts";
+        for text in [
+            "const m = require(\n  './__tests__/impl'\n);",
+            "const m = require(\n\n  // the helpers\n  './__tests__/impl',\n);",
+            "import\n  './__tests__/impl';",
+            "export { run } from\n  './__tests__/impl';",
+            "const m = await import(\n  `./__tests__/impl`\n);",
+        ] {
+            assert!(uses("src/index.ts", text.as_bytes(), test), "{text}");
+        }
+        for text in [
+            "const m = require('./impl');\nconst p = './__tests__/impl';",
+            "import { run } from './impl'\nconst p = './__tests__/impl';",
+        ] {
+            assert!(!uses("src/index.ts", text.as_bytes(), test), "{text}");
+        }
+        // A `#[path]` attribute that spans lines is found too.
+        assert!(uses(
+            "src/store/mod.rs",
+            b"#[path =\n    \"tests.rs\"]\nmod logic;\n",
+            "src/store/tests.rs"
+        ));
+    }
+
+    #[test]
+    fn code_only_keeps_code_and_line_breaks() {
+        let text = "a // b\n/* c\n /* d */ e */ f \"g\\\"h\" r#\"i\"# 'j' '\\'' 'k: x<'l>\n";
+        let code = code_only(text);
+        assert_eq!(code.len(), text.len());
+        assert_eq!(code.lines().count(), text.lines().count());
+        for gone in ["b", "c", "d", "e", "g", "h", "i", "j"] {
+            assert!(!code.contains(gone), "{gone}: {code}");
+        }
+        for kept in ["a", "f", "'k", "'l", "x"] {
+            assert!(code.contains(kept), "{kept}: {code}");
+        }
     }
 
     #[test]

@@ -1907,7 +1907,40 @@ pub fn statement_flaky(
 /// `step` (contract §11.1, "Frozen tests that the core did not prove").
 pub const UNPROVEN_FILE: &str = "unproven-tests.json";
 
+/// The unproven-tests record of the last check in this process, by run folder: the step and
+/// the record bytes, or no bytes when that check proved every frozen test. The statement
+/// recorder reads it first, so a process that the tests leave behind cannot hide the record by
+/// removing or rewriting the run file.
+static CHECKED_UNPROVEN: std::sync::Mutex<Vec<CheckedUnproven>> = std::sync::Mutex::new(Vec::new());
+
+/// A run folder, the step whose check ran, and the record bytes of that check, if any.
+type CheckedUnproven = (PathBuf, String, Option<Vec<u8>>);
+
+/// Keep the result of a check of `step` for `run_dir` in memory.
+fn remember_unproven(run_dir: &Path, step: &str, bytes: Option<Vec<u8>>) {
+    let mut checked = CHECKED_UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    checked.retain(|(dir, _, _)| dir != run_dir);
+    checked.push((run_dir.to_path_buf(), step.to_string(), bytes));
+}
+
+/// The record that a check in this process kept for `run_dir`. `None` when no check of this
+/// process ran for it.
+fn remembered_unproven(run_dir: &Path) -> Option<(String, Option<Vec<u8>>)> {
+    CHECKED_UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(dir, _, _)| dir == run_dir)
+        .map(|(_, step, bytes)| (step.clone(), bytes.clone()))
+}
+
 fn clear_unproven(run_dir: &Path) -> Result<(), PackError> {
+    CHECKED_UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(dir, _, _)| dir != run_dir);
     match std::fs::remove_file(run_dir.join(UNPROVEN_FILE)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1924,6 +1957,7 @@ fn save_unproven(
     unproven: crate::test_runner::Unproven,
 ) -> Result<(), PackError> {
     if unproven.files.is_empty() {
+        remember_unproven(ctx.run_dir, step, None);
         return Ok(());
     }
     let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
@@ -1942,6 +1976,7 @@ fn save_unproven(
             "Call done to rerun the tests.",
         )
     })?;
+    remember_unproven(ctx.run_dir, step, Some(bytes.clone()));
     std::fs::write(ctx.run_dir.join(UNPROVEN_FILE), bytes).map_err(|e| {
         PackError::new(
             format!("Cannot write {UNPROVEN_FILE}: {e}."),
@@ -1952,13 +1987,24 @@ fn save_unproven(
 
 /// The frozen tests that the last check of `step` did not prove to run, for its statement.
 /// The record must name `step` and `tree`, the tree that the statement certifies.
+///
+/// When a check of this process ran for `run_dir`, the record comes from memory, and the run
+/// file does not count. Only a statement without such a check reads the run file.
 pub fn statement_unproven(
     run_dir: &Path,
     step: &str,
     tree: &str,
 ) -> Result<Option<Vec<u8>>, PackError> {
-    let bytes = match std::fs::read(run_dir.join(UNPROVEN_FILE)) {
-        Ok(bytes) => bytes,
+    let remembered = remembered_unproven(run_dir);
+    let read = match remembered {
+        Some((checked, bytes)) if checked == step => Ok(bytes),
+        // Another step's check ran last; this statement ran no tests.
+        Some(_) => return Ok(None),
+        None => std::fs::read(run_dir.join(UNPROVEN_FILE)).map(Some),
+    };
+    let bytes = match read {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(PackError::new(
@@ -3017,5 +3063,60 @@ pub fn dry_run_static_check(
     } else {
         let tail = cap_diagnostic_lines(ran.tail.lines()).join("\n");
         DryRun::Unlocated(ran.exit, tail)
+    }
+}
+
+#[cfg(test)]
+mod unproven_tests {
+    use super::*;
+
+    fn record(step: &str, tree: &str, file: &str) -> Vec<u8> {
+        serde_json::to_vec(&adlc_evidence::UnprovenTests {
+            schema: adlc_evidence::UNPROVEN_SCHEMA.into(),
+            step: step.into(),
+            tree: tree.into(),
+            files: vec![file.into()],
+            commands: vec!["npm test".into()],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_removed_or_rewritten_run_file_does_not_hide_the_checked_record() {
+        let dir = adlc_conformance::fixture::Scratch::temp("unproven-in-memory");
+        let run_dir: &Path = &dir;
+        let tree = "a".repeat(40);
+        let bytes = record("build", &tree, "tests/a.test.js");
+        // The check of this process kept the record, and a leftover process removed the file.
+        remember_unproven(run_dir, "build", Some(bytes.clone()));
+        assert!(!run_dir.join(UNPROVEN_FILE).exists());
+        assert_eq!(
+            statement_unproven(run_dir, "build", &tree).unwrap(),
+            Some(bytes.clone())
+        );
+        // A rewritten file does not count either.
+        std::fs::write(
+            run_dir.join(UNPROVEN_FILE),
+            record("build", &tree, "tests/other.test.js"),
+        )
+        .unwrap();
+        assert_eq!(
+            statement_unproven(run_dir, "build", &tree).unwrap(),
+            Some(bytes)
+        );
+        // A check that proved every test keeps no record, whatever file appears.
+        remember_unproven(run_dir, "build", None);
+        assert_eq!(statement_unproven(run_dir, "build", &tree).unwrap(), None);
+        // Another step's check ran last, so this statement ran no tests.
+        remember_unproven(run_dir, "static-checks", None);
+        assert_eq!(statement_unproven(run_dir, "build", &tree).unwrap(), None);
+        // Without a check in this process, the run file counts.
+        clear_unproven(run_dir).unwrap();
+        let bytes = record("build", &tree, "tests/a.test.js");
+        std::fs::write(run_dir.join(UNPROVEN_FILE), &bytes).unwrap();
+        assert_eq!(
+            statement_unproven(run_dir, "build", &tree).unwrap(),
+            Some(bytes)
+        );
     }
 }

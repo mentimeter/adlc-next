@@ -24,7 +24,9 @@
         "assertionNames": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "definitionItems": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "importItem": { "type": "string", "minLength": 1 },
-        "pathSeparator": { "type": "string", "minLength": 1 }
+        "pathSeparator": { "type": "string", "minLength": 1 },
+        "macroImportItems": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "macroImportAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
@@ -98,6 +100,7 @@
                   "selectAll": { "$ref": "#/$defs/words" }
                 }
               },
+              "scriptOptions": { "$ref": "#/$defs/words" },
               "dependents": {
                 "type": "object",
                 "additionalProperties": false,

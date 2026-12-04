@@ -104,6 +104,7 @@ impl Fixture {
     ) {
         let spec = adlc_ticket::spec::parse(approved_spec).unwrap();
         let approval = adlc_ticket::approval::covered_ticket(&spec, &self.ticket).hash();
+        let mut resigner = support::Resigner::new(&self.repo.0);
         for step in steps {
             let at = if *step == "base-proof" {
                 &self.proof
@@ -177,23 +178,7 @@ impl Fixture {
                 append(&self.repo.0, ID, st, &Signer::Unsigned)
             }
             .unwrap();
-            let raw = String::from_utf8(git_bytes(
-                &self.repo.0,
-                &["cat-file", "commit", &commit],
-                &[],
-            ))
-            .unwrap()
-            .replacen("\n\n", "\ngpgsig synthetic-signature\n\n", 1);
-            let signed = String::from_utf8(git_bytes(
-                &self.repo.0,
-                &["hash-object", "-t", "commit", "-w", "--stdin"],
-                raw.as_bytes(),
-            ))
-            .unwrap();
-            git(
-                &self.repo.0,
-                &["update-ref", &format!("refs/adlc/cert/{ID}"), signed.trim()],
-            );
+            resigner.sign(&commit, &format!("refs/adlc/cert/{ID}"));
         }
     }
     fn report(&self) -> Report {

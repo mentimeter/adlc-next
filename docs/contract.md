@@ -1290,7 +1290,11 @@ Rules for `Cargo.toml` and `package.json`:
 
 Module lines of a Rust file:
 
-- A module line is a `mod <name>;` line with the attributes above it. Visibility, order and whitespace do not count.
+- A module line is a `mod <name>;` item at the top level of the file, with the attributes above it. Visibility, order,
+  whitespace and comments do not count.
+- The rule reads the file without comments and without the text of strings and characters. So a `mod <name>;` line
+  inside a block comment, a multi-line string, a block such as `mod off { … }` or the brackets of a macro call is no
+  module line. When such a line takes the place of a module line, the change removes that module line.
 - A module line counts when the change removes it or changes its attributes, such as a new `#[cfg(...)]` or `#[path]`.
 - The module's file is `<name>.rs` or `<name>/mod.rs`, beside the Rust file or in the folder of the Rust file's name.
   The `#[path]` target of the old line or of the new line is the module's file too. So is each file below the
@@ -1336,12 +1340,17 @@ A file is binary when one side holds a NUL byte or bytes that are not UTF-8. The
 - A binary file has text when it is UTF-8, or when its path has a code file type of
   [removal.rs](../crates/adlc-signals/src/rules/removal.rs). In a code file, each byte that is not UTF-8 becomes the
   Unicode replacement character.
+- A binary file that is not code also has text when it is not mostly unreadable. Each byte that is not UTF-8 becomes
+  the Unicode replacement character. So one bad byte in a shell script, a make file or a YAML file hides no line.
+- Lines are **mostly unreadable** when a NUL byte is in their first 8000 bytes, or when more than half of the lines
+  that are not empty hold a NUL byte or bytes that are not UTF-8.
 - These rules read that text: the diff rules of `outside-dependency`, `removal` and `lint-ignore`, the line count of
   `wide-change`, and the removal check on test files. So a NUL byte hides no line from them.
 - These rules skip a binary file without text, such as an image.
 - The target of a symbolic link is not text. The core compares it as exact bytes.
 
-The pinning test is `binary_bytes_do_not_hide_the_text_of_a_code_file` in
+The pinning tests are `binary_bytes_do_not_hide_the_text_of_a_code_file` and
+`one_byte_that_is_not_utf8_does_not_hide_the_text_of_a_text_file` in
 [`git_diff.rs`](../crates/adlc-signals/tests/git_diff.rs).
 
 #### Run fields during planning
@@ -2860,6 +2869,41 @@ that the file is inside the folder.
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
 mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
 
+A selected test command can also run a package script: `npm test`, `npm run <name>`, `pnpm test`, `pnpm <name>`,
+`yarn test`, `yarn <name>` or `bun run <name>`. The core names related tests for it only when it can prove the script's
+text plain. It uses the script rule of runner results at `build` (§11.1, "Runner results at `build`"):
+
+- The package manager passes arguments through to the script, and the selected command has no words after the script
+  name.
+- The script's text is the same at the run base and in the working tree.
+- The text holds only plain words and sets no variables.
+- The text starts with the runner of a related form as a bare program name, such as `vitest run` or `jest`.
+- Each word after the runner is one of the form's `scriptOptions`.
+
+| Form | Script options |
+| --- | --- |
+| `vitest run` | `--passWithNoTests`, `--silent`, `--no-color` |
+| `jest` | `--passWithNoTests`, `--silent`, `--ci`, `--colors` |
+
+The related command reaches the runner through the package manager in one of two ways:
+
+- **Through the script.** The form's arguments only add words after the runner, so the core appends them to the selected
+  command. npm needs `--` before them. pnpm, yarn and bun need no separator. So `npm test` becomes
+  `npm test -- --findRelatedTests <file> --bail`.
+- **Through `exec`.** A script cannot turn `vitest run` into `vitest related`. So the core runs the runner through the
+  manager's `exec`: `npm exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx --no-install`.
+  `--no` and `--no-install` stop npm and bun from fetching a runner that the project lacks. The form's arguments
+  follow, then the script's options, which a recheck also keeps at its end. The prefix must be one of the pack's
+  `mutation.relatedPrefixes`. The script must have no `pre` or `post` script, because `exec` leaves it out.
+
+A script in another folder, named with `--dir`, `-C`, `--prefix` or `--cwd`, gets the file path relative to that folder,
+with the folder checks above. npm, yarn and bun have no `exec` form for another folder. A command that selects workspaces,
+such as `pnpm --filter web test` or `npm --workspace web test`, names no single script.
+
+In each of these cases, and when any check fails, the mutant runs the selected command. The one-off mutation reply has no
+run base, so it names no related tests through a script. The checks are in
+[`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
+
 The Rust pack names related tests when the selected test command is `cargo test`, with optional variable assignments
 before it. Only these words may follow `cargo test`:
 
@@ -3353,6 +3397,8 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].options`, with optional `keep`, `select` and `selectAll` word lists. They name the words that may
   follow `endsWith` in the selected command. `keep` words stay on the related command. Each `select` word takes a package
   name as the next word. Only a form with `package` has `options`. Without `options`, no word may follow `endsWith`.
+- `mutation.related[].scriptOptions`, a word list for a form without `package`. It names the words that may follow
+  `endsWith` in the text of a package script that the selected command runs. Each word starts with `-` and is not `--`.
 - `mutation.related[].dependents`, with `roots`, `args` and `each` word lists. `roots` lists the tested packages. `args`
   lists the packages that depend on `{package}`. The core adds `each` to the related command for each tested
   dependent, with its name as `{package}`. Only a form with `package` has `dependents`.
@@ -3412,16 +3458,24 @@ The core finds a use with text rules, not with a compiler. A **code file** is a 
 that is no test file. The core searches the tracked and the untracked files of the checkout. A code file uses a changed
 test file when one of these holds:
 
-- A line of the code file holds `import`, `require`, `from`, `include` or `#[path`, and a quoted text on that line names
-  the test file. The text is a path from the folder of the code file or from the repository top. It names the file with
-  its extension, without it or with another one. A folder names its `index` or `mod` file.
-- On such a line, a quoted path that is not relative, such as a path alias, ends with the last folder and the name of
-  the test file.
+- A line of the code file holds `import`, `require`, `from`, `include` or `#[path`, and a quoted text in its statement
+  names the test file. The statement is the line, and each next line while a bracket is open or the text ends with one
+  of these words, up to 10 lines. So `require(` with the path on the next line counts.
+- The quoted text is a path from the folder of the code file or from the repository top. It names the file with its
+  extension, without it or with another one. A folder names its `index` or `mod` file.
+- In such a statement, a quoted path that is not relative, such as a path alias, ends with the last folder and the
+  name of the test file.
 - For Rust, the code file declares the module of the test file with `mod <name>;`. The test file is in the folder where
   that code file declares its modules.
 
 A line that is for tests only does not count. That is a line inside an [inline test module](#inline-test-modules), or a
-line with `#[cfg(test)]` among the attribute lines right before it. So `#[cfg(test)] mod tests;` is no use.
+Rust line with `#[cfg(test)]` among the attributes right before it. So `#[cfg(test)] mod tests;` is no use.
+
+- The core reads these attributes from the Rust text without comments and without the text of strings and characters.
+  So `#[cfg(test)]` in a comment or a string does not count.
+- An attribute line holds only whole attributes. Blank lines and comment lines between attribute lines do not count.
+  A line with other code ends the attributes.
+- On the line of `mod <name>;`, only attributes and a visibility, such as `pub(crate)`, can come before it.
 
 When a rule cannot tell, it names the file. The owner then decides at the question.
 
@@ -3706,7 +3760,12 @@ a NUL byte or bytes that are not UTF-8.
 | --- | --- | --- |
 | A code file | Added lines | Review refuses. The next action is to write the file as UTF-8 text without NUL bytes. |
 | A code file | Removed lines only | The diff. Each byte that is not UTF-8 shows as the Unicode replacement character. |
-| Any other file | Added or removed lines | A stub that names the file and the size of the diff. |
+| Any other file | Some changed lines | The diff. Each byte that is not UTF-8 and each NUL byte shows as the Unicode replacement character. |
+| Any other file | Mostly unreadable changed lines | A stub that names the file and the size of the diff. |
+
+Changed lines are mostly unreadable by the rule of §5, "Binary files": a NUL byte in their first 8000 bytes, or more
+than half of them unreadable. So one bad byte in a shell script, a make file or a container build file hides no other
+line from a reviewer.
 
 A code file is a path that a built-in pack's `files` globs match, or a path with a code file type of
 [removal.rs](../crates/adlc-signals/src/rules/removal.rs).
@@ -10959,17 +11018,67 @@ shell, and the context says so. The core sends such a `Bash` call to the guard a
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
 An agent verb runs in the shell's folder, the hook's `cwd`. The guard looks for runs only in the repository of the
-project folder. So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:
+project folder. So the core denies an agent verb whose folder is in another repository, or in no repository it can read:
 
-- The check compares the Git common directories of `cwd` and of the project folder. A subfolder and another worktree of
-  the same repository pass.
-- It covers the plain agent verb command above and the agent verb pipeline of "Agent verbs in a command list".
+- The check compares the Git common directories of the folder and of the project folder. A subfolder and another
+  worktree of the same repository pass.
+- It covers every `Bash` line that names an agent verb, by the subagent check below. This includes the plain agent
+  verb command above, the agent verb pipeline of "Agent verbs in a command list", a verb after other commands, a verb
+  behind `command`, and a verb piped into any program.
+- The **effective folder** of a line is `cwd`, or the project folder without `cwd`, followed by each leading `cd`.
+  Every folder that the line may run in must pass.
 - A nested repository and a submodule are other repositories.
 - The denial says "The guard looks for runs only in the project's repository". Its next action names the project
   folder, and says to start Claude Code in the other repository to work there.
 
-The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
-rule.
+A leading `cd` is a `cd` before any other command of the line, joined by `&&`, `;` or a line break:
+
+- It has one literal folder, optionally after `--`. A relative folder starts at the folder before it.
+- The core reads the folder as the shell does by default: `..` removes the folder name before it.
+- When every later separator of the line is `&&` or `|`, a failed `cd` runs nothing more. The folder before the `cd`
+  then drops out. Otherwise both folders count.
+
+After the leading `cd` commands, no command of the line may change the folder. The core denies the line with "cannot
+prove the folder it runs in" when:
+
+- the reader cannot read the line, such as a substitution, a backtick or parentheses;
+- a command runs `cd`, `chdir`, `pushd` or `popd`, also behind a wrapper such as `command`, `builtin`, `exec`, `env`,
+  `nohup`, `time` or `timeout`, or behind a keyword such as `if`, `then`, `do` or `!`;
+- a word is `autocd`, which makes a shell run `cd` for a bare folder name;
+- a word is a folder option: a short option with `C`, such as `env -C`, `git -C` or `npm -C`, a long option `--chdir`,
+  `--cwd`, `--dir`, `--directory`, `--git-dir`, `--prefix`, `--work-tree` or `--workdir`, or the `find` action
+  `-execdir` or `-okdir`. Programs that read `-C` as a count of context lines, such as `grep`, `rg` and `diff`, are
+  exempt;
+- a command sets `CDPATH`, `PWD`, `OLDPWD` or a Git variable that picks the repository, such as `GIT_DIR`, by an
+  assignment or a builtin such as `export`;
+- the program name, or a word of a program that is not exempt, has an expansion, a glob or braces with a `,` or `..`
+  that could form a folder word or option. An expansion such as `$x` can form any word. Literal text around it must
+  fit, so `$HOME/notes.md` cannot form `cd`. `$?`, `$#`, `$$`, `$!` and `$-` expand to digits or option letters, so
+  they form no such word;
+- a command is a **code runner**, and the code it runs names the `adlc-next` program or an agent verb, or could change
+  the folder by the rules above.
+
+A code runner runs an argument as code or as a command line:
+
+- a shell, such as `sh`, `bash` or `zsh`, and `eval`, `source`, `.` and `alias`;
+- an interpreter with a code option, such as `python -c`, `perl -e`, `node -e` or `ruby -e`, and `awk`;
+- a command runner, such as `xargs`, `find`, `parallel`, `watch` or `cmake`;
+- a session or job starter, such as `tmux`, `screen`, `setsid`, `sudo`, `su` or `ssh`;
+- `git` with a word that runs a command: `-c`, `submodule foreach`, `bisect run`, `rebase --exec` or `-x`,
+  `filter-branch`, or an `alias.` setting.
+
+The core splits the code into parts at blanks, shell operators and `=`. It removes quotes, backslashes and line joins (a
+backslash before a line break). The words of any other program are data. So `cd`, `-C` or the program word inside a
+commit message, a pull request title, `echo` text or a search pattern passes in the project's repository. A wrapper
+that keeps the folder, such as `timeout`, `npx`, `nohup`, `time`, `command` or an assignment, passes too.
+
+This hook rule is an early second layer. The barrier is the command line check of a project verb below, which reads
+where the verb runs and not the shell line. Known limit of this layer: it reads only the text of the line, so it cannot
+see a program that changes its folder in a way the line does not show. Two examples are a script file that runs `cd`, and
+text that a program decodes and passes to a shell. This layer gives no guarantee for these forms.
+
+The `claude-code.agent-verb-in-another-repository` and `claude-code.agent-verb-line-in-another-repository`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 The command line also checks the folder of a **project verb** itself. The project verbs are `start`, `next`, `done`,
 `answer` and `rebase`: the agent verbs that change run state or drive the gate. The check reads where the verb runs,
@@ -10993,7 +11102,10 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 
 - an agent verb command without `--session`, or with a `--session` value other than its child session;
 - any other command with a word that names the `adlc-next` program and a word that is an agent verb. Quotes, `+`
-  joins and path folders do not hide a word. The check can refuse a command that only mentions both words.
+  joins, backslashes and path folders do not hide a word. The check can refuse a command that only mentions both words.
+- a command with a word that the shell could expand to the program name or to an agent verb, such as `${x}-next`,
+  `adlc-$y`, `adl?-next`, `{adlc,x}-next` or `st$x`. The literal text of the word must fit the name. A word with no
+  literal text, such as `$x`, counts for the verb but not for the program name. Only a `$` expansion forms a verb.
 
 The check skips a line in one case: each command segment that holds the program word only looks at it by name.
 Searching text for the word counts as looking at it by name.
@@ -16149,6 +16261,9 @@ the text is identical at the run's base and in the working tree. The same code r
   differs in the working tree. A removed script differs too.
 - A script that the run base does not hold has no earlier text, so the change can add it. One case still refuses. The
   form `<manager> <name>` runs a program when no script has that name, so a new script of that name refuses.
+- The core reads each `package.json` without a leading byte order mark. A working-tree `package.json` that exists but
+  is no regular file, such as a symbolic link, or that is not JSON hides its scripts. When the run base holds the
+  file, `build` refuses as for a changed script.
 - The refusal names the command, the script and the file. The next action is to restore the script. When the script must
   change, the owner changes it on the base branch and starts a new run.
 - The core checks each selected command: `test.command` and the commands of `test.scopes`.
@@ -16276,6 +16391,7 @@ A change to a script, a manifest, a runner config or such a `mod` line raises `t
 `tests` reviewer.
 
 The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
+`build_refuses_a_package_manifest_that_hides_a_new_script`,
 `build_allows_a_test_script_that_the_run_base_does_not_hold`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
 `build_refuses_a_frozen_cargo_test_without_a_result_line`,
@@ -16314,6 +16430,9 @@ When `build` passes with unproven files:
 
 - The core saves the record in `unproven-tests.json` in the run folder. A new `build` or `static-checks` check removes
   the old record first.
+- The check also keeps the record in memory, and the statement of the same `done` call takes it from there. A process
+  that the tests leave behind can remove or rewrite the run file, but that does not change the statement. Only a
+  statement without a check in the same process reads the run file.
 - The statement of the step that ran the tests carries one `unproven-tests` evidence entry with schema
   `adlc.unproven-tests/1`. It holds `step`, `tree`, `files` and `commands`: the step, the checked tree, the unproven
   files in path order and the test commands that cover them.
@@ -16331,9 +16450,11 @@ record.
 The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove`,
 `build_notes_a_frozen_test_behind_a_script_that_is_not_a_plain_runner_command` and
 `a_new_build_removes_the_record_of_unproven_tests` in
-[`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs), and
+[`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs),
 `build_statement_records_frozen_tests_that_the_core_did_not_prove` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), and
+`a_removed_or_rewritten_run_file_does_not_hide_the_checked_record` in
+[`steps.rs`](../crates/adlc-packs/src/steps.rs).
 
 #### Inline test modules
 
@@ -16362,7 +16483,9 @@ The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_doe
   ],
   "definitionItems": ["macro_definition"],
   "importItem": "use_declaration",
-  "pathSeparator": "::"
+  "pathSeparator": "::",
+  "macroImportItems": ["mod_item", "extern_crate_declaration"],
+  "macroImportAttributes": ["macro_use"]
 }
 ```
 
@@ -16426,14 +16549,15 @@ The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin t
 `test_first_freezes_only_the_inline_test_module`, `a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
 `test_first_refuses_code_changes_outside_inline_test_modules`,
 `test_first_refuses_an_inline_module_file_that_cannot_be_parsed`,
-`a_new_item_around_a_frozen_inline_test_module_is_refused` and
-`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` in
+`a_new_item_around_a_frozen_inline_test_module_is_refused`,
+`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` and
+`a_new_macro_import_beside_a_frozen_inline_test_module_is_refused` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
 
 ##### What is around a test module
 
 Code outside a test module can stop the module from running, or can make its assertions check nothing. So the
-`testModules` digest covers two more things. A file that has neither keeps the digest of its spans alone.
+`testModules` digest covers three more things. A file that has neither keeps the digest of its spans alone.
 
 **The items around a span.** For each span, the core lists each node between the root of the file and the test
 module, outermost first. The four optional `testModules` fields below name the grammar nodes. Each line ends with a
@@ -16462,13 +16586,30 @@ names in decimal, a `:` and then the names. The names are sorted, each one time,
 new macro or import with the name of an assertion refuses with `frozen-changed`. A definition that the file had at
 the freeze stays allowed.
 
-The refusal names the items around each test module and the assertion names that the file has now. It tells the
+**The macro imports.** An attribute can bring the macros of another file into the file, and such a macro can have
+the name of an assertion. An attribute imports macros when its text, with its whitespace removed, holds an entry of
+`macroImportAttributes`. The core collects a line for each such attribute outside the spans:
+
+- For an `attributeItem` node right before a node of a `macroImportItems` kind: the attribute text without
+  whitespace, a space, the node kind, a space and the text of the node's `name` field. In Rust, these are
+  `#[macro_use] mod helpers;` and `#[macro_use] extern crate quiet;`. An attribute such as
+  `#[cfg_attr(all(), macro_use)]` holds the entry too.
+- For each `innerAttributeItem` node: the attribute text without whitespace, a space, the kind of the node that holds
+  it, a space and the text of that node's `name` field, if it has one.
+
+When a file with a span has such lines, the hash input after the names is `macros `, the byte length of the lines in
+decimal, a `:` and then the lines. The lines are sorted, each one time, and each ends with a newline. So a new macro
+import refuses with `frozen-changed`, and one that the file had at the freeze stays allowed.
+
+The refusal names the items around each test module, the assertion names and the macro imports that the file has
+now. It tells the
 builder to undo each of these that is new since the freeze.
 
 Limits:
 
 - The core reads only the file with the test module. It does not see a condition on the `mod` line of that file in
-  another file, or an assertion name that another file defines and a glob import brings in.
+  another file, or an assertion name that another file defines and a glob import brings in. It also does not see an
+  inner `#![macro_use]` attribute at the top of another file that a plain `mod` line of this file declares.
 - The core does not expand macros. It does not see what an attribute macro on an item around the module does.
 
 #### Scoped test commands

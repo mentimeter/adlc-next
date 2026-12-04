@@ -198,8 +198,16 @@ fn contract_states_the_hardened_adapter_rules() {
         "#### Owner questions under Claude Code",
     );
     for text in [
-        "So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:",
+        "So the core denies an agent verb whose folder is in another repository, or in no repository it can read:",
         "The denial says \"The guard looks for runs only in the project's repository\".",
+        "It covers every `Bash` line that names an agent verb",
+        "The **effective folder** of a line is `cwd`, or the project folder without `cwd`, followed by each leading `cd`.",
+        "Every folder that the line may run in must pass.",
+        "After the leading `cd` commands, no command of the line may change the folder.",
+        "A code runner runs an argument as code or as a command line:",
+        "This hook rule is an early second layer.",
+        "Known limit of this layer: it reads only the text of the line",
+        "prove the folder it runs in\" when:",
         "`ADLC_NEXT_PROJECT=<folder>`, the real top-level folder of the project's Git repository, when the hook finds one.",
         "The command line also checks the folder of a **project verb** itself.",
         "The project verbs are `start`, `next`, `done`, `answer` and `rebase`",
@@ -244,6 +252,7 @@ fn contract_states_the_hardened_adapter_rules() {
         .collect();
     for id in [
         "claude-code.agent-verb-in-another-repository",
+        "claude-code.agent-verb-line-in-another-repository",
         "claude-code.project-verb-in-another-repository",
         "claude-code.config-write-adapter-files",
         "claude-code.config-write-adapter-home-spellings",

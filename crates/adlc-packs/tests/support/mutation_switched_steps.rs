@@ -112,6 +112,7 @@ impl Switched {
                 key: "name".into(),
             }),
             same_build: vec![],
+            script_options: vec![],
             options: None,
             dependents: None,
             coverage: None,

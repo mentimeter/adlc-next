@@ -125,6 +125,38 @@ fn a_fixture_commit_ignores_a_hostile_global_config_and_git_variables() {
 }
 
 #[test]
+fn a_fixture_ignores_the_global_ignore_and_attributes_of_the_computer() {
+    let scratch = target_scratch!("test-env-hostile-xdg");
+    let xdg = scratch.path.join("xdg");
+    std::fs::create_dir_all(xdg.join("git")).unwrap();
+    std::fs::write(xdg.join("git/ignore"), "*\n").unwrap();
+    std::fs::write(xdg.join("git/attributes"), "* text eol=crlf\n").unwrap();
+    if in_child(
+        "a_fixture_ignores_the_global_ignore_and_attributes_of_the_computer",
+        &[("XDG_CONFIG_HOME", xdg.as_os_str())],
+    ) {
+        return;
+    }
+    let repo = target_scratch!("test-env-hostile-xdg-repo");
+    init_repo(&repo.path);
+    std::fs::write(repo.path.join("file"), "content\n").unwrap();
+    run(&repo.path, &["add", "file"]);
+    run(&repo.path, &["commit", "-q", "-m", "fixture"]);
+    assert_eq!(
+        text(run(&repo.path, &["ls-files"])),
+        "file",
+        "the global ignore hid the file"
+    );
+    std::fs::remove_file(repo.path.join("file")).unwrap();
+    run(&repo.path, &["checkout", "--", "file"]);
+    assert_eq!(
+        std::fs::read(repo.path.join("file")).unwrap(),
+        b"content\n",
+        "the global attributes changed the line endings"
+    );
+}
+
+#[test]
 fn a_repository_identity_wins_over_the_fixture_identity() {
     let repo = target_scratch!("test-env-local-identity");
     run(&repo.path, &["init", "-q"]);

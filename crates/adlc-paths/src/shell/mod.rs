@@ -18,6 +18,7 @@
 //! that has a `w` or `e` command is Unknown, because it can write a file or run
 //! a command. Runner words and working folders are kept for visible path checks.
 
+mod folder;
 mod git;
 mod home;
 mod lexer;
@@ -27,6 +28,7 @@ mod transfer;
 
 use crate::quote::shell_quote;
 use crate::tools::Target;
+pub use folder::{code_parts, could_form, line_folders};
 use git::*;
 pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;

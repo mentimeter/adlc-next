@@ -1726,6 +1726,37 @@ fn a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused() {
 }
 
 #[test]
+fn a_new_macro_import_beside_a_frozen_inline_test_module_is_refused() {
+    let (s, text) = inline_module_scenario("inline-module-macro-use");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    // The new file defines a macro with the name of an assertion that expands to nothing.
+    std::fs::write(
+        s.top.join("src/quiet.rs"),
+        "macro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n",
+    )
+    .unwrap();
+    for import in [
+        "#[macro_use]\nmod quiet;\n",
+        "#[macro_use]\nextern crate quiet;\n",
+        "#[cfg_attr(all(), macro_use)]\nmod quiet;\n",
+    ] {
+        std::fs::write(s.top.join("src/lib.rs"), format!("{import}{text}")).unwrap();
+        let error = steps::verify_frozen(&s.ctx()).unwrap_err();
+        assert_eq!(error.cause, Some("frozen-changed"), "{import}: {error:?}");
+        assert!(
+            error.message.contains(
+                "The file imports macros outside its test modules with these attributes: `"
+            ),
+            "{import}: {}",
+            error.message
+        );
+    }
+    // A plain module declaration stays allowed.
+    std::fs::write(s.top.join("src/lib.rs"), format!("mod quiet;\n{text}")).unwrap();
+    steps::verify_frozen(&s.ctx()).unwrap();
+}
+
+#[test]
 fn test_first_refuses_code_changes_outside_inline_test_modules() {
     let (s, text) = inline_module_scenario("inline-module-code");
     std::fs::write(

@@ -101,6 +101,9 @@ pub(crate) struct RelatedForm {
     pub same_build: Vec<SameBuild>,
     pub recheck: Option<RecheckForm>,
     pub options: Option<RelatedOptions>,
+    /// Words that may follow `endsWith` in the text of a package script that the selected
+    /// command runs. The related command keeps them.
+    pub script_options: Vec<String>,
     pub dependents: Option<Dependents>,
     pub coverage: Option<Coverage>,
     pub switch: Option<Switch>,
@@ -256,6 +259,11 @@ pub struct TestModules {
     pub import_item: Option<String>,
     /// The token between the parts of an import path, such as `::`.
     pub path_separator: Option<String>,
+    /// The grammar node kinds of an item whose attributes can import macros, such as `mod_item`.
+    pub macro_import_items: Vec<String>,
+    /// Texts that mark an attribute, without whitespace, as one that imports macros, such as
+    /// `macro_use`.
+    pub macro_import_attributes: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -508,6 +516,24 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(options)
                 })
                 .transpose()?;
+            let script_options = form
+                .get("scriptOptions")
+                .map(|words| {
+                    let field = format!("related/{index}/scriptOptions");
+                    let words = word_list(&field, words)?;
+                    if package.is_some()
+                        || words
+                            .iter()
+                            .any(|word| !word.starts_with('-') || word == "--" || word.contains('{'))
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form without package has script options, and each option starts with - and has no placeholder."
+                        )));
+                    }
+                    Ok(words)
+                })
+                .transpose()?
+                .unwrap_or_default();
             let dependents = form
                 .get("dependents")
                 .map(|dependents| {
@@ -679,6 +705,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 switch,
                 coverage,
                 options,
+                script_options,
                 dependents,
                 ends_with,
                 args,
@@ -951,6 +978,14 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .unwrap_or_default(),
                     import_item: rule["importItem"].as_str().map(String::from),
                     path_separator: rule["pathSeparator"].as_str().map(String::from),
+                    macro_import_items: rule
+                        .get("macroImportItems")
+                        .map(strings)
+                        .unwrap_or_default(),
+                    macro_import_attributes: rule
+                        .get("macroImportAttributes")
+                        .map(strings)
+                        .unwrap_or_default(),
                 })
             })
             .transpose()?,

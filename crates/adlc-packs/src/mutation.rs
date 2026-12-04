@@ -931,8 +931,10 @@ pub fn mutate_reply(input: &Value) -> Value {
             stop_at(packs, command),
         )?;
         let mut related_baselines = serde_json::Map::new();
+        // The one-off reply has no run base, so it cannot prove a package script unchanged.
         let prepared = related::prepare_plans(
             top,
+            None,
             packs,
             command,
             &generated.mutants,
@@ -2398,6 +2400,7 @@ fn mutation_check(
         };
         let prepared = related::prepare_plans(
             ctx.top,
+            Some(&base),
             packs,
             &command,
             &generated.mutants,

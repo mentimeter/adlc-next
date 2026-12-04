@@ -4,7 +4,7 @@ use adlc_gate::*;
 use serde_json::{Value, json};
 use support::{
     Host, ID,
-    repo::{Repo, git, git_bytes},
+    repo::{Repo, git},
     subject,
 };
 
@@ -90,6 +90,7 @@ impl Fixture {
     fn chain(&self, steps: &[&str], edit: impl Fn(&mut Statement)) {
         let spec = adlc_ticket::spec::parse(SPEC).unwrap();
         let approval = adlc_ticket::approval::covered_ticket(&spec, &self.ticket).hash();
+        let mut resigner = support::Resigner::new(&self.repo.0);
         for step in steps {
             let at = if *step == "base-proof" {
                 &self.proof
@@ -161,23 +162,7 @@ impl Fixture {
             }
             .unwrap();
             // Only the fake host checks this synthetic signature.
-            let raw = String::from_utf8(git_bytes(
-                &self.repo.0,
-                &["cat-file", "commit", &commit],
-                &[],
-            ))
-            .unwrap()
-            .replacen("\n\n", "\ngpgsig synthetic-signature\n\n", 1);
-            let signed = String::from_utf8(git_bytes(
-                &self.repo.0,
-                &["hash-object", "-t", "commit", "-w", "--stdin"],
-                raw.as_bytes(),
-            ))
-            .unwrap();
-            git(
-                &self.repo.0,
-                &["update-ref", &format!("refs/adlc/cert/{ID}"), signed.trim()],
-            );
+            resigner.sign(&commit, &format!("refs/adlc/cert/{ID}"));
         }
     }
     fn report(&self) -> Report {
