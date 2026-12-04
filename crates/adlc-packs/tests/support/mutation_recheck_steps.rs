@@ -95,6 +95,7 @@ impl Recheck {
             package: None,
             same_build: vec![],
             options: None,
+            script_options: vec![],
             dependents: None,
             coverage: None,
             recheck: recheck.then(|| RecheckForm {

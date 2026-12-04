@@ -101,6 +101,9 @@ pub(crate) struct RelatedForm {
     pub same_build: Vec<SameBuild>,
     pub recheck: Option<RecheckForm>,
     pub options: Option<RelatedOptions>,
+    /// Words that may follow `endsWith` in the text of a package script that the selected
+    /// command runs. The related command keeps them.
+    pub script_options: Vec<String>,
     pub dependents: Option<Dependents>,
     pub coverage: Option<Coverage>,
 }
@@ -492,6 +495,24 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(options)
                 })
                 .transpose()?;
+            let script_options = form
+                .get("scriptOptions")
+                .map(|words| {
+                    let field = format!("related/{index}/scriptOptions");
+                    let words = word_list(&field, words)?;
+                    if package.is_some()
+                        || words
+                            .iter()
+                            .any(|word| !word.starts_with('-') || word == "--" || word.contains('{'))
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form without package has script options, and each option starts with - and has no placeholder."
+                        )));
+                    }
+                    Ok(words)
+                })
+                .transpose()?
+                .unwrap_or_default();
             let dependents = form
                 .get("dependents")
                 .map(|dependents| {
@@ -600,6 +621,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             related.push(RelatedForm {
                 coverage,
                 options,
+                script_options,
                 dependents,
                 ends_with,
                 args,
