@@ -197,7 +197,7 @@ fn index_sessions(dir: &Path, sessions: impl Iterator<Item = String>) -> Result<
 
 /// Holds the short, independent policy lock until dropped.
 pub struct PolicyLock {
-    _file: File,
+    _file: crate::file_lock::Held,
 }
 
 pub fn lock(dir: &Path) -> Result<PolicyLock, Refusal> {
@@ -212,8 +212,9 @@ pub fn lock(dir: &Path) -> Result<PolicyLock, Refusal> {
     )
     .map_err(|error| io_error(&path, error))?;
     file.lock().map_err(|error| io_error(&path, error))?;
-    verify_file(&file, &path).map_err(|error| io_error(&path, error))?;
-    Ok(PolicyLock { _file: file })
+    let held = crate::file_lock::Held::new(file);
+    verify_file(held.file(), &path).map_err(|error| io_error(&path, error))?;
+    Ok(PolicyLock { _file: held })
 }
 
 impl Policy {

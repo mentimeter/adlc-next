@@ -556,16 +556,25 @@ fn display_steps(dir: &Path) -> Option<Vec<Value>> {
     table["steps"].as_array().cloned()
 }
 
-/// Holds a run's exclusive state lock. Closing the file on drop releases it.
+/// Holds a run's exclusive state lock. The drop unlocks the file before it closes it, so the
+/// lock is free even while a forked child process still holds a copy of the file.
 pub struct RunLock {
-    _file: File,
+    file: crate::file_lock::Held,
+}
+
+impl RunLock {
+    fn held(file: File) -> Self {
+        Self {
+            file: crate::file_lock::Held::new(file),
+        }
+    }
 }
 
 /// Serializes run updates across terminal approval and engine processes.
 pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
     let file = open_lock(dir)?;
     file.lock().map_err(|error| lock_error(dir, error))?;
-    Ok(RunLock { _file: file })
+    Ok(RunLock::held(file))
 }
 
 // Unix can reject a final-component link at open and bind the handle to the path.
@@ -624,7 +633,7 @@ fn archive_file_is_link(path: &Path, error: &io::Error) -> bool {
 impl RunLock {
     pub(crate) fn verify_archive(&self, dir: &Path) -> Result<(), Refusal> {
         let path = dir.join("state.lock");
-        archive_verify_open_file(&self._file, &path).map_err(|error| {
+        archive_verify_open_file(self.file.file(), &path).map_err(|error| {
             if archive_file_is_link(&path, &error) {
                 archive_link_refusal(&path)
             } else {
@@ -654,8 +663,9 @@ pub(crate) fn archive_lock(dir: &Path) -> Result<RunLock, Refusal> {
     };
     let file = archive_open_checked(&path, &mut options).map_err(checked_error)?;
     file.lock().map_err(|error| lock_error(dir, error))?;
-    archive_verify_open_file(&file, &path).map_err(checked_error)?;
-    Ok(RunLock { _file: file })
+    let lock = RunLock::held(file);
+    archive_verify_open_file(lock.file.file(), &path).map_err(checked_error)?;
+    Ok(lock)
 }
 
 /// Terminal approval refuses a busy run instead of waiting behind an operation.
@@ -669,7 +679,7 @@ pub fn try_lock(dir: &Path) -> Result<RunLock, Refusal> {
         ),
         std::fs::TryLockError::Error(error) => lock_error(dir, error),
     })?;
-    Ok(RunLock { _file: file })
+    Ok(RunLock::held(file))
 }
 
 fn open_lock(dir: &Path) -> Result<File, Refusal> {
@@ -1070,6 +1080,27 @@ mod tests {
     use super::*;
     use crate::testutil::temp_dir;
     use serde_json::json;
+
+    #[test]
+    fn a_dropped_run_lock_frees_the_lock_while_another_handle_is_open() {
+        // A child process that another thread forked holds a copy of the handle
+        // until it starts its program. A duplicate handle stands in for it.
+        for (name, take) in [
+            ("lock", lock as fn(&Path) -> Result<RunLock, Refusal>),
+            ("try-lock", try_lock),
+            ("archive-lock", archive_lock),
+        ] {
+            let dir = temp_dir(&format!("run-lock-inherited-{name}"));
+            let held = take(&dir).unwrap();
+            let copy = held.file.file().try_clone().unwrap();
+            drop(held);
+            let again = try_lock(&dir).unwrap_or_else(|refusal| {
+                panic!("{name}: the lock must be free after its RunLock drops: {refusal:?}")
+            });
+            drop(again);
+            drop(copy);
+        }
+    }
 
     fn sample() -> RunState {
         RunState {

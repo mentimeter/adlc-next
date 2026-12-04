@@ -1440,7 +1440,7 @@ impl Drop for TempFolder {
 /// An exclusive lock beside the installed binary. Every update of that binary holds it from the first
 /// download or build to the end of doctor, so two updates never run at once. A second update refuses and
 /// changes nothing.
-pub(crate) struct UpdateLock(#[allow(dead_code)] fs::File);
+pub(crate) struct UpdateLock(#[allow(dead_code)] crate::file_lock::Held);
 
 impl UpdateLock {
     pub(crate) fn take(target: &Path) -> Result<Self, Failure> {
@@ -1471,7 +1471,7 @@ impl UpdateLock {
             return Err(cannot(io::Error::other("it is not a regular file")));
         }
         match file.try_lock() {
-            Ok(()) => Ok(Self(file)),
+            Ok(()) => Ok(Self(crate::file_lock::Held::new(file))),
             Err(fs::TryLockError::WouldBlock) => Err(Failure::new(
                 format!(
                     "Another install of adlc-next into {} is running.",

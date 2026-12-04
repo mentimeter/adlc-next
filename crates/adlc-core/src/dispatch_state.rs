@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io,
     path::Path,
 };
@@ -134,7 +134,7 @@ const LOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
 // operation to release state.lock. Readers see the old record or the new one.
 // The lock is never awaited without bound: a hung holder must not stall a hook.
 // When it stays busy the caller gets `WouldBlock` and skips tracking.
-fn lock(dir: &Path) -> io::Result<File> {
+fn lock(dir: &Path) -> io::Result<crate::file_lock::Held> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -143,7 +143,7 @@ fn lock(dir: &Path) -> io::Result<File> {
         .open(dir.join("dispatch.lock"))?;
     for attempt in 1..=LOCK_TRIES {
         match file.try_lock() {
-            Ok(()) => return Ok(file),
+            Ok(()) => return Ok(crate::file_lock::Held::new(file)),
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
             Err(std::fs::TryLockError::WouldBlock) if attempt < LOCK_TRIES => {
                 std::thread::sleep(LOCK_WAIT);

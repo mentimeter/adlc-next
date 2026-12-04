@@ -216,7 +216,7 @@ fn act(facts: &Facts, work: Work, mode: WorktreeMode, request: &str, now: u64) -
 }
 
 /// Takes the lock that serializes hand-offs in one repository.
-fn lock(repo: &crate::git::Repo) -> Result<std::fs::File, String> {
+fn lock(repo: &crate::git::Repo) -> Result<crate::file_lock::Held, String> {
     let dir = repo.common_dir.join("adlc-next");
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
@@ -230,7 +230,7 @@ fn lock(repo: &crate::git::Repo) -> Result<std::fs::File, String> {
         .map_err(|error| format!("cannot open {}: {error}", lock_path.display()))?;
     lock.lock()
         .map_err(|error| format!("cannot lock {}: {error}", lock_path.display()))?;
-    Ok(lock)
+    Ok(crate::file_lock::Held::new(lock))
 }
 
 fn new_work(

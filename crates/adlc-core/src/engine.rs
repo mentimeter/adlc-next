@@ -129,7 +129,7 @@ pub(crate) enum ReplyBudget {
 /// still held, then releases the lock. A start that waited on the old file sees
 /// that it is gone and opens a new one, so exclusion holds.
 pub(crate) struct StartLock {
-    _file: std::fs::File,
+    _file: crate::file_lock::Held,
     path: PathBuf,
 }
 
@@ -186,7 +186,7 @@ fn lock_start_once(
         Err(error) => return Err(state_io(path, &error)),
     };
     let held = |file| StartLock {
-        _file: file,
+        _file: crate::file_lock::Held::new(file),
         path: path.to_path_buf(),
     };
     match lock.try_lock() {
