@@ -2719,6 +2719,8 @@ A carried mutant keeps its saved outcome, command and time, and records `carried
 runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
+A limit follows: the tests and scripts of the run work as the same user as the core, so they can write this file. The
+core does not prove that a saved outcome comes from its own mutant run.
 
 #### Mutation: rechecking earlier kills
 
