@@ -2610,6 +2610,19 @@ A call with pending mutants returns `not-ready`. It does not count as a try when
 
 Progress keeps any earlier try count and starts a new nudge count for the step (§7.2).
 
+Each reply with pending mutants ends with an estimate of the time left, so the agent and the owner can plan:
+
+`Estimated time left: about <M> min for <N> pending mutants at about <S> s each (<basis>), over about <C> more done calls.`
+
+| Part | Meaning |
+|---|---|
+| `S` | The mean time of the mutants that this result finished, carried mutants left out. Before any finished, the selected baseline time, and `<basis>` says that it leaves out rebuilds. |
+| `M` | `N` times `S`, in whole minutes, rounded up, at least 1. |
+| `C` | `N` times `S`, divided by the step budget less the 60 s reserve, rounded up, at least 1. |
+
+`progress_estimates_the_time_left_from_the_mutants_that_finished` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
+
 These calls count as a try:
 
 - a fresh run, including after a new commit or binary, even when it finishes mutants,
@@ -2794,9 +2807,17 @@ that the file is inside the folder.
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
 mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
 
-The Rust pack names related tests only when the selected test command is exactly `cargo test`, with optional variable
-assignments before it. Any other word, such as a feature flag, `--workspace` or a toolchain, runs the selected command.
-The pack runs `cargo test -p <package>` for the nearest package:
+The Rust pack names related tests when the selected test command is `cargo test`, with optional variable assignments
+before it. Only these words may follow `cargo test`:
+
+| Words | Effect |
+|---|---|
+| `--offline`, `--locked`, `--frozen` | The related command and its checks keep them, at the end. |
+| `-p <name>`, `--package <name>` | They pick a tested package. The name is a plain package name, as below. |
+| `--workspace` | It picks every package of the workspace. |
+
+Any other word, such as a feature flag, `--release`, `--` or a toolchain, runs the selected command. The pack runs
+`cargo test -p <package>` for the nearest package, and adds `-p <name>` for each tested dependent:
 
 - The core walks up from the mutated file's folder to the repository root. The first folder with a `Cargo.toml` file
   holds the package.
@@ -2805,14 +2826,40 @@ The pack runs `cargo test -p <package>` for the nearest package:
 - If the file has no such line, the line appears twice, or the manifest or its folder is a symbolic link, the mutant runs
   the selected command. On Windows, this check always fails.
 
+A tested dependent is a package that the selected command tests and that depends on the nearest package. The dependency
+can be normal, build or dev, and direct or through other packages. Only the tests of these packages link the mutated
+code. So the related command leaves out no test that links it. Before the same-build checks, the core runs two
+listings once on the unmutated tree, under the same deadline. Each runs with all the words that follow `cargo test` in
+the selected command:
+
+| Listing | Command |
+|---|---|
+| Tested packages | `cargo tree -q --depth 0 --prefix none -f '{p}'` |
+| Dependents | `cargo tree -q -i <package> -e normal,build,dev --prefix none -f '{p}'` |
+
+The first word of each line is a package name. The tested dependents are the names in both listings, other than the
+package itself. They follow the package in name order.
+
+The mutant runs the selected command in these cases:
+
+- The package and its tested dependents are all the tested packages. The related command would run the same tests.
+- Either listing fails or reaches 8 MiB.
+- A line's first word is not a plain package name.
+- A listing does not name the package.
+
+The core runs each listing once per call.
+
 A Rust related command must also build with the same features as the selected command. A package-only build can turn
 off features that other packages turn on, so its tests can see code that the selected command never builds. Before the
 related baseline, the core runs two pairs of commands once on the unmutated tree, under the same deadline:
 
 | Check | Selected form | Related form | Ignored lines |
 |---|---|---|---|
-| Dependencies | `cargo tree -q --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | lines that end with ` (*)` |
-| Roots | `cargo tree -q --depth 0 --prefix none -f '{p} {f}'` | the same words, then `-p <package>` | none |
+| Dependencies | `cargo tree -q --prefix none -f '{p} {f}'` | the same words, then the related package words | lines that end with ` (*)` |
+| Roots | `cargo tree -q --depth 0 --prefix none -f '{p} {f}'` | the same words, then the related package words | none |
+
+The selected form ends with all the words that follow `cargo test` in the selected command. The related form ends with
+the `-p` words of the related command, then the kept words.
 
 Each line names a package and its enabled features. For each pair:
 
@@ -2836,6 +2883,12 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
 Each attempted mutant records `tests` (`related`, `selected` or `recheck`) and the command that decided its outcome.
+
+The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs), with
+`rust_related_scoped_command_runs_only_the_mutated_crate`,
+`rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
+`rust_related_falls_back_on_a_word_the_options_do_not_name`, and in
+[`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
 
 #### Mutation: carry-over
 
@@ -2932,6 +2985,12 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].sameBuild`, a list of checks with `selected` and `related` word lists and an optional
   `ignoreLinesEndingWith`. The core appends each list to the selected command's words up to its program. `related` may
   contain the form's placeholder once.
+- `mutation.related[].options`, with optional `keep`, `select` and `selectAll` word lists. They name the words that may
+  follow `endsWith` in the selected command. `keep` words stay on the related command. Each `select` word takes a package
+  name as the next word. Only a form with `package` has `options`. Without `options`, no word may follow `endsWith`.
+- `mutation.related[].dependents`, with `roots`, `args` and `each` word lists. `roots` lists the tested packages. `args`
+  lists the packages that depend on `{package}`. The core adds `each` to the related command for each tested
+  dependent, with its name as `{package}`. Only a form with `package` has `dependents`.
 - `mutation.related[].recheck`, with `args` and an optional `project` word list. `args` contains `{file}` once, as its
   own word, for the killing file as the runner reports it. `project` contains `{project}` once, as its own word. A form
   with `package` has no `recheck`.

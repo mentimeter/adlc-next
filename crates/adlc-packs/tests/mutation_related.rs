@@ -220,23 +220,42 @@ fn built_in_test_patterns_cover_component_tests_and_rust_tests_rs() {
     }
 }
 
-/// Writes a small offline workspace. `unified` makes `app` turn on a feature of `base`.
+/// Writes a small offline workspace where `app` uses `base`. `unified` adds `tool`, which
+/// uses neither but turns on a feature of `shared`, a crate that `base` uses.
 #[cfg(unix)]
 fn cargo_workspace(name: &str, unified: bool) -> adlc_conformance::fixture::Scratch {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), name).unwrap();
     let top = &scratch.path;
-    for dir in ["base/src", "app/src"] {
-        fs::create_dir_all(top.join(dir)).unwrap();
+    let crates: &[&str] = if unified {
+        &["base", "app", "shared", "tool"]
+    } else {
+        &["base", "app"]
+    };
+    for dir in crates {
+        fs::create_dir_all(top.join(dir).join("src")).unwrap();
     }
+    let members = crates
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
     fs::write(
         top.join("Cargo.toml"),
-        "[workspace]\nresolver = \"2\"\nmembers = [\"base\", \"app\"]\n",
+        format!("[workspace]\nresolver = \"2\"\nmembers = [{members}]\n"),
     )
     .unwrap();
+    let package = |name: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+    };
+    let base_deps = if unified {
+        "\n[dependencies]\nshared = { path = \"../shared\" }\n"
+    } else {
+        ""
+    };
     fs::write(
         top.join("base/Cargo.toml"),
-        "[package]\nname = \"base\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\nextra = []\n",
+        format!("{}\n[features]\nextra = []\n{base_deps}", package("base")),
     )
     .unwrap();
     fs::write(
@@ -244,24 +263,44 @@ fn cargo_workspace(name: &str, unified: bool) -> adlc_conformance::fixture::Scra
         "pub fn fee(weight: u32) -> u32 {\n    if weight > 30 {\n        return 9;\n    }\n    4\n}\n\n#[cfg(test)]\nmod checks {\n    #[test]\n    fn heavy() {\n        assert_eq!(super::fee(31), 9);\n        assert_eq!(super::fee(30), 4);\n    }\n}\n",
     )
     .unwrap();
-    let features = if unified {
-        ", features = [\"extra\"]"
-    } else {
-        ""
-    };
     fs::write(
         top.join("app/Cargo.toml"),
-        format!("[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nbase = {{ path = \"../base\"{features} }}\n"),
+        format!(
+            "{}\n[dependencies]\nbase = {{ path = \"../base\" }}\n",
+            package("app")
+        ),
     )
     .unwrap();
     fs::write(top.join("app/src/lib.rs"), "pub use base::fee;\n").unwrap();
+    if unified {
+        fs::write(
+            top.join("shared/Cargo.toml"),
+            format!("{}\n[features]\nextra = []\n", package("shared")),
+        )
+        .unwrap();
+        fs::write(top.join("shared/src/lib.rs"), "").unwrap();
+        fs::write(
+            top.join("tool/Cargo.toml"),
+            format!(
+                "{}\n[dependencies]\nshared = {{ path = \"../shared\", features = [\"extra\"] }}\n",
+                package("tool")
+            ),
+        )
+        .unwrap();
+        fs::write(top.join("tool/src/lib.rs"), "").unwrap();
+    }
     scratch
 }
 
 #[cfg(unix)]
 fn cargo_mutation(top: &Path) -> serde_json::Value {
-    let result = mutate_reply(&json!({"repo":top,"pack":"rust","testCommand":"cargo test",
-        "changed":[{"file":"base/src/lib.rs","lines":null}]}));
+    cargo_mutation_with(top, "cargo test", "base/src/lib.rs")
+}
+
+#[cfg(unix)]
+fn cargo_mutation_with(top: &Path, command: &str, file: &str) -> serde_json::Value {
+    let result = mutate_reply(&json!({"repo":top,"pack":"rust","testCommand":command,
+        "changed":[{"file":file,"lines":null}]}));
     assert!(
         result["mutants"].as_array().is_some_and(|m| !m.is_empty()),
         "{result}"
@@ -273,8 +312,10 @@ fn cargo_mutation(top: &Path) -> serde_json::Value {
 #[test]
 fn rust_related_runs_the_package_when_cargo_reports_the_same_features() {
     let scratch = cargo_workspace("related-cargo-same", false);
+    add_solo(&scratch.path);
     let result = cargo_mutation(&scratch.path);
-    let related = "cargo test -p base";
+    // `app` depends on `base`, so its tests can kill a mutant of `base` and run too.
+    let related = "cargo test -p base -p app";
     let baseline = &result["relatedBaselines"][related];
     assert_eq!(baseline["sameBuild"], true, "{result}");
     assert_eq!(baseline["passed"], true, "{result}");
@@ -289,11 +330,124 @@ fn rust_related_runs_the_package_when_cargo_reports_the_same_features() {
 fn rust_related_falls_back_when_the_workspace_turns_on_other_features() {
     let scratch = cargo_workspace("related-cargo-unified", true);
     let result = cargo_mutation(&scratch.path);
-    let baseline = &result["relatedBaselines"]["cargo test -p base"];
+    let baseline = &result["relatedBaselines"]["cargo test -p base -p app"];
     assert_eq!(baseline["sameBuild"], false, "{result}");
     assert_eq!(baseline["passed"], false, "{result}");
     for mutant in result["mutants"].as_array().unwrap() {
         assert_eq!(mutant["command"], "cargo test", "{result}");
         assert_eq!(mutant["tests"], "selected", "{result}");
+    }
+}
+
+/// Adds a crate `solo` that no other crate uses, with a test of its own.
+#[cfg(unix)]
+fn add_solo(top: &Path) {
+    fs::create_dir_all(top.join("solo/src")).unwrap();
+    fs::write(
+        top.join("Cargo.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"base\", \"app\", \"solo\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        top.join("solo/Cargo.toml"),
+        "[package]\nname = \"solo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        top.join("solo/src/lib.rs"),
+        "pub fn half(n: u32) -> u32 {\n    n / 2\n}\n\n#[cfg(test)]\nmod checks {\n    #[test]\n    fn halves() {\n        assert_eq!(super::half(8), 4);\n    }\n}\n",
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn assert_every_mutant_runs(result: &serde_json::Value, command: &str, tests: &str) {
+    let mutants = result["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty(), "{result}");
+    for mutant in mutants {
+        assert_eq!(mutant["command"], command, "{result}");
+        assert_eq!(mutant["tests"], tests, "{result}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_related_scoped_command_runs_only_the_mutated_crate() {
+    let scratch = cargo_workspace("related-cargo-scoped", false);
+    let top = &scratch.path;
+    add_solo(top);
+    // A mutant in `solo` never runs the tests of `base` or `app`, which do not use it.
+    let result = cargo_mutation_with(
+        top,
+        "cargo test --offline -p solo -p base --package app",
+        "solo/src/lib.rs",
+    );
+    let related = "cargo test -p solo --offline";
+    assert_eq!(
+        result["relatedBaselines"][related]["passed"], true,
+        "{result}"
+    );
+    assert_eq!(
+        result["relatedBaselines"].as_object().unwrap().len(),
+        1,
+        "{result}"
+    );
+    assert_every_mutant_runs(&result, related, "related");
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate() {
+    let scratch = cargo_workspace("related-cargo-dependents", false);
+    let top = &scratch.path;
+    add_solo(top);
+    for (command, related) in [
+        // `app` uses `base`, so its tests run; `solo` does not, so its tests never run.
+        (
+            "cargo test --workspace --offline",
+            "cargo test -p base -p app --offline",
+        ),
+        ("cargo test -p base -p solo", "cargo test -p base"),
+        (
+            "cargo test -p app -p solo -p base",
+            "cargo test -p base -p app",
+        ),
+    ] {
+        let result = cargo_mutation_with(top, command, "base/src/lib.rs");
+        assert_eq!(
+            result["relatedBaselines"][related]["passed"], true,
+            "{command}: {result}"
+        );
+        assert_every_mutant_runs(&result, related, "related");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_related_falls_back_on_a_word_the_options_do_not_name() {
+    let scratch = cargo_workspace("related-cargo-unknown", false);
+    let top = &scratch.path;
+    for command in [
+        "cargo test --offline --release",
+        "cargo test -p base --features extra",
+        "cargo test --offline -- --nocapture",
+    ] {
+        let result = cargo_mutation_with(top, command, "base/src/lib.rs");
+        assert_eq!(result["relatedBaselines"], json!({}), "{command}: {result}");
+        assert_every_mutant_runs(&result, command, "selected");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rust_related_is_not_used_when_it_runs_every_selected_package() {
+    let scratch = cargo_workspace("related-cargo-all", false);
+    let top = &scratch.path;
+    // `app` uses `base`, so a mutant of `base` needs both: the selected command already runs
+    // exactly those, and a related baseline would add nothing.
+    for command in ["cargo test --offline", "cargo test -p base -p app"] {
+        let result = cargo_mutation_with(top, command, "base/src/lib.rs");
+        assert_eq!(result["relatedBaselines"], json!({}), "{command}: {result}");
+        assert_every_mutant_runs(&result, command, "selected");
     }
 }

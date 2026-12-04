@@ -63,26 +63,77 @@ fn match_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<&'
     Some(dir)
 }
 
+/// The words after the runner in the selected command, checked against the form's options.
+#[derive(Debug, Default)]
+struct Trailing {
+    /// The words that the related command and its checks keep, in their order.
+    keep: Vec<String>,
+    /// Every trailing word, for the commands that run as the selected command.
+    all: Vec<String>,
+}
+
+/// Any trailing word that the form's options do not name gives none, so the mutant runs
+/// the selected command.
+fn trailing(rule: &manifest::RelatedForm, tail: &[Word]) -> Option<Trailing> {
+    if tail.is_empty() {
+        return Some(Trailing::default());
+    }
+    let options = rule.options.as_ref()?;
+    let mut keep = Vec::new();
+    let mut words = tail.iter();
+    while let Some(word) = words.next() {
+        let text = &word.text;
+        if options.keep.contains(text) {
+            keep.push(text.clone());
+        } else if options.select.contains(text) {
+            if !plain_name(&words.next()?.text) {
+                return None;
+            }
+        } else if !options.select_all.contains(text) {
+            return None;
+        }
+    }
+    Some(Trailing {
+        keep,
+        all: tail.iter().map(|word| word.text.clone()).collect(),
+    })
+}
+
 fn form<'a, 'b>(
     pack: &'a Pack,
     args: &'b [Word],
-) -> Option<(usize, &'a manifest::RelatedForm, Option<&'b str>)> {
+) -> Option<(usize, &'a manifest::RelatedForm, Option<&'b str>, Trailing)> {
     pack.mutation.related.iter().find_map(|rule| {
-        let start = args.len().checked_sub(rule.ends_with.len())?;
-        let (prefix, suffix) = args.split_at(start);
-        if !matches_words(suffix, &rule.ends_with) {
-            return None;
-        }
-        let dir = if prefix.is_empty() {
-            None
-        } else {
-            pack.mutation
-                .related_prefixes
-                .iter()
-                .find_map(|allowed| match_prefix(prefix, allowed))?
-        };
-        Some((start, rule, dir))
+        let last = args.len().checked_sub(rule.ends_with.len())?;
+        // Prefer the runner at the end, as a form without options requires.
+        (0..=last).rev().find_map(|start| {
+            let (prefix, rest) = args.split_at(start);
+            let (runner, tail) = rest.split_at(rule.ends_with.len());
+            if !matches_words(runner, &rule.ends_with) {
+                return None;
+            }
+            let trailing = trailing(rule, tail)?;
+            let dir = if prefix.is_empty() {
+                None
+            } else {
+                pack.mutation
+                    .related_prefixes
+                    .iter()
+                    .find_map(|allowed| match_prefix(prefix, allowed))?
+            };
+            Some((start, rule, dir, trailing))
+        })
     })
+}
+
+/// A package name that is safe as one word: ASCII letters, digits, `-` and `_`, not starting
+/// with `-`.
+fn plain_name(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 fn scoped_file<'a>(top: &Path, dir: &str, file: &'a str) -> Option<&'a str> {
@@ -171,12 +222,7 @@ fn manifest_value(text: &str, package: &manifest::PackageKey) -> Option<String> 
             return None;
         }
         let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
-        if value.is_empty()
-            || value.starts_with('-')
-            || !value
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
+        if !plain_name(value) {
             return None;
         }
         found = Some(value.to_owned());
@@ -192,6 +238,20 @@ pub(crate) struct Planned {
     pub same_build: Vec<SameBuild>,
     /// The rendered words before the form's arguments, and the form's recheck, when it has one.
     pub recheck: Option<(Vec<String>, manifest::RecheckForm)>,
+    /// The commands that find the tested packages that depend on this file's package.
+    pub dependents: Option<DependentsPlan>,
+}
+
+/// The commands that list the tested packages and the dependents of one package, and the
+/// words that add one dependent to the related command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DependentsPlan {
+    pub package: String,
+    pub roots: String,
+    pub dependents: String,
+    pub each: Vec<String>,
+    /// The kept options at the end of the related command, which stay last.
+    pub keep: Vec<String>,
 }
 
 impl Planned {
@@ -244,8 +304,13 @@ pub(crate) fn planned(
         .into_iter()
         .filter_map(|file| {
             let pack = packs.iter().find(|pack| pack.owns(file))?;
-            let (start, rule, dir) = form(pack, &words[program..])?;
+            let (start, rule, dir, trailing) = form(pack, &words[program..])?;
             let prefix = render_prefix(&words[..=program + start], program)?;
+            let literals = |words: &[String]| -> Option<Vec<String>> {
+                words.iter().map(|word| literal(word)).collect()
+            };
+            let keep = literals(&trailing.keep)?;
+            let all = literals(&trailing.all)?;
             let (placeholder, value) = if let Some(package) = &rule.package {
                 ("{package}", package_name(top, file, package)?)
             } else {
@@ -261,12 +326,15 @@ pub(crate) fn planned(
                 };
                 ("{file}", file_arg)
             };
-            // Keep the matched executable and replace only its trailing arguments.
-            let render = |args: &[String]| -> Option<String> {
+            // Keep the matched executable and replace only its trailing arguments. The selected
+            // command's own trailing words follow: all of them for a command that stands for the
+            // selected command, and the kept ones for a related command.
+            let render = |args: &[String], tail: &[String]| -> Option<String> {
                 let mut command = prefix.clone();
                 for word in args {
                     command.push(literal(if word == placeholder { &value } else { word })?);
                 }
+                command.extend(tail.iter().cloned());
                 Some(command.join(" "))
             };
             let same_build = rule
@@ -274,19 +342,34 @@ pub(crate) fn planned(
                 .iter()
                 .map(|same| {
                     Some(SameBuild {
-                        selected: render(&same.selected)?,
-                        related: render(&same.related)?,
+                        selected: render(&same.selected, &all)?,
+                        related: render(&same.related, &keep)?,
                         ignore: same.ignore_lines_ending_with.clone(),
                     })
                 })
                 .collect::<Option<Vec<_>>>()?;
+            let dependents = rule
+                .dependents
+                .as_ref()
+                .filter(|_| rule.package.is_some())
+                .map(|dependents| {
+                    Some(DependentsPlan {
+                        package: value.clone(),
+                        roots: render(&dependents.roots, &all)?,
+                        dependents: render(&dependents.args, &all)?,
+                        each: dependents.each.clone(),
+                        keep: keep.clone(),
+                    })
+                })
+                .map_or(Some(None), |plan| plan.map(Some))?;
             Some((
                 file.into(),
                 Planned {
-                    command: render(&rule.args)?,
+                    command: render(&rule.args, &keep)?,
                     require_test: rule.require_test,
                     same_build,
                     recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),
+                    dependents,
                 },
             ))
         })
@@ -367,6 +450,79 @@ fn same_build(top: &Path, same: &SameBuild, deadline: Instant, outputs: &mut Out
         .is_some_and(|(selected, related)| !related.is_empty() && related.is_subset(&selected))
 }
 
+/// The package names that a listing prints, one per line, the name first. Any line whose
+/// first word is not a plain name gives none.
+fn names(lines: &BTreeSet<String>) -> Option<BTreeSet<String>> {
+    lines
+        .iter()
+        .map(|line| {
+            let name = line.split_whitespace().next()?;
+            plain_name(name).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// The plan with every tested package that depends on the file's package added, so the
+/// related command runs every tested package whose tests link the mutated code. Any failed
+/// or unclear listing gives none, so the mutant runs the selected command.
+fn with_dependents(
+    top: &Path,
+    plan: &Planned,
+    deadline: Instant,
+    outputs: &mut Outputs,
+) -> Option<Planned> {
+    let Some(found) = &plan.dependents else {
+        return Some(plan.clone());
+    };
+    let mut list = |command: &str| {
+        outputs
+            .entry((command.to_owned(), None))
+            .or_insert_with(|| output_lines(top, command, None, deadline))
+            .clone()
+            .as_ref()
+            .and_then(names)
+    };
+    let roots = list(&found.roots)?;
+    let dependents = list(&found.dependents)?;
+    if !roots.contains(&found.package) || !dependents.contains(&found.package) {
+        return None;
+    }
+    let tested: BTreeSet<_> = dependents.intersection(&roots).collect();
+    // The selected command already runs exactly these packages, so a related run would only
+    // add a baseline.
+    if tested.len() == roots.len() {
+        return None;
+    }
+    let mut added = Vec::new();
+    for name in tested {
+        if *name == found.package {
+            continue;
+        }
+        for word in &found.each {
+            added.push(literal(if word == "{package}" { name } else { word })?);
+        }
+    }
+    let mut plan = plan.clone();
+    if !added.is_empty() {
+        // Each related command ends with the kept options. Add the packages before them.
+        let keep = found
+            .keep
+            .iter()
+            .map(|word| format!(" {word}"))
+            .collect::<String>();
+        let add = |command: &mut String| -> Option<()> {
+            let head = command.strip_suffix(keep.as_str())?;
+            *command = format!("{head} {}{keep}", added.join(" "));
+            Some(())
+        };
+        add(&mut plan.command)?;
+        for same in &mut plan.same_build {
+            add(&mut same.related)?;
+        }
+    }
+    Some(plan)
+}
+
 /// The related command for each file whose related baseline passed.
 pub(crate) fn prepare(
     top: &Path,
@@ -391,13 +547,18 @@ pub(crate) fn prepare_plans(
     baselines: Baselines<'_>,
     mut verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<Prepared, PackError> {
-    let candidates = planned(top, packs, selected, mutants);
+    let mut outputs = BTreeMap::new();
+    let candidates: BTreeMap<_, _> = planned(top, packs, selected, mutants)
+        .into_iter()
+        .filter_map(|(file, plan)| {
+            with_dependents(top, &plan, deadline, &mut outputs).map(|plan| (file, plan))
+        })
+        .collect();
     // Commands that serve more than one file need the strongest requirement.
     let require_test: BTreeSet<_> = candidates
         .values()
         .filter_map(|plan| plan.require_test.then_some(plan.command.as_str()))
         .collect();
-    let mut outputs = BTreeMap::new();
     let mut related = BTreeMap::new();
     for (file, plan) in &candidates {
         let command = &plan.command;
