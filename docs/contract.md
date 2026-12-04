@@ -3511,6 +3511,12 @@ first line of doctor is:
 `git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin`.
 A full clone, or a repository where git cannot say, adds no line. The line does not fail doctor.
 
+**Origin without a base ref.** When the clone has a remote named origin but no local ref of origin's default branch,
+doctor prints
+`run-base: warning: this clone has a remote named origin, but no local ref of origin's default branch, so start refuses. Fix: git fetch origin and git remote set-head origin --auto`.
+It gives the same fix as the `start` refusal. A clone without origin, or with the ref, adds no line. The line does not
+fail doctor.
+
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
 **Signing-email warning.** When `.adlc/config.json` has `signing.mode` `git` and a `signing.emailDomain`, doctor

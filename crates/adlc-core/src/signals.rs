@@ -3886,6 +3886,30 @@ mod planted_tests {
     }
 
     #[test]
+    fn run_base_accepts_a_shallow_clone_with_origin_and_a_tracking_ref() {
+        let repo = fixture::Repo::new();
+        fixture::git(
+            &repo.0,
+            &["remote", "add", "origin", "https://example.invalid/r.git"],
+        );
+        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
+        let head = repo.commit("branch.md", "Branch change\n");
+        std::fs::write(repo.0.join(".git/shallow"), format!("{base}\n")).unwrap();
+        assert_eq!(
+            run_base(&repo.0, &head).unwrap(),
+            (base, "origin/main".into())
+        );
+    }
+
+    #[test]
+    fn run_base_keeps_head_in_a_full_repository_without_origin() {
+        let repo = fixture::Repo::new();
+        let head = repo.commit("branch.md", "Branch change\n");
+        assert_eq!(run_base(&repo.0, &head).unwrap(), (head, "HEAD".into()));
+    }
+
+    #[test]
     fn run_base_ignores_graft_file() {
         let repo = fixture::Repo::new();
         let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);

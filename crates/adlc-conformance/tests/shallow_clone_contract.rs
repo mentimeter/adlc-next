@@ -50,6 +50,8 @@ fn doctor_warns_about_a_shallow_clone_and_a_run_branch_inside_the_mirror() {
         "`run-branch: warning: the current branch `<branch>` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/`",
         "Any other probe result, or a branch outside `adlc/`, adds no `run-branch` line.",
         "**A shallow clone.** In a shallow clone, doctor prints `git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin`.",
+        "**Origin without a base ref.** When the clone has a remote named origin but no local ref of origin's default branch, doctor prints `run-base: warning: this clone has a remote named origin, but no local ref of origin's default branch, so start refuses. Fix: git fetch origin and git remote set-head origin --auto`.",
+        "It gives the same fix as the `start` refusal.",
     ] {
         assert!(doctor.contains(text), "§7.1 doctor must say {text}");
     }
