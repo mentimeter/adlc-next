@@ -34,8 +34,9 @@ fn git_failure(code: &'static str, what: &str, stderr: &[u8], next: &str) -> Ref
 }
 
 fn trusted(top: &Path, args: &[&str], write: bool) -> Result<std::process::Output, Refusal> {
+    // The only write is `reset --keep`, which writes files: clone filter drivers stay off.
     let command = if write {
-        adlc_evidence::git_publish_command(top)
+        adlc_evidence::git_checkout_command(top)
     } else {
         adlc_evidence::git_read_command(top)
     };

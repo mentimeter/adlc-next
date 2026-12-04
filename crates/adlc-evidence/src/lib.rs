@@ -78,8 +78,9 @@ pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
 pub use program::{
-    GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command,
-    git_write_command, local_url, owner_only_group, publication_programs,
+    GitReader, gh_auth_command, gh_read_command, git_checkout_command, git_publish_command,
+    git_read_command, git_write_command, local_url, owner_only_group, publication_programs,
+    signing_programs,
 };
 pub use refreeze::{
     REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,
@@ -87,10 +88,10 @@ pub use refreeze::{
     regular_blobs,
 };
 pub use remote::{
-    DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_origin_chain,
-    fetch_remote_decisions, list_remote_decisions, origin_default_branch, push_remote_decision,
-    read_remote_decision, remote_decision_ref, resolve_ref,
-    valid_name as valid_remote_decision_name, write_remote_decision,
+    DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, fetch_origin_branch,
+    fetch_origin_chain, fetch_remote_decisions, list_remote_decisions, list_remote_learn_refs,
+    origin_default_branch, push_remote_decision, read_remote_decision, remote_decision_ref,
+    resolve_ref, valid_name as valid_remote_decision_name, write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};

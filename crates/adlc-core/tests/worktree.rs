@@ -11,7 +11,7 @@ use support::{BIN, init_repo};
 const NOW: u64 = 2_000_000_000;
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = adlc_conformance::test_env::git()
         .args(args)
         .current_dir(dir)
         .output()
@@ -121,6 +121,9 @@ fn expire(path: &Path) {
 
 #[test]
 fn new_work_from_a_dirty_main_checkout_gets_a_worktree_from_the_latest_origin() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-create");
     std::fs::write(f.main.join("notes.txt"), "the owner's own work\n").unwrap();
     std::fs::write(f.main.join("README.md"), "edited by the owner\n").unwrap();
@@ -152,6 +155,9 @@ fn new_work_from_a_dirty_main_checkout_gets_a_worktree_from_the_latest_origin() 
 
 #[test]
 fn a_held_worktree_is_not_handed_out_twice_and_an_expired_hold_is_reused() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-hold");
     let first = f.hand_off(WorktreeMode::Reuse, NOW);
     let second = f.hand_off(WorktreeMode::Reuse, NOW + 60);
@@ -173,6 +179,9 @@ fn a_held_worktree_is_not_handed_out_twice_and_an_expired_hold_is_reused() {
 
 #[test]
 fn reuse_never_takes_dirty_or_unpushed_work_and_keeps_it() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-busy");
     let dirty = f.hand_off(WorktreeMode::Reuse, NOW).path;
     let unpushed = f.hand_off(WorktreeMode::Reuse, NOW).path;
@@ -215,6 +224,9 @@ fn reuse_never_takes_dirty_or_unpushed_work_and_keeps_it() {
 
 #[test]
 fn the_request_runs_here_where_no_worktree_applies() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-here");
     assert_eq!(
         f.decide(WorktreeMode::Off, NOW),
@@ -359,6 +371,9 @@ fn state(dir: &Path) -> (String, String) {
 
 #[test]
 fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-carry");
     let head = dirty_topic(&f);
     let before = state(&f.main);
@@ -410,6 +425,9 @@ fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
 
 #[test]
 fn a_clean_carried_worktree_waits_for_its_run_and_is_not_reused() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-carry-hold");
     git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
     git(&f.main, &["push", "--quiet", "origin", "topic"]);
@@ -432,6 +450,9 @@ fn a_clean_carried_worktree_waits_for_its_run_and_is_not_reused() {
 
 #[test]
 fn a_new_work_answer_from_a_branch_starts_from_origin() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-branch-new");
     dirty_topic(&f);
     let before = state(&f.main);
@@ -499,6 +520,9 @@ fn carrying_fails_closed_and_leaves_the_checkout_as_it_was() {
 
 #[test]
 fn a_file_in_the_way_stops_the_copy_and_the_worktree_is_cleaned() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-carry-conflict");
     // An idle worktree whose ignored build file sits where the copy needs a file.
     let idle = f.hand_off(WorktreeMode::Reuse, NOW).path;
@@ -539,6 +563,9 @@ fn a_file_in_the_way_stops_the_copy_and_the_worktree_is_cleaned() {
 #[cfg(unix)]
 #[test]
 fn a_failed_branch_move_attaches_the_session_checkout_again() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     use std::os::unix::fs::PermissionsExt;
     let f = Fixture::new("worktree-carry-reattach");
     dirty_topic(&f);
@@ -582,6 +609,76 @@ fn a_failed_branch_move_attaches_the_session_checkout_again() {
         PathBuf::from(git(&f.slot(1), &["rev-parse", "--absolute-git-dir"])).join("HEAD.lock"),
     );
     assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_claim_after_the_branch_moves_gives_the_branch_back() {
+    use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
+    let f = Fixture::new("worktree-carry-claim");
+    dirty_topic(&f);
+    let before = state(&f.main);
+    let exact = bytes(&f);
+    // Right after the worktree takes the branch, put a folder where the claim writes its
+    // temporary marker, so the claim fails.
+    let hooks = f.common().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-checkout");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$(pwd -P)\" = '{main}' ] && exit 0\n[ \"$(git symbolic-ref -q HEAD)\" = refs/heads/topic ] || exit 0\nmkdir -p \"$(git rev-parse --absolute-git-dir)/{MARKER}.tmp\"\n",
+            main = f.main.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let Decision::Here(Here::Failed, Some(why)) = carry(&f) else {
+        panic!("expected a refusal");
+    };
+    std::fs::remove_file(&hook).unwrap();
+    assert!(why.contains("cannot write"), "{why}");
+    assert!(!why.contains("stays detached"), "{why}");
+    // The session checkout is on its branch again, byte for byte as before.
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
+    let now = bytes(&f);
+    let changed: Vec<_> = now
+        .keys()
+        .filter(|k| exact.get(*k) != now.get(*k))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "the session checkout is byte for byte the same: {changed:?}"
+    );
+    assert_eq!(state(&f.main), before);
+    no_scratch_left(&f);
+    // The worktree gave the branch back and holds no copy.
+    assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "");
+    assert_eq!(git(&f.slot(1), &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_branch_named_like_a_file_moves_as_a_branch() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
+    let f = Fixture::new("worktree-carry-file-name");
+    git(&f.main, &["checkout", "--quiet", "-b", "README.md"]);
+    std::fs::write(f.main.join("README.md"), "edited on the branch\n").unwrap();
+    let Decision::HandOff(hand_off) = carry(&f) else {
+        panic!("expected a hand-off");
+    };
+    assert_eq!(
+        git(&hand_off.path, &["branch", "--show-current"]),
+        "README.md"
+    );
+    assert_eq!(
+        std::fs::read_to_string(hand_off.path.join("README.md")).unwrap(),
+        "edited on the branch\n"
+    );
 }
 
 #[test]
@@ -631,6 +728,9 @@ fn serve(cwd: &Path, settings: &Path, request: Value) -> Value {
 
 #[test]
 fn the_command_reply_hands_the_request_to_the_worktree() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-command");
     let settings = f.main.parent().unwrap().join("settings.json");
     let request = "Add CSV export\nKeep the owner's columns.";
@@ -673,6 +773,9 @@ fn answer(cwd: &Path, settings: &Path, question: &Value, text: &str) -> Value {
 
 #[test]
 fn the_owner_answers_this_branch_and_the_branch_moves() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-answer-branch");
     let settings = f.main.parent().unwrap().join("settings.json");
     let head = dirty_topic(&f);
@@ -747,6 +850,9 @@ fn the_owner_answers_this_branch_and_the_branch_moves() {
 
 #[test]
 fn ask_mode_here_starts_where_the_session_is() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
     let f = Fixture::new("worktree-answer-here");
     let settings = f.main.parent().unwrap().join("settings.json");
     std::fs::write(&settings, r#"{"worktree":{"mode":"ask"}}"#).unwrap();

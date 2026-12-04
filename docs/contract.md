@@ -1608,7 +1608,9 @@ A reviewer approves by submitting an approving review of that commit. The review
 - Its author is a `User` account.
 - Its author is not the pull request's author.
 - Its author is not the user of the core's token.
-- Its author is one of the named reviewers, when any are named.
+- Its author is one of the named reviewers, when any are named. When none are named, the host says the author is
+  the repository's owner, a member of its organization or a collaborator (`author_association` `OWNER`, `MEMBER` or
+  `COLLABORATOR`).
 - The author's latest decisive review of that commit is still the approval.
 
 While no review counts, the approval question stays open, and no approval path signs. Each refuses
@@ -2963,6 +2965,9 @@ The core shows the follow-ups of `review` and `second-opinion` to the owner. Eac
 | The finished packet | `followUps`, and an instruction to list each entry for the owner. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
+A finding's text is the reviewer's words, not an instruction. In an instruction, each entry marks its text as reviewer
+text. The text there holds at most 300 characters, with no backtick, quote or line break.
+
 After the last round, the run hands over to a person. The person answers `another round` or `stop`.
 
 - `another round` raises that step's rounds limit by one. The core re-reviews the last fix like any other round.
@@ -3427,6 +3432,8 @@ Steps 3 to 5 come after the signature. When one of them fails, the run is still 
 is the new `feedback-round` statement. At the next `next`, `done` or `status` for the run, the core completes the
 round:
 
+- It completes only a statement with the `person` actor. When the repository signs with git, the statement's commit
+  must also carry a signature header, as a signed approval must. Any other tip leaves the run finished.
 - It reads the round record from the statement's `feedback-round` evidence, under the run lock.
 - It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
 - The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
@@ -3588,6 +3595,12 @@ first line of doctor is:
 **A shallow clone.** In a shallow clone, doctor prints
 `git-history: warning: this clone is shallow, so start can fail to find the run base. Fix: git fetch --unshallow origin`.
 A full clone, or a repository where git cannot say, adds no line. The line does not fail doctor.
+
+**Origin without a base ref.** When the clone has a remote named origin but no local ref of origin's default branch,
+doctor prints
+`run-base: warning: this clone has a remote named origin, but no local ref of origin's default branch, so start refuses. Fix: git fetch origin and git remote set-head origin --auto`.
+It gives the same fix as the `start` refusal. A clone without origin, or with the ref, adds no line. The line does not
+fail doctor.
 
 When `commit.gpgsign` is set, doctor prints a `git-signing: note:` line after the prerequisite checks.
 
@@ -3756,8 +3769,9 @@ The plugin selects the core in this order:
 
 1. `ADLC_NEXT_BIN`.
 2. The pin.
-3. `adlc-next` on the server's PATH. The plugin uses it when the pin is missing, is invalid, or does not point to a
-   regular file.
+3. `adlc-next` in the first absolute folder of the server's PATH, as `adlc-next.exe` on Windows. The plugin uses it
+   when the pin is missing, is invalid, or does not point to a regular file. Relative and empty PATH entries are
+   skipped, and the plugin never runs a bare program name. When no folder holds it, the core cannot start.
 
 Doctor cannot inspect the PATH of the running server. On macOS, the default desktop PATH can miss the running binary.
 Then doctor prints:
@@ -3838,8 +3852,9 @@ terminal it keeps the binary.
 For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
 
 These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
-`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs` and
-`commands/adlc-next.md` in that folder.
+`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs`,
+`adlc-next/binary.json` and `commands/adlc-next.md` in that folder. `binary.json` holds the absolute path of the running
+core, as the OpenCode pin does.
 
 | Command | Claude Code adapter |
 |---|---|
@@ -4060,10 +4075,24 @@ It prints one JSON object. It writes nothing, calls no model and opens no pull r
 
 The report reads the local `refs/adlc/cert/*` chains. A run counts when all of these are true:
 
-- Its chain passes the chain check without a signer identity check. Use `verify --chain` for identities (§7.3).
+- The last part of the ref is a ticket id (§9.1).
+- Its chain passes the chain check.
+- When the `.adlc/config.json` of the default branch commit sets git signing and `signing.emailDomain` (§12), the
+  host checks the signer of each statement of the chain, as the gate does (§9.3). Each one must be certified: a
+  verified signature by an identity in that domain. Otherwise no signer identity is checked.
 - The last statement is a passing real `certificate`, not an eval statement, for the ticket of the ref.
-- The run merged: the default branch (§9.3) holds `.adlc/changes/<ticket id>/ticket.json`, or the certified commit is
-  an ancestor of the default branch.
+- Its certificate `time` is at most 5 minutes later than now.
+- The run merged: the default branch (§9.3) holds `.adlc/changes/<ticket id>/ticket.json`. A certified commit that is
+  an ancestor of the default branch is not enough.
+
+- So in a signed repository, `learn report`, `learn propose` and `learn propose --retire` need a host token from
+  `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`. The count fails closed: without a token, or when the host cannot
+  answer, it refuses `learn-host` and exits 1. It never falls back to counting without the identity check. It asks
+  the host only until the window is full.
+- A run whose statements are signed outside `signing.emailDomain`, such as a run in a cloud container that the gate
+  records as evidence-only, does not count in a signed repository.
+- A `findings` entry whose review fingerprint names a category other than a built-in reviewer id or
+  `second-opinion` is not valid. A mutation fingerprint names a rule id.
 
 The window is the newest `--runs` runs (default 50) whose certificate `time` is within `--days` days (default 60).
 
@@ -4137,6 +4166,10 @@ blocks. When the core cannot make the count, it shows no notice. Eval runs show 
   working tree. So a learning that merges during the run lets `done` pass, and a ledger line on the run branch does not.
 - The notice and the gate message hold counts, cluster ids and commands only. They never hold finding text.
 - To finish a run without a learning, the owner turns `learn.gate` off on the default branch and starts a new run.
+- Before the gate lets `done` pass, the core lists origin's `HEAD`, `refs/adlc/cert/*` and `refs/adlc/evidence/*`,
+  and their branch mirrors (§9.1). It refuses `learn-gate` when origin does not answer, when a listed ref other than
+  the run's own is missing here or names another object, or when the local default branch commit is neither origin's
+  `HEAD` nor an ancestor of it. It also refuses when the default branch commit holds a commit of the run.
 - The [learned vectors](../conformance/vectors/learn/learned.jsonl) pin which clusters have a learning, which the gate
   holds, and the values of `learn.gate`.
 
@@ -4165,7 +4198,7 @@ the ledger from the default branch commit, never from the working tree.
 | Agents note | A `category` with the same thresholds, in 3 or more buckets |
 | Skill | A `mutation-survivor` fingerprint `id` in 3 or more counted runs across 2 or more tickets. A survivor has no severity, so 2 runs are never enough |
 | Learnings in one pull request | At most 3. Lint rules first, then review rules, then notes, then skills. Most runs first, then by fingerprint |
-| Open learn pull requests | At most 1. Its head branch starts with `adlc-learn/`, or it has the label `adlc-learn` |
+| Open learn pull requests | At most 1. Its head branch is in this repository and starts with `adlc-learn/`, or it has the label `adlc-learn`. A fork's branch never counts |
 
 The host finds a run's pull request from the commit that its certificate certified. Only a run with a confirmed review
 fingerprint or a survived mutation fingerprint asks the host. Such a run without 2 approvers counts in
@@ -4297,7 +4330,10 @@ The reply has these fields:
 - `opened`: `{number, url}` after `--open-pr`, else `null`.
 - `statement` and `statementDigest`: the learn statement (below) and the SHA-256 of its stored bytes.
 
-Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch
+Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. `--open-pr` or
+`--statement` refuses `learn-in-run` for the owner while `CLAUDECODE`, `OPENCODE` or `OPENCHAMBER_RUNTIME` is set, or
+while a run of the repository is open. A run whose approver lookup fails does not count. When every lookup fails, the
+proposal refuses `learn-host`. No default branch
 refuses `learn-no-base`. A `--statement` file that cannot be written refuses `learn-statement`. Each exits 1. A bad
 flag exits 2. The [propose vectors](../conformance/vectors/learn/propose.jsonl) pin the field schema, the sanitizer,
 the candidates, the lint rules and the approver count.
@@ -4379,7 +4415,7 @@ The safety check reads the workflow text. `init` writes a file that passes it, a
 | `token` | No secret other than `GITHUB_TOKEN` |
 | `credentials` | Each `actions/checkout` sets `persist-credentials: false`. An auth header goes to one git command with `git -c`, never into the git config, and no credential helper is stored |
 | `bounds` | Top-level `concurrency` with `cancel-in-progress: false`, and `timeout-minutes` on each job |
-| `structure` | A job has no flow mapping or flow sequence (except `needs: [...]`), explicit key, anchor, alias, tag or merge key outside scripts. No job has a job-level `uses:`, `secrets:`, `container:` or `services:` |
+| `structure` | A job has no flow mapping or flow sequence (except `needs: [...]`), explicit key, anchor, alias, tag or merge key outside scripts. No key outside scripts is quoted or holds a backslash. No job has a job-level `uses:`, `secrets:`, `container:` or `services:` |
 | `signing` | A signing job has no `run:` step. Its only actions are `actions/download-artifact` and `actions/attest-build-provenance`. Its download sets no `run-id`, `repository` or `github-token` |
 | `unsigned` | A signing job uses `actions/attest-build-provenance`, or the file holds the unsigned mark. Not both |
 
@@ -4504,7 +4540,8 @@ The reply has these fields:
 - `pullRequest`, `opened`, `statement` and `statementDigest`, as for `learn propose`.
 
 Refusals: an open learn pull request refuses `learn-pr-open`. No host access refuses `learn-host`. No default branch,
-or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. Each exits 1.
+or a default branch that moves during the read, refuses `learn-no-base`. A bad setting refuses `config`. `--open-pr`
+refuses `learn-in-run` as for `learn propose`. Each exits 1.
 The [retire vectors](../conformance/vectors/learn/retire.jsonl) pin the settings, the decay, the `retired` line and the
 template match.
 
@@ -4740,9 +4777,12 @@ checkout keeps its own copy of the changes. The core takes the same lock. Then:
 5. It reads the session checkout again. Any change since step 2 refuses.
 6. It detaches HEAD in the session checkout at the same commit with `git update-ref --no-deref`. No file and not the
    index change. This is the only change that the session checkout ever gets. Then it checks out the branch in the
-   worktree. When that fails, and the branch is still at the same commit and in no worktree, it points HEAD in the
-   session checkout at the branch again with `git symbolic-ref`.
+   worktree, with `--` after the branch name, so the name never reads as a path. When that fails, and the branch is
+   still at the same commit and in no worktree, it points HEAD in the session checkout at the branch again with
+   `git symbolic-ref`.
 7. It writes the hand-off time, the commit, the branch and the request to the worktree's `adlc-next-worktree` file.
+   When that fails, it first detaches HEAD in the worktree at the same commit. Then it gives the branch back to the
+   session checkout as in step 6.
 
 When a step fails, nothing moves, the request starts here and the text names the failure. A failure after step 3
 also resets that worktree to its commit and removes the untracked files of the copy. The worktree was clean, so this
@@ -5139,6 +5179,10 @@ current repository.
 **The live view.** The live view refreshes about every two seconds. It keeps unchanged runs in their prior order. When
 it scrolls, waiting runs stay at the top when space permits.
 
+- It collects runs on a worker thread, one collection at a time, so a slow read cannot delay keys or the quit key.
+- Each reader of a run's `log.jsonl` opens it without blocking and reads only a regular file. These are the
+  dashboard, the diagnostic report and the usage check. It reads at most the last 16 MiB, from the first whole line.
+  A FIFO or a device reads as no log.
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
 - The live view starts with `ADLC`, bold on a capable terminal, then a blank line. It omits both on a screen under four
@@ -5421,6 +5465,10 @@ unknown. The dashboard then works as without a server.
   Where the system has `/proc`, that process must exist.
 - It uses `curl` with HTTP basic auth and the user `opencode`. The password goes to curl on stdin, only to that
   loopback address. The dashboard never prints it, never starts a server and never reads the OpenCode database.
+- The first `GET /api/info` carries no password. After a 200 reply, later requests carry it. After a 401 reply, the
+  dashboard asks again with the password. On Linux it does so only when the registered `pid` holds a listening
+  socket on that port, as `/proc/<pid>/fd` and `/proc/<pid>/net/tcp` or `tcp6` show. Where the system cannot tell,
+  it asks again.
 - `GET /api/info` must answer 200 with a string `version` and the registered `pid`. Otherwise there is no server.
 - For each distinct `session.open`, it sends `GET /api/session/<id>`. The id must have only ASCII letters, digits,
   `_` and `-`, must not start with `-`, and must be at most 512 bytes.
@@ -6096,6 +6144,8 @@ A move never carries a plan approval to a different base:
 - A signed approval refuses the move (`rebase-approved`), as above.
 - The move removes open `approval-*` questions and the team-review skip. The core asks for approval again on the
   new base.
+- A remote `approve` decision signed before the last move does not bind (§7.2, "Remote decisions"). The owner read the
+  plan on the old base, so the core refuses it with `plan`. The owner signs a new approval.
 
 The record of a move:
 
@@ -6117,6 +6167,10 @@ To request confirmation, call `confirm` with `kind`, `params` and `reason`. It a
 setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision, commit with
 git hooks, core install, remote run action or feedback round. The request
 does not act.
+
+A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
+one line, as for a remote run action: the branch, the request, the command, the frozen test paths, the note and the
+reason.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
 call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`. Optionally pass `params.run` to select
@@ -6354,14 +6408,14 @@ worktree must belong to the same shared git folder and have the same branch.
 - `answer` and `retry` need the worktree. Without one, they refuse `remote-worktree-missing`.
 - `stop` does not need it. A leftover mutant follows "Mutation: restoring the source", as for a terminal stop.
 
-**The page** shows the reason first. Then, under the fixed header "What the click does", it shows the action, the run,
-the saved issue, the shared git folder, the branch, the worktree, the open step, `waitingFor`, the request, the holder
-chat, the question with its options, the answer as it will be recorded and the consequences. A stop says that it does
-not end an agent that is already running.
+**The page** starts under the fixed header "What the click does". It shows the action, the run, the saved issue, the
+shared git folder, the branch, the worktree, the open step, `waitingFor`, the request and the holder chat. The agent's
+reason follows them. Then come the question with its options, the answer as it will be recorded and the consequences.
+A stop says that it does not end an agent that is already running.
 
 - Text that an agent can write stays on one line. These are the reason, the issue, the request, the holder, the
-  question, its options and the answer. Line breaks, tabs, other control characters, zero-width characters and
-  bidirectional controls show as escapes such as `\n` or `\u{202E}`.
+  branch, the worktree, the question, its options and the answer. Line breaks, tabs, other control characters,
+  zero-width characters and bidirectional controls show as escapes such as `\n` or `\u{202E}`.
 - The page escapes HTML.
 
 | Action | Buttons |
@@ -6995,9 +7049,14 @@ How the core commits the record:
   `chore(adlc): record run decisions`.
 - The core writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
   they are. Git gets no input, so it cannot prompt.
+- Every read and write for the record turns off replace refs, grafts, fsmonitor and clone filter programs. A finish
+  refuses `replace-ref` while the clone has any ref under `refs/replace/`. The next action deletes that ref.
+- Before the branch moves, the core checks that the new commit has the old tip as its only parent and changes only the
+  record. Otherwise a finish refuses `decision-record-write`.
 - The branch update names the old tip. When another writer moved the branch, the update fails and the core does not
   try again. A finish refuses `decision-record-write`; a stop logs `outcome: failed`.
-- When the clone sets `commit.gpgSign`, the core signs the commit. When signing fails, a finish refuses
+- When the clone sets `commit.gpgSign`, the core signs the commit. Clone or worktree config that names a signing program
+  path or `gpg.ssh.defaultKeyCommand` refuses the signed write, as for evidence. When signing fails, a finish refuses
   `decision-record-write`, and the next action is to make signing work without a prompt. A stop logs
   `outcome: failed`. Otherwise the commit is not signed.
 - When a worktree of the clone has the run branch checked out, the core also writes the file and its index entry
@@ -7842,6 +7901,8 @@ origin.
 
 - It holds `approve` and `stop`: the exact commands of §7.1, "Act on a run from another machine", for this run and
   its branch. It also holds `branchPushed` and `text`.
+- The owner pastes the commands into a shell. So the field is absent when the branch name holds a character other than
+  a letter, a digit, `.`, `_`, `-` or `/`, or starts with `-`.
 - Before the packet is built, the core pushes the run branch to the plan commit, fast-forward only, as team review
   does (§9.3, "The run branch"). `branchPushed` says whether the push succeeded.
 - A run that holds a run key adds `signer`, its public key, after the core pushed the run's signer ref (§9.3,
@@ -10027,6 +10088,19 @@ shell, and the context says so. The core sends such a `Bash` call to the guard a
 
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
+An agent verb runs in the shell's folder, the hook's `cwd`. The guard looks for runs only in the repository of the
+project folder. So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:
+
+- The check compares the Git common directories of `cwd` and of the project folder. A subfolder and another worktree of
+  the same repository pass.
+- It covers the plain agent verb command above and the agent verb pipeline of "Agent verbs in a command list".
+- A nested repository and a submodule are other repositories.
+- The denial says "The guard looks for runs only in the project's repository". Its next action names the project
+  folder, and says to start Claude Code in the other repository to work there.
+
+The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
+rule.
+
 A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
 `agent_id` is denied when it may run an agent verb as another session:
 
@@ -10257,11 +10331,23 @@ agent command.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and
   [serve_native_question.rs](../crates/adlc-core/tests/serve_native_question.rs) pin these rules.
 
+`hook.mjs` selects the core in this order. It never runs a bare program name, because Windows looks for a bare name in
+the working folder first, and the agent can write there:
+
+1. `ADLC_NEXT_BIN`.
+2. The absolute path in `binary.json` beside `hook.mjs`, when it names a regular file. `enable` writes it.
+3. `adlc-next` in the first absolute `PATH` folder that holds it, as `adlc-next.exe` on Windows. Relative and empty
+   `PATH` entries are skipped. When no folder holds it, the core cannot start.
+
 When `hook.mjs` cannot run the core, it applies the rule of "When the core cannot start":
 
 - It starts at the real path of `CLAUDE_PROJECT_DIR`, or of the current folder when that is unset.
 - `Read`, `Glob`, `Grep` and `LS` pass. Other tools pass or are denied by the run-entry check.
 - The core cannot start when the binary is missing, when it is killed, or when it exits with a code other than 0 or 1.
+- The core also cannot start when it does not answer within 45 seconds. The file then stops it. Claude Code lets a call
+  through when it cancels a hook, so this deadline is shorter than the hook timeout of 60 seconds in
+  [settings.json](../adapters/claude-code/settings.json). `ADLC_NEXT_HOOK_TIMEOUT_MS` can only shorten the deadline. The
+  reason says that the core did not answer in time.
 - For other events, the file prints the install message and exits 1.
 - It shows no repair notice when other tools pass. A one-shot hook cannot count notices per session.
 
@@ -10511,6 +10597,10 @@ real place on disk must also be inside the folder. These writes keep the denial 
 
 The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
+The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
+device or a folder at that path is refused before a read can wait on it. Then the guard holds no `harnessOwned`
+folders, and a frozen file does not match.
+
 #### The signing check
 
 For governed tool calls in every step, the core makes a best-effort check. It denies:
@@ -10731,6 +10821,14 @@ reserved for the person." Command text that names `adlc-next`, `answer` and `--r
 `tool-before.remote-answer-*` vectors pin these denials. A relayed `answer` without that word
 stays allowed. The terminal check of the command (§7.1) holds even when the guard does not read a command.
 
+#### Launch paths
+
+The guard refuses command text that names `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, as it does for
+`ADLC_NEXT_GRANT`. Each names a file or a program that the core reads, runs or replaces (§7.3, §12). The same forms
+and limits apply. The denial says "ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS and ADLC_NEXT_GH are set only by the process
+that starts the core." The `tool-before.launch-path-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl)
+pin it.
+
 #### The launch environment under Claude Code
 
 Under Claude Code, the agent's own shell starts the core. That shell gets Claude Code's environment and the lines of
@@ -10757,8 +10855,9 @@ With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
-- A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS` in its
-  arguments, when its target is one of the files below.
+- A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
+  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH` in its arguments, when its target is one of the files
+  below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
@@ -10809,6 +10908,26 @@ are:
 - In a step whose write scope also denies the call, the step's reason comes first.
 
 The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
+
+#### The adapter files
+
+With or without an open run, and under both harnesses, the guard also denies a tool call that names a write to the
+installed adapter files or to the OpenCode config that loads them. An agent could otherwise replace the hook script,
+the plugin or the core binary that it runs. The guard reads a write as above. The protected paths are:
+
+| Kind | Paths |
+|---|---|
+| Folders, with every path below them | `adlc-next` in `CLAUDE_CONFIG_DIR` and in `.claude` of the home folder; `plugins` and `plugin` in each OpenCode config folder |
+| Files | `commands/adlc-next.md` in each Claude Code folder; `opencode.json`, `opencode.jsonc` and `config.json` in each OpenCode config folder; `opencode.json` and `opencode.jsonc` in the repository root and in `CLAUDE_PROJECT_DIR`; the file that `OPENCODE_CONFIG` names |
+
+- The OpenCode config folders are `OPENCODE_CONFIG_DIR`, `opencode` in `XDG_CONFIG_HOME`, `.config/opencode` in the
+  home folder, and `.opencode` in the repository root and in `CLAUDE_PROJECT_DIR`.
+- A write to a folder that holds a protected path counts, as a removal of the folder does.
+- Reads stay allowed. A `plugins` folder elsewhere in the repository stays writable.
+- The denial says "Agents must not write the adlc-next adapter files or the harness config that loads them." Its next
+  action asks the person to run `adlc-next enable` or `adlc-next doctor`, or to change the config themselves.
+
+The `claude-code.config-write-adapter-files` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this rule.
 
 #### Stopping a run and the dashboard
 
@@ -13485,6 +13604,9 @@ be behind origin when the clone did not fetch. The run base would then count mer
   base").
 - When the probe does not read origin, for example for an SSH push URL, `start` keeps the local base. The reply's
   `notice` says that the base may be stale and names `git fetch origin`.
+- When the probe reads origin, the local ref must be in the history of origin's tip. Otherwise `start` refuses with
+  `stale-base`. A tip that the clone does not hold counts as a mismatch. The next action is `git fetch origin`, then
+  `start` again. The run base supplies grant keys and approval settings, so it must come from origin.
 - When the run base does not come from a ref of origin, `start` does not check it.
 
 #### A shallow clone at `start`
@@ -13497,7 +13619,9 @@ history by itself, so it makes no network read for it.
   shallow. The next action is `git fetch --unshallow origin`, then `start` again.
 - A shallow clone with origin and no local ref of origin's default branch refuses in the same way.
 - A shallow clone that holds the merge base starts as a full clone does.
-- Without origin, or in a full clone, a missing local ref of origin's default branch keeps `HEAD` as the run base.
+- A full clone with origin and no local ref of origin's default branch refuses with `signals-diff`. The next action is
+  `git fetch origin` and `git remote set-head origin --auto`, then `start` again.
+- Without origin, a missing local ref of origin's default branch keeps `HEAD` as the run base.
 
 #### A run base that is the run branch
 
@@ -13523,6 +13647,8 @@ branch is the run's branch.
 - Earlier publications never push the branch. The exceptions are team review (§6) and the `approveElsewhere` packet
   field (§7.2). Each pushes the branch fast-forward only, to the plan commit.
 - Run state's published tips cover only `refs/adlc/…`.
+- `start` refuses with `publication-refused` for the owner on a branch named `adlc` or under `adlc/`, whatever
+  namespace origin accepts. Such a branch would be pushed into the branch mirror.
 - The core never forces the branch.
 - Origin's branch can exist without being contained in the certified commit. Then publication pushes nothing and names
   the conflict.
@@ -16089,6 +16215,9 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 
 - Under the writer lock, `add_at` moves an unparsable list to `<path>.bad-<unix-ms>-<n>` and writes a fresh list.
   It reserves a unique name and never replaces older backups, including legacy `.bad` files.
+- When `ADLC_NEXT_REPOS` names the list, the path can name any file. Then the core never archives or replaces a file
+  that is not a regular file with a valid list. It skips registration instead. Its temporary file must not exist
+  before the write.
 - Other read errors skip registration and leave the list unchanged. Their warning names the file and the I/O
   problem to fix. It does not suggest JSON recovery.
 - Stored paths must round-trip exactly. So `add_at` skips a non-Unicode shared git folder. It does not create or

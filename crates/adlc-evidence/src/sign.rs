@@ -519,7 +519,7 @@ mod tests {
         let temp = std::env::temp_dir();
         let existing = temp.join("trusted tools");
         let program = temp.join("Git installation/usr/bin/ssh-keygen.exe");
-        let mut command = std::process::Command::new("git");
+        let mut command = adlc_conformance::test_env::git();
         command.env_clear().env("PATH", &existing);
         windows_verifier_environment(&mut command, &program).unwrap();
         let env: std::collections::BTreeMap<_, _> = command.get_envs().collect();
