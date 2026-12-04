@@ -27,6 +27,7 @@ mod scrub;
 mod settings;
 mod sha;
 mod sign;
+mod signer;
 mod statement;
 mod time;
 pub mod visual;
@@ -39,7 +40,7 @@ pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waive
 pub use chain::{
     append, append_express, append_feedback_round, append_local, append_person, append_person_from,
     append_person_local, append_policy, append_waiver, chain_signals, check_chain,
-    check_chain_entries_allowed, check_chain_entries_with_approvals,
+    check_chain_entries_allowed, check_chain_entries_delegated, check_chain_entries_with_approvals,
     check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
     closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
@@ -77,8 +78,9 @@ pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
 pub use program::{
-    GitReader, gh_auth_command, gh_read_command, git_publish_command, git_read_command,
-    git_write_command, local_url, owner_only_group, publication_programs,
+    GitReader, gh_auth_command, gh_read_command, git_checkout_command, git_publish_command,
+    git_read_command, git_write_command, local_url, owner_only_group, publication_programs,
+    signing_programs,
 };
 pub use refreeze::{
     REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,
@@ -86,10 +88,10 @@ pub use refreeze::{
     regular_blobs,
 };
 pub use remote::{
-    DECISION_FILE, ListedDecision, SIGNATURE_FILE, fetch_origin_branch, fetch_origin_chain,
-    fetch_remote_decisions, list_remote_decisions, origin_default_branch, push_remote_decision,
-    read_remote_decision, remote_decision_ref, resolve_ref,
-    valid_name as valid_remote_decision_name, write_remote_decision,
+    DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, fetch_origin_branch,
+    fetch_origin_chain, fetch_remote_decisions, list_remote_decisions, list_remote_learn_refs,
+    origin_default_branch, push_remote_decision, read_remote_decision, remote_decision_ref,
+    resolve_ref, valid_name as valid_remote_decision_name, write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};
@@ -100,6 +102,10 @@ pub use sha::shard;
 pub use sign::{
     ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, has_signature,
     signature_header, signature_shaped, validate_eval_key, windows_path,
+};
+pub use signer::{
+    Delegation, SIGNER_FILE, delegable, delegated_outcome, fetch_origin_signer, generate_run_key,
+    judge_delegated, publish_signer, run_public_key, signed_by, signer_ref, valid_signer_key,
 };
 pub use statement::*;
 /// Current statement timestamp in UTC.

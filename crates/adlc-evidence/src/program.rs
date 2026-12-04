@@ -1171,7 +1171,7 @@ pub fn git_write_command(repo: &Path) -> Result<Command, Error> {
 
 /// Refuse a signed evidence write when clone-local or worktree config names a signing program
 /// path or `gpg.ssh.defaultKeyCommand`. A build can write `.git/config`.
-pub(crate) fn signing_programs(repo: &Path) -> Result<(), Error> {
+pub fn signing_programs(repo: &Path) -> Result<(), Error> {
     Writer::new(repo)?.signing_programs()
 }
 
@@ -1220,7 +1220,14 @@ fn publish_base(repo: &Path, trusted: &TrustedProgram) -> (Command, PathBuf) {
         .env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
+        // Replace refs, grafts and fsmonitor come from the clone, which a step can write. A
+        // replace ref would make git read one commit's tree in place of another's.
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_GRAFT_FILE", null_device(cfg!(windows)))
+        .env_remove("GIT_REPLACE_REF_BASE")
         .args([
+            "-c",
+            "core.fsmonitor=false",
             "-c",
             "protocol.ext.allow=never",
             "-c",
@@ -1434,6 +1441,16 @@ pub fn publication_programs(repo: &Path) -> Result<(), Error> {
 /// Publication keeps the person's config and environment, not clone programs.
 pub fn git_publish_command(repo: &Path) -> Result<Command, Error> {
     Ok(Publisher::new(repo)?.command())
+}
+
+/// Like [`git_publish_command`], for a command that writes files in a checkout, such as
+/// `reset --keep`. Filter drivers from clone or worktree config are blanked, as the working-tree
+/// reader blanks them, so a checkout runs no clone program.
+pub fn git_checkout_command(repo: &Path) -> Result<Command, Error> {
+    let filters = GitReader::open(repo)?.filters;
+    let mut command = git_publish_command(repo)?;
+    append_config(&mut command, &filters);
+    Ok(command)
 }
 
 pub(crate) struct Publisher {

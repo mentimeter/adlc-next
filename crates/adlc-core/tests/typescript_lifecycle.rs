@@ -86,7 +86,7 @@ fn at_test_first_with_models(
         ["commit", "--no-gpg-sign", "-m", "fixture"].as_slice(),
     ] {
         assert!(
-            std::process::Command::new("git")
+            adlc_conformance::test_env::git()
                 .args(args)
                 .current_dir(&model.repo)
                 .status()

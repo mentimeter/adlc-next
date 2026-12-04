@@ -156,6 +156,48 @@ pub fn cargo_failed_targets(command: &str, output: &str) -> Option<Vec<String>> 
     Some(targets)
 }
 
+/// What the lines of a `cargo test` output name as failed, wherever they stand
+/// (contract §11.1, "Rerun of failed test files").
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NamedFailures {
+    /// The lines that start a failed-target list: they hold `target failed:` or
+    /// `targets failed:`.
+    pub lists: usize,
+    /// Each integration test target that a line names as failed.
+    pub targets: Vec<String>,
+}
+
+/// Every failed-target list and every failed integration test target that `output` names.
+///
+/// A rerun must not trust only the end of the output: a test can print text shaped like
+/// Cargo's list. So this reads each line on its own and asks for little:
+/// - a line that holds `target failed:` or `targets failed:` starts a list;
+/// - a line that ends with `` `<target>` `` names that target, when `<target>` is
+///   `--test <name>` with an optional `-p <package>` before it. Cargo's list entries and
+///   its `to rerun pass` lines end this way. Text before the quoted target does not matter,
+///   so bytes that another process wrote in front of a Cargo line hide nothing.
+pub fn cargo_named_failures(output: &str) -> NamedFailures {
+    let mut named = NamedFailures::default();
+    for line in output.lines().map(crate::mutation::test_report::strip_csi) {
+        let line = line.trim_end();
+        if line.contains("target failed:") || line.contains("targets failed:") {
+            named.lists += 1;
+        }
+        let Some(before) = line.strip_suffix('`') else {
+            continue;
+        };
+        let Some((_, entry)) = before.rsplit_once('`') else {
+            continue;
+        };
+        if let Some(target) = failed_target(entry)
+            && !named.targets.contains(&target)
+        {
+            named.targets.push(target);
+        }
+    }
+    named
+}
+
 /// The failed integration test targets that a failed `cargo test` run names, so the core can
 /// tell the owner which tests failed (contract §6, "A test outside the change fails"). This
 /// only names targets; it never selects a rerun. It reads the complete `--no-fail-fast` list
@@ -927,6 +969,43 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn cargo_named_failures_reads_every_line() {
+        let named = |output: &str| {
+            let found = cargo_named_failures(output);
+            (found.lists, found.targets)
+        };
+        let targets = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // A real `--no-fail-fast` run: one line per failed target, then the list.
+        assert_eq!(
+            named(
+                "error: test failed, to rerun pass `-p demo --test api`\nerror: test failed, to rerun pass `--test web`\nerror: 2 targets failed:\n    `-p demo --test api`\n    `--test web`\n"
+            ),
+            (1, targets(&["api", "web"]))
+        );
+        // Text in front of Cargo's words, colour codes and a Windows line end hide nothing.
+        assert_eq!(
+            named("noise error: test failed, to rerun pass `--test api`\r\n"),
+            (0, targets(&["api"]))
+        );
+        assert_eq!(
+            named("x\u{1b}[1merror\u{1b}[0m: 1 target failed:\n..    `--test api`  \n"),
+            (1, targets(&["api"]))
+        );
+        // Each list counts, also one that names nothing readable.
+        assert_eq!(
+            named("error: 1 target failed:\nerror: 3 targets failed:\n").0,
+            2
+        );
+        // Library, binary and doc test targets, and other quoted text, name no test file.
+        assert_eq!(
+            named(
+                "error: test failed, to rerun pass `-p demo --lib`\n    `--doc`\n    `--bin tool`\nnote: `#[warn(dead_code)]`\n`--test api` is not at the end\n"
+            ),
+            (0, targets(&[]))
+        );
     }
 
     #[test]

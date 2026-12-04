@@ -127,10 +127,6 @@ pub struct Learning {
     pub input_digest: String,
 }
 
-fn hex(text: &str, lengths: &[usize]) -> bool {
-    lengths.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 /// The learning id of a fingerprint id: `learn-` and its 16 hex digits.
 pub fn learning_id(fingerprint: &str) -> String {
     format!(
@@ -232,11 +228,7 @@ impl Learning {
         {
             return Some("window");
         }
-        let digest_ok = self
-            .input_digest
-            .strip_prefix("sha256:")
-            .is_some_and(|digest| hex(digest, &[64]));
-        if !digest_ok {
+        if !super::verify::digest_ok(&self.input_digest) {
             return Some("inputDigest");
         }
         None
@@ -700,6 +692,27 @@ pub(crate) fn write_statement(top: &Path, path: &Path, stored: &str) -> Result<(
         .map_err(|e| statement_refusal(format!("Cannot write {}: {e}.", path.display())))
 }
 
+/// Why `--open-pr` and `--statement` refuse here: an agent harness is in this shell, or a run
+/// of this repository is open. These forms write the learn proposal and its statement, which
+/// the CI job writes outside any run, so an agent cannot write its own rules.
+pub fn agent_refusal(cwd: &Path, env: impl Fn(&str) -> Option<String>) -> Option<Refusal> {
+    let harness = crate::doctor::harness_in_use(&env) != crate::doctor::HarnessInUse::None;
+    let open_run = crate::git::discover(cwd)
+        .is_ok_and(|repo| !crate::state::open_runs(&repo.common_dir).is_empty());
+    (harness || open_run).then(|| {
+        Refusal::new(
+            "learn-in-run",
+            if harness {
+                "learn propose with --open-pr or --statement runs outside an agent harness."
+            } else {
+                "learn propose with --open-pr or --statement runs while no run is open."
+            },
+            "Run a dry run (adlc-next learn propose) to see the proposal. The learn job in CI opens the pull request.",
+        )
+        .for_owner()
+    })
+}
+
 pub(crate) fn host_refusal(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "learn-host",
@@ -715,7 +728,7 @@ pub(crate) fn base_file(
     base: &str,
     path: &str,
 ) -> Result<Option<String>, &'static str> {
-    let listing = crate::git::git(top, &["ls-tree", "-z", base, "--", path])
+    let listing = crate::git::git_read(top, &["ls-tree", "-z", base, "--", path])
         .map_err(|_| "base-unreadable")?;
     let Some(entry) = listing.split('\0').find(|entry| !entry.is_empty()) else {
         return Ok(None);
@@ -732,7 +745,7 @@ pub(crate) fn base_file(
     if !["100644", "100755"].contains(&mode) {
         return Err("target-not-file");
     }
-    crate::git::git(top, &["cat-file", "blob", object])
+    crate::git::git_read(top, &["cat-file", "blob", object])
         .map(Some)
         .map_err(|_| "base-unreadable")
 }
@@ -810,7 +823,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
     let repo = crate::git::discover(cwd)?;
     let top = &repo.top;
     let window = options.window;
-    let gathered = gather(top, window)?;
+    let gathered = gather(top, window, &|| super::identity_host(top))?;
     let base = gathered.base.clone();
     if options.open_pr {
         let open = host.open_learn_pulls()?;
@@ -829,6 +842,10 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
     // Only runs that 2 or more distinct people approved count.
     let mut approved = Vec::new();
     let mut not_approved = 0;
+    // A run whose lookup fails does not count, so one bad run cannot stop the proposal. When
+    // every lookup fails, the host itself failed, and the proposal refuses.
+    let mut answered = 0;
+    let mut failed = None;
     for (run, subject) in &gathered.runs {
         // Only a run with a confirmed review finding or a surviving mutant can count, so only
         // it asks the host.
@@ -837,7 +854,16 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
                 || (fp.kind == Kind::MutationSurvivor && fp.outcome == Outcome::Survived)
         });
         let approvers = if confirmed {
-            host.approvers(subject)?.map_or(0, |set| set.len())
+            match host.approvers(subject) {
+                Ok(found) => {
+                    answered += 1;
+                    found.map_or(0, |set| set.len())
+                }
+                Err(refusal) => {
+                    failed.get_or_insert(refusal);
+                    0
+                }
+            }
         } else {
             0
         };
@@ -848,6 +874,11 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
             run: run.clone(),
             approvers,
         });
+    }
+    if let Some(refusal) = failed
+        && answered == 0
+    {
+        return Err(refusal);
     }
     let counted: Vec<_> = approved
         .iter()
@@ -1305,6 +1336,17 @@ pub fn approvers_of(author: &str, reviews: &[Review]) -> BTreeSet<String> {
         .collect()
 }
 
+/// Whether an open pull request comes from a learn branch of this repository. A fork can
+/// name its head branch with the learn prefix; that branch is not one the job wrote.
+fn own_learn_branch(pull: &Value, repository: &str) -> bool {
+    pull["head"]["ref"]
+        .as_str()
+        .is_some_and(|name| name.starts_with(BRANCH_PREFIX))
+        && pull["head"]["repo"]["full_name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(repository))
+}
+
 /// The GitHub host of `learn propose`.
 pub struct GitHubHost(pub adlc_evidence::GitHub);
 
@@ -1390,6 +1432,7 @@ impl Host for GitHubHost {
     }
 
     fn open_learn_pulls(&self) -> Result<Vec<u64>, Refusal> {
+        let repository = self.0.repository();
         let mut open = Vec::new();
         for page in 1..=10u8 {
             let pulls = self.call(
@@ -1401,9 +1444,7 @@ impl Host for GitHubHost {
                 .as_array()
                 .ok_or_else(|| host_refusal("GitHub returned an invalid pull-request list."))?;
             for pull in pulls {
-                let branch = pull["head"]["ref"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with(BRANCH_PREFIX));
+                let branch = own_learn_branch(pull, repository);
                 let labelled = pull["labels"]
                     .as_array()
                     .into_iter()
@@ -1523,6 +1564,26 @@ mod tests {
             severity: Some(Severity::Medium),
             buckets: buckets.iter().map(|b| b.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn only_a_learn_branch_of_this_repository_counts_as_open() {
+        let pull =
+            |head_repo: Value, branch: &str| json!({"head": {"ref": branch, "repo": head_repo}});
+        let own = json!({"full_name": "Acme/App"});
+        let fork = json!({"full_name": "someone/app"});
+        assert!(own_learn_branch(
+            &pull(own.clone(), "adlc-learn/abc"),
+            "acme/app"
+        ));
+        // A fork may name its head branch with the learn prefix; it does not stop the job.
+        assert!(!own_learn_branch(&pull(fork, "adlc-learn/abc"), "acme/app"));
+        // A deleted fork has no head repository.
+        assert!(!own_learn_branch(
+            &pull(Value::Null, "adlc-learn/abc"),
+            "acme/app"
+        ));
+        assert!(!own_learn_branch(&pull(own, "feature/x"), "acme/app"));
     }
 
     #[test]
@@ -1750,6 +1811,13 @@ mod tests {
         let mut bad = good.clone();
         bad.evidence[0].certificate = "A".repeat(40);
         assert_eq!(bad.problem(), Some("evidence"));
+        // The verifier reads a lowercase input digest only, so the proposer refuses upper case.
+        let mut bad = good.clone();
+        bad.input_digest = format!("sha256:{}", "C".repeat(64));
+        assert_eq!(bad.problem(), Some("inputDigest"));
+        let mut bad = good.clone();
+        bad.input_digest = "c".repeat(64);
+        assert_eq!(bad.problem(), Some("inputDigest"));
         let mut text = serde_json::to_value(&good).unwrap();
         text["note"] = json!("Synthetic free text");
         assert!(serde_json::from_value::<Learning>(text).is_err());

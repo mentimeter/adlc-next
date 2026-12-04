@@ -424,7 +424,7 @@ pub(crate) fn row(
     now: u64,
     follow_sessions: bool,
 ) -> Option<Row> {
-    let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+    let entries: Vec<Value> = state::read_log_tail(dir)
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
