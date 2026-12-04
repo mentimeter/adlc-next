@@ -1,6 +1,7 @@
 use crate::{config_only_between, config_only_diff, diff_between};
 use adlc_conformance::fixture::Scratch;
-use std::{io::Write, path::Path, process::Stdio};
+use adlc_conformance::test_env::{git_in, git_in_with_input};
+use std::path::Path;
 
 const RUN: &str = "RUN-123";
 
@@ -15,48 +16,13 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str], input: Option<&str>) -> String {
-        let mut command = adlc_conformance::test_env::git();
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(key);
-            }
+        match input {
+            Some(input) => git_in_with_input(&self.0, args, input),
+            None => git_in(&self.0, args),
         }
-        let mut child = command
-            .current_dir(&self.0)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .env("GIT_AUTHOR_NAME", "Fixture")
-            .env("GIT_AUTHOR_EMAIL", "fixture@example.test")
-            .env("GIT_COMMITTER_NAME", "Fixture")
-            .env("GIT_COMMITTER_EMAIL", "fixture@example.test")
-            .args(args)
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if let Some(input) = input {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
-        }
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap().trim().into()
+        .unwrap()
+        .trim()
+        .into()
     }
 
     fn set(&self, path: &str, mode: &str, content: &str) {

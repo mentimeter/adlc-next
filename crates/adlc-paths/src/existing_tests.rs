@@ -634,22 +634,13 @@ mod tests {
         let root = scratch.path.clone();
         std::fs::create_dir_all(root.join("tests")).unwrap();
         let git = |args: &[&str]| {
-            let status = adlc_conformance::test_env::git()
-                .arg("-C")
-                .arg(&root)
-                .args([
-                    "-c",
-                    "user.name=Synthetic",
-                    "-c",
-                    "user.email=synthetic@example.invalid",
-                ])
-                .args(args)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .output()
-                .unwrap();
-            assert!(status.status.success(), "{args:?}: {status:?}");
-            String::from_utf8(status.stdout).unwrap()
+            let identity = [
+                "-c",
+                "user.name=Synthetic",
+                "-c",
+                "user.email=synthetic@example.invalid",
+            ];
+            adlc_conformance::test_env::git_in(&root, &[&identity[..], args].concat()).unwrap()
         };
         git(&["init", "-q"]);
         std::fs::write(root.join("tests/fee.test.ts"), "it('a', () => {});\n").unwrap();
