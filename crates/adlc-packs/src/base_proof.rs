@@ -623,7 +623,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         paths.insert(file.path);
     }
     let paths: Vec<_> = paths.into_iter().collect();
-    steps::refuse_unsafe_test_data(packs, &data, &paths)?;
+    steps::refuse_unsafe_test_data(packs, &data, &paths, false)?;
     proof.tests = paths
         .iter()
         .filter(|p| crate::test_data::is_test_or_data(packs, &data, p))

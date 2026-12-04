@@ -26,6 +26,16 @@ macro_rules! predict_test_edits {
 }
 pub(crate) use predict_test_edits;
 
+/// The planner sentence for a file that a test needs and `test-first` may not write, such as
+/// a schema (contract §4, "New test files"). Only plans with a `test-first` step carry it.
+macro_rules! build_route {
+    () => {
+        " Schemas/non-test files tests need: ### Changes; build adds them."
+    };
+}
+/// [`build_route`] for a brief at its word limit.
+const SHORT_BUILD_ROUTE: &str = " Build adds schemas/code.";
+
 macro_rules! request_check_plan {
     () => {
         concat!(
@@ -86,6 +96,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
 {ticketShape}
 "#,
     request_check_plan!(),
+    build_route!(),
     r#"
 Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
 spec.md:
@@ -116,6 +127,7 @@ const CHANGE_BRIEF: &str = concat!(
 Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit only spec.md.
 "#,
     request_check_plan!(),
+    build_route!(),
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
 Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
@@ -241,12 +253,16 @@ pub(crate) fn brief_with_issue_context(
     if word_count(&shorter) <= MAX_BRIEF_WORDS {
         return shorter;
     }
-    // Last, shorten the test edit text. It keeps the test-file globs.
-    render(&template.replacen(
-        predict_test_edits!(),
-        " Read nearby tests; list expected existing test edits under ## Changed tests above ---: - `<test file>`: <reason>. New tests only in {testFiles}.",
-        1,
-    ))
+    // Last, shorten the test edit text. It keeps the test-file globs and the build route.
+    render(
+        &template
+            .replacen(
+                predict_test_edits!(),
+                " Read nearby tests; list expected test edits under ## Changed tests above ---: - `<test file>`: <reason>. New tests only in {testFiles}.",
+                1,
+            )
+            .replacen(build_route!(), SHORT_BUILD_ROUTE, 1),
+    )
 }
 
 pub(crate) fn commit_next(run: &str) -> String {

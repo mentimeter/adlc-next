@@ -275,7 +275,7 @@ fn test_first_check(
     let module_tests = module_tests(ctx, base.map(|(base, _)| base), &files)?;
     let packs = manifest::builtin()?;
     let data = test_data_at_run_base(ctx)?;
-    refuse_unsafe_test_data(packs, &data, &files)?;
+    refuse_unsafe_test_data(packs, &data, &files, true)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
         freeze_without_tests(ctx, &ticket)?;
         return Ok(None);
@@ -336,17 +336,23 @@ fn test_first_check(
     Ok(proof)
 }
 
+/// The route for a file that a test needs and that `test-first` may not write (contract §4,
+/// "New test files"). The `test-first` refusals for such a file end with it.
+pub const WAITS_FOR_BUILD: &str = "A schema, a protected file or other code that a test needs changes at build. Let the test fail on it until then.";
+
 /// The test data of the run base's config (contract §6, "Test data files").
 pub(crate) fn test_data_at_run_base(ctx: &Ctx) -> Result<crate::test_data::TestData, PackError> {
     crate::test_data::TestData::at_base(ctx.top, &changes::base(ctx.run_dir)?)
 }
 
 /// Refuses a changed path that a `test.dataFiles` glob matches but that cannot be test
-/// data, such as a trust root. A pack test file is a test, so it passes.
-pub(crate) fn refuse_unsafe_test_data(
+/// data, such as a trust root. A pack test file is a test, so it passes. At `test-first`
+/// the next action also names the route for such a file: [`WAITS_FOR_BUILD`].
+pub fn refuse_unsafe_test_data(
     packs: &[manifest::Pack],
     data: &crate::test_data::TestData,
     files: &[String],
+    test_first: bool,
 ) -> Result<(), PackError> {
     let refused: Vec<String> = data
         .refused(
@@ -367,7 +373,10 @@ pub(crate) fn refuse_unsafe_test_data(
             if refused.len() == 1 { "A changed file" } else { "Changed files" },
             refused.join(", ")
         ),
-        "Restore those files (see git diff) and put the data in a plain data file under a test.dataFiles glob, then call done.",
+        format!(
+            "Restore those files (see git diff) and put the data in a plain data file under a test.dataFiles glob, then call done.{}",
+            if test_first { format!(" {WAITS_FOR_BUILD}") } else { String::new() }
+        ),
     )
     .with_cause("code-changed"))
 }
@@ -432,7 +441,9 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
                 "test-first changed code outside the #[cfg(test)] modules of {}.",
                 code.join(", ")
             ),
-            "Restore the code outside the test modules (see git diff) and change only tests, then call done. The code change belongs to build.",
+            format!(
+                "Restore the code outside the test modules (see git diff) and change only tests, then call done. {WAITS_FOR_BUILD}"
+            ),
         )
         .with_cause("code-changed"));
     }
