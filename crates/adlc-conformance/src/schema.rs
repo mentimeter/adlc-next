@@ -2335,6 +2335,8 @@ pub const SPECS: &[Spec] = &[
                             "grant-invalid",
                             "grant-request",
                             "grant-expired",
+                            "grant-not-yet",
+                            "grant-lifetime",
                             "grant-unknown-repository",
                             "grant-repository",
                             "grant-key",
