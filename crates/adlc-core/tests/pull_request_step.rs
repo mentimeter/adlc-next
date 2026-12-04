@@ -276,6 +276,19 @@ fn repository_from_origin_url() {
 }
 
 #[test]
+fn missing_origin_names_the_commands_to_add_fetch_and_set_its_head() {
+    let repo = Repo::new();
+    let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
+        .err()
+        .expect("a clone without origin refuses");
+    assert_eq!(error.code, "pull-request-host");
+    assert_eq!(
+        error.message,
+        "No origin is configured. Add it with `git remote add origin <url of the GitHub repository>`, fetch it with `git fetch origin`, and set its head with `git remote set-head origin --auto`, then retry."
+    );
+}
+
+#[test]
 fn missing_token_names_gh_token() {
     const CHILD: &str = "ADLC_PULL_REQUEST_MISSING_TOKEN_TEST";
     if std::env::var_os(CHILD).is_none() {

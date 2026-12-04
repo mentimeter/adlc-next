@@ -4,7 +4,7 @@ import { fakeContext } from "./fake-context.mjs";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
-const nativeTimeout = setTimeout, nativeNow = Date.now;
+const nativeTimeout = setTimeout, nativeClear = clearTimeout, nativeNow = Date.now;
 const actions = [];
 for await (const line of createInterface({ input: process.stdin })) actions.push(JSON.parse(line));
 const options = actions[0]?.harness ?? {}, timers = [], core = [];
@@ -70,8 +70,29 @@ globalThis.setTimeout = (callback, ms, ...args) => {
     graceTimers.push(timer);
     return timer;
   }
-  return nativeTimeout(callback, unscaled ? ms : ms * scale, ...args);
+  if (unscaled) return nativeTimeout(callback, ms, ...args);
+  if (manualTime !== undefined || scale === 1) return nativeTimeout(callback, ms * scale, ...args);
+  return new ScaledTimer(() => callback(...args), ms);
 };
+globalThis.clearTimeout = timer => timer instanceof ScaledTimer ? timer.close() : nativeClear(timer);
+// A scaled timer is due on the same clock as Date.now(). Node fires a native timer by a whole-millisecond clock
+// that is not the one Date.now() reads, so it can fire up to one real millisecond early. At a scale of 0.01 that
+// is 100 virtual milliseconds. The timer arms again until Date.now() reaches its due time.
+class ScaledTimer {
+  #fire; #handle; #due; #referenced = true;
+  constructor(fire, ms) { this.#fire = fire; this.#due = Date.now() + ms; this.#arm(ms); }
+  #arm(ms) {
+    this.#handle = nativeTimeout(() => {
+      const left = this.#due - Date.now();
+      if (left > 0) this.#arm(left); else this.#fire();
+    }, Math.max(0, ms * scale));
+    if (!this.#referenced) this.#handle.unref();
+  }
+  close() { nativeClear(this.#handle); return this; }
+  ref() { this.#referenced = true; this.#handle.ref(); return this; }
+  unref() { this.#referenced = false; this.#handle.unref(); return this; }
+  hasRef() { return this.#handle.hasRef(); }
+}
 const plugin = await loadPlugin();
 // Preserve a supplied project path: process.cwd() already resolves directory symlinks.
 const fake = fakeContext(options.directory ?? process.cwd(), { ...options, waitSlowDone: () => slowDone });

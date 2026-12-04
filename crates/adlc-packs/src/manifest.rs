@@ -252,6 +252,11 @@ pub struct TestModules {
     pub import_item: Option<String>,
     /// The token between the parts of an import path, such as `::`.
     pub path_separator: Option<String>,
+    /// The grammar node kinds of an item whose attributes can import macros, such as `mod_item`.
+    pub macro_import_items: Vec<String>,
+    /// Texts that mark an attribute, without whitespace, as one that imports macros, such as
+    /// `macro_use`.
+    pub macro_import_attributes: Vec<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -884,6 +889,14 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .unwrap_or_default(),
                     import_item: rule["importItem"].as_str().map(String::from),
                     path_separator: rule["pathSeparator"].as_str().map(String::from),
+                    macro_import_items: rule
+                        .get("macroImportItems")
+                        .map(strings)
+                        .unwrap_or_default(),
+                    macro_import_attributes: rule
+                        .get("macroImportAttributes")
+                        .map(strings)
+                        .unwrap_or_default(),
                 })
             })
             .transpose()?,

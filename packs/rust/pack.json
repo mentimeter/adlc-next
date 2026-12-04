@@ -25,7 +25,9 @@
     ],
     "definitionItems": ["macro_definition"],
     "importItem": "use_declaration",
-    "pathSeparator": "::"
+    "pathSeparator": "::",
+    "macroImportItems": ["mod_item", "extern_crate_declaration"],
+    "macroImportAttributes": ["macro_use"]
   },
   "testFocusSkipMarkers": ["#[ignore"],
   "mutation": {
