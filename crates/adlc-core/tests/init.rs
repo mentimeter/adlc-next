@@ -1124,3 +1124,214 @@ fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
         .unwrap();
     assert!(left.stdout.is_empty(), "the probe leaves no ref on origin");
 }
+
+fn verify_workflow_path(r: &Repo) -> std::path::PathBuf {
+    r.0.join(adlc_core::init::VERIFY_WORKFLOW_PATH)
+}
+
+#[test]
+fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
+    let r = Repo::new();
+    for args in [
+        &["init", "--verify-ci", "--verify-ci"][..],
+        &["init", "--verify-ci", "--unsigned"],
+        &["init", "--verify-ci", "extra"],
+    ] {
+        let o = r.command(BIN).args(args).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!r.0.join(".github").exists());
+    // Help and shell completion read the verb table.
+    let o = r
+        .command(BIN)
+        .args(["__complete", "init", "--"])
+        .output()
+        .unwrap();
+    let flags = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(flags.lines().any(|line| line == "--verify-ci"), "{flags}");
+    let o = r.command(BIN).arg("--help").output().unwrap();
+    let help = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        help.contains("init [--learn-ci [--unsigned]] [--verify-ci]"),
+        "{help}"
+    );
+    let o = r
+        .command(BIN)
+        .args(["init", "--verify-ci"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("verify-ci: added (.github/workflows/adlc-verify.yml)"),
+        "{text}"
+    );
+    assert!(text.contains("required status check"), "{text}");
+    assert!(
+        text.contains("adlc-verify.yml, commit them"),
+        "the next line names the new file: {text}"
+    );
+    let path = verify_workflow_path(&r);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        adlc_core::init::current_verify_workflow()
+    );
+    // A present file is never changed, also with the learn job in the same call.
+    fs::write(&path, "# owned by the repository\n").unwrap();
+    let o = r
+        .command(BIN)
+        .args(["init", "--verify-ci", "--learn-ci"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("verify-ci: kept (.github/workflows/adlc-verify.yml)"),
+        "{text}"
+    );
+    assert!(text.contains("learn-ci: added"), "{text}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# owned by the repository\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn init_verify_ci_refuses_a_symlinked_workflows_folder() {
+    let r = Repo::new();
+    let elsewhere = r.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::create_dir_all(r.0.join(".github")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, r.0.join(".github/workflows")).unwrap();
+    let o = r
+        .command(BIN)
+        .args(["init", "--verify-ci"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(1), "{text}");
+    assert!(text.contains("init --verify-ci again"), "{text}");
+    assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+}
+
+/// The text of the YAML step whose `name:` or `uses:` line contains `marker`, up to the next step.
+fn step<'a>(workflow: &'a str, marker: &str) -> &'a str {
+    let start = workflow
+        .match_indices("\n      - ")
+        .map(|(at, _)| at + 1)
+        .find(|at| workflow[*at..].lines().next().unwrap().contains(marker))
+        .unwrap_or_else(|| panic!("no step with {marker}"));
+    let rest = &workflow[start + 1..];
+    let end = rest.find("\n      - ").map_or(rest.len(), |at| at + 1);
+    &workflow[start..start + 1 + end]
+}
+
+#[test]
+fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
+    let text = adlc_core::init::current_verify_workflow();
+    assert!(!text.contains("@VERSION@"));
+    assert!(text.contains(&format!("ADLC_NEXT_VERSION: '{}'", adlc_core::version())));
+
+    // Empty default permissions; the one job asks only for what it needs.
+    assert!(text.contains("\npermissions: {}\n"), "{text}");
+    let (_, job) = text.split_once("\n    permissions:\n").unwrap();
+    let (job_permissions, _) = job.split_once("\n    steps:\n").unwrap();
+    let job_permissions: Vec<_> = job_permissions
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(text.matches("permissions:").count(), 2, "{text}");
+    assert_eq!(job_permissions, ["contents: read", "pull-requests: write"]);
+    assert!(!text.contains("secrets."));
+    assert!(!text.contains("id-token"));
+
+    // Every action is pinned to a full commit SHA.
+    let uses: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("- uses: ")
+                .or_else(|| line.trim_start().strip_prefix("uses: "))
+        })
+        .collect();
+    assert!(!uses.is_empty());
+    for action in uses {
+        let (_, reference) = action.split_once('@').unwrap();
+        let sha = reference.split_whitespace().next().unwrap();
+        assert!(
+            sha.len() == 40
+                && sha
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{action}"
+        );
+    }
+
+    // The base, never the head: the trigger runs this file from the repository's branch, the
+    // checkout is the base commit, and nothing reads the head's files or runs its code.
+    assert!(text.contains("\n  pull_request_target:\n"), "{text}");
+    assert!(!text.contains("\n  pull_request:"), "{text}");
+    let checkout = step(&text, "actions/checkout@");
+    assert!(
+        checkout.contains("ref: ${{ github.event.pull_request.base.sha }}"),
+        "{checkout}"
+    );
+    assert!(
+        checkout.contains("persist-credentials: false"),
+        "{checkout}"
+    );
+    assert_eq!(text.matches("actions/checkout@").count(), 1);
+    for head in [
+        "head.ref",
+        "head.repo",
+        "github.head_ref",
+        "merge_commit_sha",
+        "git checkout",
+        "git switch",
+        "git worktree",
+        "git show",
+        "config.json",
+    ] {
+        let used = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .any(|line| line.contains(head));
+        assert!(!used, "the workflow must not use {head}");
+    }
+    let fetch = step(&text, "Fetch the head commit");
+    assert!(
+        fetch.contains("git cat-file -e \"$HEAD_SHA^{commit}\""),
+        "{fetch}"
+    );
+    // The base commit's config sets the mode; --mode warn is only the fallback.
+    let verify = step(&text, "name: adlc-next verify");
+    assert!(
+        verify.contains("verify --base \"$BASE_SHA\" --head \"$HEAD_SHA\""),
+        "{verify}"
+    );
+    assert!(verify.contains("--mode warn"), "{verify}");
+    assert!(!verify.contains("--allow-eval"), "{verify}");
+    assert!(
+        verify.contains("BASE_SHA: ${{ github.event.pull_request.base.sha }}"),
+        "{verify}"
+    );
+
+    // The archive is checked against the release's checksum file before anything runs it.
+    let install = step(&text, "Install adlc-next");
+    let download = install.find("gh release download").unwrap();
+    assert!(
+        install[download..].contains("--pattern SHA256SUMS"),
+        "{install}"
+    );
+    let check = install.find("sha256sum --check --strict").unwrap();
+    let unpack = install.find("tar -xzf").unwrap();
+    let first_run = install.find("adlc-bin/adlc-next\" --version").unwrap();
+    assert!(
+        download < check && check < unpack && unpack < first_run,
+        "{install}"
+    );
+    assert!(install.contains("set -euo pipefail"), "{install}");
+    assert!(text.find("Install adlc-next").unwrap() < text.find("verify --base").unwrap());
+}
