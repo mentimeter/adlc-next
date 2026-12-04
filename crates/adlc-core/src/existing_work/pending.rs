@@ -630,41 +630,31 @@ mod tests {
     use super::*;
     use crate::{
         git,
-        testutil::{Scratch, temp_repo},
+        testutil::{self, Scratch, temp_repo},
     };
-
-    fn run(dir: &Path, args: &[&str]) -> String {
-        let output = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).unwrap().trim().to_string()
-    }
 
     fn fixture() -> (Scratch, Repo, Map<String, Value>, Value) {
         let dir = temp_repo("pending-existing");
         fs::write(dir.join("file"), "base\n").unwrap();
-        run(&dir, &["add", "file"]);
-        run(&dir, &["commit", "-qm", "Base"]);
-        let base = run(&dir, &["rev-parse", "HEAD"]);
-        run(&dir, &["update-ref", "refs/remotes/origin/main", &base]);
-        run(
+        testutil::git(&dir, &["add", "file"]).unwrap();
+        testutil::git(&dir, &["commit", "-qm", "Base"]).unwrap();
+        let base = testutil::git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        testutil::git(&dir, &["update-ref", "refs/remotes/origin/main", &base]).unwrap();
+        testutil::git(
             &dir,
             &[
                 "symbolic-ref",
                 "refs/remotes/origin/HEAD",
                 "refs/remotes/origin/main",
             ],
-        );
-        run(&dir, &["switch", "-qc", "topic"]);
+        )
+        .unwrap();
+        testutil::git(&dir, &["switch", "-qc", "topic"]).unwrap();
         fs::write(dir.join("file"), "change\n").unwrap();
-        run(&dir, &["commit", "-qam", "Change"]);
+        testutil::git(&dir, &["commit", "-qam", "Change"]).unwrap();
         let repo = git::discover(&dir).unwrap();
         let work = local::gather(&repo).unwrap();
         let start = json!({"op":"start", "session":"s", "request":"Check the change", "capabilities":{"questions":true}}).as_object().unwrap().clone();
@@ -719,16 +709,16 @@ mod tests {
         assert!(exists(&repo, "s").unwrap());
         assert!(!exists(&repo, "other").unwrap());
 
-        run(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]);
+        testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]).unwrap();
         assert_eq!(
             peek(&repo, "s").unwrap_err().code,
             "existing-work-choice-stale"
         );
         assert!(exists(&repo, "s").unwrap());
-        run(&repo.top, &["switch", "-qc", "other"]);
+        testutil::git(&repo.top, &["switch", "-qc", "other"]).unwrap();
         let other = git::discover(&repo.top).unwrap();
         assert!(exists(&other, "s").unwrap());
-        run(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"]);
+        testutil::git(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"]).unwrap();
         assert!(exists(&other, "s").unwrap());
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
 
@@ -892,17 +882,18 @@ mod tests {
         for choice in [EXISTING, NEW] {
             let (_scratch, repo, start, work) = fixture();
             let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-            run(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]);
+            testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]).unwrap();
             assert_eq!(
                 take(&repo, "s", &answer(&question_id, choice))
                     .unwrap_err()
                     .code,
                 "existing-work-choice-stale"
             );
-            run(
+            testutil::git(
                 &repo.top,
                 &["reset", "--hard", work["head"].as_str().unwrap()],
-            );
+            )
+            .unwrap();
             assert!(
                 take(&repo, "s", &answer(&question_id, choice))
                     .unwrap()
@@ -915,7 +906,7 @@ mod tests {
     fn changed_branch_and_base_refuse_and_keep_pending() {
         let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        run(&repo.top, &["switch", "-qc", "other"]);
+        testutil::git(&repo.top, &["switch", "-qc", "other"]).unwrap();
         let other = git::discover(&repo.top).unwrap();
         assert_eq!(
             take(&other, "s", &answer(&question_id, NEW))
@@ -923,29 +914,31 @@ mod tests {
                 .code,
             "existing-work-choice-stale"
         );
-        run(&repo.top, &["switch", "-q", "topic"]);
-        run(
+        testutil::git(&repo.top, &["switch", "-q", "topic"]).unwrap();
+        testutil::git(
             &repo.top,
             &[
                 "update-ref",
                 "refs/remotes/origin/main",
                 work["head"].as_str().unwrap(),
             ],
-        );
+        )
+        .unwrap();
         assert_eq!(
             take(&repo, "s", &answer(&question_id, NEW))
                 .unwrap_err()
                 .code,
             "existing-work-choice-stale"
         );
-        run(
+        testutil::git(
             &repo.top,
             &[
                 "update-ref",
                 "refs/remotes/origin/main",
                 work["base"].as_str().unwrap(),
             ],
-        );
+        )
+        .unwrap();
         assert!(peek(&repo, "s").unwrap().is_some());
     }
 
@@ -959,7 +952,7 @@ mod tests {
                 .is_some()
         );
         // A successful start may itself move HEAD before finishing the question.
-        run(&repo.top, &["commit", "--allow-empty", "-qm", "Started"]);
+        testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Started"]).unwrap();
         finish(&repo, "s", &question_id).unwrap();
         assert_eq!(peek(&repo, "s").unwrap(), None);
     }
@@ -969,7 +962,7 @@ mod tests {
         let (_scratch, repo, start, work) = fixture();
         let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
         assert!(!discard_stale_on_start(&repo, "s").unwrap());
-        run(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]);
+        testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]).unwrap();
         assert_eq!(
             peek(&repo, "s").unwrap_err().code,
             "existing-work-choice-stale"
@@ -1004,7 +997,7 @@ mod tests {
     fn explicit_start_discards_changed_branch_or_base() {
         let (_scratch, repo, start, work) = fixture();
         let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        run(&repo.top, &["switch", "-qc", "other"]);
+        testutil::git(&repo.top, &["switch", "-qc", "other"]).unwrap();
         // A stale Repo must not cause deletion based on outdated branch data.
         assert_eq!(
             discard_stale_on_start(&repo, "s").unwrap_err().code,
@@ -1014,14 +1007,15 @@ mod tests {
         assert!(discard_stale_on_start(&other, "s").unwrap());
         let second = ask(&other, "s", &start, &local::gather(&other).unwrap()).unwrap();
         assert_ne!(first_id, id(&second));
-        run(
+        testutil::git(
             &repo.top,
             &[
                 "update-ref",
                 "refs/remotes/origin/main",
                 work["head"].as_str().unwrap(),
             ],
-        );
+        )
+        .unwrap();
         assert!(discard_stale_on_start(&other, "s").unwrap());
         assert_eq!(peek(&other, "s").unwrap(), None);
     }
@@ -1043,16 +1037,17 @@ mod tests {
             "existing-work-pending-invalid"
         );
         assert!(dir.join(FILE).exists());
-        run(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]);
+        testutil::git(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]).unwrap();
         assert_eq!(
             discard_stale_on_start(&repo, "s").unwrap_err().code,
             "existing-work-pending-invalid"
         );
         assert!(dir.join(FILE).exists());
-        run(
+        testutil::git(
             &repo.top,
             &["symbolic-ref", local::BASE_REF, "refs/remotes/origin/main"],
-        );
+        )
+        .unwrap();
         pending.question.options.reverse();
         save(&dir, &pending).unwrap();
         let before = fs::read(dir.join(FILE)).unwrap();
@@ -1073,9 +1068,10 @@ mod tests {
             let (_scratch, repo, start, work) = fixture();
             let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
             if delete_symbolic {
-                run(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]);
+                testutil::git(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]).unwrap();
             } else {
-                run(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"]);
+                testutil::git(&repo.top, &["update-ref", "-d", "refs/remotes/origin/main"])
+                    .unwrap();
             }
             assert_eq!(
                 local::gather(&repo).unwrap_err().code,
@@ -1099,19 +1095,21 @@ mod tests {
                 "unknown-question"
             );
             if delete_symbolic {
-                run(
+                testutil::git(
                     &repo.top,
                     &["symbolic-ref", local::BASE_REF, "refs/remotes/origin/main"],
-                );
+                )
+                .unwrap();
             } else {
-                run(
+                testutil::git(
                     &repo.top,
                     &[
                         "update-ref",
                         "refs/remotes/origin/main",
                         work["base"].as_str().unwrap(),
                     ],
-                );
+                )
+                .unwrap();
             }
             let next = ask(&repo, "s", &start, &work).unwrap();
             assert_ne!(first_id, id(&next));
@@ -1127,11 +1125,15 @@ mod tests {
     fn explicit_start_discards_origin_head_that_is_not_a_commit() {
         let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        let blob = run(&repo.top, &["hash-object", "-w", "file"]);
-        run(
+        let blob = testutil::git(&repo.top, &["hash-object", "-w", "file"])
+            .unwrap()
+            .trim()
+            .to_string();
+        testutil::git(
             &repo.top,
             &["update-ref", "refs/remotes/origin/main", &blob],
-        );
+        )
+        .unwrap();
         assert_eq!(
             local::gather(&repo).unwrap_err().code,
             "existing-work-no-base"
@@ -1151,7 +1153,7 @@ mod tests {
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
         let sibling = crate::testutil::temp_dir("pending-sibling");
         fs::remove_dir(&sibling).unwrap();
-        run(
+        testutil::git(
             &repo.top,
             &[
                 "worktree",
@@ -1161,7 +1163,8 @@ mod tests {
                 sibling.to_str().unwrap(),
                 "HEAD",
             ],
-        );
+        )
+        .unwrap();
         let other = git::discover(&sibling).unwrap();
         assert!(!exists(&other, "s").unwrap());
         assert!(exists(&repo, "s").unwrap());

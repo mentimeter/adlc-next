@@ -180,23 +180,14 @@ fn the_message_lists_at_most_ten_findings() {
     assert!(text.ends_with("- and 2 more."), "{text}");
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = adlc_conformance::test_env::git()
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .unwrap();
-    assert!(status.success(), "{args:?}");
-}
-
 fn commit(dir: &Path, files: &[(&str, &str)], message: &str) {
     for (path, text) in files {
         let path = dir.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    git(dir, &["add", "--all"]);
-    git(dir, &["commit", "--quiet", "-m", message]);
+    crate::testutil::git(dir, &["add", "--all"]).unwrap();
+    crate::testutil::git(dir, &["commit", "--quiet", "-m", message]).unwrap();
 }
 
 /// A run whose base has `legacy_export`, and whose branch removes it.
