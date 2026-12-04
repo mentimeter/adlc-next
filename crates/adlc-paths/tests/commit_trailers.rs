@@ -67,4 +67,8 @@ fn the_scoped_commit_hint_names_the_trailer_message() {
         next.contains("A second `-m` may hold only `Key: value` trailer lines."),
         "{next}"
     );
+    assert!(
+        next.contains("Put a body paragraph inside the first `-m`."),
+        "{next}"
+    );
 }

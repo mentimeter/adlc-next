@@ -10687,6 +10687,8 @@ A commit may add a second `-m` that holds only trailer lines, such as
 - each value is not empty and holds no control character;
 - it is literal text, with no expansion.
 
+A body paragraph goes inside the first `-m`, not in a second one. The denial of another second message says so.
+
 The forms qualify only when:
 
 - each command runs alone or as a part of a command list ("Command lists"), from the repository root;
