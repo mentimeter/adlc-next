@@ -439,7 +439,8 @@ fn package_fixture(name: &str) -> adlc_conformance::fixture::Scratch {
         "[package]\nname = \"core\"\nversion = \"0.1.0\"\n\n[lib]\nname = \"other\"\n",
     )
     .unwrap();
-    let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\ncase \"$1\" in\n  tree)\n    case \"$*\" in *'--depth 0'*) set -- roots \"$@\";; *) set -- tree \"$@\";; esac\n    case \"$*\" in *' -p '*) cat \"$1-related\";; *) cat \"$1-selected\";; esac\n    exit \"$(cat tree-exit 2>/dev/null || echo 0)\";;\n  test) printf 'test result: ok. 1 passed; 0 failed\\n';;\n  *) exit 2;;\nesac\n";
+    // The dependents listings read their own files, so the build checks below stay apart.
+    let script = "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\ncase \"$1\" in\n  tree)\n    case \"$*\" in *' -i '*) cat dependents; exit \"$(cat dependents-exit 2>/dev/null || echo 0)\";; *'{p}') cat roots-list; exit 0;; esac\n    case \"$*\" in *'--depth 0'*) set -- roots \"$@\";; *) set -- tree \"$@\";; esac\n    case \"$*\" in *' -p '*) cat \"$1-related\";; *) cat \"$1-selected\";; esac\n    exit \"$(cat tree-exit 2>/dev/null || echo 0)\";;\n  test) printf 'test result: ok. 1 passed; 0 failed\\n';;\n  *) exit 2;;\nesac\n";
     fs::write(top.join("cargo"), script).unwrap();
     fs::set_permissions(top.join("cargo"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(top.join("tree-selected"), SELECTED_TREE).unwrap();
@@ -452,6 +453,8 @@ fn package_fixture(name: &str) -> adlc_conformance::fixture::Scratch {
     )
     .unwrap();
     fs::write(top.join("roots-related"), format!("{PACKAGE_LINE}\n")).unwrap();
+    fs::write(top.join("dependents"), format!("{PACKAGE_LINE}\n")).unwrap();
+    fs::write(top.join("roots-list"), SELECTED_ROOTS).unwrap();
     scratch
 }
 
@@ -525,6 +528,8 @@ fn package_form_runs_the_nearest_package_after_matching_builds() {
     assert_eq!(
         calls(top),
         [
+            "tree -q --depth 0 --prefix none -f {p}",
+            "tree -q -i core -e normal,build,dev --prefix none -f {p}",
             "tree -q --prefix none -f {p} {f}",
             "tree -q --prefix none -f {p} {f} -p core",
             "tree -q --depth 0 --prefix none -f {p} {f}",
@@ -594,10 +599,15 @@ fn package_form_falls_back_for_flags_and_unclear_manifests() {
     for command in [
         "./cargo test --features extra",
         "./cargo test --all-features",
-        "./cargo test --workspace",
         "./cargo +stable test",
-        "./cargo test -p core",
         "./cargo nextest run",
+        // Only the options that the pack names may follow the runner.
+        "./cargo test --release",
+        "./cargo test --package=core",
+        "./cargo test -p",
+        "./cargo test -p -core",
+        "./cargo test -p 'two words'",
+        "./cargo test --offline -- --nocapture",
     ] {
         let (commands, records) = package_candidates(top, command, &["crates/core/src/lib.rs"]);
         assert!(
@@ -674,4 +684,93 @@ fn package_form_keeps_variable_assignments_on_every_command() {
             && same.related.ends_with(" -p core")),
         "{plan:?}"
     );
+}
+
+#[test]
+fn package_form_narrows_a_scoped_command_and_keeps_its_options() {
+    let scratch = package_fixture("related-package-scoped");
+    let top = &scratch.path;
+    let selected = "./cargo test --offline -p core --package cli";
+    let (commands, records) = package_candidates(top, selected, &["crates/core/src/lib.rs"]);
+    let command = "./cargo test -p core --offline";
+    assert_eq!(commands["crates/core/src/lib.rs"], command);
+    assert_eq!(records[command]["passed"], true, "{records:?}");
+    // The listings and the selected trees run as the selected command; the related ones keep
+    // only the options that do not pick packages.
+    assert_eq!(
+        calls(top),
+        [
+            "tree -q --depth 0 --prefix none -f {p} --offline -p core --package cli",
+            "tree -q -i core -e normal,build,dev --prefix none -f {p} --offline -p core --package cli",
+            "tree -q --prefix none -f {p} {f} --offline -p core --package cli",
+            "tree -q --prefix none -f {p} {f} -p core --offline",
+            "tree -q --depth 0 --prefix none -f {p} {f} --offline -p core --package cli",
+            "tree -q --depth 0 --prefix none -f {p} {f} -p core --offline",
+            "test -p core --offline",
+        ]
+    );
+    let (commands, _) =
+        package_candidates(top, "./cargo test --workspace", &["crates/core/src/lib.rs"]);
+    assert_eq!(commands["crates/core/src/lib.rs"], "./cargo test -p core");
+}
+
+#[test]
+fn package_form_adds_each_tested_dependent_and_no_other_package() {
+    let scratch = package_fixture("related-package-dependents");
+    let top = &scratch.path;
+    // `cli` depends on `core` and is tested; `serde` is not tested, so it is no root.
+    fs::write(
+        top.join("dependents"),
+        format!("{PACKAGE_LINE}\ncli v0.1.0 (/w/crates/cli) \nserde v1.0.0\ncli v0.1.0 (/w/crates/cli) (*)\n"),
+    )
+    .unwrap();
+    let (commands, records) = package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
+    let command = "./cargo test -p core -p cli";
+    assert_eq!(commands["crates/core/src/lib.rs"], command);
+    assert_eq!(records[command]["sameBuild"], true, "{records:?}");
+    let calls = calls(top);
+    assert!(
+        calls.contains(&"tree -q --prefix none -f {p} {f} -p core -p cli".to_owned())
+            && calls.contains(&"test -p core -p cli".to_owned()),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn package_form_runs_the_selected_command_when_the_dependents_are_unclear() {
+    for (name, dependents, exit) in [
+        ("related-dependents-fail", format!("{PACKAGE_LINE}\n"), "1"),
+        ("related-dependents-empty", String::new(), "0"),
+        (
+            "related-dependents-without-package",
+            "cli v0.1.0\n".into(),
+            "0",
+        ),
+        (
+            "related-dependents-odd-line",
+            format!("{PACKAGE_LINE}\n-p v0\n"),
+            "0",
+        ),
+    ] {
+        let scratch = package_fixture(name);
+        let top = &scratch.path;
+        fs::write(top.join("dependents"), dependents).unwrap();
+        fs::write(top.join("dependents-exit"), exit).unwrap();
+        let (commands, records) =
+            package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
+        assert!(
+            commands.is_empty() && records.is_empty(),
+            "{name}: {commands:?} {records:?}"
+        );
+        assert!(
+            !calls(top).iter().any(|call| call.starts_with("test")),
+            "{name}: no related baseline may run"
+        );
+    }
+    // A package that the selected command does not test has no related command either.
+    let scratch = package_fixture("related-dependents-not-a-root");
+    let top = &scratch.path;
+    fs::write(top.join("roots-list"), "cli v0.1.0 (/w/crates/cli) \n").unwrap();
+    let (commands, records) = package_candidates(top, "./cargo test", &["crates/core/src/lib.rs"]);
+    assert!(commands.is_empty() && records.is_empty(), "{commands:?}");
 }

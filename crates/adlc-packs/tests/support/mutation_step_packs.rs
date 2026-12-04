@@ -1609,8 +1609,9 @@ fn same_key_check_that_finishes_the_next_mutant_reports_progress() {
         verdict,
         Verdict::Progressed {
             message: format!(
-                "Ran 2 of {} mutants; call done to continue.",
-                result["mutants"].as_array().unwrap().len()
+                "Ran 2 of {} mutants; call done to continue.{}",
+                result["mutants"].as_array().unwrap().len(),
+                crate::mutation::estimate(&result, result["mutants"].as_array().unwrap().len() - 2)
             ),
             next: "Call done to continue the saved mutation run.".into(),
         }
@@ -1624,8 +1625,9 @@ fn different_key_check_that_finishes_a_mutant_counts() {
         verdict,
         Verdict::NotReady {
             message: format!(
-                "Ran 1 of {} mutants; call done to continue.",
-                result["mutants"].as_array().unwrap().len()
+                "Ran 1 of {} mutants; call done to continue.{}",
+                result["mutants"].as_array().unwrap().len(),
+                crate::mutation::estimate(&result, result["mutants"].as_array().unwrap().len() - 1)
             ),
             next: "Call done to continue the saved mutation run.".into(),
         }
@@ -1657,9 +1659,43 @@ fn resumed_call_that_finishes_a_mutant_reports_progress() {
     assert_eq!(
         Verdict::from(crate::mutation::pending_result(&result, reuse, 1).unwrap_err()),
         Verdict::Progressed {
-            message: format!("Ran 2 of {} mutants; call done to continue.", mutants.len()),
+            message: format!(
+                "Ran 2 of {} mutants; call done to continue. Estimated time left: about 1 min for 1 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
+                mutants.len()
+            ),
             next: "Call done to continue the saved mutation run.".into(),
         }
+    );
+}
+
+#[test]
+fn progress_estimates_the_time_left_from_the_mutants_that_finished() {
+    let mut mutants = vec![
+        json!({"id":"a","outcome":"killed","ms":120000,"command":"cargo test -p a"}),
+        json!({"id":"b","outcome":"survived","ms":60000,"command":"cargo test -p a"}),
+        // A carried kill took its time under another key, so it does not count.
+        json!({"id":"c","outcome":"killed","ms":1,"command":"cargo test -p a","carried":true}),
+    ];
+    mutants.extend((0..40).map(|i| json!({"id":format!("p{i}"),"outcome":"pending"})));
+    let result = json!({"key":"k","binaryVersion":crate::binary_version(),"baselineMs":5000,"mutants":mutants});
+    let error = crate::mutation::pending_result(&result, false, 0).unwrap_err();
+    assert_eq!(
+        error.message,
+        "Ran 3 of 43 mutants; call done to continue. Estimated time left: about 60 min for 40 pending mutants at about 90 s each (the mean of 2 finished mutants), over about 3 more done calls."
+    );
+    // A first call that finished no mutant still gives an estimate, from the baseline.
+    let mut first = result.clone();
+    for mutant in first["mutants"].as_array_mut().unwrap() {
+        mutant["outcome"] = json!("pending");
+        mutant["timeoutMs"] = json!(0);
+    }
+    let error = crate::mutation::pending_result(&first, false, 0).unwrap_err();
+    assert!(
+        error.message.ends_with(
+            " Estimated time left: about 4 min for 43 pending mutants at about 5 s each (the baseline test run, without rebuilds), over about 1 more done calls."
+        ),
+        "{}",
+        error.message
     );
 }
 
@@ -1678,7 +1714,10 @@ fn fresh_call_that_leaves_mutants_pending_counts() {
         assert_eq!(
             Verdict::from(crate::mutation::pending_result(&result, reuse, 0).unwrap_err()),
             Verdict::NotReady {
-                message: format!("Ran 1 of {} mutants; call done to continue.", mutants.len()),
+                message: format!(
+                    "Ran 1 of {} mutants; call done to continue. Estimated time left: about 1 min for 2 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
+                    mutants.len()
+                ),
                 next: "Call done to continue the saved mutation run.".into(),
             }
         );

@@ -116,9 +116,14 @@ The [mutator crate](../../crates/adlc-mutator/README.md) loads the grammar and t
 - removed `!`, negated conditions and removed early returns
 - removed expression statements that end in `;`: assignments, compound assignments, calls, `?` and `.await`
 
-When the test command is exactly `cargo test`, each mutant runs `cargo test -p <package>` for the package that holds
-the mutated file. This happens only when `cargo tree` shows the same packages and features for both commands. Otherwise
-the mutant runs the test command. [Related tests](../../docs/contract.md#mutation-related-tests) in the contract give
+When the test command is `cargo test`, each mutant runs only the tests that can link the mutated file:
+
+- the package that holds the file,
+- each tested package that depends on it.
+
+The test command may pick packages with `-p`, `--package` or `--workspace`, and may use `--offline`, `--locked` or
+`--frozen`. The narrow command runs only when `cargo tree` shows the same packages and features for both commands.
+Otherwise the mutant runs the test command. [Related tests](../../docs/contract.md#mutation-related-tests) in the contract give
 the rules.
 
 The engine reparses each mutant. A mutant that does not compile is `unviable`, not killed. The outcomes are in

@@ -1021,6 +1021,46 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
     }
     Ok(())
 }
+/// The time left for the pending mutants, so the agent and the owner can plan around it.
+/// Each pending mutant counts at the mean time of the mutants that this result finished.
+/// Before any finished, it counts at the selected baseline, which leaves out the rebuild.
+pub(crate) fn estimate(result: &Value, pending: usize) -> String {
+    let finished = result["mutants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| m["outcome"] != "pending" && m["carried"] != true && m["command"].is_string())
+        .filter_map(|m| m["ms"].as_u64())
+        .collect::<Vec<_>>();
+    let (each, basis) = if finished.is_empty() {
+        (
+            result["baselineMs"].as_u64().unwrap_or(0),
+            "the baseline test run, without rebuilds".to_owned(),
+        )
+    } else {
+        let count = u64::try_from(finished.len()).unwrap_or(u64::MAX);
+        (
+            finished
+                .iter()
+                .fold(0u64, |sum, ms| sum.saturating_add(*ms))
+                / count,
+            format!("the mean of {} finished mutants", finished.len()),
+        )
+    };
+    let total = each.saturating_mul(u64::try_from(pending).unwrap_or(u64::MAX));
+    // The work after the mutants keeps a 60 s reserve in each call.
+    let per_call = u64::try_from(crate::steps::STEP_BUDGET.as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_sub(60_000)
+        .max(1);
+    format!(
+        " Estimated time left: about {} min for {pending} pending mutants at about {} s each ({basis}), over about {} more done calls.",
+        total.div_ceil(60_000).max(1),
+        each.div_ceil(1000),
+        total.div_ceil(per_call).max(1)
+    )
+}
+
 fn no_progress(mutant: &Value, baseline: Duration) -> PackError {
     let received = mutant["timeoutMs"].as_u64().unwrap_or(0);
     if received == 0 {
@@ -1063,16 +1103,19 @@ pub(crate) fn pending_result(
             .iter()
             .find(|m| m["outcome"] == "pending")
             .expect("pending mutant");
-        return Err(no_progress(
+        let mut error = no_progress(
             mutant,
             Duration::from_millis(result["baselineMs"].as_u64().unwrap_or(0)),
-        ));
+        );
+        error.message.push_str(&estimate(result, pending));
+        return Err(error);
     }
     let mut error = PackError::new(
         format!(
-            "Ran {} of {} mutants; call done to continue.",
+            "Ran {} of {} mutants; call done to continue.{}",
             mutants.len() - pending,
-            mutants.len()
+            mutants.len(),
+            estimate(result, pending)
         ),
         "Call done to continue the saved mutation run.",
     );

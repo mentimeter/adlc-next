@@ -59,6 +59,28 @@ pub(crate) struct RelatedForm {
     pub package: Option<PackageKey>,
     pub same_build: Vec<SameBuild>,
     pub recheck: Option<RecheckForm>,
+    pub options: Option<RelatedOptions>,
+    pub dependents: Option<Dependents>,
+}
+/// The words that may follow `endsWith` in the selected command of a form with `package`.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RelatedOptions {
+    /// Words that the related command and its checks keep.
+    pub keep: Vec<String>,
+    /// Options whose next word names one package that the selected command tests.
+    pub select: Vec<String>,
+    /// Options that select every package of the workspace.
+    pub select_all: Vec<String>,
+}
+/// How the core finds the tested packages that depend on the mutated file's package.
+#[derive(Debug, Clone)]
+pub(crate) struct Dependents {
+    /// Lists the packages that the selected command tests, one per line, the name first.
+    pub roots: Vec<String>,
+    /// Lists `{package}` and the packages that depend on it, one per line, the name first.
+    pub args: Vec<String>,
+    /// The words added to the related command for each dependent `{package}`.
+    pub each: Vec<String>,
 }
 /// The arguments that run one earlier killing file alone, after the same words as the related form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -335,7 +357,60 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(RecheckForm { args, project })
                 })
                 .transpose()?;
+            let options = form
+                .get("options")
+                .map(|options| {
+                    let field = format!("related/{index}/options");
+                    let list = |name: &str| {
+                        options
+                            .get(name)
+                            .map(|words| word_list(&format!("{field}/{name}"), words))
+                            .transpose()
+                            .map(Option::unwrap_or_default)
+                    };
+                    let options = RelatedOptions {
+                        keep: list("keep")?,
+                        select: list("select")?,
+                        select_all: list("selectAll")?,
+                    };
+                    if package.is_none()
+                        || [&options.keep, &options.select, &options.select_all]
+                            .iter()
+                            .flat_map(|words| words.iter())
+                            .any(|word| !word.starts_with('-') || word.contains('{'))
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package has options, and each option starts with - and has no placeholder."
+                        )));
+                    }
+                    Ok(options)
+                })
+                .transpose()?;
+            let dependents = form
+                .get("dependents")
+                .map(|dependents| {
+                    let field = format!("related/{index}/dependents");
+                    let roots = word_list(&format!("{field}/roots"), &dependents["roots"])?;
+                    let args = word_list(&format!("{field}/args"), &dependents["args"])?;
+                    let each = word_list(&format!("{field}/each"), &dependents["each"])?;
+                    if package.is_none()
+                        || placeholders(&roots) != 0
+                        || misplaced(&roots)
+                        || placeholders(&args) != 1
+                        || misplaced(&args)
+                        || placeholders(&each) != 1
+                        || misplaced(&each)
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package has dependents. args and each contain {{package}} once as its own word, and roots has none."
+                        )));
+                    }
+                    Ok(Dependents { roots, args, each })
+                })
+                .transpose()?;
             related.push(RelatedForm {
+                options,
+                dependents,
                 ends_with,
                 args,
                 require_test: form["requireTest"].as_bool().unwrap(),

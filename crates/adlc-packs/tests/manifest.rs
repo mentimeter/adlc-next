@@ -397,6 +397,73 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
 }
 
 #[test]
+fn mutation_package_form_options_and_dependents_are_checked() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["mutation"] = json!({"related":[{
+        "endsWith":["runner","check"],
+        "args":["check","--unit","{package}"],
+        "requireTest":false,
+        "package":{"manifest":"unit.conf","table":"unit","key":"name"},
+        "options":{"keep":["--quiet"],"select":["--unit"],"selectAll":["--all"]},
+        "dependents":{"roots":["roots"],"args":["users","{package}"],"each":["--unit","{package}"]}
+    }]});
+    assert!(parse("rust", &value.to_string()).is_ok());
+    for (pointer, invalid) in [
+        ("/mutation/related/0/options/unknown", json!(true)),
+        ("/mutation/related/0/options/keep", json!([])),
+        ("/mutation/related/0/options/keep", json!(["quiet"])),
+        ("/mutation/related/0/options/select", json!(["--{package}"])),
+        ("/mutation/related/0/dependents/unknown", json!(true)),
+        (
+            "/mutation/related/0/dependents/roots",
+            json!(["roots", "{package}"]),
+        ),
+        ("/mutation/related/0/dependents/args", json!(["users"])),
+        (
+            "/mutation/related/0/dependents/args",
+            json!(["users", "{file}", "{package}"]),
+        ),
+        ("/mutation/related/0/dependents/each", json!(["--unit"])),
+        (
+            "/mutation/related/0/dependents/each",
+            json!(["--unit={package}"]),
+        ),
+    ] {
+        let mut changed = value.clone();
+        if pointer.ends_with("/unknown") {
+            let (parent, _) = pointer.rsplit_once('/').unwrap();
+            changed.pointer_mut(parent).unwrap()["unknown"] = invalid;
+        } else {
+            *changed.pointer_mut(pointer).unwrap() = invalid;
+        }
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/mutation/related/0"),
+            "{pointer}: {error}"
+        );
+    }
+    // Options and dependents name packages, so a form without a package has neither.
+    for field in ["options", "dependents"] {
+        let mut changed = value.clone();
+        let form = changed["mutation"]["related"][0].as_object_mut().unwrap();
+        form.remove("package");
+        form.insert("args".into(), json!(["check", "{file}"]));
+        form.remove(if field == "options" {
+            "dependents"
+        } else {
+            "options"
+        });
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains(&format!("/mutation/related/0/{field}")),
+            "{field}: {error}"
+        );
+    }
+}
+
+#[test]
 fn mutation_recheck_form_names_its_file_and_project_once() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["mutation"] = json!({"related":[{

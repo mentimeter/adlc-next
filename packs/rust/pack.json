@@ -35,6 +35,16 @@
         "args": ["test", "-p", "{package}"],
         "requireTest": false,
         "package": { "manifest": "Cargo.toml", "table": "package", "key": "name" },
+        "options": {
+          "keep": ["--offline", "--locked", "--frozen"],
+          "select": ["-p", "--package"],
+          "selectAll": ["--workspace"]
+        },
+        "dependents": {
+          "roots": ["tree", "-q", "--depth", "0", "--prefix", "none", "-f", "{p}"],
+          "args": ["tree", "-q", "-i", "{package}", "-e", "normal,build,dev", "--prefix", "none", "-f", "{p}"],
+          "each": ["-p", "{package}"]
+        },
         "sameBuild": [
           {
             "selected": ["tree", "-q", "--prefix", "none", "-f", "{p} {f}"],
