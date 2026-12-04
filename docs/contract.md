@@ -264,6 +264,17 @@ The rule does not recognize other ways to prove absence, such as a repository sc
 The refusal names the check and says: "Check N only proves that something is gone. Add a Done-when outcome for the
 behavior that stays, with a check that runs it." The planner brief says the same.
 
+#### Hidden characters above the line
+
+At `plan`, `questions` and `plan-approval`, the core refuses a spec when a line above the `---` line holds a hidden
+character. A terminal can hide such a character, or it can move, repaint or reorder the text around it. So the owner
+could approve text that they did not see.
+
+- A hidden character is a control character other than a line break or a tab. It is also a format, bidirectional or
+  line separator character, such as `U+200B` or `U+202E`.
+- One problem names each such line and the characters on it as `U+XXXX`.
+- The pull request gate applies the same rule to the spec that the plan approval covers (§10).
+
 #### Docs changes
 
 Docs changes need no test. The planner brief says not to test the wording of docs text. So a spec lists a docs change
@@ -2008,6 +2019,10 @@ After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` al
 Even without required tests, a passing `base-proof` statement is required before build or static checks. Skip
 preparation cannot replace it.
 
+The symlink check on frozen paths applies only in a run with `base-proof`. Such a run refuses a frozen path that is a
+symlink or has a symlinked parent. A run with `test-first` reads a frozen file through a symlink and compares the
+bytes that it reads.
+
 Mutation requires tests when either of these requires them:
 
 - the sealed ticket's `tests.required`,
@@ -2201,6 +2216,10 @@ The core reruns a failed test command only when all of these hold:
 - No failed test file is a test that `test-first` or `base-proof` froze, and none is a test file that the run's
   change adds or edits. When the pack names failed tests, none is such a test by the kinds of "A test outside the
   change fails". A failure of the run's own tests is always a real failure.
+- The run's change and its frozen tests hold no Rust file under a `tests/` folder that is no test target of its own,
+  such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
+- The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
+  output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
 
 The pack selects the failed test files when it can. Otherwise it reruns the failed tests alone, by name. The rerun runs
 the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
@@ -2236,6 +2255,7 @@ too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_test_that_fails_on_its_rerun_too_is_a_real_failure`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
 `a_failed_frozen_test_is_never_rerun`, `a_fail_fast_cargo_run_gets_no_rerun`,
+`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files`,
 `a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
 `a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
@@ -2719,6 +2739,8 @@ A carried mutant keeps its saved outcome, command and time, and records `carried
 runs again for a new key.
 
 The saved result is run state under the path rules, not a signed record.
+A limit follows: the tests and scripts of the run work as the same user as the core, so they can write this file. The
+core does not prove that a saved outcome comes from its own mutant run.
 
 #### Mutation: rechecking earlier kills
 
@@ -3150,9 +3172,9 @@ A failing review test rerun counts as a `not-ready` try and keeps the fixer open
 After a code-changing review fix passes review, build reopens with the full `test.command`. Then the scheduled static
 checks and mutation run again before certification. The reopened build packet has `dispatch: null`, and the core
 records no builder offer for it. Its instruction tells the agent to call `done` to rerun the checks, and to dispatch
-the builder only if a check fails. Build can reuse the last quick test rerun instead of running
-`test.command` again. See "Build reuse of the quick test rerun". Review reopens only for code that changes again. It checks only
-that new diff. A reopened round at the limit also needs an owner decision.
+the builder only if a check fails. Build runs `test.command` itself, also after a quick test rerun that ran it. See
+"Build after the quick test rerun". Review reopens only for code that changes again. It checks only that new diff. A
+reopened round at the limit also needs an owner decision.
 
 A fix after the review passed stays on the same pull request. The core reviews it on its own diff.
 
@@ -3349,6 +3371,15 @@ After the person types `reopen`, the core:
 5. Logs a `feedback-round` event with `source` (`terminal`, `chat` or `remote`), the item ids, the queued steps and
    the statement commit. A remote round's event also has `decision`. A chat round's event also has `session`, the
    clicking chat, and `kind: reopen`.
+
+Steps 3 to 5 come after the signature. When one of them fails, the run is still finished, but the tip of its chain
+is the new `feedback-round` statement. At the next `next`, `done` or `status` for the run, the core completes the
+round:
+
+- It reads the round record from the statement's `feedback-round` evidence, under the run lock.
+- It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
+- The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
+- When the round record cannot be read, the request refuses `evidence`, and the run stays finished.
 
 The round's `build` packet:
 
@@ -4857,6 +4888,8 @@ An approval that the owner types before the approval request is shown approves n
 #### Plan approval in the terminal
 
 `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the owner to type `approve`.
+The covered text and its notices show control characters other than a line break, and format, bidirectional and
+invisible characters, as escapes such as `\t` or `\u{202E}`. The digest covers the text as written.
 
 `adlc-next approve --without-team-review` first records that the owner continues without the open team review (§6).
 Then it asks for the same approval. The shell guard denies it to agents, as it denies `approve`.
@@ -4870,7 +4903,8 @@ even when the owner then cancels approval. It is not part of the statement.
 waive a step from the terminal. The shell guard denies the command to agents, as it denies `approve`. Under a person's
 grant, the human gate policy can also waive a step (§7.2, "Decisions after the plan").
 
-- It shows the step and the reason of its latest `not-run` statement. It asks the owner to type `waive`.
+- It shows the step and the reason of its latest `not-run` statement. It asks the owner to type `waive`. The reason
+  shows hidden characters as escapes, as the terminal plan approval does.
 - It then writes a `not-run-waiver` statement with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal` (§9.3).
 - The run log gets a `not-run-waived` event with `by`, `source`, `step`, `waived` and `commit`.
 - `<step>` is one of `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`.
@@ -5388,14 +5422,16 @@ Paths follow these rules:
   `person-grant-required`, and nothing is written. The guard also refuses an agent command that runs it (§8).
 - `--scope` takes human gate names separated by commas, or `all` for every human gate except `policyChange`.
 - `--expires` takes hours or days, such as `8h` or `7d`. It is at most `30d`.
+- The grant file gets `issued`, the time of the command, and `expires`, that time plus the duration.
 - origin must name one GitHub repository. The grant is for that repository.
 - The person's git signer signs the grant, as for a plan approval (§9.3), unless `signing.mode` is `unsigned`.
 - The reply is JSON: the grant's id, commit, repository, scope and expiry, and the next step.
 - A grant without `--standing` is for one run at a time: `adlc-next start --grant <id> <request>` (§7.2).
 - A grant with `--standing` is a **standing grant**. It carries the personal `humanGates.level` (§12) as
   `personalLevel`. Each later `start` in this clone uses it, until it expires. A newer standing grant replaces it.
-- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For an
-  expired or invalid standing grant, it prints a warning that says that runs ignore it, and how to make a new one.
+- `doctor` prints `standing-grant: ok (<id> for <repository>, scope <gates>, <personal level>, until <time>)`. For a
+  standing grant that is expired, not yet issued, longer than 30 days or invalid, it prints a warning. The warning
+  says that runs ignore the grant, and how to make a new one.
 
 #### Stop a run: `adlc-next stop`
 
@@ -6471,8 +6507,9 @@ all of these hold:
 - The clone has origin.
 
 It lists `refs/adlc/remote/<id>/*` and `refs/heads/adlc/remote/<id>/*` on origin, with one `ls-remote` that may take
-30 s. It fetches the refs that `remote.json` in the run folder does not name yet: at most 32 in one call, newest first
-by name. Each fetch also has 30 s. When origin does not answer in time or git fails, the request goes on as if no
+30 s. It fetches the refs that `remote.json` in the run folder does not name yet, by name and commit: at most 32 in one
+call, newest first by name. When both namespaces list one name with different commits, the core checks each, so a
+ref in one namespace never hides the other. Each fetch also has 30 s. When origin does not answer in time or git fails, the request goes on as if no
 decision were there, and the next call tries again.
 
 **The checks.** For each fetched ref, in that order, the core checks:
@@ -6567,8 +6604,9 @@ decision never makes the core read GitHub.
 **Records.** The core records each checked ref in `remote.json`, with its name, its decision id when the file was
 readable, and the outcome: `applied` or the refusal code. Only a missing `remote.json` is empty. When the file cannot
 be read or is not a valid record, the core checks no decision and does not rewrite the file, and `remoteDecisions`
-has one entry with the outcome `state-io`. The log gets a `remote-decision` event with `name`,
-`decision`, `action`, `outcome` and `reason`. A ref that `remote.json` names is never checked again. A refused decision
+has one entry with the outcome `state-io`. The log gets a `remote-decision` event with `name`, `at`,
+`decision`, `action`, `outcome` and `reason`. `at` is the time of the checks. An approval or a reopen statement that
+the decision signs carries the same time. A ref that `remote.json` names, with its commit, is never checked again. An entry without a commit, from an older core, names every ref of its name. A refused decision
 does not count; the owner signs a new one. The exception is `remote-not-yet`: the core does not record it, so a later
 call checks the decision again, for example after a clock on the signing machine ran ahead.
 
@@ -8458,6 +8496,9 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
   config does not move it.
 - Git then reads the shared git folder and the current branch.
 - A working folder outside a clone, or inside the git folder, refuses `no-repo`.
+- `tool-before` is the one exception. When no folder from the working folder upward has a `.git` entry of any kind,
+  and neither `GIT_DIR` nor `GIT_COMMON_DIR` is set, it allows the call. No run can exist there, and the adapters let
+  the same calls pass when the core is down ("When the core cannot start"). Eval mode still refuses.
 
 #### Known limits
 
@@ -10296,6 +10337,9 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 - The core checks paths, not content. A content match gives false blocks. The one exception is a write to an existing
   test (see "Existing tests", below).
 - The core parses shell commands and patches.
+- Another reader of a patch can trim more than the core does. So the core denies a patch when a file path in a header
+  holds a control, zero-width or byte-order-mark character. It also denies a patch when a line that is not a header in
+  the first column reads as a header after leading blanks and invisible characters are trimmed.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
 
@@ -10379,6 +10423,14 @@ except the harness's scratchpad (below). An agent keeps notes, such as a frictio
 - a path that the open step may write;
 - the harness's scratchpad, when the harness names one. Every step may write it;
 - a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
+
+The guard reads the `harnessOwned` list as the run started:
+
+- It reads the run's frozen config once the run has frozen it. Before that, it reads the config at the run base.
+- A later change to the config in the worktree has no effect. A frozen config that no longer matches its digest holds
+  no folders.
+- Each pattern names a folder. Its first part is a plain name without a wildcard, and it is not `.git` or `.adlc`. The
+  config reader refuses any other pattern, such as `**` or `*/notes/**`.
 
 The owner adds a `harnessOwned` folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part
 or a link that leads out of the folder gets the normal rules for its real place. The denial of a write outside the
@@ -11608,6 +11660,12 @@ The signing check accepts these limits. The limit vectors live in
   - The gate recomputes every policy decision against the trusted base (§10). That recomputation is the real
     boundary, not the signature. It allows no decision that the base's `humanGates` section and a valid grant do not
     allow.
+  - A grant or a remote decision holds for a limited time, and the gate checks that time against a statement time
+    that the run writes. The gate bounds that time (§10, "Statement times"), but it cannot prove it. A process that
+    can sign a whole chain can back-date it by up to 30 days before the pull request's creation time. On a pull
+    request that stays open, it can keep that back-dated time. So an expired grant or decision can count again
+    within those bounds. A person who withdraws a grant early must remove its key or its signer from the trusted
+    base, not wait for the expiry.
   - A launch grant needs a grant key (§12, "Run grants"). A grant key that the agent's user cannot read, or a key
     that needs a touch for each signature, closes most of the gap for `grant` gates. A grant key on the same account
     as the agent does not.
@@ -13622,6 +13680,7 @@ steps:
    - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"
      below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
+   - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
      the chain (see "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.
@@ -13815,6 +13874,31 @@ the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A 
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
 run's grant let the policy decide after the plan."
 
+#### Statement times
+
+The run writes the `time` of each statement (§9.2). The gate relies on such a time in three checks: a run grant, a
+remote approval and a remote reopen. Each of them holds a signed time window against a statement's time. So the gate
+first bounds that time with facts that the run does not write. The gate relies on the time of a statement only when
+all of these hold:
+
+- Each statement of the chain has a `time` that is a real UTC time `YYYY-MM-DDTHH:MM:SSZ`.
+- The times do not go backwards along the chain. No statement is more than 5 minutes before the latest statement
+  before it.
+- No statement is more than 5 minutes after the gate's own clock.
+- The host reports the creation time of the pull request, and the statement is at most 30 days before it.
+
+Otherwise the check that relies on the time does not hold. Its finding names the reason. A chain with no run grant,
+no remote approval and no remote reopen relies on no statement time, so these bounds do not apply to it.
+
+- The 5 minutes allow for clocks that differ between machines.
+- The 30 days allow for a run that waits for a person before its pull request exists.
+- These bounds do not prove the time. The limit that remains is in §8, L12.
+- The [gate tests](../crates/adlc-gate/tests/gate.rs)
+  `a_back_dated_closing_statement_does_not_revive_an_expired_grant_contract`,
+  `a_grant_holds_only_with_statement_times_that_the_gate_can_place_contract`,
+  `a_remote_approval_holds_only_with_statement_times_that_the_gate_can_place_contract` and
+  `a_remote_reopen_holds_only_with_statement_times_that_the_gate_can_place_contract` cover these rules.
+
 #### Run grants at the gate
 
 The gate checks the `run-grant` of the closing statement (§9.2) against the trusted base. The grant holds only when
@@ -13828,7 +13912,11 @@ all of these hold:
   for a person's approval (§9.3). In unsigned mode, the gate checks no signature.
 - Its `repository` is the pull request's repository (`--repo` or `GITHUB_REPOSITORY`).
 - Its `request`, when present, is the digest of the ticket's request text.
+- The gate can rely on the time of the closing statement ("Statement times" above).
+- Its `issued`, when present, is not after the time of the closing statement.
 - It expires after the time of the closing statement.
+- A terminal grant lasts at most 30 days (§12, "Run grants"). The gate measures a terminal grant without `issued` from
+  the time of the closing statement.
 
 A `run-grant` that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 grant and the reason, and ends with "A person must decide in a new run." A decision that names a grant that does
@@ -13837,6 +13925,8 @@ the `paths` caps apply before the grant, so a grant never opens a gate that the 
 grant's `personalLevel` raises a gate to `grant` at most, within the same caps.
 
 The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
+`a_terminal_grant_holds_only_within_30_days_and_from_its_issue_time_contract` covers the issue time and the length of a
+terminal grant.
 
 #### Remote approvals
 
@@ -13855,6 +13945,7 @@ against the trusted base. The gate checks each such approval:
 - Each gated signal (§7.1, "Act on a run from another machine") that the statement records is in the decision's
   `signals`. A decision without `signals` covers no gated signal, so an approval that records one with such a
   decision does not hold.
+- The gate can rely on the statement's `time` ("Statement times" above).
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier plan approval of the chain used the same decision id.
 
@@ -13909,6 +14000,7 @@ against the trusted base. The gate checks each such round:
   that commit.
 - Its `round` is the round's number in the chain, and the round record's `round` is the same number.
 - Its `items` are exactly the ids of the round record's items.
+- The gate can rely on the statement's `time` ("Statement times" above).
 - The statement's `time` is from `issued` until before `expires`.
 - No earlier round of the chain used the same decision id.
 
@@ -14320,7 +14412,6 @@ test ran, because a filter or a skip can leave it out. So, at `build`, the core 
   did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too. Empty results refuse
   the same way.
 - `build` also refuses a results file that it cannot read, and frozen tests whose packs name different formats.
-- When a frozen test needs results, `build` does not reuse the quick test rerun, because that rerun wrote no results.
 
 The core reads these parts of JUnit XML:
 
@@ -14413,7 +14504,24 @@ adds a `file` attribute to each `testsuite`, with the path of the test file from
   "item": "mod_item",
   "attributeItem": "attribute_item",
   "attribute": "#[cfg(test)]",
-  "excludeAttributes": ["#[path"]
+  "excludeAttributes": ["#[path"],
+  "innerAttributeItem": "inner_attribute_item",
+  "conditionAttributes": ["#![cfg"],
+  "assertionNames": [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "panic",
+    "unreachable",
+    "todo",
+    "unimplemented"
+  ],
+  "definitionItems": ["macro_definition"],
+  "importItem": "use_declaration",
+  "pathSeparator": "::"
 }
 ```
 
@@ -14454,6 +14562,8 @@ Freezing a file with test modules:
 
 - The `frozen.json` entry keeps the whole-file `sha256` and adds `testModules`. This is the SHA-256 of the spans in file
   order. For each span, the hash input is its byte length in decimal, a `:` and then its bytes.
+- The digest also covers what can stop a test module from running or from checking
+  ([what is around a test module](#what-is-around-a-test-module)).
 - Later checks compare only `testModules`. So an edit outside the modules stays allowed, and the edit guard does not
   block the file. An edit inside a module refuses with `frozen-changed`.
 - When the file on disk cannot be parsed, the check compares the whole file with `sha256`. A refusal then says that the
@@ -14466,12 +14576,55 @@ The trade-off: the guard closes each file without a test module, but the core do
 at `test-first` when the change reaches it in another way. That change is not a test, and the test command must still
 fail at HEAD.
 
-The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests and the
-`test-first` change rule. The pinning tests are `test_first_freezes_only_the_inline_test_module`,
-`a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
-`test_first_refuses_code_changes_outside_inline_test_modules` and
-`test_first_refuses_an_inline_module_file_that_cannot_be_parsed` in
+The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests, the
+`test-first` change rule and what keeps or changes a frozen digest. The pinning tests are
+`test_first_freezes_only_the_inline_test_module`, `a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
+`test_first_refuses_code_changes_outside_inline_test_modules`,
+`test_first_refuses_an_inline_module_file_that_cannot_be_parsed`,
+`a_new_item_around_a_frozen_inline_test_module_is_refused` and
+`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+
+##### What is around a test module
+
+Code outside a test module can stop the module from running, or can make its assertions check nothing. So the
+`testModules` digest covers two more things. A file that has neither keeps the digest of its spans alone.
+
+**The items around a span.** For each span, the core lists each node between the root of the file and the test
+module, outermost first. The four optional `testModules` fields below name the grammar nodes. Each line ends with a
+newline:
+
+- For a node below the root: its node kind, a space and the text of its `name` field, if it has one.
+- For a node below the root: each `attributeItem` node right before it, in file order, with its whitespace removed.
+- For each node, the root included: each child of the `innerAttributeItem` kind whose text, with its whitespace
+  removed, starts with an entry of `conditionAttributes`. In Rust, these are `#![cfg(…)]` and `#![cfg_attr(…)]`.
+
+When a span has such lines, the hash input after the bytes of the span is `around `, the byte length of the lines in
+decimal, a `:` and then the lines. So a new item around a test module, a new name or attribute of such an item, and a
+new condition on the file each refuse with `frozen-changed`. Other code inside an item around the module stays open.
+
+**The assertion names.** `assertionNames` lists the names that the assertions of a test use. The core collects each
+of these names that the file defines or imports outside its spans:
+
+- A definition is a node of a `definitionItems` kind whose `name` field is an assertion name. In Rust, this is a
+  `macro_rules!` definition.
+- An import is a node of the `importItem` kind. It binds each token that is an assertion name, unless the
+  `pathSeparator` token follows that token. So `use std::panic::catch_unwind;` binds no assertion name, and
+  `use std::panic;` binds `panic`.
+
+When a file with a span has such names, the hash input after the last span is `shadows `, the byte length of the
+names in decimal, a `:` and then the names. The names are sorted, each one time, and each ends with a newline. So a
+new macro or import with the name of an assertion refuses with `frozen-changed`. A definition that the file had at
+the freeze stays allowed.
+
+The refusal names the items around each test module and the assertion names that the file has now. It tells the
+builder to undo each of these that is new since the freeze.
+
+Limits:
+
+- The core reads only the file with the test module. It does not see a condition on the `mod` line of that file in
+  another file, or an assertion name that another file defines and a glob import brings in.
+- The core does not expand macros. It does not see what an attribute macro on an item around the module does.
 
 #### Scoped test commands
 
@@ -14534,13 +14687,16 @@ At `build`, the core reruns only the failed test files of a failed test command 
   It has no target, test name filter or `--` argument. Without `--no-fail-fast`, Cargo stops at the first failed
   target, so later targets never ran.
 - The output ends with Cargo's `error: <n> target failed:` or `error: <n> targets failed:` list. Only blank lines follow
-  it. The list has exactly `<n>` entries.
+  it. The list has exactly `<n>` entries. The core reads the end of the standard error first, because Cargo prints the
+  list there. Then it reads the end of the whole output.
 - Each entry is `--test <name>`, with an optional `-p <package>` before it. The name has only ASCII letters, digits,
   `_` and `-`. A failed library, binary or doc test target is not a test file, so the command gets no rerun.
 
 The rerun command is the configured command with one `--test <name>` for each failed target, in name order. The core
 matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crate>/tests/<name>/main.rs` are target
 `<name>`. A failed target with the name of such a frozen or changed test file gets no rerun.
+
+The whole output must agree with this list. See "Rerun: the whole output must agree".
 
 Other packs select no failed test files, so their failed test commands get no rerun.
 
@@ -14570,6 +14726,43 @@ configured command with each failed target once, in output order, then `-- --exa
 The checks are `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
 `cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs).
 
+
+#### Rerun: the whole output must agree
+
+The tests of the run write into the output of the test command. A test, or a process that it starts, can print text
+that looks like Cargo's lines. So the end of the output selects the failed tests, and every other line must agree with
+it. The Rust pack allows a rerun only when all of these hold:
+
+- No line names a failed integration test target that the selection leaves out. A line names a target when it ends
+  with `` `--test <name>` `` or `` `-p <package> --test <name>` ``. Cargo's list entries and its `to rerun pass` lines
+  end this way. Text before the quoted target does not matter, so text in front of a Cargo line hides nothing.
+- No line names a target of a frozen test or of a test file that the change touches.
+- The output holds at most one failed-target list. A line that holds `target failed:` or `targets failed:` starts a
+  list. A command without `--no-fail-fast` prints no list, so its output must hold none.
+- The core holds the whole standard error of the command. It keeps the first 1 MiB. Longer standard error gets no
+  rerun.
+- No process held the output open 100 ms after the core saw the command exit. Such a process can write below Cargo's
+  last line.
+
+The core applies these rules two times: to the standard error that it kept in its own memory, and to the log of the
+command. The log is a file in the run folder, so the copy in memory is the one that the run cannot edit. Cargo prints
+its lines on standard error.
+
+When a rule fails, the command gets no rerun and the first failure is real. The rules never make a failed command pass.
+
+The limit of the last rule: the core cannot see a process that wrote and closed the output within those 100 ms. The
+other rules still hold for what it wrote. A program that leaves a background process behind gets no rerun, also when
+that process is harmless.
+
+The pinning tests are `a_flaky_pass_reads_the_failed_targets_from_the_whole_output`,
+`a_second_failed_target_list_gets_no_rerun`, `a_frozen_target_named_anywhere_in_the_output_gets_no_rerun`,
+`a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun` and
+`a_frozen_target_named_in_the_output_gets_no_rerun_by_name` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs),
+`cargo_named_failures_reads_every_line` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs), and
+`a_process_that_holds_the_output_past_the_settle_time_is_late_output` and
+`a_command_that_closes_its_output_at_exit_has_no_late_output` in
+[`command.rs`](../crates/adlc-packs/tests/command.rs).
+
 #### Quick test rerun before re-review
 
 Before re-review, the core tests the diff of the fix. The diff includes changed tests and deleted paths. It
@@ -14588,31 +14781,18 @@ These quick checks are not statement evidence.
 
 This rerun keeps its own rule. It does not use the selection of "Scoped test commands".
 
-#### Build reuse of the quick test rerun
+#### Build after the quick test rerun
 
-Build after review reuses the last quick test rerun only when all of these are true:
+Build after review always runs `test.command` itself. It does not reuse the result of a quick test rerun.
 
-- The rerun ran only the full `test.command`, not a scope, and it passed.
-- The command did not change the tree while it ran.
-- The final `HEAD` tree is the tree the rerun ran on.
-- `.adlc/config.json` and `ADLC_NEXT_CARGO_TEST_WRAPPER` are the same as for the rerun.
-- No frozen test needs per-test results. See "Per-test results at `build`".
+- The quick test rerun leaves no record for build. Build reads none.
+- The run can write the run folder, and the tests of the change run with the same access. So a file there cannot prove
+  that a test command ran and passed. A file in the run folder that claims an earlier pass changes nothing.
+- Build still runs every done-when check.
 
-Otherwise build runs `test.command` as usual. Each new quick rerun replaces the last one, so a later scoped or failed
-rerun leaves nothing to reuse. Build still runs every done-when check.
-
-The `build` statement then records the same evidence as a fresh build after review. It adds one `reused-review-rerun`
-evidence entry with these fields:
-
-| Field | Value |
-| --- | --- |
-| `schema` | `adlc.review-rerun/1` |
-| `reusedRerun` | The `step` and `round` of the reused rerun |
-| `tree` | The tree the command ran on |
-| `command` | The full `test.command` |
-| `full` | `true` |
-| `exit` | `0` |
-| `configDigest` | The SHA-256 digest of `.adlc/config.json` |
+The pinning tests are `build_runs_the_full_command_again_after_a_full_review_rerun` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) and
+`a_review_rerun_keeps_no_record_for_build` in [`review.rs`](../crates/adlc-core/tests/review.rs).
 
 #### Static checks
 
@@ -16023,7 +16203,7 @@ The grant file is strict JSON:
 
 ```json
 {"schema":"adlc.grant/1","repository":"acme/app","scope":["planApproval.sensitive-code"],
-  "expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
+  "issued":"2026-12-02T10:00:00Z","expires":"2026-12-02T18:00:00Z","request":"sha256:…"}
 ```
 
 | Key | Value |
@@ -16031,10 +16211,13 @@ The grant file is strict JSON:
 | `schema` | `adlc.grant/1` |
 | `repository` | The `<owner>/<repo>` that the grant is for. It is compared without case. |
 | `scope` | A nonempty list of distinct human gate names. `policyChange` is not allowed. |
-| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. |
+| `issued` | Optional. A UTC time `YYYY-MM-DDTHH:MM:SSZ`: when the person signed the grant. The grant holds from it. |
+| `expires` | A UTC time `YYYY-MM-DDTHH:MM:SSZ`. The grant holds before it. It is after `issued`. |
 | `request` | Optional. `sha256:` and the SHA-256 of the request text. Without it, the grant covers every run until it expires. |
 
 - Unknown keys and invalid values make the grant file unusable. The file and its signature are each at most 16 KiB.
+- A time must be a real calendar time. Month 13, day 30 of February or hour 24 make the grant file unusable.
+- A grant file without `issued` stays valid. `adlc-next grant` always writes `issued`.
 - The signature is `<grant file>.sig`, made with `ssh-keygen -Y sign -n adlc-next-grant -f <grant key> <grant file>`.
 - The grant's id is `grant-` and the first 12 hex digits of the SHA-256 of the grant file.
 
@@ -16045,7 +16228,7 @@ A **launch grant** is a grant that the process that starts the core names:
 - An unusable grant file or a missing signature exits 2 before the core accepts a request.
 - `start` of a real run checks the grant against the run's base. The check fails when any of these fail:
   - the request digest, when the grant has one;
-  - the expiry, at the current time;
+  - the issue time, when the grant has one, and the expiry, at the current time;
   - the signature, by a key in the base's `humanGates.grantKeys` (the lists of both files);
   - the repository: origin must name one GitHub repository, and it must be the grant's.
 - A failed check refuses `start` with `grant`. The refusal names the reason. An eval run ignores the grant.
@@ -16063,9 +16246,12 @@ A **terminal grant** is a grant that a person signs with `adlc-next grant` in a 
   `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. `refs/adlc/grants/<id>` names it. The core pushes that
   ref to origin, so the host can verify the signature.
 - `start --grant <id>` binds it to the new run. The core checks that the commit holds the grant file, is a person's
-  and carries a signature header, unless the repository is unsigned. It checks the request, the expiry and the
-  repository as for a launch grant. A failed check refuses `start` with `grant`.
-- A terminal grant lasts at most 30 days.
+  and carries a signature header, unless the repository is unsigned. It checks the request, the issue time, the
+  expiry and the repository as for a launch grant. A failed check refuses `start` with `grant`.
+- A terminal grant lasts at most 30 days from `issued` to `expires`. `adlc-next grant` refuses a longer duration.
+  `start`, each later check of the run and the gate (§10) refuse a longer terminal grant too.
+- A terminal grant without `issued` is measured from the time of the check instead. So it holds only while it ends at
+  most 30 days later. A grant that `adlc-next grant` made within its 30 days limit always passes this check.
 - `--grant` together with `ADLC_NEXT_GRANT` refuses `start`.
 
 A **standing grant** is a terminal grant made with `--standing`. `refs/adlc/grants/standing` names the latest one in
@@ -16091,7 +16277,8 @@ run base's `.adlc/config.json` and its policy file can open it. The plan approva
 keys or to a CODEOWNERS file keeps every decision after the plan with a person (§7.2, "Decisions after the plan").
 
 The `grants.*` [vectors](../conformance/vectors/signals/grants.jsonl) pin which gate a grant opens, and when a grant
-binds: the expiry, the repository, the request, the listed keys and the personal level.
+binds: the issue time, the expiry, the length of a terminal grant, the repository, the request, the listed keys and
+the personal level.
 
 #### When a person is needed
 

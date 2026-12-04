@@ -1201,7 +1201,8 @@ impl crate::stop::Confirm for TerminalConfirm {
 
 fn confirm_waiver(text: &str) -> bool {
     println!(
-        "{text}\n\nType {} to sign this waiver:",
+        "{}\n\nType {} to sign this waiver:",
+        crate::remote_decision::escaped(text),
         crate::waive::CONFIRM_WORD
     );
     if io::stdout().flush().is_err() {
@@ -1220,6 +1221,7 @@ const APPROVE_KEY_NOTE: &str = concat!(
 
 impl crate::approve::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str, digest: &str) -> bool {
+        let text = crate::approve::terminal_text(text);
         println!("{text}\n\nDigest: {digest}\n{APPROVE_KEY_NOTE}\nType approve to sign this plan:");
         if io::stdout().flush().is_err() {
             return false;

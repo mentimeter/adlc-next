@@ -62,6 +62,10 @@ struct Seen {
 struct SeenEntry {
     /// The last part of the decision's ref name.
     name: String,
+    /// The commit that the ref named. Older records have none: they name the ref by its
+    /// name only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    commit: Option<String>,
     /// The decision id, when the ref held a readable decision file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
@@ -95,8 +99,16 @@ impl Seen {
         serde_json::from_slice(&bytes).map_err(|_| unreadable("it is not a valid record".into()))
     }
 
-    fn has_name(&self, name: &str) -> bool {
-        self.entries.iter().any(|entry| entry.name == name)
+    /// Whether the record names the listed ref: its name and commit, or its name alone
+    /// in an older record.
+    fn has_ref(&self, listed: &adlc_evidence::ListedDecision) -> bool {
+        self.entries.iter().any(|entry| {
+            entry.name == listed.name
+                && entry
+                    .commit
+                    .as_deref()
+                    .is_none_or(|commit| commit == listed.oid)
+        })
     }
 
     fn has_id(&self, id: &str) -> bool {
@@ -329,11 +341,13 @@ pub(crate) fn pickup_with(
     };
     let mut unseen: Vec<_> = listed
         .into_iter()
-        .filter(|decision| !seen.has_name(&decision.name))
+        .filter(|decision| !seen.has_ref(decision))
         .collect();
     // Newest first by name; a name sorts by its time. Both namespaces may list one name.
-    unseen.sort_by(|a, b| b.name.cmp(&a.name));
-    unseen.dedup_by(|a, b| a.name == b.name);
+    // The same commit counts once; different commits are checked apart, so a ref in one
+    // namespace cannot hide the other.
+    unseen.sort_by(|a, b| b.name.cmp(&a.name).then_with(|| a.oid.cmp(&b.oid)));
+    unseen.dedup_by(|a, b| a.name == b.name && a.oid == b.oid);
     unseen.truncate(remote::MAX_UNSEEN);
     if unseen.is_empty() {
         return false;
@@ -343,7 +357,9 @@ pub(crate) fn pickup_with(
         Ok(false) | Err(_) => return false,
     }
     for listed in unseen {
-        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot);
+        // One time for the decision's checks, the statement it signs and the log.
+        let at = adlc_evidence::timestamp();
+        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot, &at);
         let (action, outcome, reason, archived) = match &result {
             Ok((action, archived)) => (Some(*action), "applied", None, *archived),
             Err((code, reason)) => (None, *code, Some(reason.clone()), false),
@@ -352,6 +368,7 @@ pub(crate) fn pickup_with(
             "ts": crate::engine::now_millis(),
             "event": "remote-decision",
             "name": listed.name,
+            "at": at,
             "decision": id,
             "action": action.map(Action::as_str),
             "outcome": outcome,
@@ -375,6 +392,7 @@ pub(crate) fn pickup_with(
             &dir,
             SeenEntry {
                 name: listed.name.clone(),
+                commit: Some(listed.oid.clone()),
                 id: id.clone(),
                 outcome: outcome.into(),
             },
@@ -405,6 +423,7 @@ fn check_one(
     run: &str,
     listed: &adlc_evidence::ListedDecision,
     snapshot: crate::reopen::Snapshot<'_>,
+    at: &str,
 ) -> (Option<String>, Checked) {
     let invalid = |reason: String| Err((Refused::Invalid.as_str(), reason));
     if !adlc_evidence::valid_remote_decision_name(&listed.name) {
@@ -416,7 +435,8 @@ fn check_one(
             ),
         );
     }
-    let local = match adlc_evidence::remote_decision_ref(run, &listed.name)
+    let local = match listed
+        .local_ref(run)
         .and_then(|reference| adlc_evidence::resolve_ref(&repo.top, &reference))
     {
         Ok(Some(commit)) => commit,
@@ -455,7 +475,7 @@ fn check_one(
             ),
         );
     }
-    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot);
+    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot, at);
     (Some(id), result)
 }
 
@@ -474,6 +494,7 @@ fn record(id: &str, bytes: &[u8], signature: &[u8]) -> Result<Record, (&'static 
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply(
     engine: &crate::engine::Engine,
     repo: &Repo,
@@ -482,6 +503,7 @@ fn apply(
     bytes: &[u8],
     signature: &[u8],
     snapshot: crate::reopen::Snapshot<'_>,
+    at: &str,
 ) -> Checked {
     let table = &engine.table;
     let refused = |why: Refused, reason: String| Err((why.as_str(), reason));
@@ -498,7 +520,6 @@ fn apply(
         Err(reason) => return refused(Refused::Key, reason),
     };
     let repository = crate::grant::repository(repo);
-    let at = adlc_evidence::timestamp();
     let mut expected = Expected {
         repository: repository.as_deref(),
         run,
@@ -513,7 +534,7 @@ fn apply(
         generation: None,
         answers: None,
         options: None,
-        at: &at,
+        at,
     };
     let dir = state::run_dir(&repo.common_dir, run);
     let (open, plan, checks, approved, certified, reopen_question, generation, options);
@@ -620,6 +641,7 @@ fn apply(
                     checks: decision.checks.as_deref().unwrap_or_default(),
                     signals: decision.signals.as_deref().unwrap_or_default(),
                     record: &record,
+                    at,
                 },
                 &mut Accept,
             )
@@ -716,6 +738,7 @@ fn apply(
                     commit: decision.commit.as_deref().unwrap_or_default(),
                     round: decision.round.unwrap_or_default(),
                     record,
+                    at,
                 },
             )
             .map(|_| (Action::Reopen, false))
@@ -882,8 +905,8 @@ fn usage(message: impl Into<String>, next: impl Into<String>) -> Refusal {
 }
 
 /// Shows agent-written text safely: control, zero-width and bidirectional characters
-/// become escapes. Line breaks stay.
-fn escaped(text: &str) -> String {
+/// become escapes. Line breaks stay. Every terminal approval and waiver prompt uses it.
+pub(crate) fn escaped(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

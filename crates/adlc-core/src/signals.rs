@@ -449,7 +449,7 @@ pub(crate) fn guarded_existing_tests(
         }
         let tests = TestFiles::of_run(&repo.top, &dir)?;
         let approved = approved_changed_tests(&repo.top, st, mode)?;
-        let listing = crate::git::git(
+        let listing = crate::git::git_read(
             &repo.top,
             &[
                 "--no-replace-objects",
@@ -478,7 +478,7 @@ pub(crate) fn guarded_existing_tests(
         // The guard compares each write with the base text, not the worktree, so
         // tests appended earlier in the run stay new tests (contract section 8).
         // Without the base id, the guard keeps the files and denies each write to them.
-        let base = crate::git::git(
+        let base = crate::git::git_read(
             &repo.top,
             &[
                 "--no-replace-objects",
@@ -2586,6 +2586,28 @@ pub(crate) fn schedule_feedback_round(
     save(&dir, &run, st)?;
     crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
     Ok(round)
+}
+
+/// The steps of a feedback round that a stopped reopen may already have scheduled: the
+/// steps past the finished run's open step. Without such steps, it schedules the round
+/// as [`schedule_feedback_round`] does.
+pub(crate) fn resume_feedback_round(
+    repo: &Repo,
+    st: &mut RunState,
+    table: &StepTable,
+) -> Result<Vec<String>, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let run = verified(&repo.top, &dir, st, &table.ids())?;
+    if run.derived.steps.len() <= st.open {
+        return schedule_feedback_round(repo, st, table);
+    }
+    if run.derived.steps.get(st.open).map(String::as_str) != Some("build") {
+        return Err(failure(
+            "the steps past the finished run's open step are not a feedback round",
+        ));
+    }
+    crate::dispatch_state::clear_at_open(&dir, st.open).map_err(failure)?;
+    Ok(run.derived.steps[st.open..].to_vec())
 }
 
 /// Whether the latest passing plan approval of the run holds a schema 2 digest.

@@ -33,6 +33,7 @@ pub mod glob;
 pub mod hooks;
 pub mod normalise;
 pub mod patch;
+pub mod quote;
 mod read_only;
 mod resolve;
 pub mod restore;

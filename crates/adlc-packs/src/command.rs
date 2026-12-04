@@ -21,6 +21,10 @@ pub use group::{
 pub(crate) use group::{Record as GroupRecord, spawn as spawn_group};
 
 pub(crate) const LOG_BYTES: usize = 1024 * 1024;
+/// How long the output of an exited command may stay open before it counts as held by
+/// another process. The command's own exit closes its output, so a reader reaches the end
+/// at once. The time only covers a reader thread that the machine starts late.
+pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
 /// Every command that the core starts gets this variable, set to [`MACHINE_LOCK_HELD`].
 /// A core that a test starts then runs under the outer core's machine-wide lock and
@@ -57,6 +61,12 @@ pub struct Ran {
     pub exit: Exit,
     pub tail: String,
     pub took: Duration,
+    /// Everything the command wrote to its standard error, from the core's own memory and
+    /// not from the log file. `None` when that output reached [`LOG_BYTES`], so it is cut.
+    pub stderr: Option<String>,
+    /// Whether a process still held the command's output open [`OUTPUT_SETTLE`] after the
+    /// core saw the command exit. Such a process can write below the command's last line.
+    pub late_output: bool,
 }
 impl Ran {
     pub fn passed(&self) -> bool {
@@ -553,7 +563,14 @@ fn execute(
     // A descendant can leave the process group and keep a pipe open even after
     // kill. Drain for a bounded grace period on both normal exit and timeout;
     // unfinished readers are detached, never joined without a deadline.
-    let drain_deadline = Instant::now() + Duration::from_millis(500);
+    let exited = Instant::now();
+    while !(stdout.is_finished() && stderr.is_finished()) && exited.elapsed() < OUTPUT_SETTLE {
+        thread::sleep(Duration::from_millis(1));
+    }
+    // The exit of the command closed its own output. Output that is still open now is
+    // held by a process that the command left behind.
+    let late_output = !(stdout.is_finished() && stderr.is_finished());
+    let drain_deadline = exited + Duration::from_millis(500);
     while !(stdout.is_finished() && stderr.is_finished()) && Instant::now() < drain_deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -589,9 +606,28 @@ fn execute(
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(str::to_owned);
+    let whole_stderr = (capture.stderr_prefix.len() < LOG_BYTES).then(|| stderr.into_owned());
     let took = started.elapsed();
     record.took = Some(took);
-    Ok((Ran { exit, tail, took }, first_stderr_line))
+    Ok((
+        Ran {
+            exit,
+            tail,
+            took,
+            stderr: whole_stderr,
+            late_output,
+        },
+        first_stderr_line,
+    ))
+}
+
+/// Read a file that the core wrote in the run folder. A link or another kind of file at the
+/// path is an error, so the core never reads a file that a link names.
+pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("Expected a regular file"));
+    }
+    std::fs::read(path)
 }
 
 #[cfg(test)]

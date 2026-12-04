@@ -698,6 +698,11 @@ impl Engine {
             // pull request feedback of a feedback round, read from GitHub.
             announce(ReplyBudget::Work(Duration::from_secs(120)));
         }
+        if op == "tool-before" && self.eval.is_none() && git::outside_any_checkout(&self.cwd) {
+            // No checkout holds a run, so the guard has nothing to protect. The adapters'
+            // outage rule lets the same calls pass (contract section 8).
+            return Ok(json!({"ok": true, "decision": "allow"}));
+        }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
         // The question of where a request runs comes before any run exists.
@@ -923,6 +928,17 @@ impl Engine {
             }
             refusal
         })?;
+        // A reopen that stopped after its statement was signed completes first, from the
+        // statement's round evidence (contract §6).
+        let st = if matches!(op, "next" | "done" | "status")
+            && self.eval.is_none()
+            && st.status == state::RunStatus::Finished
+            && crate::reopen::recover(&repo, &st.run, &self.table)?
+        {
+            state::load(&repo.common_dir, &st.run)?
+        } else {
+            st
+        };
         let dir = state::run_dir(&repo.common_dir, &st.run);
         // An owner's signed decision from another machine acts before the run lock is
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").

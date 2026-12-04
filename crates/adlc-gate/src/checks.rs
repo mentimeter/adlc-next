@@ -150,6 +150,7 @@ pub(crate) fn check(
     diff: &adlc_signals::Diff,
     secret: &Secret,
     reader: &dyn git::GitRead,
+    clock: &crate::times::Clock<'_>,
 ) -> Result<Checked, Error> {
     // Scrub before truncating or escaping names, so a long token cannot become
     // an unrecognizable partial token in the public comment.
@@ -283,6 +284,7 @@ pub(crate) fn check(
         ticket,
         policy,
         host,
+        clock,
         &report_name,
         &mut violations,
     );
@@ -307,6 +309,7 @@ pub(crate) fn check(
             &entries,
             policy,
             host,
+            clock,
             &report_name,
             &mut violations,
         );
@@ -318,6 +321,7 @@ pub(crate) fn check(
             &entries,
             policy,
             host,
+            clock,
             &report_name,
             &mut violations,
         );
@@ -664,6 +668,12 @@ pub(crate) fn check(
                     "Fix spec.md on the pull request branch, commit it, then retry verify.",
                 )
             })?;
+            // The approved text must show the same in every place (contract §4).
+            findings.extend(
+                adlc_ticket::spec::check_hidden_characters(text)
+                    .into_iter()
+                    .map(|problem| format!("spec.md: {}", problem.message)),
+            );
             // Old existing-work chains did not require this section. Request
             // intent was introduced with it, so those chains must include it.
             if !signals.contains(SignalId::ExistingWork)
@@ -893,7 +903,8 @@ pub(crate) fn check(
 }
 
 /// Checks the `run-grant` of the closing statement: its signature by a base grant key,
-/// its repository, its request and its expiry at the closing statement's time. Returns
+/// its repository, its request, and its issue time, expiry and length at the closing
+/// statement's time. That time counts only within the bounds of `clock`. Returns
 /// the grant's id and the grant when it holds. A grant that does not hold is a violation.
 #[allow(clippy::too_many_arguments)]
 fn run_grant(
@@ -904,13 +915,15 @@ fn run_grant(
     ticket: &Value,
     policy: &BasePolicy,
     host: &dyn HostVerifier,
+    clock: &crate::times::Clock<'_>,
     report_name: &dyn Fn(&str) -> String,
     violations: &mut Vec<String>,
 ) -> Option<(String, adlc_signals::grants::Grant)> {
     use adlc_signals::grants::{Binding, RUN_GRANT_SCHEMA, RunGrant};
-    let closing = statements
+    let closing_at = statements
         .iter()
-        .rfind(|st| adlc_evidence::closing(&st.predicate.step))?;
+        .rposition(|st| adlc_evidence::closing(&st.predicate.step))?;
+    let closing = &statements[closing_at];
     if !closing
         .predicate
         .evidence
@@ -942,11 +955,19 @@ fn run_grant(
         ));
         return None;
     };
+    // The run writes the closing statement's time, so it counts only within bounds
+    // that the run does not write (contract §10, "Statement times").
+    if let Err(reason) = clock.relies(statements, closing_at) {
+        violations.push(fail(&reason));
+        return None;
+    }
     let repository = host.repository();
     let binding = Binding {
         repository: repository.as_deref(),
         request: ticket["request"]["text"].as_str().unwrap_or_default(),
         at: &closing.predicate.time,
+        // A terminal grant lasts at most 30 days (contract §12, "Run grants").
+        terminal: record.commit.is_some(),
     };
     let checked = match &record.commit {
         // A terminal grant: a person's signed commit, checked like a person's approval.
@@ -1024,6 +1045,7 @@ fn remote_approvals(
     entries: &[(String, Vec<u8>)],
     policy: &BasePolicy,
     host: &dyn HostVerifier,
+    clock: &crate::times::Clock<'_>,
     report_name: &dyn Fn(&str) -> String,
     violations: &mut Vec<String>,
 ) {
@@ -1033,7 +1055,7 @@ fn remote_approvals(
         .human_gates
         .as_ref()
         .is_some_and(|table| table.remote_approval_required);
-    for (statement, (sha, _)) in statements.iter().zip(entries) {
+    for (at, (statement, (sha, _))) in statements.iter().zip(entries).enumerate() {
         if statement.predicate.step != "plan-approval" {
             continue;
         }
@@ -1111,6 +1133,10 @@ fn remote_approvals(
             violations.push(fail("it has no approved-checks entry."));
             continue;
         };
+        if let Err(reason) = clock.relies(statements, at) {
+            violations.push(fail(&reason));
+            continue;
+        }
         let question = remote::approval_question(evidence.plan);
         let repository = host.repository();
         let expected = Expected {
@@ -1158,6 +1184,7 @@ fn remote_reopens(
     entries: &[(String, Vec<u8>)],
     policy: &BasePolicy,
     host: &dyn HostVerifier,
+    clock: &crate::times::Clock<'_>,
     report_name: &dyn Fn(&str) -> String,
     violations: &mut Vec<String>,
 ) {
@@ -1251,6 +1278,10 @@ fn remote_reopens(
             .flatten()
             .filter_map(|item| item["id"].as_str().map(str::to_owned))
             .collect();
+        if let Err(reason) = clock.relies(statements, at) {
+            violations.push(fail(&reason));
+            continue;
+        }
         let question = remote::reopen_question(&certified);
         let repository = host.repository();
         let expected = Expected {
@@ -2364,6 +2395,11 @@ mod tests {
             &adlc_signals::Diff::default(),
             &Secret::new(String::new()),
             &git::SafeGit(repo.0.clone()),
+            &crate::times::Clock::at(
+                adlc_evidence::timestamp(),
+                &crate::times::tests::Opened(None),
+                7,
+            ),
         ) {
             Err(error) => error,
             Ok(_) => panic!("invalid statement was accepted"),

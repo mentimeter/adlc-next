@@ -1325,6 +1325,7 @@ mod tests {
             repository: "acme/app".into(),
             scope: scope.iter().map(|gate| gate.to_string()).collect(),
             expires: "2999-01-01T00:00:00Z".into(),
+            issued: None,
             request: None,
             personal_level: level,
         }

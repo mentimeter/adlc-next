@@ -55,6 +55,21 @@ pub struct ListedDecision {
     pub oid: String,
 }
 
+impl ListedDecision {
+    /// The local ref that the fetch writes for this listing. A decision from the branch
+    /// mirror gets its own local ref, so a mirror ref with the same name never replaces
+    /// the canonical one, nor the other way round.
+    pub fn local_ref(&self, run: &str) -> Result<String, Error> {
+        let canonical = remote_decision_ref(run, &self.name)?;
+        if self.remote_ref.starts_with("refs/heads/") {
+            let base = crate::git::reference("remote", run)?;
+            Ok(format!("{base}/mirror/{}", self.name))
+        } else {
+            Ok(canonical)
+        }
+    }
+}
+
 /// Lists the decision refs of `run` on origin, in both publication namespaces. Refs
 /// whose last part is not a valid name are listed too, so a caller can record them as
 /// refused. `Ok(None)` when origin did not answer in time.
@@ -107,7 +122,7 @@ pub fn fetch_remote_decisions(
 ) -> Result<bool, Error> {
     let mut specs = Vec::new();
     for decision in decisions.iter().filter(|d| valid_name(&d.name)) {
-        let local = remote_decision_ref(run, &decision.name)?;
+        let local = decision.local_ref(run)?;
         specs.push(format!("+{}:{local}", decision.remote_ref));
     }
     if specs.is_empty() {

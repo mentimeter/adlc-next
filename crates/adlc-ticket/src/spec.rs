@@ -829,6 +829,60 @@ impl Spec {
     }
 }
 
+/// A character that the covered plan may not hold: a control other than a line break or a
+/// tab, or a format, bidirectional or line separator character. A terminal can hide such a
+/// character, or it can move, repaint or reorder the text around it.
+pub fn hidden_character(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
+/// One problem for each line above the `---` line that holds a [`hidden_character`].
+/// The owner approves that text, so it must show the same in every place. Without a
+/// `---` line, every line is checked.
+pub fn check_hidden_characters(text: &str) -> Vec<Problem> {
+    let normalized = text.replace("\r\n", "\n");
+    let end = parse_partial(&normalized).0.divider.unwrap_or(usize::MAX);
+    normalized
+        .lines()
+        .take(end)
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let mut found: Vec<String> = Vec::new();
+            for c in line.chars().filter(|c| hidden_character(*c)) {
+                let code = format!("U+{:04X}", u32::from(c));
+                if !found.contains(&code) {
+                    found.push(code);
+                }
+            }
+            (!found.is_empty()).then(|| {
+                problem(
+                    Some(index + 1),
+                    format!(
+                        "Line {} above the --- line holds {}, a character that a terminal can hide or show out of order.",
+                        index + 1,
+                        found.join(", ")
+                    ),
+                    "Remove control, format and bidirectional characters above the --- line. Keep only line breaks and tabs, then call done.".into(),
+                )
+            })
+        })
+        .collect()
+}
+
 fn search_args<'a, 'b>(words: &'a [&'b str]) -> Option<&'a [&'b str]> {
     match words {
         ["grep" | "egrep" | "fgrep" | "rg" | "ag" | "ack", args @ ..]
