@@ -668,6 +668,52 @@ fn check_outputs_are_exact_relative_paths() {
 }
 
 #[test]
+fn version_checks_name_plain_programs() {
+    use adlc_packs::manifest::VersionCheck;
+    let packs = builtin().unwrap();
+    let checks = |id: &str| {
+        packs
+            .iter()
+            .find(|pack| pack.id == id)
+            .unwrap()
+            .version_checks
+            .clone()
+    };
+    let programs =
+        |id: &str| -> Vec<String> { checks(id).into_iter().map(|check| check.program).collect() };
+    assert_eq!(programs("rust"), ["rustfmt", "cargo-clippy"]);
+    assert!(
+        checks("rust")
+            .iter()
+            .all(|check| check.minimum_major.is_none())
+    );
+    let node = &checks("typescript")[0];
+    assert_eq!(node.program, "node");
+    assert_eq!(node.minimum_major, Some(24));
+
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["versionChecks"] = json!([{"program": "tool", "missing": "the tool", "fix": "Install it.", "minimumMajor": 3}]);
+    assert_eq!(
+        parse("rust", &value.to_string()).unwrap().version_checks,
+        [VersionCheck {
+            program: "tool".into(),
+            missing: "the tool".into(),
+            fix: "Install it.".into(),
+            minimum_major: Some(3),
+        }]
+    );
+    for invalid in ["bin/tool", "./tool", "..\\tool", ".tool", ""] {
+        value["versionChecks"] =
+            json!([{"program": invalid, "missing": "the tool", "fix": "Install it."}]);
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/versionChecks"),
+            "{invalid}: {error}"
+        );
+    }
+}
+
+#[test]
 fn focus_and_skip_markers_match_at_identifier_boundaries() {
     let packs = builtin().unwrap();
     let ts = packs.iter().find(|pack| pack.id == "typescript").unwrap();

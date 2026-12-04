@@ -34,8 +34,8 @@ fn doctor_names_the_git_version_and_requires_2_39() {
 fn doctor_checks_the_rust_components_and_the_node_version() {
     let doctor = doctor();
     for text in [
-        "For the `rust` pack, it runs `rustfmt --version` and `cargo-clippy --version`. When one fails, the line names `the rustfmt component` or `the clippy component`, and the fix names `rustup component add <component>`.",
-        "For the `typescript` pack, it runs `node --version`. When the major version is below 24, the line names `Node 24 or newer (node on PATH is <version>)`.",
+        "For each entry of the pack's `versionChecks` (§11.1, \"Version checks\"), it runs `<program> --version`. When the program fails, the line names the entry's `missing` text and the fix names its `fix`. When the first number of the version is below `minimumMajor`, the line names `<missing> (<program> on PATH is <version>)`.",
+        "For the `rust` pack, a failure names `the rustfmt component` or `the clippy component`, and the fix names `rustup component add <component>`. For the `typescript` pack, a `node` below 24 names `Node 24 or newer (node on PATH is <version>)`.",
         "It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's folder, with a limit of 5 seconds. The probes and `git --version` run at the same time.",
         "It never runs a pack command.",
     ] {
@@ -53,5 +53,17 @@ fn doctor_warns_without_origin_and_outside_a_repository() {
         "`repository: skipped: doctor runs outside a git repository, so it skipped the repository checks (run-documents, publication, pack-tools, static-check and the others). Fix: run adlc-next doctor again from inside the repository that runs will change`",
     ] {
         assert!(doctor.contains(text), "§7.1 doctor must say {text}");
+    }
+}
+
+#[test]
+fn packs_declare_their_version_checks() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let flat = contract.split_whitespace().collect::<Vec<_>>().join(" ");
+    for text in [
+        "#### Version checks A pack may set `versionChecks`: tools that doctor checks with `<program> --version` (§7.1, \"Pack tools\").",
+        "The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. Only doctor reads the field; a run never runs these probes.",
+    ] {
+        assert!(flat.contains(text), "§11 must say {text}");
     }
 }

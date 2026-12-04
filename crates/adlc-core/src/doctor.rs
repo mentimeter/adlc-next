@@ -95,9 +95,6 @@ fn pack_tools(
 const VERSION_LIMIT: Duration = Duration::from_secs(5);
 /// The oldest git that the core supports: `git patch-id --verbatim` needs git 2.39.
 pub const GIT_MINIMUM: (u32, u32) = (2, 39);
-/// The oldest Node major version that the TypeScript pack supports.
-pub const NODE_MINIMUM: u32 = 24;
-
 /// What `<program> --version` gave.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Probe {
@@ -109,63 +106,36 @@ pub enum Probe {
     Version(String),
 }
 
-/// A tool need of a pack that a PATH lookup cannot see: the program must answer `--version`,
-/// and Node must be new enough.
-struct ToolNeed {
-    pack: &'static str,
-    program: &'static str,
-    check: fn(&Probe) -> Option<(String, String)>,
-}
-
-const TOOL_NEEDS: &[ToolNeed] = &[
-    ToolNeed {
-        pack: "rust",
-        program: "rustfmt",
-        check: |probe| rust_component(probe, "rustfmt"),
-    },
-    ToolNeed {
-        pack: "rust",
-        program: "cargo-clippy",
-        check: |probe| rust_component(probe, "clippy"),
-    },
-    ToolNeed {
-        pack: "typescript",
-        program: "node",
-        check: node_version,
-    },
-];
-
-/// A Rust component is missing when its program does not answer `--version`. Under rustup,
-/// the program is a proxy that fails for a component that is not installed.
-fn rust_component(probe: &Probe, component: &str) -> Option<(String, String)> {
-    matches!(probe, Probe::Failed).then(|| {
-        (
-            format!("the {component} component"),
-            format!("Run rustup component add {component}."),
-        )
-    })
-}
-
-fn node_version(probe: &Probe) -> Option<(String, String)> {
-    let Probe::Version(text) = probe else {
-        return None;
-    };
-    let major = text
-        .trim()
-        .trim_start_matches('v')
-        .split('.')
-        .next()?
-        .parse::<u32>()
-        .ok()?;
-    (major < NODE_MINIMUM).then(|| {
-        (
-            format!(
-                "Node {NODE_MINIMUM} or newer (node on PATH is {})",
-                text.trim()
-            ),
-            format!("Install Node {NODE_MINIMUM} or newer and put it first on PATH."),
-        )
-    })
+/// The `missing` text and the fix of a pack's version check, or `None` when the probe passes or
+/// doctor did not run the program.
+fn version_check_problem(
+    check: &adlc_packs::manifest::VersionCheck,
+    probe: &Probe,
+) -> Option<(String, String)> {
+    match probe {
+        Probe::NotRun => None,
+        Probe::Failed => Some((check.missing.clone(), check.fix.clone())),
+        Probe::Version(text) => {
+            let minimum = check.minimum_major?;
+            let major = text
+                .trim_start_matches(|c: char| !c.is_ascii_digit())
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<u64>()
+                .ok()?;
+            (major < minimum).then(|| {
+                (
+                    format!(
+                        "{} ({} on PATH is {})",
+                        check.missing,
+                        check.program,
+                        text.trim()
+                    ),
+                    check.fix.clone(),
+                )
+            })
+        }
+    }
 }
 
 /// The first line of `command`'s output, or `None` when it cannot start, fails or takes longer than
@@ -328,8 +298,8 @@ pub fn pack_tools_with(
                 "Install {names} and make sure doctor can find it on PATH."
             ));
         }
-        for need in TOOL_NEEDS.iter().filter(|need| need.pack == pack.id) {
-            if let Some((what, fix)) = (need.check)(&probe(need.program)) {
+        for check in &pack.version_checks {
+            if let Some((what, fix)) = version_check_problem(check, &probe(&check.program)) {
                 missing.push(what);
                 fixes.push(fix);
             }
@@ -1817,21 +1787,23 @@ pub const OUTSIDE_REPOSITORY_LINE: &str = "repository: skipped: doctor runs outs
 
 /// The first line of `git --version` and the `--version` probes of the detected packs' tools.
 /// The probes run at the same time, so together they take at most [`VERSION_LIMIT`].
-fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(&'static str, Probe)>) {
+fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) {
     // In a repository, doctor asks the trusted git that the core runs.
     let git = match top {
         Some(top) => adlc_evidence::git_read_command(top).ok(),
         None => Some(std::process::Command::new("git")),
     };
-    let needs: Vec<&ToolNeed> = top
-        .map(|top| {
-            let detected = crate::init::detected_pack_ids(top, Path::is_file);
-            TOOL_NEEDS
-                .iter()
-                .filter(|need| detected.iter().any(|id| id == need.pack))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut programs: Vec<String> = Vec::new();
+    if let (Some(top), Ok(packs)) = (top, adlc_packs::manifest::builtin()) {
+        let detected = crate::init::detected_pack_ids(top, Path::is_file);
+        for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
+            for check in &pack.version_checks {
+                if !programs.contains(&check.program) {
+                    programs.push(check.program.clone());
+                }
+            }
+        }
+    }
     std::thread::scope(|scope| {
         let git = scope.spawn(move || {
             git.and_then(|mut git| {
@@ -1839,17 +1811,15 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(&'static str, Pro
                 first_line_within(git, VERSION_LIMIT)
             })
         });
-        let tools: Vec<_> = needs
-            .iter()
-            .map(|need| {
-                scope.spawn(move || {
-                    let top = top.expect("needs come from a repository");
+        let tools: Vec<_> = programs
+            .into_iter()
+            .filter_map(|program| {
+                let top = top?;
+                Some(scope.spawn(move || {
                     let lookup = adlc_ticket::program::Lookup::from_env(top);
-                    (
-                        need.program,
-                        version_probe(lookup.find(need.program).ok(), top),
-                    )
-                })
+                    let probe = version_probe(lookup.find(&program).ok(), top);
+                    (program, probe)
+                }))
             })
             .collect();
         (

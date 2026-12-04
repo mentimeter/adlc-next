@@ -4055,9 +4055,11 @@ host, the selected model and the gateway fallback.
 - When a tool is missing and a nested package declares the pack's detection dependency (§11.1, `init`), the fix names
   that folder and says to install there, not at the root.
 - It resolves the programs of `syntaxCheck` and of the shipped command-based static checks.
-- For the `rust` pack, it runs `rustfmt --version` and `cargo-clippy --version`. When one fails, the line names
-  `the rustfmt component` or `the clippy component`, and the fix names `rustup component add <component>`.
-- For the `typescript` pack, it runs `node --version`. When the major version is below 24, the line names
+- For each entry of the pack's `versionChecks` (§11.1, "Version checks"), it runs `<program> --version`. When the
+  program fails, the line names the entry's `missing` text and the fix names its `fix`. When the first number of the
+  version is below `minimumMajor`, the line names `<missing> (<program> on PATH is <version>)`.
+- For the `rust` pack, a failure names `the rustfmt component` or `the clippy component`, and the fix names
+  `rustup component add <component>`. For the `typescript` pack, a `node` below 24 names
   `Node 24 or newer (node on PATH is <version>)`.
 - It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's
   folder, with a limit of 5 seconds. The probes and `git --version` run at the same time. A program that doctor does
@@ -16207,6 +16209,20 @@ These tests pin the rules:
   that a build script that Clippy runs is still reported by `static-checks`.
 - `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
   [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) pins the evidence entry.
+
+#### Version checks
+
+A pack may set `versionChecks`: tools that doctor checks with `<program> --version` (§7.1, "Pack tools").
+
+| Field | Meaning |
+|---|---|
+| `program` | A plain program name, with no `/`, `\` or leading `.`. Doctor finds it on PATH. |
+| `missing` | What the `pack-tools` line names when the check fails. |
+| `fix` | How the reader fixes it. |
+| `minimumMajor` | Optional. The lowest first number of the version. |
+
+The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. Only
+doctor reads the field; a run never runs these probes.
 
 #### Check outputs
 
