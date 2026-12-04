@@ -6661,9 +6661,15 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
   A section only in the working tree decides nothing.
 - A `paths` entry caps each human gate for a change under its globs. The core matches the paths that the run changed
   from its base to HEAD.
-- A failed policy decision restores the question for a person and logs `policy-skipped`.
 - Each decision logs `policy-decision` with `gate`, `question`, `answer` and `approver`: `rules`, or `model` for a
   decision that the grant opened. Such a decision also has `grant`: the grant's id.
+- A decision that signs a statement, a plan approval or a waiver, logs `policy-decision` before it signs. So a
+  signed policy statement always has its logged decision.
+- A failed policy decision restores the question for a person and logs `policy-skipped`. When the decision had
+  already logged `policy-decision`, `policy-skipped` has `void: true`, and that line no longer counts as a decision.
+- A decision that fails after its statement is in the chain keeps its policy answer, so the run state matches the
+  chain. It logs `policy-incomplete` with the refusal's `code`, and the reply is that refusal. A retry of a waiver
+  finds the signed waiver and does not sign again.
 - The reply that follows a decision has the notice `Decided without you by the human gate policy: <id> (<gate>):
   <answer>; …`.
 - `status` has `automated`: one entry `{gate, question, answer, by: "policy", approver, at}` for each decision, in
