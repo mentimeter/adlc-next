@@ -600,6 +600,26 @@ fn signing_identity() {
 }
 
 #[test]
+fn signing_delegated_signer() {
+    let Some(bin) = core::bin_or_skip("signing_delegated_signer") else {
+        return;
+    };
+    run_area(
+        &bin,
+        "signing",
+        "signing/delegated-signer.jsonl",
+        &["expect", "reason"],
+        |case, reply| {
+            if reply["outcome"] != case.value["expect"] {
+                return Some("delegated outcome differs".into());
+            }
+            (reply.get("reason") != case.value.get("reason"))
+                .then(|| "delegated reason differs".into())
+        },
+    );
+}
+
+#[test]
 fn signing_local_signature() {
     let Some(bin) = core::bin_or_skip("signing_local_signature") else {
         return;

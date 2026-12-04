@@ -26,6 +26,7 @@ mod scrub;
 mod settings;
 mod sha;
 mod sign;
+mod signer;
 mod statement;
 mod time;
 pub mod visual;
@@ -37,7 +38,7 @@ pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waive
 pub use chain::{
     append, append_express, append_feedback_round, append_local, append_person, append_person_from,
     append_person_local, append_policy, append_waiver, chain_signals, check_chain,
-    check_chain_entries_allowed, check_chain_entries_with_approvals,
+    check_chain_entries_allowed, check_chain_entries_delegated, check_chain_entries_with_approvals,
     check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
     closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
@@ -98,6 +99,10 @@ pub use sha::shard;
 pub use sign::{
     ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, has_signature,
     signature_header, signature_shaped, validate_eval_key, windows_path,
+};
+pub use signer::{
+    Delegation, SIGNER_FILE, delegable, delegated_outcome, fetch_origin_signer, generate_run_key,
+    judge_delegated, publish_signer, run_public_key, signed_by, signer_ref, valid_signer_key,
 };
 pub use statement::*;
 /// Current statement timestamp in UTC.

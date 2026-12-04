@@ -154,6 +154,21 @@ pub fn check_chain_entries_allowed(
     entries: &[(String, Vec<u8>)],
     allowed: crate::Allowed,
 ) -> Result<ChainReport, Error> {
+    check_chain_entries_delegated(repo, ticket, verify, entries, allowed, &[])
+}
+
+/// Checks like [`check_chain_entries_allowed`]. Each of `delegations` is a delegation of a
+/// run signer that the caller found to hold (contract §10, "Delegated run signers"). A
+/// statement that the host and the domain do not certify is certified when its signature
+/// verifies with a delegated key and [`crate::judge_delegated`] accepts it.
+pub fn check_chain_entries_delegated(
+    repo: &Path,
+    ticket: &str,
+    verify: &Verify,
+    entries: &[(String, Vec<u8>)],
+    allowed: crate::Allowed,
+    delegations: &[crate::Delegation],
+) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
     for (commit, bytes) in entries {
@@ -162,6 +177,7 @@ pub fn check_chain_entries_allowed(
         if st.predicate.eval != (actor == "eval") {
             return Err(invalid(commit, "the eval marker and actor must agree"));
         }
+        let mut delegated = None;
         let outcome = if st.predicate.eval {
             crate::Outcome::Eval
         } else if let Some(refusal) =
@@ -175,7 +191,25 @@ pub fn check_chain_entries_allowed(
             if answer.sha != *commit {
                 return Err(invalid(commit, "host verification SHA does not match"));
             }
-            crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed)
+            let outcome =
+                crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed);
+            let signed_by = delegations
+                .iter()
+                .find(|d| crate::delegable(&outcome) && crate::signed_by(repo, commit, &d.key));
+            let source = match signed_by {
+                Some(_) => sign::approval_source(repo, commit)?,
+                None => None,
+            };
+            let (outcome, by) = crate::delegated_outcome(
+                outcome,
+                signed_by,
+                &st.predicate.step,
+                &actor,
+                source,
+                &st.predicate.time,
+            );
+            delegated = by;
+            outcome
         } else {
             crate::Outcome::EvidenceOnly {
                 reason: "identity-not-checked".into(),
@@ -184,6 +218,7 @@ pub fn check_chain_entries_allowed(
         signatures.push(crate::SignatureEntry {
             sha: commit.clone(),
             outcome,
+            delegation: delegated,
         });
     }
     Ok(ChainReport {
@@ -584,7 +619,8 @@ fn append_person_with(
             && last.predicate.signals == st.predicate.signals
             && sign::actor(repo, commit)? == "person"
             && same_person(repo, commit)?
-            && (!matches!(signer, Signer::Git) || sign::signature_shaped(repo, commit)?)
+            && (!matches!(signer, Signer::Git | Signer::RunKey { .. })
+                || sign::signature_shaped(repo, commit)?)
         {
             if publish {
                 crate::publish(repo, ticket)?;
@@ -693,7 +729,7 @@ fn append_actor_by(
         approver,
     )?;
     if matches!(actor, "person" | "express" | "policy")
-        && matches!(signer, Signer::Git)
+        && matches!(signer, Signer::Git | Signer::RunKey { .. })
         && !sign::signature_shaped(repo, &commit)?
     {
         let (who, retry) = match actor {

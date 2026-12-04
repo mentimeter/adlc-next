@@ -143,6 +143,7 @@ fn verify_scoped(
         gate_record,
         grant,
         trust_root_opened,
+        delegated,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -239,6 +240,13 @@ fn verify_scoped(
     }
     if trust_root_opened {
         text.push_str("This change touches a trust root. The base's `trustRoot` human gate and the run's grant let the policy decide after the plan.\n");
+    }
+    for (id, count) in &delegated {
+        text.push_str(&format!(
+            "Signed by a delegated run signer: {count} statement{} under the owner's remote decision {}. The key proves no person.\n",
+            if *count == 1 { "" } else { "s" },
+            report::name(id)
+        ));
     }
     if express_approved {
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");

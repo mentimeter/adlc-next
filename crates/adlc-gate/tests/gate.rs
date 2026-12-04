@@ -600,6 +600,17 @@ impl Fixture {
         approver: &str,
         edit: impl Fn(usize, &mut Statement),
     ) {
+        self.chain_steps_with(steps, signed, approver, &Signer::Unsigned, edit);
+    }
+    /// Like [`Self::chain_steps_by`]. `signer` signs every statement.
+    fn chain_steps_with(
+        &self,
+        steps: &[&str],
+        signed: bool,
+        approver: &str,
+        signer: &Signer,
+        edit: impl Fn(usize, &mut Statement),
+    ) {
         // Appending statements changes the certificate ref, not these commit objects.
         let mut digests = std::collections::BTreeMap::new();
         for (index, step) in steps.iter().enumerate() {
@@ -638,34 +649,22 @@ impl Fixture {
             };
             edit(index, &mut st);
             let commit = if *step == "plan-approval" && approver == "express" {
-                append_express(&self.repo.0, ID, st, &Signer::Unsigned)
+                append_express(&self.repo.0, ID, st, signer)
             } else if *step == "plan-approval" && approver == "policy" {
-                append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Rules)
+                append_policy(&self.repo.0, ID, st, signer, Approver::Rules)
             } else if *step == "plan-approval" && approver == "model" {
-                append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Model)
+                append_policy(&self.repo.0, ID, st, signer, Approver::Model)
             } else if *step == "plan-approval" && approver == "prompt" {
-                append_person_from(
-                    &self.repo.0,
-                    ID,
-                    st,
-                    &Signer::Unsigned,
-                    ApprovalSource::Prompt,
-                )
+                append_person_from(&self.repo.0, ID, st, signer, ApprovalSource::Prompt)
             } else if *step == "plan-approval" && approver == "remote" {
-                append_person_from(
-                    &self.repo.0,
-                    ID,
-                    st,
-                    &Signer::Unsigned,
-                    ApprovalSource::Remote,
-                )
+                append_person_from(&self.repo.0, ID, st, signer, ApprovalSource::Remote)
             } else if *step == "plan-approval" {
-                append_person(&self.repo.0, ID, st, &Signer::Unsigned)
+                append_person(&self.repo.0, ID, st, signer)
             } else if *step == WAIVER_STEP && approver == "policy-waiver" {
                 // The human gate policy's waiver, after the model approver.
-                append_policy(&self.repo.0, ID, st, &Signer::Unsigned, Approver::Model)
+                append_policy(&self.repo.0, ID, st, signer, Approver::Model)
             } else if *step == WAIVER_STEP {
-                append_waiver(&self.repo.0, ID, st, &Signer::Unsigned)
+                append_waiver(&self.repo.0, ID, st, signer)
             } else if *step == FEEDBACK_ROUND_STEP {
                 // `remote-reopen` writes each feedback round from a remote decision.
                 let source = if approver == "remote-reopen" {
@@ -673,9 +672,9 @@ impl Fixture {
                 } else {
                     ApprovalSource::Terminal
                 };
-                append_feedback_round(&self.repo.0, ID, st, &Signer::Unsigned, source)
+                append_feedback_round(&self.repo.0, ID, st, signer, source)
             } else {
-                append(&self.repo.0, ID, st, &Signer::Unsigned)
+                append(&self.repo.0, ID, st, signer)
             }
             .unwrap();
             if signed {
@@ -5186,6 +5185,201 @@ fn a_forged_replayed_or_misbound_remote_approval_fails_contract() {
                 .text
                 .contains("A person must approve the plan in a new run."),
             "{needle}: {}",
+            report.text
+        );
+    }
+}
+
+/// A host that verifies every signature for an identity outside the allowed domain, as
+/// for a run in a cloud container.
+struct CloudHost;
+impl HostVerifier for CloudHost {
+    fn verify(&self, sha: &str) -> Result<HostVerification, Error> {
+        Host("agent@users.noreply.example.net").verify(sha)
+    }
+    fn repository(&self) -> Option<String> {
+        Some("acme/app".into())
+    }
+}
+
+/// Like [`remote_record`]. With `signer`, the decision also delegates that run signer
+/// key until the given time (contract §10, "Delegated run signers").
+fn delegating_record(
+    key: &std::path::Path,
+    plan: &str,
+    checks: &str,
+    signer: Option<(&str, &str)>,
+) -> serde_json::Value {
+    let question = adlc_signals::remote::approval_question(plan).unwrap();
+    let mut decision = json!({"schema":"adlc.remote/1","repository":"acme/app","run":ID,"action":"approve","question":question,
+        "plan":plan,"checks":checks,"nonce":"0123456789abcdef0123456789abcdef",
+        "issued":"2026-12-09T00:00:00Z","expires":"2026-12-11T00:00:00Z"});
+    if let Some((signer, until)) = signer {
+        decision["signer"] = json!(signer);
+        decision["signerExpires"] = json!(until);
+    }
+    let decision = format!("{decision}\n");
+    let path = key.with_file_name("decision.json");
+    std::fs::write(&path, &decision).unwrap();
+    let _ = std::fs::remove_file(key.with_file_name("decision.json.sig"));
+    assert!(
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
+            .arg(key)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let signature = std::fs::read_to_string(key.with_file_name("decision.json.sig")).unwrap();
+    json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
+        "decision":decision,"signature":signature})
+}
+
+/// A chain that the run key `run_key` signed, as in a cloud container. Its plan approval
+/// comes from a remote decision that `owner_key` signed. `signing` is added to the base's
+/// signing settings, `signer` is what the decision delegates, and `later` is the time of
+/// the statements after the approval.
+fn delegated_report(
+    owner_key: &std::path::Path,
+    owner_public: &str,
+    run_key: &std::path::Path,
+    signing: serde_json::Value,
+    signer: Option<(&str, &str)>,
+    later: &str,
+) -> Report {
+    let mut settings = json!({"mode":"git","emailDomain":"example.org"});
+    for (name, value) in signing.as_object().unwrap() {
+        settings[name] = value.clone();
+    }
+    let config =
+        json!({"signing":settings,"humanGates":{"level":"strict","grantKeys":[owner_public]}})
+            .to_string();
+    let mut f = Fixture::new(&config);
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let plan = head_covered(&f.repo.0, spec).hash();
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
+    let mut remote = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        delegating_record(owner_key, &plan, &checks, signer)
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    remote.name = REMOTE_DECISION_EVIDENCE.into();
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    let run_signer = Signer::RunKey {
+        key: run_key.to_path_buf(),
+    };
+    reuse_object_reads(|| {
+        f.chain_steps_with(&steps, false, "remote", &run_signer, |_, st| {
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.time = "2026-12-10T00:00:00Z".into();
+                st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+                st.predicate
+                    .evidence
+                    .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+                st.predicate.evidence.push(remote.clone());
+            } else {
+                st.predicate.time = later.into();
+            }
+        })
+    });
+    f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
+}
+
+#[test]
+fn a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract() {
+    let Some((_folder, owner_key, owner_public)) = grant_key() else {
+        return;
+    };
+    let Some((_run_folder, run_key, run_public)) = grant_key() else {
+        return;
+    };
+    // The public key line of the test key ends with a comment; a signer has none.
+    let run_public = run_public.rsplit_once(' ').unwrap().0;
+    let report = delegated_report(
+        &owner_key,
+        &owner_public,
+        &run_key,
+        json!({"delegatedSigners":"allowed"}),
+        Some((run_public, "2026-12-16T00:00:00Z")),
+        "2026-12-10T01:00:00Z",
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Signed by a delegated run signer: 7 statements under the owner's remote decision `remote-"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
+    let Some((_folder, owner_key, owner_public)) = grant_key() else {
+        return;
+    };
+    let Some((_run_folder, run_key, run_public)) = grant_key() else {
+        return;
+    };
+    let Some((_other_folder, _, other_public)) = grant_key() else {
+        return;
+    };
+    let run_public = run_public.rsplit_once(' ').unwrap().0;
+    let other_public = other_public.rsplit_once(' ').unwrap().0;
+    let until = "2026-12-16T00:00:00Z";
+    let soon = "2026-12-10T01:00:00Z";
+    // Each case: the base's extra signing settings, what the decision delegates, and the
+    // time of the statements after the approval.
+    let cases = [
+        // Without the opt-in, nothing changes.
+        ("no opt-in", json!({}), Some((run_public, until)), soon),
+        (
+            "opt-in off",
+            json!({"delegatedSigners":"off"}),
+            Some((run_public, until)),
+            soon,
+        ),
+        // The owner delegated nothing.
+        (
+            "no signer",
+            json!({"delegatedSigners":"allowed"}),
+            None,
+            soon,
+        ),
+        // The owner delegated another key than the one that signed.
+        (
+            "other key",
+            json!({"delegatedSigners":"allowed"}),
+            Some((other_public, until)),
+            soon,
+        ),
+        // The statements are from the expiry on.
+        (
+            "expired",
+            json!({"delegatedSigners":"allowed"}),
+            Some((run_public, until)),
+            until,
+        ),
+    ];
+    for (name, signing, signer, later) in cases {
+        let report = delegated_report(&owner_key, &owner_public, &run_key, signing, signer, later);
+        assert_eq!(report.verdict, Verdict::Fail, "{name}: {}", report.text);
+        assert!(
+            report.text.contains("Signatures: evidence-only."),
+            "{name}: {}",
+            report.text
+        );
+        assert!(
+            !report.text.contains("Signed by a delegated run signer") || name == "expired",
+            "{name}: {}",
             report.text
         );
     }

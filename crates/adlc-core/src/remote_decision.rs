@@ -559,6 +559,15 @@ fn apply(
     }
     match decision.action {
         Action::Approve => {
+            // A delegation is for the key that signs this run's statements, or for none.
+            if let Some(key) = &decision.signer
+                && crate::run_signer::public_key(repo, run).as_ref() != Some(key)
+            {
+                return refused(
+                    Refused::Signer,
+                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval with adlc-next approve --remote after the agent calls next.".into(),
+                );
+            }
             let record = record(id, bytes, signature)?;
             let record = serde_json::to_vec(&record).expect("remote record");
             struct Accept;
@@ -735,7 +744,22 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
             error.message
         ));
     }
-    Some(json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text}))
+    let mut elsewhere =
+        json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text});
+    // A run with a run key publishes its public half, so the owner's approval can
+    // delegate the run's signer (contract §9.3, "Delegated run signers").
+    match crate::run_signer::offer(repo, st) {
+        Some(Ok(key)) => {
+            text.push_str(" The owner's approval also names this run's signer key, so that the gate can certify the run's statements.");
+            elsewhere["signer"] = json!(key);
+        }
+        Some(Err(reason)) => text.push_str(&format!(
+            " The core could not publish the run's signer key, so the owner's approval cannot delegate the run's signer: {reason}"
+        )),
+        None => {}
+    }
+    elsewhere["text"] = json!(text);
+    Some(elsewhere)
 }
 
 /// How the agent passes an owner question to another session. The message tools refuse a
@@ -1136,6 +1160,8 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         question: request.action.as_str().into(),
         plan: None,
         checks: None,
+        signer: None,
+        signer_expires: None,
         commit: None,
         round: None,
         items: None,
@@ -1224,6 +1250,19 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             );
             decision.plan = Some(plan);
             decision.checks = Some(checks);
+            // The run's signer key, when origin's default branch allows delegated signers
+            // and the run published one. The expiry is set when the owner signs.
+            let delegates = adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+                .is_ok_and(|policy| policy.delegated_signers);
+            let mut shown = shown;
+            if delegates
+                && let Some(key) = adlc_evidence::fetch_origin_signer(top, run).map_err(evidence)?
+            {
+                shown.push_str(&format!(
+                    "\n\nRun signer key: {key}\nThis approval also delegates the run's signer. The gate lets this key certify statements of this run for seven days. The key is on the agent's machine: it proves no person, and whoever holds it can sign statements of this run. A person's decision under this key counts only with your signed remote decision."
+                ));
+                decision.signer = Some(key);
+            }
             escaped(&shown)
         }
         Action::Stop => format!(
@@ -1375,6 +1414,11 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         LIFETIME_SECONDS
     };
     decision.expires = adlc_evidence::timestamp_at(now + lifetime);
+    if decision.signer.is_some() {
+        decision.signer_expires = Some(adlc_evidence::timestamp_at(
+            now + remote::MAX_LIFETIME_SECONDS,
+        ));
+    }
     let random = crate::forward::random().map_err(|_| {
         usage(
             "Cannot read random bytes for the decision's nonce.",

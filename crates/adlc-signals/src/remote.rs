@@ -82,6 +82,11 @@ pub struct Decision {
     pub plan: Option<String>,
     /// The approved checks digest, for an approval only.
     pub checks: Option<String>,
+    /// The run's signer key that the owner delegates for this run: `ssh-ed25519` and the
+    /// key's base64 text. For an approval only, and only with `signer_expires`.
+    pub signer: Option<String>,
+    /// The UTC time before which a statement signed by `signer` can certify.
+    pub signer_expires: Option<String>,
     /// The certified commit that the round starts from, for a reopen only.
     pub commit: Option<String>,
     /// The number of the feedback round that the reopen opens, for a reopen only.
@@ -166,6 +171,8 @@ pub enum Refused {
     NotYet,
     /// The decision was already seen.
     Used,
+    /// The approval delegates a signer key that is not the run's signer key.
+    Signer,
 }
 
 impl Refused {
@@ -189,6 +196,7 @@ impl Refused {
             Self::Expired => "remote-expired",
             Self::NotYet => "remote-not-yet",
             Self::Used => "remote-used",
+            Self::Signer => "remote-signer",
         }
     }
 }
@@ -284,6 +292,22 @@ pub fn item_id(id: &str) -> bool {
     .iter()
     .find_map(|prefix| id.strip_prefix(prefix))
     .is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The key type of a run's signer key.
+pub const SIGNER_KEY_TYPE: &str = "ssh-ed25519";
+
+/// Whether `text` is a run's signer key: `ssh-ed25519`, one space and the 68 base64
+/// characters of an Ed25519 public key, with no comment.
+pub fn signer_key(text: &str) -> bool {
+    text.strip_prefix(SIGNER_KEY_TYPE)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .is_some_and(|data| {
+            data.len() == 68
+                && data
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        })
 }
 
 fn sha256_digest(text: &str) -> bool {
@@ -387,6 +411,8 @@ impl Decision {
                     | "question"
                     | "plan"
                     | "checks"
+                    | "signer"
+                    | "signerExpires"
                     | "commit"
                     | "round"
                     | "items"
@@ -431,6 +457,32 @@ impl Decision {
         let plan = digest("plan")?;
         let checks = digest("checks")?;
         let binary = digest("binary")?;
+        let signer = match value.get("signer") {
+            None => None,
+            Some(key) => Some(
+                key.as_str()
+                    .filter(|key| signer_key(key))
+                    .ok_or_else(|| invalid("signer is not ssh-ed25519 and 68 base64 characters"))?
+                    .to_string(),
+            ),
+        };
+        let signer_expires = match value.get("signerExpires") {
+            None => None,
+            Some(time) => Some(
+                time.as_str()
+                    .filter(|time| seconds(time).is_some())
+                    .ok_or_else(|| {
+                        invalid("signerExpires is not a UTC time such as 2026-12-02T18:00:00Z")
+                    })?
+                    .to_string(),
+            ),
+        };
+        if signer.is_some() != signer_expires.is_some() {
+            return Err(invalid("signer and signerExpires do not come together"));
+        }
+        if signer.is_some() && action != Action::Approve {
+            return Err(invalid("decision that is not an approval names a signer"));
+        }
         let tag = match value.get("tag") {
             None => None,
             Some(tag) => Some(
@@ -628,6 +680,13 @@ impl Decision {
                 "expiry is not after its issue time and within seven days",
             ));
         }
+        if let Some(until) = signer_expires.as_deref().and_then(seconds)
+            && (until <= from || until - from > MAX_LIFETIME_SECONDS)
+        {
+            return Err(invalid(
+                "signerExpires is not after its issue time and within seven days",
+            ));
+        }
         if action == Action::UpdateCore && to - from > MAX_UPDATE_LIFETIME_SECONDS {
             return Err(invalid(
                 "update-core expiry is more than one hour after its issue time",
@@ -640,6 +699,8 @@ impl Decision {
             question: question.into(),
             plan,
             checks,
+            signer,
+            signer_expires,
             commit,
             round,
             items,
@@ -670,6 +731,10 @@ impl Decision {
         if let (Some(plan), Some(checks)) = (&self.plan, &self.checks) {
             fields.push(("plan", quote(plan)));
             fields.push(("checks", quote(checks)));
+        }
+        if let (Some(signer), Some(until)) = (&self.signer, &self.signer_expires) {
+            fields.push(("signer", quote(signer)));
+            fields.push(("signerExpires", quote(until)));
         }
         if let (Some(commit), Some(round), Some(items)) = (&self.commit, self.round, &self.items) {
             fields.push(("commit", quote(commit)));

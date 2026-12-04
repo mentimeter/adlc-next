@@ -575,7 +575,7 @@ pub(crate) fn reopen_from(
         FEEDBACK_ROUND_EVIDENCE,
         &bytes,
     )?;
-    let signer = signing::load_for_approval(&repo.top)?.signer;
+    let signer = signing::for_person(repo, &st)?.signer;
     let commit = adlc_evidence::append_feedback_round(
         &repo.top,
         &st.run,

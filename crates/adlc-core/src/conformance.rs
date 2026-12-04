@@ -201,6 +201,37 @@ fn signing_reply(input: &Value) -> Value {
             },
         ))
     })();
+    // A `signing/delegated-signer.jsonl` vector: `delegation` is the holding delegation
+    // whose key verifies the statement's signature.
+    let result = result.map(|outcome| match input.get("delegation") {
+        None => outcome,
+        Some(delegation) => {
+            let delegation = delegation.as_object().map(|d| adlc_evidence::Delegation {
+                id: "remote-000000000000".into(),
+                key: d
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+                expires: d
+                    .get("expires")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+            });
+            adlc_evidence::delegated_outcome(
+                outcome,
+                delegation.as_ref(),
+                input["step"].as_str().unwrap_or_default(),
+                input["actor"].as_str().unwrap_or_default(),
+                input["source"]
+                    .as_str()
+                    .and_then(adlc_evidence::ApprovalSource::parse),
+                input["time"].as_str().unwrap_or_default(),
+            )
+            .0
+        }
+    });
     let mut reply = match result {
         Ok(outcome) => serde_json::to_value(outcome).expect("serializable outcome"),
         Err(error) => json!({"outcome": error}),
