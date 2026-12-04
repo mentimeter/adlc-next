@@ -145,6 +145,9 @@ fn rust_compiler_and_cargo_tool_variables_are_refused() {
         ("CARGO_BUILD_RUSTC", "src/c"),
         ("CARGO_BUILD_RUSTDOC", "src/d"),
         ("CARGO_HOST_LINKER", "src/l"),
+        ("CARGO_HOME", "src/h"),
+        ("RUSTUP_TOOLCHAIN", "src/t"),
+        ("RUSTUP_HOME", "src/h"),
         ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "src/r"),
         ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER", "src/r"),
         ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "src/l"),
@@ -169,6 +172,26 @@ fn rust_flags_with_a_linker_or_tool_option_are_refused() {
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
             "-Clinker=src/l",
         ),
+        ("RUSTFLAGS", "--extern=x=src/libx.rlib"),
+        ("RUSTFLAGS", "--sysroot=src/s"),
+        ("RUSTFLAGS", "-Lsrc"),
+        ("RUSTFLAGS", "-Lnative=src"),
+        ("RUSTFLAGS", "-lstatic=x"),
+        ("RUSTDOCFLAGS", "--extern=x=src/libx.rlib"),
+        ("CARGO_ENCODED_RUSTFLAGS", "-L\u{1f}src"),
+        ("CARGO_BUILD_RUSTFLAGS", "-ldylib=x"),
+    ]);
+}
+
+#[test]
+fn c_compiler_variables_are_refused() {
+    refused_in_front_of_runners(&[
+        ("CC", "src/cc"),
+        ("CXX", "src/cxx"),
+        ("HOST_CC", "src/cc"),
+        ("TARGET_CXX", "src/cxx"),
+        ("CC_x86_64_unknown_linux_gnu", "src/cc"),
+        ("CXX_aarch64_apple_darwin", "src/cxx"),
     ]);
 }
 
@@ -206,6 +229,11 @@ fn the_reader_names_other_spellings() {
         ("read GOFLAGS; go test ./...", "GOFLAGS"),
         ("x=$(RUSTFLAGS=-Dwarnings cargo test)", "RUSTFLAGS"),
         ("cargo --config \"$C\" test", "--config $C"),
+        (
+            "env CC_x86_64-unknown-linux-gnu=src/cc cargo test",
+            "CC_x86_64-unknown-linux-gnu",
+        ),
+        ("RUSTFLAGS='-L src' cargo test", "RUSTFLAGS"),
         ("x=$(cargo --config net.offline=true test)", "--config"),
     ] {
         assert_eq!(
@@ -264,6 +292,14 @@ fn cargo_config_options_for_a_tool_are_refused() {
                 "--config build.rustc",
             ),
             (
+                "cargo --config 'build.rustflags=[\"-L\", \"src\"]' test",
+                "--config build.rustflags",
+            ),
+            (
+                "cargo --config 'build.rustflags=[\"--extern\", \"x=src/libx.rlib\"]' test",
+                "--config build.rustflags",
+            ),
+            (
                 "cargo --config build.rustdoc=\"src/d\" test",
                 "--config build.rustdoc",
             ),
@@ -313,6 +349,11 @@ fn near_misses_keep_their_rules() {
         for command in [
             "RUSTFLAGS=-Dwarnings cargo test",
             "RUSTFLAGS='-D warnings' cargo clippy",
+            "RUSTFLAGS=--cap-lints=warn cargo test",
+            "RUSTFLAGS='-C opt-level=1' cargo test",
+            "CFLAGS=-O2 cargo test",
+            "CARGO_INCREMENTAL=0 cargo test",
+            "RUST_LOG=debug cargo test",
             "RUSTDOCFLAGS=-Dwarnings cargo test",
             "CARGO_ENCODED_RUSTFLAGS=-Dwarnings cargo test",
             "CARGO_TARGET_DIR=target/other cargo test",
@@ -335,6 +376,7 @@ fn near_misses_keep_their_rules() {
             for command in [
                 "cargo --config profile.dev.debug=0 test",
                 "cargo --config 'build.rustflags=[\"-Dwarnings\"]' test",
+                "cargo --config 'build.rustflags=[\"--cap-lints\", \"warn\"]' test",
                 "cargo test -- --config build.rustc-wrapper=src/w",
             ] {
                 assert_eq!(

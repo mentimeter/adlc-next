@@ -12778,13 +12778,15 @@ one, also in front of a known runner or a plain call.
 | Program search path | `PATH`. |
 | Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
 | Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PYTEST_ADDOPTS`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
-| Rust compiler and Cargo tools | `RUSTC`, `RUSTDOC`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC`, `CARGO_HOST_LINKER`, and every name that starts with `CARGO_TARGET_` and ends with `_RUNNER` or `_LINKER`. |
-| Rust flags with a linker or tool option | `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_BUILD_RUSTDOCFLAGS`, `CARGO_HOST_RUSTFLAGS`, and every name that starts with `CARGO_TARGET_` and ends with `_RUSTFLAGS`. The value counts only when it holds `link`, `codegen-backend`, `plugin`, `runtool`, `test-builder` or `@`. |
+| Rust compiler and Cargo tools | `RUSTC`, `RUSTDOC`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC`, `CARGO_HOST_LINKER`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_HOME`, and every name that starts with `CARGO_TARGET_` and ends with `_RUNNER` or `_LINKER`. |
+| Rust flags with a linker or tool option | `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_BUILD_RUSTDOCFLAGS`, `CARGO_HOST_RUSTFLAGS`, and every name that starts with `CARGO_TARGET_` and ends with `_RUSTFLAGS`. The value counts only when it holds `link`, `extern`, `sysroot`, `codegen-backend`, `plugin`, `runtool`, `test-builder` or `@`, or when a word of it starts with `-L` or `-l`. |
 | Go flags with a tool-exec option | `GOFLAGS`. The value counts only when it holds `exec`, `overlay` or `extld`. |
+| C and C++ compilers | `CC`, `CXX`, `HOST_CC`, `HOST_CXX`, `TARGET_CC`, `TARGET_CXX`, and every name that starts with `CC_` or `CXX_`. |
 
 - The names match without regard to letter case, and a `-` in a name counts as `_`.
-- A value condition matches without regard to letter case. A value that the shell expands, or one that the line does
-  not show, such as after `export NAME`, always counts.
+- A value condition matches without regard to letter case. The words of a value are split at white space, at the
+  separator of encoded flags, and at the quotes, brackets and commas of a TOML list. A value that the shell expands,
+  or one that the line does not show, such as after `export NAME`, always counts.
 - A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
   own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
   `printf -v`, counts when it names one.

@@ -3750,13 +3750,19 @@ pub struct StartUpFamily {
     /// regard to letter case. A value that the shell expands, or one that the line does
     /// not show, always counts.
     pub value_words: &'static [&'static str],
+    /// Option prefixes, without regard to letter case. A value also counts when one of
+    /// its words starts with one of these.
+    pub value_options: &'static [&'static str],
 }
 
 /// The words of a Rust flags value that make the compiler or the documentation tool
 /// start another program or load other code: a linker or link argument, a code
-/// generation backend, a plugin, a test runner or builder, or an argument file.
+/// generation backend, a plugin, a test runner or builder, an extern crate, another
+/// sysroot, or an argument file.
 const RUST_FLAG_WORDS: &[&str] = &[
     "link",
+    "extern",
+    "sysroot",
     "codegen-backend",
     "plugin",
     "runtool",
@@ -3764,14 +3770,36 @@ const RUST_FLAG_WORDS: &[&str] = &[
     "@",
 ];
 
+/// The Rust flag options that add a library search folder or a library: `-L` and `-l`,
+/// also with the value in the same word.
+const RUST_FLAG_OPTIONS: &[&str] = &["-l"];
+
+/// Whether a word of `value` starts with one of `options`, without regard to letter
+/// case. Words are split at white space, at the separator of encoded flags, and at the
+/// quotes, brackets and commas of a TOML list.
+fn value_has_option(value: &str, options: &[&str]) -> bool {
+    let value = value.to_ascii_lowercase();
+    value
+        .split(|c: char| c.is_whitespace() || "\u{1f}\"',[]{}".contains(c))
+        .any(|word| options.iter().any(|option| word.starts_with(option)))
+}
+
+/// Whether a Rust flags value holds a linker or tool option.
+fn rust_flags_count(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    RUST_FLAG_WORDS.iter().any(|word| lower.contains(word))
+        || value_has_option(value, RUST_FLAG_OPTIONS)
+}
+
 /// The families of start-up variables.
-pub const START_UP_VARIABLES: [StartUpFamily; 7] = [
+pub const START_UP_VARIABLES: [StartUpFamily; 8] = [
     StartUpFamily {
         family: "a dynamic-loader variable",
         names: &["GCONV_PATH"],
         prefixes: &["LD_", "DYLD_"],
         patterns: &[],
         value_words: &[],
+        value_options: &[],
     },
     StartUpFamily {
         family: "the program search path",
@@ -3779,6 +3807,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 7] = [
         prefixes: &[],
         patterns: &[],
         value_words: &[],
+        value_options: &[],
     },
     StartUpFamily {
         family: "a shell start-up variable",
@@ -3794,6 +3823,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 7] = [
         prefixes: &["BASH_FUNC_"],
         patterns: &[],
         value_words: &[],
+        value_options: &[],
     },
     StartUpFamily {
         family: "an interpreter or runner option variable",
@@ -3823,6 +3853,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 7] = [
         prefixes: &["PERL5"],
         patterns: &[],
         value_words: &[],
+        value_options: &[],
     },
     StartUpFamily {
         family: "a Rust compiler or Cargo tool variable",
@@ -3832,10 +3863,14 @@ pub const START_UP_VARIABLES: [StartUpFamily; 7] = [
             "CARGO_BUILD_RUSTC",
             "CARGO_BUILD_RUSTDOC",
             "CARGO_HOST_LINKER",
+            "CARGO_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTUP_HOME",
         ],
         prefixes: &[],
         patterns: &[("CARGO_TARGET_", "_RUNNER"), ("CARGO_TARGET_", "_LINKER")],
         value_words: &[],
+        value_options: &[],
     },
     StartUpFamily {
         family: "a Rust flags variable with a linker or tool option",
@@ -3851,6 +3886,7 @@ pub const START_UP_VARIABLES: [StartUpFamily; 7] = [
         prefixes: &[],
         patterns: &[("CARGO_TARGET_", "_RUSTFLAGS")],
         value_words: RUST_FLAG_WORDS,
+        value_options: RUST_FLAG_OPTIONS,
     },
     StartUpFamily {
         family: "the Go flags variable with a tool-exec option",
@@ -3858,6 +3894,22 @@ pub const START_UP_VARIABLES: [StartUpFamily; 7] = [
         prefixes: &[],
         patterns: &[],
         value_words: &["exec", "overlay", "extld"],
+        value_options: &[],
+    },
+    StartUpFamily {
+        family: "a C or C++ compiler variable",
+        names: &[
+            "CC",
+            "CXX",
+            "HOST_CC",
+            "HOST_CXX",
+            "TARGET_CC",
+            "TARGET_CXX",
+        ],
+        prefixes: &["CC_", "CXX_"],
+        patterns: &[],
+        value_words: &[],
+        value_options: &[],
     },
 ];
 
@@ -3888,9 +3940,10 @@ fn start_up_family(name: &str, value: Option<&str>) -> Option<&'static str> {
                         && name.ends_with(suffix)
                 });
             named
-                && (family.value_words.is_empty()
+                && ((family.value_words.is_empty() && family.value_options.is_empty())
                     || value.as_deref().is_none_or(|value| {
                         family.value_words.iter().any(|word| value.contains(word))
+                            || value_has_option(value, family.value_options)
                     }))
         })
         .map(|family| family.family)
@@ -4013,7 +4066,7 @@ fn cargo_config_sets_a_tool(text: &str) -> bool {
         || ["wrapper", "runner", "link", "rustc", "rustdoc"]
             .iter()
             .any(|word| lower.contains(word))
-        || (lower.contains("flags") && RUST_FLAG_WORDS.iter().any(|word| value.contains(word)))
+        || (lower.contains("flags") && rust_flags_count(value))
 }
 
 /// The first Cargo `--config` option of a shell line that can set a wrapper, runner or
