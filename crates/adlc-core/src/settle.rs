@@ -46,6 +46,9 @@ pub(crate) enum Failure {
 pub(crate) trait Settler {
     /// Who the recorded answers are by.
     fn by(&self) -> AnswerBy;
+    /// Runs at the start of each turn of the loop, before `choose`. A settler clears
+    /// what it kept about the question of the previous turn here.
+    fn turn(&mut self) {}
     fn choose(&mut self, repo: &Repo, st: &RunState, q: &Question) -> Choice;
     fn approve(&mut self, repo: &Repo, st: &mut RunState, q: &Question) -> Result<(), Refusal>;
     /// Counts an answer that the owner-answer path recorded.
@@ -99,6 +102,7 @@ impl Engine {
                 break;
             };
             let before = st.clone();
+            settler.turn();
             let settled = match settler.choose(repo, st, &q) {
                 Choice::Defer => return (true, None),
                 Choice::Leave => {
