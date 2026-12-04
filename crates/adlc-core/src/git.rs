@@ -456,14 +456,14 @@ mod tests {
     #[test]
     fn an_empty_error_output_names_the_exit_status() {
         let repo = temp_repo("git-failed-status");
-        let out = Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args(["diff", "--quiet", "--no-index", "a", "b"])
             .current_dir(&*repo)
             .output()
             .unwrap();
         std::fs::write(repo.join("a"), "1").unwrap();
         std::fs::write(repo.join("b"), "2").unwrap();
-        let differ = Command::new("git")
+        let differ = adlc_conformance::test_env::git()
             .args(["diff", "--quiet", "--no-index", "a", "b"])
             .current_dir(&*repo)
             .output()
