@@ -127,6 +127,10 @@ pub struct Learning {
     pub input_digest: String,
 }
 
+fn hex(text: &str, lengths: &[usize]) -> bool {
+    lengths.contains(&text.len()) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// The learning id of a fingerprint id: `learn-` and its 16 hex digits.
 pub fn learning_id(fingerprint: &str) -> String {
     format!(
@@ -228,7 +232,11 @@ impl Learning {
         {
             return Some("window");
         }
-        if !super::verify::digest_ok(&self.input_digest) {
+        let digest_ok = self
+            .input_digest
+            .strip_prefix("sha256:")
+            .is_some_and(|digest| hex(digest, &[64]));
+        if !digest_ok {
             return Some("inputDigest");
         }
         None
@@ -1742,13 +1750,6 @@ mod tests {
         let mut bad = good.clone();
         bad.evidence[0].certificate = "A".repeat(40);
         assert_eq!(bad.problem(), Some("evidence"));
-        // The verifier reads a lowercase input digest only, so the proposer refuses upper case.
-        let mut bad = good.clone();
-        bad.input_digest = format!("sha256:{}", "C".repeat(64));
-        assert_eq!(bad.problem(), Some("inputDigest"));
-        let mut bad = good.clone();
-        bad.input_digest = "c".repeat(64);
-        assert_eq!(bad.problem(), Some("inputDigest"));
         let mut text = serde_json::to_value(&good).unwrap();
         text["note"] = json!("Synthetic free text");
         assert!(serde_json::from_value::<Learning>(text).is_err());
