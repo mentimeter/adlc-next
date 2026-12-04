@@ -15034,6 +15034,10 @@ signature against each delegated key, without the host. When one key verifies, t
    statement with an earlier time does not outlive the delegation. The run then needs a new remote plan approval.
 4. Any other statement is `certified`.
 
+A newer remote plan approval of the run, such as after a late signal or a rebase, can delegate the same key again.
+When more than one delegation has a key that verifies, the gate uses one that these rules certify under, if any.
+Otherwise the statement keeps the outcome that rules 1 to 3 give.
+
 - So the key never stands for a person. Under it, a plan is approved only by the owner's signed remote decision.
 - A statement that no delegated key signed keeps its outcome. So do an unsigned statement, an eval statement and
   an approval that §9.3 refuses.
@@ -15048,7 +15052,8 @@ The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.j
 [gate tests](../crates/adlc-gate/tests/gate.rs)
 `a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract` and
 `a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract` cover a certified chain and the chains
-that stay evidence only.
+that stay evidence only. The gate test
+`a_newer_delegation_of_the_run_signer_holds_after_an_older_one_expires_contract` covers a chain with two delegations.
 
 #### Remote reopens
 
