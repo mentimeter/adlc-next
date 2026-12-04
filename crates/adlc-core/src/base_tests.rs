@@ -610,14 +610,8 @@ mod tests {
     }
 
     fn commit_all(top: &Path, message: &str) {
-        for args in [&["add", "-A"][..], &["commit", "-qm", message][..]] {
-            let status = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(top)
-                .status()
-                .unwrap();
-            assert!(status.success(), "git {args:?}");
-        }
+        crate::testutil::git(top, &["add", "-A"]).unwrap();
+        crate::testutil::git(top, &["commit", "-qm", message]).unwrap();
     }
 
     /// A repository whose committed test command is `command`, with `script` as the

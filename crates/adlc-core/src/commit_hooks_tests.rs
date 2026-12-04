@@ -18,15 +18,6 @@ fn engine(top: &Path) -> Engine {
     Engine::new(top.to_path_buf(), table)
 }
 
-fn git(top: &Path, args: &[&str]) {
-    let status = adlc_conformance::test_env::git()
-        .args(args)
-        .current_dir(top)
-        .status()
-        .unwrap();
-    assert!(status.success(), "git {args:?}");
-}
-
 fn write_hook(top: &Path, body: &str) {
     std::fs::create_dir_all(top.join(".git/hooks")).unwrap();
     testutil::write_executable(&top.join(".git/hooks/pre-commit"), body, 0o755);
@@ -38,8 +29,8 @@ fn fixture(label: &str) -> Fixture {
     let top = scratch.to_path_buf();
     let settings = crate::settings::test_settings(&top.join("personal-settings.json"));
     std::fs::write(top.join("README.md"), "Docs\n").unwrap();
-    git(&top, &["add", "README.md"]);
-    git(&top, &["commit", "-q", "-m", "Fixture"]);
+    testutil::git(&top, &["add", "README.md"]).unwrap();
+    testutil::git(&top, &["commit", "-q", "-m", "Fixture"]).unwrap();
     write_hook(&top, "#!/bin/sh\ntouch hook-ran\n");
     let started =
         engine(&top).handle(&json!({"op":"start","session":"owner","request":"Edit README.md"}));
@@ -144,8 +135,8 @@ fn confirmed_commit_with_hooks_is_allowed_once() {
 fn config_hooks_are_named_and_covered() {
     let f = fixture("hooks-confirm-config");
     std::fs::remove_file(f.top.join(".git/hooks/pre-commit")).unwrap();
-    git(&f.top, &["config", "hook.fmt.command", "true"]);
-    git(&f.top, &["config", "hook.fmt.event", "pre-commit"]);
+    testutil::git(&f.top, &["config", "hook.fmt.command", "true"]).unwrap();
+    testutil::git(&f.top, &["config", "hook.fmt.event", "pre-commit"]).unwrap();
     let prefixed = "git -c core.hooksPath=/dev/null add README.md && git -c core.hooksPath=/dev/null commit -m \"Docs\"";
     assert_eq!(f.commit(prefixed)["decision"], "deny");
     let prompt = f.confirm(json!({"command":prefixed,"run":f.run}));
@@ -231,15 +222,15 @@ fn request_checks_the_command_and_the_hooks() {
 #[test]
 fn changed_config_hook_value_revokes_the_permission() {
     let f = fixture("hooks-confirm-config-value");
-    git(&f.top, &["config", "hook.fmt.command", "true"]);
-    git(&f.top, &["config", "hook.fmt.event", "pre-commit"]);
+    testutil::git(&f.top, &["config", "hook.fmt.command", "true"]).unwrap();
+    testutil::git(&f.top, &["config", "hook.fmt.event", "pre-commit"]).unwrap();
     let prompt = f.ask();
     assert_eq!(f.click(&prompt, YES)["ok"], true);
     // Same hook name, different command: the digest covers the value.
-    git(&f.top, &["config", "hook.fmt.command", "false"]);
+    testutil::git(&f.top, &["config", "hook.fmt.command", "false"]).unwrap();
     let denied = f.commit(COMMAND);
     assert_eq!(denied["decision"], "deny", "{denied}");
-    git(&f.top, &["config", "hook.fmt.command", "true"]);
+    testutil::git(&f.top, &["config", "hook.fmt.command", "true"]).unwrap();
     assert_eq!(f.commit(COMMAND)["decision"], "allow");
 }
 
@@ -252,17 +243,18 @@ fn changed_head_or_branch_revokes_the_permission() {
         .unwrap();
     assert!(shown.contains("HEAD: refs/heads/"), "{shown}");
     // HEAD moves between the page and the click.
-    git(&f.top, &["commit", "-q", "--allow-empty", "-m", "Moved"]);
+    testutil::git(&f.top, &["commit", "-q", "--allow-empty", "-m", "Moved"]).unwrap();
     let stale = f.click(&prompt, YES);
     assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
 
     // HEAD moves after the click.
     let prompt = f.ask();
     assert_eq!(f.click(&prompt, YES)["ok"], true);
-    git(
+    testutil::git(
         &f.top,
         &["commit", "-q", "--allow-empty", "-m", "Moved again"],
-    );
+    )
+    .unwrap();
     assert_eq!(f.commit(COMMAND)["decision"], "deny");
 
     // The branch changes after the click, at the same commit.
@@ -277,9 +269,9 @@ fn changed_head_or_branch_revokes_the_permission() {
             .stdout,
     )
     .unwrap();
-    git(&f.top, &["update-ref", "refs/heads/other-branch", "HEAD"]);
-    git(&f.top, &["symbolic-ref", "HEAD", "refs/heads/other-branch"]);
+    testutil::git(&f.top, &["update-ref", "refs/heads/other-branch", "HEAD"]).unwrap();
+    testutil::git(&f.top, &["symbolic-ref", "HEAD", "refs/heads/other-branch"]).unwrap();
     assert_eq!(f.commit(COMMAND)["decision"], "deny");
-    git(&f.top, &["symbolic-ref", "HEAD", branch.trim()]);
+    testutil::git(&f.top, &["symbolic-ref", "HEAD", branch.trim()]).unwrap();
     assert_eq!(f.commit(COMMAND)["decision"], "allow");
 }

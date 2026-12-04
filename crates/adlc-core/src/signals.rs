@@ -4624,20 +4624,7 @@ mod planted_tests {
 #[cfg(test)]
 mod stack_parent_tests {
     use super::stack_parent;
-
-    fn git(dir: &std::path::Path, args: &[&str]) -> String {
-        let out = adlc_conformance::test_env::git()
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    }
+    use crate::testutil::git;
 
     fn commit_ticket(dir: &std::path::Path, id: &str, parent: Option<&str>) -> String {
         let folder = dir.join(".adlc/changes").join(id);
@@ -4645,21 +4632,25 @@ mod stack_parent_tests {
         let ticket =
             serde_json::json!({"id": id, "links": {"issue": null, "stack": {"parent": parent}}});
         std::fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
-        git(dir, &["add", "--all"]);
+        git(dir, &["add", "--all"]).unwrap();
         git(
             dir,
             &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic run"],
-        );
-        git(dir, &["rev-parse", "HEAD"])
+        )
+        .unwrap();
+        git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
     }
 
     #[test]
     fn records_the_nearest_carried_run_and_leaves_out_the_own_run() {
         let dir = crate::testutil::temp_repo("stack-parent");
         std::fs::write(dir.join("base.txt"), "base\n").unwrap();
-        git(&dir, &["add", "--all"]);
-        git(&dir, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]);
-        let base = git(&dir, &["rev-parse", "HEAD"]);
+        git(&dir, &["add", "--all"]).unwrap();
+        git(&dir, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        let base = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
         assert_eq!(stack_parent(&dir, &base, &base, "T-OWN").unwrap(), None);
         let one = commit_ticket(&dir, "T-GRAND", None);
         assert_eq!(

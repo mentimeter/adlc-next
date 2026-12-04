@@ -1435,18 +1435,8 @@ pub(crate) fn settled_reply(
 mod tests {
     use super::*;
     use crate::state::Answer;
+    use crate::testutil::git;
     use std::process::Command;
-
-    fn git(top: &std::path::Path, args: &[&str]) {
-        assert!(
-            adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(top)
-                .status()
-                .unwrap()
-                .success()
-        );
-    }
 
     const PLAN_SPEC: &str = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
     const PLAN_TICKET: &str =
@@ -1460,8 +1450,8 @@ mod tests {
             return reply;
         }
         let folder = format!(".adlc/changes/{run}");
-        git(top, &["add", "--", &folder]);
-        git(top, &["commit", "-q", "-m", "Plan files", "--", &folder]);
+        git(top, &["add", "--", &folder]).unwrap();
+        git(top, &["commit", "-q", "-m", "Plan files", "--", &folder]).unwrap();
         engine.handle(&done)
     }
 
@@ -1478,8 +1468,8 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        git(&top, &["add", "--", ".adlc/config.json"]);
-        git(&top, &["commit", "-q", "-m", "Base"]);
+        git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
+        git(&top, &["commit", "-q", "-m", "Base"]).unwrap();
         let engine = Engine::new(top.to_path_buf(), crate::steps::planning());
         let started =
             engine.handle(&json!({"op":"start","session":"plan","request":"Export rows as text"}));
@@ -1620,8 +1610,8 @@ mod tests {
         let top = crate::testutil::temp_repo(label);
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
-        git(&top, &["add", "--", ".adlc/config.json"]);
-        git(&top, &["commit", "-q", "-m", "Base"]);
+        git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
+        git(&top, &["commit", "-q", "-m", "Base"]).unwrap();
         let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
         let started =
             engine.handle(&json!({"op":"start","session":"record","request":"Synthetic change"}));
@@ -1652,8 +1642,8 @@ mod tests {
         ));
         std::fs::create_dir_all(top.join("tests")).unwrap();
         std::fs::write(top.join("tests/added.rs"), "// synthetic\n").unwrap();
-        git(&top, &["add", "--", "tests/added.rs"]);
-        git(&top, &["commit", "-q", "-m", "Added test"]);
+        git(&top, &["add", "--", "tests/added.rs"]).unwrap();
+        git(&top, &["commit", "-q", "-m", "Added test"]).unwrap();
         for files in [
             json!(["tests/added.rs"]),
             json!([".adlc/config.json", "tests/added.rs"]),
@@ -1844,7 +1834,8 @@ mod tests {
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         (top, repo, st)
     }
 
@@ -1959,7 +1950,8 @@ mod tests {
         git(
             &repo.top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         // The run's signal file, which the policy reads before a decision after the plan.
         std::fs::write(
             state::run_dir(&repo.common_dir, &st.run).join("signals.json"),
@@ -2016,7 +2008,8 @@ mod tests {
         git(
             &repo.top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         std::fs::write(
             state::run_dir(&repo.common_dir, &st.run).join("signals.json"),
             json!({"base":null,"signals":[],"steps":["build"],"notRun":[],"reviewers":[],"size":"standard"})
@@ -2144,7 +2137,8 @@ mod tests {
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         let reference = adlc_evidence::grant_ref(&id).unwrap();
         assert_eq!(
             crate::grant::bind_terminal(&repo, &st, &reference, "terminal").unwrap(),
@@ -2180,7 +2174,8 @@ mod tests {
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         let reference = adlc_evidence::grant_ref("grant-0123456789ab").unwrap();
         let refusal = crate::grant::bind_terminal(&repo, &st, &reference, "terminal").unwrap_err();
         assert_eq!(refusal.code, "grant");
@@ -2206,7 +2201,8 @@ mod tests {
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         let reference = adlc_evidence::grant_ref(&plain).unwrap();
         crate::grant::bind_terminal(&repo, &st, &reference, "terminal").unwrap();
         let policy = Policy::of_run(&repo, &st).unwrap();
@@ -2264,7 +2260,8 @@ mod tests {
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         for ((body, needle), id) in cases.iter().zip(&ids) {
             let reference = adlc_evidence::grant_ref(id).unwrap();
             let bound = crate::grant::bind_terminal(&repo, &st, &reference, "terminal");
@@ -2308,7 +2305,8 @@ mod tests {
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         let refusal =
             crate::grant::bind_terminal(&repo, &st, adlc_evidence::STANDING_GRANT_REF, "standing")
                 .unwrap_err();
@@ -2339,7 +2337,8 @@ mod tests {
         git(
             &top,
             &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        );
+        )
+        .unwrap();
         let refusal =
             crate::grant::bind_terminal(&repo, &st, adlc_evidence::STANDING_GRANT_REF, "standing")
                 .unwrap_err();
@@ -2406,8 +2405,8 @@ mod tests {
             json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public]}}).to_string(),
         )
         .unwrap();
-        git(&top, &["add", "--", ".adlc/config.json"]);
-        git(&top, &["commit", "-q", "-m", "Base"]);
+        git(&top, &["add", "--", ".adlc/config.json"]).unwrap();
+        git(&top, &["commit", "-q", "-m", "Base"]).unwrap();
         // No origin: start must refuse before it reads the repository.
         let mut body = grant_body(&["planApproval.sensitive-code"]);
         body["request"] = json!(adlc_signals::grants::request_digest("Another change"));
