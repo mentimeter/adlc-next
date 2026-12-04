@@ -219,6 +219,19 @@ pub(crate) fn visible_paths(top: &Path) -> Result<Vec<u8>, PackError> {
             .map_err(|e| error(format!("Cannot run git: {e}.")))?,
     )
 }
+/// List the paths in the index, as `visible_paths` does with the same reader.
+pub(crate) fn tracked_paths(top: &Path) -> Result<Vec<u8>, PackError> {
+    let reader = adlc_evidence::GitReader::open(top)
+        .map_err(|e| error(format!("Cannot locate trusted git: {e}.")))?;
+    let mut command = reader.command();
+    command
+        .stdin(Stdio::null())
+        .args(["ls-files", "--cached", "-z"]);
+    success(
+        adlc_evidence::git_output(&mut command, &[])
+            .map_err(|e| error(format!("Cannot run git: {e}.")))?,
+    )
+}
 pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     let head = git(top, &["rev-parse", "--verify", "-q", "HEAD^{commit}"])?;
     let bytes = if head.status.code() == Some(1) {

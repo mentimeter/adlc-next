@@ -91,6 +91,7 @@ if [ "$active" = 0 ]; then
   if [ "$whole" = 1 ] && [ -f "$control/whole-fails" ]; then exit 1; fi
   if [ "$rest" = 1 ] && [ -f "$control/rest-fails" ]; then exit 1; fi
   if [ "$two" = 1 ] && [ "$one" = 0 ] && [ -f "$control/unit-two-fails" ]; then exit 1; fi
+  if [ "$one" = 1 ] && [ "$two" = 0 ] && [ -f "$control/unit-one-fails" ]; then exit 1; fi
 fi
 if [ "$failed" = 1 ]; then exit 101; fi
 exit 0"#;
@@ -730,6 +731,151 @@ fn a_unit_that_fails_alone_makes_the_whole_command_decide() {
     assert_eq!(ran[1]["outcome"], "survived");
     assert_eq!(ran[1]["path"], "switch-whole");
     assert_eq!(ran[1]["reach"], json!({"units":0,"complete":false}));
+}
+
+#[test]
+fn the_reach_map_stops_at_the_first_unit_that_fails_alone() {
+    let world = World::new("switched-early-stop");
+    world.set("unit-one-fails");
+    let record = world.ready();
+    let saved = &record["commands"][RELATED];
+    assert_eq!(saved["reach"]["stoppedAt"], json!(["--unit", "one"]));
+    assert_eq!(saved["reach"]["units"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["reach"]["units"][0]["passed"], false);
+    assert!(saved["reach"]["units"][0]["reached"].is_null());
+    assert!(saved["reach"]["rest"].is_null());
+    assert_eq!(saved["reach"]["complete"], false);
+    // The whole command passed, so it is the baseline.
+    assert_eq!(saved["baseline"]["wholeCommand"], true);
+    assert_eq!(
+        saved["baseline"]["passedTests"],
+        json!(["alpha", "beta", "gamma"])
+    );
+    // Unit two and the `rest` run did not run. The whole command ran next.
+    assert_eq!(
+        world.calls(),
+        [
+            "|none|0|test list --kept",
+            "0|1|1|test --unit one --kept",
+            "0|0|1|test --kept",
+        ]
+    );
+    // No record is complete, so no mutant can survive without a run.
+    let planned = plans(&prepared(), SELECTED, &world.mutants, KEY, &record);
+    assert!(!planned.is_empty());
+    assert!(
+        planned
+            .values()
+            .all(|plan| !plan.reach.complete && plan.reach.command.is_none())
+    );
+    // When the whole command fails too, the switched build is not used, and nothing else
+    // runs on the copy.
+    let world = World::new("switched-early-stop-whole");
+    world.set("unit-one-fails");
+    world.set("whole-fails");
+    let mut record = Value::Null;
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(record["status"], "unavailable", "{record}");
+    assert!(
+        record["note"]
+            .as_str()
+            .unwrap()
+            .contains("does not pass on the switched copy with the switch off"),
+        "{record}"
+    );
+    assert_eq!(
+        world.calls(),
+        [
+            "|none|0|test list --kept",
+            "0|1|1|test --unit one --kept",
+            "0|0|1|test --kept",
+        ]
+    );
+    assert!(plans(&prepared(), SELECTED, &world.mutants, KEY, &record).is_empty());
+    // A later call does not start the stages again.
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(world.calls().len(), 3);
+}
+
+#[test]
+fn the_copy_is_a_repository_of_its_own() {
+    let world = World::new("switched-repository");
+    let before = fs::read(world.top.join(".git/config")).unwrap();
+    let record = world.ready();
+    let copy = world.state.join("switched/src");
+    let git = copy.join(".git");
+    assert!(fs::symlink_metadata(&git).unwrap().is_dir());
+    // No template: no hook file. No remote, no link to another repository, no commit.
+    assert!(!git.join("hooks").exists());
+    assert!(!git.join("commondir").exists());
+    assert!(!git.join("objects/info/alternates").exists());
+    assert!(
+        !fs::read_to_string(git.join("config"))
+            .unwrap()
+            .contains("[remote")
+    );
+    assert_eq!(
+        adlc_conformance::test_env::git_in(&copy, &["rev-parse", "--show-toplevel"])
+            .unwrap()
+            .trim(),
+        copy.canonicalize().unwrap().to_str().unwrap()
+    );
+    assert!(
+        adlc_conformance::test_env::git_in(&copy, &["rev-parse", "--verify", "-q", "HEAD"])
+            .is_err()
+    );
+    // The repository of the builder's tree is not changed.
+    assert_eq!(fs::read(world.top.join(".git/config")).unwrap(), before);
+    assert_eq!(record["status"], "ready");
+    // A new key writes the copy again and keeps its repository.
+    fs::write(git.join("marker"), "").unwrap();
+    let mut record = Value::Null;
+    assert_eq!(
+        world.prepare("other-key", &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(record["status"], "ready", "{record}");
+    assert!(git.join("marker").is_file() && git.join("HEAD").is_file());
+    // A `.git` file, which could name another repository, is replaced.
+    fs::remove_dir_all(&git).unwrap();
+    fs::write(
+        &git,
+        format!("gitdir: {}\n", world.top.join(".git").display()),
+    )
+    .unwrap();
+    let mut record = Value::Null;
+    assert_eq!(
+        world.prepare("third-key", &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(record["status"], "ready", "{record}");
+    assert!(fs::symlink_metadata(&git).unwrap().is_dir());
+    assert_eq!(fs::read(world.top.join(".git/config")).unwrap(), before);
+}
+
+#[test]
+fn the_copy_holds_the_tracked_settings_and_no_run_data() {
+    let world = World::new("switched-settings");
+    // Tests can read the repository settings, so the copy holds the files of `.adlc/` that
+    // Git tracks. The run's own files are not tracked, so they stay out.
+    fs::write(world.top.join(".adlc/config.json"), "{}\n").unwrap();
+    adlc_conformance::test_env::git_in(&world.top, &["add", ".adlc/config.json"]).unwrap();
+    // An untracked file in `.adlc/`, as run data is, beside the tracked settings.
+    fs::write(world.top.join(".adlc/local.json"), "{}\n").unwrap();
+    world.ready();
+    assert!(!world.state.join("switched/src/.adlc/local.json").exists());
+    let copy = world.state.join("switched/src");
+    assert_eq!(
+        fs::read_to_string(copy.join(".adlc/config.json")).unwrap(),
+        "{}\n"
+    );
+    assert!(!copy.join(".adlc/changes").exists());
 }
 
 #[test]

@@ -386,6 +386,39 @@ fn rust_switched_path_never_writes_the_source() {
     assert!(!Path::new(&beside).exists());
 }
 
+/// `inside` passes only when the nearest folder with `.git` above the package is the root of
+/// its workspace, as a Git reader that looks for the clone of its working folder needs.
+const CLONE: &str = "#[test]
+fn inside() {
+    let package = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\"));
+    let top = package.ancestors().find(|dir| dir.join(\".git\").exists());
+    assert_eq!(top, package.parent());
+    assert!(package.join(\"../.git/HEAD\").is_file());
+    assert_eq!(base::fee(31), 9);
+}
+";
+
+#[test]
+fn rust_tests_that_need_a_git_clone_pass_on_the_copy() {
+    let source = "pub fn fee(weight: u32) -> u32 {\n    if weight > 30 {\n        return 9;\n    }\n    4\n}\n";
+    let scratch = workspace("switched-cargo-clone", source, &[("clone.rs", CLONE)]);
+    let result = mutate(&scratch.path);
+    let record = &result["switched"];
+    assert_eq!(record["status"], "ready", "{result}");
+    // The test program passed alone on the copy, so the units were the baseline.
+    let saved = &record["commands"][RELATED];
+    assert_eq!(saved["baseline"]["wholeCommand"], false, "{saved}");
+    assert!(saved["reach"]["stoppedAt"].is_null(), "{saved}");
+    assert_eq!(saved["reach"]["complete"], true, "{saved}");
+    let mutants = result["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty());
+    assert!(
+        mutants.iter().all(|mutant| mutant["path"] == "switch"),
+        "{result}"
+    );
+    assert!(mutants.iter().any(|mutant| mutant["outcome"] == "killed"));
+}
+
 #[test]
 fn switch_verdict_vectors_pass() {
     let vectors = include_str!("../../../conformance/vectors/mutator/switch-verdict.jsonl");
