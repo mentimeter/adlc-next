@@ -126,6 +126,32 @@ pub fn git() -> Command {
     command
 }
 
+/// Makes `dir`, an existing folder, a git repository with no commit in it.
+///
+/// The branch is `master`. The repository config holds a fixture identity, and turns commit signing
+/// and line-ending conversion off, so a commit in it does not depend on the computer.
+pub fn init_repo(dir: &std::path::Path) {
+    let status = git()
+        .args(["init", "--quiet", "--initial-branch=master"])
+        .current_dir(dir)
+        .status()
+        .expect("git is needed for these tests");
+    assert!(status.success(), "git init failed in {}", dir.display());
+    for (key, value) in [
+        ("user.name", "Fixture"),
+        ("user.email", "fixture@example.test"),
+        ("commit.gpgsign", "false"),
+        ("core.autocrlf", "false"),
+    ] {
+        let status = git()
+            .args(["config", "--local", key, value])
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(status.success(), "cannot set {key} in {}", dir.display());
+    }
+}
+
 /// The path of a system git config that holds only the fixture identity.
 ///
 /// All test processes share one file in the temporary folder, so the suite leaves no file per process.

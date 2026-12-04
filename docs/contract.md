@@ -12470,6 +12470,35 @@ This rule accepts these limits:
 The `tool-before.unlisted-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
+#### Start-up variables in steps that are not broad
+
+A **start-up variable** changes the code that a program loads when it starts. A runner, such as `cargo` or `npm`, can
+then run other code without a change to a guarded file. So a step that is not broad denies a shell line that sets
+one, also in front of a known runner or a plain call.
+
+| Family | Variables |
+|---|---|
+| Dynamic loader | Every name that starts with `LD_` or `DYLD_`, and `GCONV_PATH`. |
+| Program search path | `PATH`. |
+| Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
+| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
+
+- The names match without regard to letter case.
+- A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
+  own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
+  `printf -v`, counts when it names one.
+- The check reads every command of the line, whatever its program.
+- A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
+  the table counts.
+- The check runs after the other rules, so an earlier denial keeps its reason.
+- A command from the repository's test configuration, as "Listed commands in review steps" matches it, skips this
+  check.
+- The denial names the variable and its family. The next action asks the agent to run the command without it, or to
+  ask the person to add the command to the repository's test configuration.
+
+A broad step keeps its rules. The `tool-before.start-up-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
 #### Listed commands in review steps
 
 In `review` and `second-opinion`, a shell call may also run a listed command. The list holds:
