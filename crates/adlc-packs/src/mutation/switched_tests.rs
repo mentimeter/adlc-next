@@ -860,6 +860,22 @@ fn the_copy_is_a_repository_of_its_own() {
 }
 
 #[test]
+fn the_copy_holds_the_tracked_settings_and_no_run_data() {
+    let world = World::new("switched-settings");
+    // Tests can read the repository settings, so the copy holds the files of `.adlc/` that
+    // Git tracks. The run's own files are not tracked, so they stay out.
+    fs::write(world.top.join(".adlc/config.json"), "{}\n").unwrap();
+    adlc_conformance::test_env::git_in(&world.top, &["add", ".adlc/config.json"]).unwrap();
+    world.ready();
+    let copy = world.state.join("switched/src");
+    assert_eq!(
+        fs::read_to_string(copy.join(".adlc/config.json")).unwrap(),
+        "{}\n"
+    );
+    assert!(!copy.join(".adlc/changes").exists());
+}
+
+#[test]
 fn a_report_without_a_test_unit_makes_the_whole_command_decide() {
     let world = World::new("switched-orphan");
     // A process without the variable reports mutant 9. A program that no unit run shows

@@ -236,15 +236,22 @@ pub(crate) fn error_lines(output: &str, marker: &str, copy: &Path) -> BTreeSet<(
         .collect()
 }
 
-/// Makes `copy` hold the Git-visible files of `top`, without the run data. A file that
-/// already has the same bytes keeps its time, so a later build does not start over.
+/// Makes `copy` hold the Git-visible files of `top`, without the run data: in `.adlc/`, only
+/// the files that Git tracks, such as the repository settings. A file that already has the
+/// same bytes keeps its time, so a later build does not start over.
 fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>) -> Result<(), String> {
     let listed = changes::visible_paths(top).map_err(|e| e.message)?;
+    let tracked = changes::tracked_paths(top).map_err(|e| e.message)?;
+    let tracked = tracked
+        .split(|b| *b == 0)
+        .filter(|p| p.starts_with(b".adlc/"))
+        .collect::<BTreeSet<_>>();
     let mut wanted = BTreeSet::new();
     fs::create_dir_all(copy).map_err(|e| e.to_string())?;
     for path in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let run_data = path.starts_with(b".adlc/") && !tracked.contains(path);
         let path = std::str::from_utf8(path).map_err(|_| "a path is not UTF-8".to_owned())?;
-        if path.starts_with(".adlc/")
+        if run_data
             || path.contains('\\')
             || path.split('/').any(|part| ["", ".", ".."].contains(&part))
         {

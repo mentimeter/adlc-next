@@ -3047,7 +3047,9 @@ tests".
 **The copy.** The core makes a private copy of the source in the `switched/src` folder of the mutation state. The run's
 state is in the Git folder (§13), so the copy is no part of the checkout.
 
-- The copy holds every file that Git lists in the checkout, tracked or not, without ignored files and without `.adlc/`.
+- The copy holds every file that Git lists in the checkout, tracked or not, without ignored files. In `.adlc/` it holds
+  only the files that Git tracks, such as the repository settings, because tests can read them. The untracked run data
+  stays out.
 - The core replaces each mutated file with its switched text. The mutator puts the text together from the rule data
   (§11.1, "Grammars and mutation rules"). The mutator holds no language-specific form.
 - A mutant gets a switch only when its rule has a template, and its `wrap` node lies inside executable code, as the
@@ -3201,7 +3203,8 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
   `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
   `a_unit_that_fails_alone_makes_the_whole_command_decide`, `the_reach_map_stops_at_the_first_unit_that_fails_alone`,
-  `the_copy_is_a_repository_of_its_own`, `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
+  `the_copy_is_a_repository_of_its_own`, `the_copy_holds_the_tracked_settings_and_no_run_data`,
+  `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
   `only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill`,
   `a_mutant_that_no_unit_reaches_survives_without_a_run`, `a_run_that_proves_nothing_goes_the_classic_way`,
   `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs` and
