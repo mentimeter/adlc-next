@@ -549,7 +549,7 @@ fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>, depth: usize) {
 
 fn startup_denial() -> Decision {
     Decision::Deny {
-        reason: "The launch environment is set only by the person who starts the harness. Agents must not write ADLC_NEXT_GRANT, ADLC_NEXT_EVAL, ADLC_NEXT_SESSION, ADLC_NEXT_HARNESS or a route variable, such as ADLC_CURL or AI_GATEWAY_API_KEY, into the shell environment file, a shell startup file or the harness settings.".into(),
+        reason: "The launch environment is set only by the person who starts the harness. Agents must not write ADLC_NEXT_GRANT, ADLC_NEXT_EVAL, ADLC_NEXT_SESSION, ADLC_NEXT_HARNESS, ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS, ADLC_NEXT_GH or another route variable, such as ADLC_CURL or AI_GATEWAY_API_KEY, into the shell environment file, a shell startup file or the harness settings.".into(),
         next: "Leave these variables out of the file. Ask the person to set them before they start the harness.".into(),
     }
 }
@@ -959,6 +959,18 @@ mod tests {
             (
                 "write",
                 json!({"filePath": "/home/u/.bashrc", "content": "export AI_GATEWAY_API_KEY=\n"}),
+            ),
+            (
+                "write",
+                json!({"filePath": "/home/u/.profile", "content": "export ADLC_NEXT_REPOS=/home/u/.ssh/config"}),
+            ),
+            (
+                "edit",
+                json!({"filePath": env_file, "oldString": "a", "newString": "export ADLC_NEXT_SETTINGS=/tmp/s.json"}),
+            ),
+            (
+                "bash",
+                json!({"command": "echo 'export ADLC_NEXT_GH=./gh' >> ~/.bashrc"}),
             ),
             (
                 "write",

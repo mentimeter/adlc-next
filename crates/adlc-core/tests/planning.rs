@@ -116,6 +116,8 @@ mod named_issue {
             repo.git(&["commit", "-m", "Allow plan documents"]);
             if let Some(origin) = origin {
                 repo.git(&["remote", "add", "origin", origin]);
+                // A clone with origin takes its run base from a local ref of origin's branch.
+                repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
             }
             // If any other part of start tries to publish, it cannot reach the network.
             repo.git(&["config", "protocol.allow", "never"]);

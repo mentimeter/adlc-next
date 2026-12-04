@@ -136,12 +136,21 @@ fn git(dir: &Path, args: &[&str]) -> String {
 #[derive(Default)]
 struct FakeHost {
     approvals: BTreeMap<String, usize>,
+    /// Commits whose approver lookup fails.
+    failing: BTreeSet<String>,
     open: Vec<u64>,
     opened: RefCell<Vec<Draft>>,
 }
 
 impl Host for FakeHost {
     fn approvers(&self, commit: &str) -> Result<Option<BTreeSet<String>>, Refusal> {
+        if self.failing.contains(commit) {
+            return Err(Refusal::new(
+                "learn-host",
+                "Synthetic lookup failure.",
+                "Retry.",
+            ));
+        }
         Ok(self
             .approvals
             .get(commit)
@@ -298,6 +307,15 @@ impl Repo {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs();
+        self.propose_at(open_pr, statement, now)
+    }
+
+    fn propose_at(
+        &self,
+        open_pr: bool,
+        statement: Option<std::path::PathBuf>,
+        now: u64,
+    ) -> Result<Value, Refusal> {
         let window = Window {
             days: learn::DEFAULT_DAYS,
             runs: learn::DEFAULT_RUNS,
@@ -407,6 +425,91 @@ fn a_dry_run_proposes_a_rule_with_probes_and_writes_nothing() {
     // A dry run writes nothing: no ref, no file and no host write.
     assert_eq!(repo.state(), before);
     assert!(repo.host.opened.borrow().is_empty());
+}
+
+#[test]
+fn a_run_whose_approver_lookup_fails_is_skipped_not_fatal() {
+    let mut repo = Repo::new("learn-propose-lookup");
+    three_runs(&mut repo, "security", "src/api");
+    // A fourth run whose certified commit the host cannot look up.
+    repo.run("acme/app#3", 2, &[("security", "src/api", "medium")]);
+    let bad = git(&repo.dir, &["rev-parse", "HEAD"]);
+    repo.host.failing.insert(bad);
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(reply["learnings"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(reply["learnings"][0]["runs"], 3, "{reply}");
+    assert_eq!(reply["runs"]["notApproved"], 1, "{reply}");
+
+    // When every lookup fails, the host failed, and the proposal refuses.
+    let all: Vec<String> = repo.host.approvals.keys().cloned().collect();
+    repo.host.failing.extend(all);
+    assert_eq!(repo.propose(false).unwrap_err().code, "learn-host");
+}
+
+#[test]
+fn a_statement_time_ahead_of_the_clock_does_not_count() {
+    let mut repo = Repo::new("learn-propose-future");
+    three_runs(&mut repo, "security", "src/api");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // Within the skew, the runs count.
+    let reply = repo.propose_at(false, None, now - 60).unwrap();
+    assert_eq!(reply["runs"]["scanned"], 3, "{reply}");
+    // From a clock an hour behind, every run's time lies ahead, so none counts.
+    let reply = repo.propose_at(false, None, now - 3600).unwrap();
+    assert_eq!(reply["runs"]["scanned"], 0, "{reply}");
+    assert_eq!(reply["runs"]["notMergedOrNotCertified"], 3, "{reply}");
+    assert_eq!(reply["learnings"], json!([]), "{reply}");
+}
+
+#[test]
+fn an_unknown_category_is_bad_evidence() {
+    let mut repo = Repo::new("learn-propose-category");
+    for issue in ["acme/app#1", "acme/app#1", "acme/app#2"] {
+        repo.run(issue, 2, &[("made-up-reviewer", "src/api", "high")]);
+    }
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(reply["runs"]["badEvidence"], 3, "{reply}");
+    assert_eq!(reply["learnings"], json!([]), "{reply}");
+}
+
+#[test]
+fn a_run_counts_only_when_the_default_branch_holds_its_ticket() {
+    let mut repo = Repo::new("learn-propose-ticket");
+    three_runs(&mut repo, "security", "src/api");
+    // The certified commits stay ancestors, but the ticket files leave the default branch.
+    git(&repo.dir, &["rm", "-r", "--quiet", ".adlc/changes"]);
+    git(&repo.dir, &["commit", "--quiet", "-m", "Remove tickets"]);
+    git(
+        &repo.dir,
+        &["update-ref", "refs/remotes/origin/master", "HEAD"],
+    );
+    let reply = repo.propose(false).unwrap();
+    assert_eq!(reply["runs"]["scanned"], 0, "{reply}");
+    assert_eq!(reply["runs"]["notMergedOrNotCertified"], 3, "{reply}");
+}
+
+#[test]
+fn a_signed_default_branch_needs_the_host_to_check_signers() {
+    let mut repo = Repo::new("learn-propose-signed");
+    three_runs(&mut repo, "security", "src/api");
+    repo.commit_base(
+        ".adlc/config.json",
+        &json!({"signing": {"mode": "git", "emailDomain": "example.test"}}).to_string(),
+    );
+    // No origin on a host: the identity check cannot run, so nothing is counted unchecked.
+    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        .args(["learn", "report"])
+        .current_dir(&repo.dir)
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{reply}");
+    assert_eq!(reply["refusal"]["code"], "learn-host", "{reply}");
 }
 
 #[test]
@@ -528,7 +631,10 @@ fn injected_fields_never_become_text() {
         .iter()
         .map(|s| s["reason"].as_str().unwrap())
         .collect();
-    assert_eq!(reasons, ["field", "field", "field"], "{reply}");
+    // The record schema refuses a category that is not a known reviewer id, so those runs are
+    // bad evidence and never reach a candidate. The propose field schema refuses the buckets.
+    assert_eq!(reply["runs"]["badEvidence"], 2, "{reply}");
+    assert_eq!(reasons, ["field", "field"], "{reply}");
 }
 
 #[test]
@@ -620,6 +726,54 @@ fn the_cli_checks_flags_and_needs_a_base() {
     ] {
         assert_eq!(run(args).status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn an_agent_harness_cannot_open_a_learn_pull_request_or_write_a_statement() {
+    let scratch = support::scratch_repo("learn-propose-harness");
+    let dir = &scratch.path;
+    let outside = support::scratch_repo("learn-propose-harness-out");
+    let statement = outside.path.join("statement.json");
+    let statement = statement.to_str().unwrap();
+    for (name, value) in [
+        ("CLAUDECODE", "1"),
+        ("OPENCODE", "1"),
+        ("OPENCHAMBER_RUNTIME", "1"),
+    ] {
+        for args in [
+            &["propose", "--open-pr"][..],
+            &["propose", "--statement", statement],
+            &["propose", "--retire", "--open-pr"],
+        ] {
+            let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+                .arg("learn")
+                .args(args)
+                .current_dir(dir)
+                .env_remove("CLAUDECODE")
+                .env_remove("OPENCODE")
+                .env_remove("OPENCHAMBER_RUNTIME")
+                .env(name, value)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1), "{name} {args:?}");
+            let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(reply["refusal"]["code"], "learn-in-run", "{name} {args:?}");
+        }
+    }
+    assert!(!std::path::Path::new(statement).exists());
+    // Without a harness, the same form goes on to its own checks: here, no default branch.
+    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        .args(["learn", "propose", "--open-pr"])
+        .current_dir(dir)
+        .env_remove("CLAUDECODE")
+        .env_remove("OPENCODE")
+        .env_remove("OPENCHAMBER_RUNTIME")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_ne!(reply["refusal"]["code"], "learn-in-run", "{reply}");
 }
 
 #[test]

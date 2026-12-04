@@ -55,6 +55,21 @@ pub struct ListedDecision {
     pub oid: String,
 }
 
+impl ListedDecision {
+    /// The local ref that the fetch writes for this listing. A decision from the branch
+    /// mirror gets its own local ref, so a mirror ref with the same name never replaces
+    /// the canonical one, nor the other way round.
+    pub fn local_ref(&self, run: &str) -> Result<String, Error> {
+        let canonical = remote_decision_ref(run, &self.name)?;
+        if self.remote_ref.starts_with("refs/heads/") {
+            let base = crate::git::reference("remote", run)?;
+            Ok(format!("{base}/mirror/{}", self.name))
+        } else {
+            Ok(canonical)
+        }
+    }
+}
+
 /// Lists the decision refs of `run` on origin, in both publication namespaces. Refs
 /// whose last part is not a valid name are listed too, so a caller can record them as
 /// refused. `Ok(None)` when origin did not answer in time.
@@ -107,7 +122,7 @@ pub fn fetch_remote_decisions(
 ) -> Result<bool, Error> {
     let mut specs = Vec::new();
     for decision in decisions.iter().filter(|d| valid_name(&d.name)) {
-        let local = remote_decision_ref(run, &decision.name)?;
+        let local = decision.local_ref(run)?;
         specs.push(format!("+{}:{local}", decision.remote_ref));
     }
     if specs.is_empty() {
@@ -331,6 +346,66 @@ pub fn fetch_origin_chain(repo: &Path, run: &str) -> Result<Vec<(String, Vec<u8>
     Ok(entries)
 }
 
+/// What origin lists for learn: the commit of its default branch and each certificate and
+/// evidence ref, with mirror names (`refs/heads/adlc/...`) read as their canonical names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteLearnRefs {
+    /// The commit that origin's `HEAD` names, or `None` when origin lists no `HEAD`.
+    pub head: Option<String>,
+    /// Each canonical ref name and its object id. A canonical ref wins over its mirror.
+    pub refs: std::collections::BTreeMap<String, String>,
+}
+
+/// Lists origin's `HEAD` and its `refs/adlc/cert/*` and `refs/adlc/evidence/*` refs, in both
+/// publication namespaces. `Ok(None)` when origin did not answer in time.
+pub fn list_remote_learn_refs(repo: &Path) -> Result<Option<RemoteLearnRefs>, Error> {
+    let publisher = crate::program::Publisher::new(repo)?;
+    let url = publisher.text(&["remote", "get-url", "origin"])?;
+    let pack;
+    let mut args = vec!["ls-remote"];
+    if crate::program::local_url(&url) {
+        pack = format!("--upload-pack={}", publisher.pack("upload-pack", &url)?);
+        args.push(&pack);
+    }
+    args.extend([
+        "--",
+        "origin",
+        "HEAD",
+        "refs/adlc/cert/*",
+        "refs/adlc/evidence/*",
+        "refs/heads/adlc/cert/*",
+        "refs/heads/adlc/evidence/*",
+    ]);
+    let Some(text) = publisher.bounded_text(&args, LIMIT)? else {
+        return Ok(None);
+    };
+    Ok(Some(parse_learn_listing(&text)))
+}
+
+fn parse_learn_listing(text: &str) -> RemoteLearnRefs {
+    let mut listed = RemoteLearnRefs::default();
+    let mut mirrored = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if !crate::object_id(oid) || name.ends_with("^{}") {
+            continue;
+        }
+        if name == "HEAD" {
+            listed.head = Some(oid.to_string());
+        } else if let Some(rest) = name.strip_prefix("refs/heads/adlc/") {
+            mirrored.insert(format!("refs/adlc/{rest}"), oid.to_string());
+        } else if name.starts_with("refs/adlc/") {
+            listed.refs.insert(name.to_string(), oid.to_string());
+        }
+    }
+    for (name, oid) in mirrored {
+        listed.refs.entry(name).or_insert(oid);
+    }
+    listed
+}
+
 /// The name of origin's default branch, read from origin.
 pub fn origin_default_branch(repo: &Path) -> Result<Option<String>, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
@@ -340,7 +415,21 @@ pub fn origin_default_branch(repo: &Path) -> Result<Option<String>, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::valid_name;
+    use super::{parse_learn_listing, valid_name};
+
+    #[test]
+    fn a_learn_listing_reads_mirrors_as_canonical_names() {
+        let (a, b, c) = ("a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let text = format!(
+            "{a}\tHEAD\n{b}\trefs/heads/adlc/cert/T-1\n{c}\trefs/adlc/cert/T-1\n{b}\trefs/heads/adlc/evidence/ab/T-2\nnot-an-id\trefs/adlc/cert/T-3\n"
+        );
+        let listed = parse_learn_listing(&text);
+        assert_eq!(listed.head.as_deref(), Some(a.as_str()));
+        // The canonical ref wins over its mirror; a mirror alone keeps its canonical name.
+        assert_eq!(listed.refs["refs/adlc/cert/T-1"], c);
+        assert_eq!(listed.refs["refs/adlc/evidence/ab/T-2"], b);
+        assert_eq!(listed.refs.len(), 2);
+    }
 
     #[test]
     fn names_sort_by_time_and_have_one_shape() {

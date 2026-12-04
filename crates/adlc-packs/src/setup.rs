@@ -260,6 +260,8 @@ pub(crate) fn run_planned(
                 exit: command::Exit::TimedOut,
                 tail: String::new(),
                 took: started.elapsed(),
+                stderr: None,
+                late_output: false,
             });
         }
         let limits = command::Limits {

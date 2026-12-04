@@ -50,6 +50,12 @@ impl Server {
                 reader.read_exact(&mut payload).unwrap();
                 let body: Value = if let Some((_, sha)) = path.split_once("/commits/") {
                     json!({"sha":sha,"commit":{"verification":{"verified":true,"reason":"valid"},"committer":{"email":"a@example.org"}}})
+                } else if path
+                    .rsplit_once("/pulls/")
+                    .is_some_and(|(_, number)| number.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    // The host opened the pull request before every run of these tests.
+                    json!({"created_at":"2026-11-01T00:00:00Z"})
                 } else if path == "/user" {
                     json!({"login":"fixture-bot"})
                 } else if first.starts_with("GET ") {

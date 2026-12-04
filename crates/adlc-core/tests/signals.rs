@@ -283,6 +283,8 @@ fn publication_failure_archives_paid_start() {
         &r.repo,
         &["remote", "add", "origin", missing_remote.to_str().unwrap()],
     );
+    // A clone with origin takes its run base from a local ref of origin's branch.
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     r.stub = Stub::start(vec![judge_completion(json!([
         {"signal":"behavior-change","verdict":"add","reason":"behavior"},
         {"signal":"unclear-request","verdict":"none","reason":"clear"}
@@ -331,6 +333,8 @@ fn failed_start_refs_with_origin_are_removed_and_named() {
         &r.repo,
         &["remote", "add", "origin", missing_remote.to_str().unwrap()],
     );
+    // A clone with origin takes its run base from a local ref of origin's branch.
+    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     r.stub = Stub::start(vec![judge_completion(json!([
         {"signal":"behavior-change","verdict":"add","reason":"behavior"},
         {"signal":"unclear-request","verdict":"none","reason":"clear"}

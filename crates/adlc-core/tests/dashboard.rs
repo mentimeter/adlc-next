@@ -980,6 +980,95 @@ fn registration_preserves_a_broken_list_and_starts_fresh() {
 }
 
 #[test]
+fn named_repo_list_never_archives_or_replaces_another_file() {
+    let (path, common, _) = fixture("dashboard-named-list");
+    // A file that is not a list keeps its bytes and its name; nothing is archived.
+    let other = path.join("profile");
+    std::fs::write(&other, "export PATH=/usr/bin\n").unwrap();
+    let error = repos::add_named(&other, &common).unwrap_err();
+    assert!(error.to_string().contains("ADLC_NEXT_REPOS"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&other).unwrap(),
+        "export PATH=/usr/bin\n"
+    );
+    let names: Vec<_> = std::fs::read_dir(&path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("profile"))
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"profile.lock".to_string()), "{names:?}");
+    // A folder is not a regular file.
+    let folder = path.join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(repos::add_named(&folder, &common).is_err());
+    assert!(folder.is_dir());
+    #[cfg(unix)]
+    {
+        let link = path.join("link.json");
+        let target = path.join("target.json");
+        std::fs::write(&target, json!({"repos":[]}).to_string()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(repos::add_named(&link, &common).is_err());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+    // A valid list, or no file yet, is updated.
+    let list = path.join("named.json");
+    repos::add_named(&list, &common).unwrap();
+    assert_eq!(repos::read(&list).unwrap(), vec![common.clone()]);
+    // An existing file at the temporary name is never truncated or removed.
+    let other_list = path.join("other.json");
+    std::fs::write(&other_list, json!({"repos":[]}).to_string()).unwrap();
+    std::fs::write(path.join("other.json.tmp"), "kept").unwrap();
+    assert!(repos::add_named(&other_list, &common).is_err());
+    assert_eq!(
+        std::fs::read_to_string(path.join("other.json.tmp")).unwrap(),
+        "kept"
+    );
+    assert!(repos::read(&other_list).unwrap().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_run_log_does_not_block_collection() {
+    let (path, common, st) = fixture("dashboard-fifo-log");
+    let log = state::run_dir(&common, &st.run).join("log.jsonl");
+    let _ = std::fs::remove_file(&log);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&log)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let cwd = path.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = sender.send(
+            dashboard::collect(&cwd, None, false, NOW)
+                .map(|view| view.runs.len())
+                .ok(),
+        );
+    });
+    let runs = receiver
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("a FIFO log must not block the dashboard");
+    // The FIFO reads as no log, the same as an empty one.
+    std::fs::remove_file(&log).unwrap();
+    std::fs::write(&log, "").unwrap();
+    let empty = dashboard::collect(&path, None, false, NOW)
+        .unwrap()
+        .runs
+        .len();
+    assert_eq!(runs, Some(empty));
+}
+
+#[test]
 fn unreadable_index_warning_names_the_io_fix_not_json_repair() {
     let (path, _, _) = fixture("dashboard-index-io-warning");
     let list = path.join("repos.json");
@@ -1256,6 +1345,13 @@ mod opencode_data {
     fn fake(
         route: impl Fn(&str) -> Option<String> + Send + 'static,
     ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        fake_with(move |path, _| route(path))
+    }
+
+    /// Like [`fake`], but `route` also gets the request head.
+    fn fake_with(
+        route: impl Fn(&str, &str) -> Option<String> + Send + 'static,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let heads = Arc::new(Mutex::new(Vec::new()));
@@ -1271,8 +1367,9 @@ mod opencode_data {
                     line.clear();
                 }
                 let path = head.split(' ').nth(1).unwrap_or("").to_owned();
+                let answer = route(&path, &head);
                 seen.lock().unwrap().push(head);
-                match route(&path) {
+                match answer {
                     Some(text) => {
                         let _ = stream.write_all(text.as_bytes());
                     }
@@ -1374,11 +1471,58 @@ mod opencode_data {
         let heads = heads.lock().unwrap();
         // The info request, one request per session and one status request.
         assert_eq!(heads.len(), 4);
+        // The first probe carries no password. The server answered it, so it gets the rest.
+        assert!(!heads[0].to_lowercase().contains("authorization"));
         assert!(
-            heads
+            heads[1..]
                 .iter()
                 .all(|h| h.to_lowercase().contains("authorization: basic"))
         );
+    }
+
+    /// A server that answers only requests with the password, and 401 to the rest.
+    fn guarded(cost: f64) -> impl Fn(&str, &str) -> Option<String> {
+        move |path, head| {
+            if !head.to_lowercase().contains("authorization: basic") {
+                return Some(reply("401 Unauthorized", &json!({})));
+            }
+            healthy(cost)(path)
+        }
+    }
+
+    #[test]
+    fn a_guarded_server_gets_the_password_only_from_its_own_process() {
+        let dir = support::scratch_repo("dashboard-opencode-guarded");
+        let ids = vec!["s1".to_owned()];
+        // This test process holds the listener, so it is the registered server.
+        let (port, heads) = fake_with(guarded(2.5));
+        let file = register(&dir, port, pid(), Some(&secret()));
+        assert_eq!(
+            opencode::load_at(&file, &ids).unwrap(),
+            [("s1".to_owned(), 2.5)].into()
+        );
+        {
+            let heads = heads.lock().unwrap();
+            assert!(!heads[0].to_lowercase().contains("authorization"));
+            assert!(heads[1].to_lowercase().contains("authorization: basic"));
+        }
+        if opencode::owns_listener(pid(), port).is_none() {
+            return;
+        }
+        assert_eq!(opencode::owns_listener(pid(), port), Some(true));
+        // Another live process that does not hold the port never gets the password.
+        let mut other = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let (port, heads) = fake_with(guarded(2.5));
+        let file = register(&dir, port, u64::from(other.id()), Some(&secret()));
+        assert_eq!(opencode::load_at(&file, &ids), None);
+        let _ = other.kill();
+        let _ = other.wait();
+        let heads = heads.lock().unwrap();
+        assert_eq!(heads.len(), 1, "{heads:?}");
+        assert!(!heads[0].to_lowercase().contains("authorization"));
     }
 
     #[test]

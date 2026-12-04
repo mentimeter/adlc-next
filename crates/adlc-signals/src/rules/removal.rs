@@ -198,7 +198,6 @@ fn old_path(file: &FileChange) -> &str {
 fn counted(file: &FileChange, generated_exempt: bool) -> bool {
     let path = old_path(file);
     let skipped = super::ignored(path)
-        || file.binary
         || file.old_link
         || (generated_exempt && file.generated)
         || test_like(path);
@@ -213,7 +212,7 @@ pub fn removed(diff: &Diff) -> Removed {
     let defined_now: BTreeSet<&str> = diff
         .files
         .iter()
-        .filter(|f| !f.binary && !f.new_link)
+        .filter(|f| !f.new_link)
         .filter_map(|f| f.new.as_deref())
         .flat_map(definitions)
         .collect();

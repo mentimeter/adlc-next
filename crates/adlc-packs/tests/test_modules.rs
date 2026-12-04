@@ -39,11 +39,22 @@ fn test_module_vectors() {
                         .iter()
                         .map(|m| m.as_str().unwrap())
                         .collect();
-                    texts == want
-                        && test_modules::digest(source.as_bytes(), spans) == case.str("digest")
+                    let digest = found.as_ref().and_then(|m| m.digest(source.as_bytes()));
+                    texts == want && digest.as_deref() == Some(case.str("digest"))
                 }
                 _ => false,
             },
+            // What a later check sees for a file frozen as `before`: the frozen digest
+            // matches the file now, or it does not.
+            "frozen" => {
+                let before = text(case.get("before"));
+                let digest = |source: &str| {
+                    test_modules::find(path, source.as_bytes())
+                        .and_then(|modules| modules.digest(source.as_bytes()))
+                };
+                let kept = digest(&before).is_some() && digest(&before) == digest(&source);
+                kept == (case.str("frozen") == "kept")
+            }
             "change" => {
                 let before = case.value.get("before").map(text);
                 let change = test_modules::change(

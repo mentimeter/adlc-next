@@ -22,6 +22,8 @@ fn contract_states_where_agents_keep_notes() {
         "a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.",
         "A `..` part or a link that leads out of the folder gets the normal rules for its real place.",
         "The denial of a write outside the repository names these places in its next action.",
+        "A later change to the config in the worktree has no effect.",
+        "Its first part is a plain name without a wildcard, and it is not `.git` or `.adlc`.",
         "Only the harness names it, in the `scratchpad` field of `tool-before`.",
         "No config file, tool argument or environment variable names it.",
         "the folder exists as a real folder, not a link, and other users cannot write it;",

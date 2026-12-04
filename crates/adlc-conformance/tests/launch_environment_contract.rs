@@ -32,7 +32,7 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "A failed check prints a `launch-environment` refusal for the owner and exits 2.",
         "With or without an open run, the guard also denies these calls:",
         "A write to the session-start record folder, by any tool.",
-        "`ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION` or `ADLC_NEXT_HARNESS`",
+        "`ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`, `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`",
         "the file that `CLAUDE_ENV_FILE` names, in the core's environment or in the session-start record;",
         "Claude Code settings, `settings.json` and `settings.local.json` in a `.claude` folder.",
         "The launch environment is set only by the person who starts the harness.",
@@ -44,7 +44,7 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "Message text does not count unless it is a path. So a message to another session, or an issue comment, that names the variables and a file below passes.",
         "under `routes`, the route variables that are set",
         "Each route variable must be set as the record holds it, or be unset when the record does not hold it.",
-        "or `ADLC_NEXT_HARNESS`, or a route variable, in its arguments",
+        "or `ADLC_NEXT_GH`, or a route variable, in its arguments",
     ] {
         assert!(rule.contains(text), "§8 must say {text}");
     }

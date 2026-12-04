@@ -488,6 +488,7 @@ fn clean_paths(
     let action = match step {
         "start" => "start".to_owned(),
         "rebase" => "move the run onto a newer base".to_owned(),
+        "reopen" => "reopen the run".to_owned(),
         _ => format!("record {step}"),
     };
     if !hidden.is_empty() {
@@ -925,45 +926,6 @@ fn record_flaky(
     Ok(())
 }
 
-/// Name the review rerun that a passing build reused instead of running the full
-/// test command again. The marker counts only for the tree it ran on.
-fn record_reused_rerun(
-    repo: &Repo,
-    st: &RunState,
-    tree: &str,
-    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
-    notices: &mut Vec<String>,
-) -> Result<(), Refusal> {
-    let Some(reused) = adlc_packs::review_rerun::reused(&state::run_dir(&repo.common_dir, &st.run))
-        .map_err(|e| Refusal::new("evidence", e.message, e.next))?
-    else {
-        return Ok(());
-    };
-    if reused["tree"] != tree {
-        return Ok(());
-    }
-    let bytes = serde_json::to_vec(&reused).map_err(|e| {
-        Refusal::new(
-            "evidence",
-            format!("Cannot encode the reused review rerun: {e}."),
-            "Call done to rerun build.",
-        )
-    })?;
-    evidence.push(structured_evidence(
-        &repo.top,
-        &st.run,
-        "reused-review-rerun",
-        &bytes,
-    )?);
-    let rerun = &reused["reusedRerun"];
-    notices.push(format!(
-        "Step `build` reused the passing full test run from {} round {} on the same tree.",
-        rerun["step"].as_str().unwrap_or("review"),
-        rerun["round"]
-    ));
-    Ok(())
-}
-
 /// Name the static commands that `static-checks` reused from build's run beside its tests,
 /// with each one's time. The record counts only for the tree it names.
 fn record_reused_static(
@@ -1264,9 +1226,6 @@ pub(crate) fn record(
         && !static_without_test
     {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
-    }
-    if step == "build" && full_after_review {
-        record_reused_rerun(repo, st, &digest.git_tree, &mut evidence, &mut notices)?;
     }
     if matches!(step, "build" | "static-checks") {
         record_flaky(
