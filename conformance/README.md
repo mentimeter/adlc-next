@@ -102,7 +102,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary, Claude Code hooks | 7.3, 8 |
-| [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, person approval, local signature shape | 9.3, 12 |
+| [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, person approval, local signature shape, delegated run signers | 9.3, 10, 12 |
 | [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub, re-freeze evidence | 6, 9.2, 9.4 |
 | [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run | 6 |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's failing, passing, hollow and strong tests | 11.1 |

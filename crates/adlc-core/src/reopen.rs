@@ -159,6 +159,20 @@ pub(crate) struct Checked {
     pub items: Vec<Value>,
 }
 
+/// The clean-tree check that steps use: trusted git, with clone filters, hooks and fsmonitor
+/// off, and index flags that hide a path refused.
+fn require_clean(repo: &git::Repo) -> Result<(), Refusal> {
+    crate::statements::require_clean(
+        repo,
+        "reopen",
+        (
+            "Commit or remove these changes, then run adlc-next reopen again.",
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then run adlc-next reopen again.",
+        ),
+    )
+    .map_err(Refusal::for_owner)
+}
+
 fn for_owner(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
     Refusal::new(code, message, next).for_owner()
 }
@@ -555,17 +569,10 @@ pub(crate) fn reopen_from(
             ),
         });
     }
-    if !git::git(&repo.top, &["status", "--porcelain"])?
-        .trim()
-        .is_empty()
-    {
+    if let Err(refusal) = require_clean(repo) {
         return Err(match source {
             Source::Page { .. } => page_stale(),
-            _ => for_owner(
-                "uncommitted-changes",
-                "The working tree changed while the reopen was checked, so nothing was signed.",
-                "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
-            ),
+            _ => refusal,
         });
     }
     if let Source::Page { check, .. } = &mut source {
@@ -578,7 +585,7 @@ pub(crate) fn reopen_from(
         FEEDBACK_ROUND_EVIDENCE,
         &bytes,
     )?;
-    let signer = signing::load_for_approval(&repo.top)?.signer;
+    let signer = signing::for_person(repo, &st)?.signer;
     let commit = adlc_evidence::append_feedback_round(
         &repo.top,
         &st.run,
@@ -818,16 +825,7 @@ pub(crate) fn check(
             "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
         ));
     }
-    if !git::git(&repo.top, &["status", "--porcelain"])?
-        .trim()
-        .is_empty()
-    {
-        return Err(for_owner(
-            "uncommitted-changes",
-            "The working tree has changes, so the run cannot reopen at its certified commit.",
-            "Commit or remove the changes in the working tree, then run adlc-next reopen again.",
-        ));
-    }
+    require_clean(repo)?;
     let snapshot = snapshot(&repo.top, number)?;
     let listing = feedback::collect(&snapshot, &recorded_head).map_err(feedback::host_refusal)?;
     let pull_request = &listing["pullRequest"];

@@ -791,7 +791,7 @@ pub fn retire(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, Re
         runs: MAX_WINDOW_RUNS,
         now: options.now,
     };
-    let gathered = gather(top, window)?;
+    let gathered = gather(top, window, &|| super::identity_host(top))?;
     if gathered.base != base {
         return Err(Refusal::new(
             "learn-no-base",

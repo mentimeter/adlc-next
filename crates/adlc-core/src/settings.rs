@@ -1163,7 +1163,7 @@ fn shell_quote(text: &str) -> String {
     }
 }
 pub(crate) fn single_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    adlc_paths::quote::shell_quote(text)
 }
 pub(crate) fn terminal_set_command(key: &str, value: &Value) -> String {
     let value = value
