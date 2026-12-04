@@ -60,7 +60,7 @@ fn contract_describes_runner_results_at_build() {
             "| A pnpm, yarn or bun script | `<command> <args>` |",
             "bun does not run a script after a folder option",
             "The folder is outside the working tree.",
-            "The core refuses when the file exists before the command runs. Then it writes `<id>.start` beside that path.",
+            "The core refuses when the file exists before the command runs. Otherwise it writes `<id>.start` beside that path, and then it starts the command.",
             "the options on the command line win over the runner config",
             "The core asks only a command that covers a frozen test that needs runner results.",
             // The results file.

@@ -15301,8 +15301,8 @@ manager with no option between them.
 - `{results}` is `<id>.results` in the fresh results folder of
   [per-test results at `build`](#per-test-results-at-build). The folder is outside the working tree. On Unix, only the
   user that runs the core can open it. The core removes it after `build`.
-- The core refuses when the file exists before the command runs. Then it writes `<id>.start` beside that path. The time
-  of `<id>.start` is the start of the command.
+- The core refuses when the file exists before the command runs. Otherwise it writes `<id>.start` beside that path,
+  and then it starts the command. The time of `<id>.start` is the start of the command.
 - The statement and the refusals of this proof name the command as the repository configures it.
 - In vitest and jest, the options on the command line win over the runner config. So a `reporters`, `json` or
   `outputFile` setting in the runner config does not move the results file. The vitest form gives `--outputFile` one
