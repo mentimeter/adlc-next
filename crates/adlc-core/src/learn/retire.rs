@@ -1296,7 +1296,7 @@ mod tests {
         // learning added back after its `retired` line is held again.
         let dir = crate::testutil::temp_repo("learn-retire-held-ids");
         let rule = learning(Form::ReviewRule, "correctness", "src");
-        let git = |args: &[&str]| crate::git::git(&dir, args).unwrap().trim().to_string();
+        let git = |args: &[&str]| crate::testutil::git(&dir, args).unwrap().trim().to_string();
         let commit = |text: &str| {
             let path = dir.join(LEDGER_PATH);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

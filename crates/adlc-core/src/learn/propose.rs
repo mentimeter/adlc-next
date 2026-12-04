@@ -2180,7 +2180,7 @@ mod tests {
     #[test]
     fn the_merge_commit_is_the_one_that_added_the_ticket_file() {
         let dir = crate::testutil::temp_repo("learn-propose-merge-commit");
-        let git = |args: &[&str]| crate::git::git(&dir, args).unwrap().trim().to_string();
+        let git = |args: &[&str]| crate::testutil::git(&dir, args).unwrap().trim().to_string();
         std::fs::write(dir.join("README.md"), "x\n").unwrap();
         git(&["add", "-A"]);
         git(&["commit", "--quiet", "-m", "Start"]);
