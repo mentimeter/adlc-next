@@ -1362,3 +1362,210 @@ fn unreadable_program_values_get_hidden_code_advice() {
         assert!(!next.contains("owner"), "{next}");
     }
 }
+
+#[test]
+fn only_the_built_in_lsp_tools_are_reads() {
+    use adlc_paths::tools::known_tool;
+    for tool in ["lsp", "LSP", "lsp_hover", "lsp_diagnostics"] {
+        assert!(known_tool(tool), "{tool}");
+        assert!(is_read(tool, json!({"filePath": "src/a.rs"})), "{tool}");
+    }
+    for tool in [
+        "lspmcp_rename",
+        "lsp_tools_apply_edit",
+        "lsp_exec",
+        "lsp-server_write",
+    ] {
+        assert!(!known_tool(tool), "{tool}");
+        assert_eq!(
+            writes(tool, json!({"filePath": "src/a.rs"})),
+            ["src/a.rs"],
+            "{tool}"
+        );
+        assert!(
+            matches!(
+                classify("opencode", tool, &json!({"command": "touch src/a.rs"})),
+                Access::Unknown { .. }
+            ),
+            "{tool}"
+        );
+    }
+    for step in [
+        plan(),
+        ctx("review", &[], &[], &[]),
+        ctx("build", &["**"], &["src/a.rs"], &[]),
+    ] {
+        deny(decide(
+            &step,
+            "lspmcp_rename",
+            &json!({"filePath": "src/a.rs"}),
+        ));
+    }
+}
+
+#[test]
+fn only_the_renderer_and_its_namespaced_form_are_reads() {
+    use adlc_paths::tools::{is_render_tool, known_tool};
+    for tool in [
+        "openchamber_render",
+        "OpenChamber_Render",
+        "client_openchamber_render",
+    ] {
+        assert!(is_render_tool(tool) && known_tool(tool), "{tool}");
+        assert!(
+            is_read(tool, json!({"parameters": {"html": "<p>x</p>"}})),
+            "{tool}"
+        );
+    }
+    for tool in [
+        "xopenchamber_render",
+        "_openchamber_render",
+        "a b_openchamber_render",
+    ] {
+        assert!(!is_render_tool(tool) && !known_tool(tool), "{tool}");
+        assert_eq!(
+            writes(tool, json!({"filePath": "src/a.rs"})),
+            ["src/a.rs"],
+            "{tool}"
+        );
+    }
+    let review = ctx("review", &[], &[], &[]);
+    deny(decide(
+        &review,
+        "xopenchamber_render",
+        &json!({"filePath": "src/a.rs"}),
+    ));
+    // A look-alike still gets the page scan for signing text.
+    deny(decide(
+        &ctx("build", &["**"], &[], &[]),
+        "xopenchamber_render",
+        &json!({"parameters": {"title": "adlc-next approve"}}),
+    ));
+}
+
+#[test]
+fn terminal_input_keys_run_commands() {
+    for key in ["data", "input", "keys", "stdin", "line", "lines", "Std-In"] {
+        assert!(
+            matches!(
+                classify(
+                    "opencode",
+                    "pty_write",
+                    &json!({"id": "pty-1", key: "touch src/a.rs\n"})
+                ),
+                Access::Unknown { .. }
+            ),
+            "{key}"
+        );
+        let review = ctx("review", &[], &[], &[]);
+        deny(decide(
+            &review,
+            "pty_write",
+            &json!({"id": "pty-1", key: "touch src/a.rs\n"}),
+        ));
+    }
+    // The signing scan, the unknown-command reading and the broad-step scan share one list.
+    let texts = adlc_paths::tools::command_texts(&json!({"keys": "adlc-next approve"})).unwrap();
+    assert_eq!(texts, ["adlc-next approve"]);
+    deny(decide(
+        &ctx("build", &["**"], &[], &[]),
+        "pty_write",
+        &json!({"id": "pty-1", "input": "echo x > /etc/passwd"}),
+    ));
+}
+
+#[test]
+fn file_uris_name_paths_under_any_key() {
+    assert_eq!(
+        writes(
+            "mcp_fs_save",
+            json!({"resource": "file:///work/repo/src/a.rs"})
+        ),
+        ["/work/repo/src/a.rs"]
+    );
+    assert_eq!(
+        writes(
+            "mcp_fs_save",
+            json!({"uri": "FILE://localhost/work/repo/src/a%20b.rs?x#y"})
+        ),
+        ["/work/repo/src/a b.rs"]
+    );
+    assert_eq!(
+        writes("mcp_fs_save", json!({"path": "file:///C:/repo/a.rs"})),
+        ["C:/repo/a.rs"]
+    );
+    for uri in [
+        "file://server/share/a.rs",
+        "file:///a%zz.rs",
+        "file:///a%ff.rs",
+        "file://",
+    ] {
+        assert!(
+            matches!(
+                classify("opencode", "mcp_fs_save", &json!({"uri": uri})),
+                Access::Unreadable { .. }
+            ),
+            "{uri}"
+        );
+    }
+    deny(decide(
+        &plan(),
+        "mcp_fs_save",
+        &json!({"resource": "file:///work/repo/src/a.rs"}),
+    ));
+    assert_eq!(
+        decide(
+            &plan(),
+            "mcp_fs_save",
+            &json!({"resource": "file:///work/repo/.adlc/changes/T-X/spec.md"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn the_serve_verb_is_reserved() {
+    for command in [
+        "adlc-next serve",
+        "adlc-next serve < requests.jsonl",
+        "printf '%s\\n' x | adlc-next serve",
+        "python3 -c 'import subprocess; subprocess.run([\"adlc-next\", \"serve\"])'",
+    ] {
+        let (reason, next) = deny(decide(
+            &ctx("build", &["**"], &[], &[]),
+            "bash",
+            &json!({"command": command}),
+        ));
+        assert!(reason.contains("`adlc-next serve`"), "{command}: {reason}");
+        assert!(next.contains("adlc_next tool"), "{next}");
+    }
+    deny(decide(
+        &ctx("build", &["**"], &[], &[]),
+        "pty_spawn",
+        &json!({"command": "adlc-next", "args": ["serve"]}),
+    ));
+    // Other programs keep their own `serve` verb.
+    assert_eq!(
+        decide(
+            &ctx("build", &["**"], &[], &[]),
+            "bash",
+            &json!({"command": "npm run serve", "workdir": "/work/repo"})
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn no_write_list_opens_the_git_folder() {
+    for may_write in [&["**"][..], &[".git/**"], &[".git/config", "src/**"]] {
+        let (reason, _) = deny(decide(
+            &ctx("build", may_write, &[], &[]),
+            "write",
+            &write_to(".git/config"),
+        ));
+        assert!(
+            reason.contains("No step writes inside the `.git` folder."),
+            "{reason}"
+        );
+    }
+}
