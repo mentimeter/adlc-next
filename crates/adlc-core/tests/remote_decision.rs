@@ -527,6 +527,42 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
 }
 
 #[test]
+fn a_damaged_record_of_seen_decisions_refuses_and_is_not_rewritten() {
+    let Some(world) = World::new("remote-seen") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_approval("remote-seen");
+    model.one(Call::send("next"));
+    let seen = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/remote.json"));
+    // A cut record reads as no record at all only when the file is missing.
+    let damaged = br#"{"entries":[{"name":"20260101T000000Z-remote-0123"#;
+    std::fs::write(&seen, damaged).unwrap();
+    let clone = world.owner_clone("seen");
+    let key = world.owner_key.to_str().unwrap();
+    let approve = [
+        "approve", "--remote", "feature", "--run", &run, "--key", key,
+    ];
+    let signed = world.owner(&clone, &approve, "approve");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["state-io"], "{reply}");
+    assert!(approval(&model.repo, &run).is_none());
+    assert_eq!(std::fs::read(&seen).unwrap(), damaged);
+    // A record that is not a file refuses too.
+    std::fs::remove_file(&seen).unwrap();
+    std::fs::create_dir(&seen).unwrap();
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["state-io"], "{reply}");
+    assert!(approval(&model.repo, &run).is_none());
+    // Only a missing record is empty.
+    std::fs::remove_dir(&seen).unwrap();
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+}
+
+#[test]
 fn the_owner_stops_and_archives_a_run_and_a_replayed_decision_is_refused() {
     let Some(world) = World::new("remote-stop") else {
         return;

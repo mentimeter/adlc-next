@@ -1204,14 +1204,22 @@ impl Engine {
             && result
                 .as_ref()
                 .is_err_and(|refusal| refusal.code == "waiting-for-owner");
-        let policy_settled = self.eval.is_none()
+        let (policy_settled, unrecorded) = if self.eval.is_none()
             && !(judge_timeout || hygiene_refusal)
             && (result.is_ok() || waiting_done)
-            && self.settle_policy(&repo, &mut st, eval_deadline);
-        let result = if waiting_done && policy_settled {
-            Ok(json!({}))
+        {
+            match self.settle_policy(&repo, &mut st, eval_deadline) {
+                Ok(settled) => (settled, None),
+                // The model approver escalated, but the log cannot make it final.
+                Err(refusal) => (true, Some(refusal)),
+            }
         } else {
-            result
+            (false, None)
+        };
+        let result = match unrecorded {
+            Some(refusal) => Err(refusal),
+            None if waiting_done && policy_settled => Ok(json!({})),
+            None => result,
         };
         // A refusal that stopped the run during settlement is the reply to a
         // packet request, as if the packet itself had refused.
@@ -2361,7 +2369,7 @@ impl Engine {
                     self.settle_eval(repo, &mut st, mode, None);
                 }
             } else {
-                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None));
+                adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None))?;
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
             if let Some(notice) = crate::human_gates::notice(repo, &st) {

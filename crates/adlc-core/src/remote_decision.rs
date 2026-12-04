@@ -70,11 +70,29 @@ struct SeenEntry {
 }
 
 impl Seen {
-    fn load(dir: &Path) -> Self {
-        std::fs::read(dir.join(FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    /// The checked refs. Only a missing file is empty: an unreadable or invalid record
+    /// refuses, so a damaged record never lets a used decision act again, and the core
+    /// never rewrites it.
+    fn load(dir: &Path) -> Result<Self, Refusal> {
+        let unreadable = |cause: String| {
+            Refusal::new(
+                "state-io",
+                format!(
+                    "Cannot read {FILE} in the run folder: {cause}, so no remote decision was checked."
+                ),
+                format!(
+                    "Restore {FILE} from a backup of the run folder, or stop the run and start a new one."
+                ),
+            )
+        };
+        let bytes = match std::fs::read(dir.join(FILE)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(unreadable(error.to_string())),
+        };
+        serde_json::from_slice(&bytes).map_err(|_| unreadable("it is not a valid record".into()))
     }
 
     fn has_name(&self, name: &str) -> bool {
@@ -88,7 +106,7 @@ impl Seen {
     }
 
     fn add(dir: &Path, entry: SeenEntry) -> Result<(), Refusal> {
-        let mut seen = Self::load(dir);
+        let mut seen = Self::load(dir)?;
         seen.entries.push(entry);
         let bytes = serde_json::to_vec(&seen).expect("remote decisions");
         let temp = dir.join(format!("{FILE}.tmp"));
@@ -300,7 +318,15 @@ pub(crate) fn pickup_with(
         Ok(None) | Err(_) => return false,
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    let seen = Seen::load(&dir);
+    let seen = match Seen::load(&dir) {
+        Ok(seen) => seen,
+        Err(error) => {
+            notice(
+                json!({"outcome":error.code,"reason":format!("{} {}", error.message, error.next)}),
+            );
+            return false;
+        }
+    };
     let mut unseen: Vec<_> = listed
         .into_iter()
         .filter(|decision| !seen.has_name(&decision.name))
@@ -402,7 +428,16 @@ fn check_one(
     };
     let id = remote::id(&bytes);
     let dir = state::run_dir(&repo.common_dir, run);
-    if Seen::load(&dir).has_id(&id) {
+    let seen = match Seen::load(&dir) {
+        Ok(seen) => seen,
+        Err(error) => {
+            return (
+                Some(id),
+                Err((error.code, format!("{} {}", error.message, error.next))),
+            );
+        }
+    };
+    if seen.has_id(&id) {
         return (
             Some(id),
             Err((
@@ -574,6 +609,7 @@ fn apply(
                 run,
                 crate::approve::Source::Remote {
                     id,
+                    plan: decision.plan.as_deref().unwrap_or_default(),
                     checks: decision.checks.as_deref().unwrap_or_default(),
                     record: &record,
                 },
