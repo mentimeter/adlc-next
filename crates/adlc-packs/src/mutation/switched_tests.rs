@@ -1025,7 +1025,7 @@ fn a_saved_outcome_of_the_switched_build_needs_that_build() {
 fn error_lines_name_the_file_and_line_before_the_marker() {
     let copy = Path::new("/state/switched/src");
     let lines = error_lines(
-        "src/a.rs:12:5: error[E0308]: mismatched types\n  ./b/c.rs:7:1: error: bad\n/state/switched/src/d.rs:3:9: error: bad\nsrc/a.rs:9:1: warning: unused\nerror: could not compile\nnot:a:line: error\n",
+        "src/a.rs:12:5: error[E0308]: mismatched types\n  ./b/c.rs:7:1: error: bad\n/state/switched/src/d.rs:3:9: error: bad\nsrc/a.rs:9:1: warning: unused\nerror: could not compile\nnot:a:line: error\n\u{1b}[1msrc/e.rs:4:2\u{1b}[0m: \u{1b}[1m\u{1b}[31merror\u{1b}[0m: coloured\n",
         ": error",
         copy,
     );
@@ -1034,7 +1034,8 @@ fn error_lines_name_the_file_and_line_before_the_marker() {
         [
             ("b/c.rs".to_owned(), 7),
             ("d.rs".to_owned(), 3),
-            ("src/a.rs".to_owned(), 12)
+            ("src/a.rs".to_owned(), 12),
+            ("src/e.rs".to_owned(), 4),
         ]
     );
 }

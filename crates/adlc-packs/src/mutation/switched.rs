@@ -185,7 +185,21 @@ fn numbers_of(records: &BTreeSet<(u64, String)>) -> BTreeSet<u64> {
 /// The files and lines of the errors in the output of the syntax check. A line counts when
 /// `marker` follows `<file>:<line>:<column>`.
 pub(crate) fn error_lines(output: &str, marker: &str, copy: &Path) -> BTreeSet<(String, usize)> {
-    output
+    // A tool can colour its output. The colour codes are no part of the text.
+    let mut plain = String::new();
+    let mut chars = output.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            for next in chars.by_ref() {
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
         .lines()
         .filter_map(|line| {
             let (head, _) = line.trim_start().split_once(marker)?;
