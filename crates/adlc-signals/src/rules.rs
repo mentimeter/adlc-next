@@ -6,6 +6,7 @@ mod links;
 mod lint_ignore;
 mod outside;
 mod removal;
+mod test_setup;
 mod wide;
 pub use removal::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use wide::{manifest_dirs, wide_change};
@@ -921,6 +922,11 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         }
         if let Some(path) = old_path {
             set.merge(path_rules(path, repo, false, f.mode_changed));
+        }
+        if !set.contains(SignalId::TestSetupChange)
+            && let Some(reason) = test_setup::reason(diff, f)
+        {
+            set.merge([signal(SignalId::TestSetupChange, Source::Diff, reason)]);
         }
         if generated_exempt && f.generated && !ignored(&f.path) {
             continue;

@@ -49,9 +49,10 @@ pub enum SignalId {
     LintIgnore,
     GatePolicyChange,
     Removal,
+    TestSetupChange,
 }
 impl SignalId {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::BehaviorChange,
         Self::SensitiveCode,
         Self::TrustRootChange,
@@ -65,6 +66,7 @@ impl SignalId {
         Self::LintIgnore,
         Self::GatePolicyChange,
         Self::Removal,
+        Self::TestSetupChange,
     ];
     pub fn as_str(self) -> &'static str {
         match self {
@@ -81,6 +83,7 @@ impl SignalId {
             Self::LintIgnore => "lint-ignore",
             Self::GatePolicyChange => "gate-policy-change",
             Self::Removal => "removal",
+            Self::TestSetupChange => "test-setup-change",
         }
     }
     pub fn parse(id: &str) -> Option<Self> {

@@ -2451,6 +2451,66 @@ mod tests {
         );
     }
 
+    /// The gate has no run state. It reads `test-setup-change` from the commits alone.
+    #[test]
+    fn test_setup_change_comes_from_the_commits_alone() {
+        let repo = repo::Repo::new();
+        for folder in ["src", "docs", ".cargo"] {
+            std::fs::create_dir_all(repo.0.join(folder)).unwrap();
+        }
+        repo.commit("src/lib.rs", "mod parse;\n");
+        repo.commit("src/parse.rs", "pub fn parse() {}\n");
+        repo.commit("docs/guide.md", "Old.\n");
+        let base = repo.commit("Cargo.toml", "[package]\nname = \"app\"\n");
+        let signals_after = |path: &str, text: &str| {
+            repo::git(&repo.0, &["checkout", "--quiet", "--detach", &base]);
+            let head = repo.commit(path, text);
+            let view = git::View::new(&repo.0, &base, &head).unwrap();
+            let policy = BasePolicy::read(&view.path, &view.base, None).unwrap();
+            let diff = adlc_signals::diff_between(&view.path, &view.base, &view.head).unwrap();
+            diff_signals(&view, &diff, &policy, &|_| false)
+        };
+        let setup = SignalId::TestSetupChange;
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nautotests = false\n",
+            ),
+            (".cargo/config.toml", "[build]\njobs = 1\n"),
+            ("jest.config.js", "module.exports = {};\n"),
+            ("package.json", "{\"scripts\":{\"test\":\"true\"}}\n"),
+            ("docs/vitest.config.md", "Notes.\n"),
+        ] {
+            let signals = signals_after(path, text);
+            assert!(signals.contains(setup), "{path}: {:?}", signals.ids());
+            let derived = adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER);
+            assert!(derived.steps.iter().any(|step| step == "review"), "{path}");
+            assert!(derived.reviewers.iter().any(|id| id == "tests"), "{path}");
+        }
+        // The module line of a file that the same change writes.
+        repo::git(&repo.0, &["checkout", "--quiet", "--detach", &base]);
+        repo.commit(
+            "src/parse.rs",
+            "pub fn parse() {}\n\n#[test]\nfn parses() {}\n",
+        );
+        let head = repo.commit("src/lib.rs", "#[cfg(any())]\nmod parse;\n");
+        let view = git::View::new(&repo.0, &base, &head).unwrap();
+        let policy = BasePolicy::read(&view.path, &view.base, None).unwrap();
+        let diff = adlc_signals::diff_between(&view.path, &view.base, &view.head).unwrap();
+        assert!(diff_signals(&view, &diff, &policy, &|_| false).contains(setup));
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"app\"\nedition = \"2024\"\n",
+            ),
+            ("docs/guide.md", "New.\n"),
+            ("src/lib.rs", "#[cfg(any())]\nmod parse;\n"),
+        ] {
+            let signals = signals_after(path, text);
+            assert!(!signals.contains(setup), "{path}: {:?}", signals.ids());
+        }
+    }
+
     #[test]
     fn only_a_change_inside_a_frozen_test_module_counts() {
         let repo = repo::Repo::new();
