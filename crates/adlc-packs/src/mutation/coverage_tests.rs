@@ -603,7 +603,7 @@ fn only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_t
             },
             "{index}"
         );
-        assert_eq!(mutants[0].subset.as_ref().unwrap().killed, false, "{index}");
+        assert!(!mutants[0].subset.as_ref().unwrap().killed, "{index}");
         let mutant = &mutants[1];
         assert_eq!(mutant.outcome, outcome, "{index}");
         let subset = mutant.subset.as_ref().unwrap();
@@ -651,7 +651,7 @@ fn a_test_that_fails_alone_without_the_mutant_never_kills_by_the_covering_tests(
         for mutant in &mutants {
             assert_eq!(mutant.outcome, "survived", "{index}");
             assert_eq!(mutant.tests, Some(TestSelection::Selected), "{index}");
-            assert_eq!(mutant.subset.as_ref().unwrap().killed, false, "{index}");
+            assert!(!mutant.subset.as_ref().unwrap().killed, "{index}");
         }
         // One proof run for the call. The second mutant does not ask again.
         assert_eq!(
