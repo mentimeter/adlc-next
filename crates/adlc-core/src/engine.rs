@@ -4077,7 +4077,33 @@ impl Engine {
             }
         };
         let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
-        self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner)
+        // An answer that fails after it changed the state leaves nothing half applied, so
+        // the owner can answer again. The away path and the settlement loop restore the
+        // same way.
+        let before = st.clone();
+        let recorded = self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner);
+        if recorded.is_err() {
+            Self::restore_after_failed_answer(st, repo, before);
+        }
+        recorded
+    }
+
+    /// Puts back the state from before a failed answer. A committed test command stays:
+    /// its Git commit cannot roll back. The request file gets its earlier text again.
+    fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
+        if crate::test_command::pending(&before)
+            && crate::test_command::answered(st)
+            && !crate::test_command::pending(st)
+        {
+            return;
+        }
+        let request_changed = st.request != before.request;
+        *st = before;
+        if request_changed {
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            let _ = std::fs::write(dir.join("request.txt"), st.request.as_bytes());
+            let _ = Self::save_links(st, &dir);
+        }
     }
 
     /// The answer to record: the owner's text, or the option their number picked.
@@ -6059,6 +6085,54 @@ mod tests {
     use crate::testutil::temp_repo;
     use serde_json::json;
     use std::path::Path;
+
+    #[test]
+    fn a_failed_answer_leaves_no_half_applied_state_and_a_retry_succeeds() {
+        let top = temp_repo("answer-rollback");
+        let engine = Engine::new(top.to_path_buf(), stubs());
+        let started =
+            engine.handle(&json!({"op":"start","session":"s","request":"Synthetic change"}));
+        assert_eq!(started["ok"], true, "{started}");
+        let repo = crate::git::discover(&top).unwrap();
+        let run = started["run"].as_str().unwrap().to_string();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let mut st = state::load(&repo.common_dir, &run).unwrap();
+        // A link question whose answer gives another source, which the core adds to the
+        // request file.
+        let id = "link-0123abcd-012345";
+        assert!(crate::links::is_question(id));
+        st.questions.push(Question {
+            id: id.into(),
+            text: "The planner could not read a synthetic link.".into(),
+            options: vec!["retry".into(), "continue".into()],
+            recommended: None,
+            reason: None,
+        });
+        st.waiting_for = WaitingFor::Owner;
+        state::save_atomic(&dir, &st).unwrap();
+        let request = dir.join("request.txt");
+        // The request file cannot be written: the answer fails after it changed the state.
+        let _ = std::fs::remove_file(&request);
+        std::fs::create_dir(&request).unwrap();
+        let answer =
+            json!({"op":"answer","session":"s","question":id,"text":"Use the attached notes."});
+        let failed = engine.handle(&answer);
+        assert_eq!(failed["ok"], false, "{failed}");
+        let after = state::load(&repo.common_dir, &run).unwrap();
+        assert!(after.questions.iter().any(|q| q.id == id), "{failed}");
+        assert!(!after.answers.iter().any(|a| a.question == id));
+        assert_eq!(after.request, st.request);
+        assert_eq!(after.waiting_for, WaitingFor::Owner);
+        // The file is writable again: the same answer now succeeds.
+        std::fs::remove_dir(&request).unwrap();
+        let retried = engine.handle(&answer);
+        assert_ne!(retried["ok"], false, "{retried}");
+        let after = state::load(&repo.common_dir, &run).unwrap();
+        assert!(!after.questions.iter().any(|q| q.id == id));
+        assert_eq!(after.answers.iter().filter(|a| a.question == id).count(), 1);
+        assert!(after.request.ends_with("Use the attached notes."));
+        assert_eq!(std::fs::read_to_string(&request).unwrap(), after.request);
+    }
 
     #[test]
     fn failed_start_ref_notes_only_name_created_refs_once() {

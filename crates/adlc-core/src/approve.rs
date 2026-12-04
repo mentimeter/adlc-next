@@ -1873,15 +1873,28 @@ pub(crate) fn policy_approvable(
     Ok((question.id == id).then_some((covered, gates)))
 }
 
+/// Logs a policy plan approval with its gates before the statement is signed.
+pub(crate) type PolicyIntent<'a> =
+    dyn FnMut(&state::RunState, &[String]) -> Result<(), Refusal> + 'a;
+
 /// Engine-only plan approval by the human gate policy, under the run lock. The
 /// statement carries `Adlc-Actor: policy` and `Adlc-Approver: <approver>`, never
 /// `person`. The approver is `model` only after the model approver approved the plan.
+///
+/// `intent` logs the decision before the statement is signed, with the plan's gates, so
+/// a statement never exists without its logged decision. `signed` turns true once the
+/// statement is in the chain: a later failure then keeps the policy answer, which the
+/// state already holds.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn approve_policy(
     repo: &Repo,
     st: &mut state::RunState,
     table: &crate::steps::StepTable,
     policy: &crate::human_gates::Policy,
     approver: adlc_evidence::Approver,
+    at: u64,
+    intent: &mut PolicyIntent<'_>,
+    signed: &mut bool,
 ) -> Result<Vec<String>, Refusal> {
     let Some((covered, gates)) = policy_approvable(repo, st, table, policy)? else {
         return Err(Refusal::new(
@@ -1898,9 +1911,10 @@ pub(crate) fn approve_policy(
     let plan_commit = crate::statements::head(repo)?;
     let statement = planning::approval_statement(&repo.top, run, &covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
+    intent(st, &gates)?;
     let commit = adlc_evidence::append_policy(&repo.top, run, statement, &signer, approver)
         .map_err(signing::evidence_error)?;
-    let at = crate::engine::now_millis();
+    *signed = true;
     st.answers.push(Answer {
         reply: None,
         question: id.clone(),
