@@ -31,6 +31,7 @@ const CONFIRMED_ALONE: [&str; 2] = ["killed", "unviable"];
 pub(crate) fn run_parent(state: &Path) -> PathBuf {
     let digest = Sha256::digest(state.as_os_str().as_encoded_bytes());
     let name = adlc_evidence::lower_hex(&digest);
+    // scratch: allow: the step makes worker copies here at run time, not a test folder; clean removes them.
     std::env::temp_dir().join(format!(
         "{}{}",
         adlc_paths::scratchpad::MUTANT_WORKERS_PREFIX,
