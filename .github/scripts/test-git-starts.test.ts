@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { findGitStarts } from "./test-git-starts.ts";
+import { PRODUCT_GIT_ALLOWED, findGitStarts, findProductGitCalls } from "./test-git-starts.ts";
 
 const find = (files: Record<string, string>) => findGitStarts(new Map(Object.entries(files)));
 
@@ -89,6 +89,103 @@ test("the isolating helper may start git", () => {
 
 test("the helper call is not a direct git start", () => {
   assert.deepEqual(find({ "crates/a/tests/repo.rs": "adlc_conformance::test_env::git().arg(\"init\");\n" }), []);
+});
+
+const findProduct = (files: Record<string, string>, allowed?: string[]) =>
+  findProductGitCalls(new Map(Object.entries(files)), allowed);
+
+test("a test module that commits through the product git helper is found", () => {
+  // The shape of a unit test that ran the person's pre-commit hook: its fixture commit used the product helper.
+  const source = [
+    "pub fn product() {}",
+    "#[cfg(test)]",
+    "mod tests {",
+    "    #[test]",
+    "    fn recovery() {",
+    '        let repo = crate::testutil::temp_repo("recover");',
+    "        let top: &std::path::Path = &repo;",
+    "        let commit = |message: &str| {",
+    '            crate::git::git(top, &["commit", "-q", "--allow-empty", "-m", message]).unwrap();',
+    "        };",
+    '        commit("Base");',
+    "    }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(findProduct({ "crates/adlc-core/src/reopen.rs": source }), [
+    { path: "crates/adlc-core/src/reopen.rs", line: 9 },
+  ]);
+});
+
+test("every spelling of the product git helper in test code is found", () => {
+  const source = [
+    "#[cfg(test)]",
+    "mod tests {",
+    '    fn a(top: &Path) { git::git(top, &["commit"]).unwrap(); }',
+    "    fn b(top: &Path) { let git = |args: &[&str]| crate::git::git(top, args).unwrap(); }",
+    "    fn c(top: &Path) { let run = crate :: git :: git; }",
+    "    use crate::git::{Repo, git};",
+    "    use crate::git::git as product;",
+    "    fn d() { std::process::exit(0); }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    findProduct({ "crates/adlc-core/src/x.rs": source }).map((finding) => finding.line),
+    [3, 4, 5, 6, 7],
+  );
+});
+
+test("an integration test and a cfg(test) module file that name the product helper are found", () => {
+  const files = {
+    "crates/adlc-core/tests/repo.rs": 'fn f() { adlc_core::git::git(top, &["init"]); }\n',
+    "crates/adlc-core/src/lib.rs": "#[cfg(test)]\nmod testutil;\n",
+    "crates/adlc-core/src/testutil.rs": 'fn f() { crate::git::git(top, &["init"]); }\n',
+  };
+  assert.deepEqual(findProduct(files), [
+    { path: "crates/adlc-core/src/testutil.rs", line: 1 },
+    { path: "crates/adlc-core/tests/repo.rs", line: 1 },
+  ]);
+});
+
+test("product code may use the product git helper", () => {
+  const source = [
+    "use crate::git::{self, Repo, git_input};",
+    "use crate::git::git;",
+    "pub fn base_line(top: &Path) {",
+    '    match crate::git::git(top, &["status", "--porcelain"]) {}',
+    '    let remote = git::git(top, &["remote"]);',
+    "}",
+    "#[cfg(not(test))]",
+    'fn g(top: &Path) { crate::git::git(top, &["remote"]); }',
+  ].join("\n");
+  assert.deepEqual(findProduct({ "crates/adlc-core/src/base_tests.rs": source }), []);
+});
+
+test("the fixture helpers, strings, and comments are not the product git helper", () => {
+  const source = [
+    "#[cfg(test)]",
+    "mod tests {",
+    "    use crate::testutil::git;",
+    "    use crate::git::{Repo, git_input};",
+    "    use crate::git::fixtures::{Repo, git};",
+    "    /// It has the shape of [`crate::git::git`], which runs the person's git.",
+    "    // git::git(top, args) would read the global config.",
+    "    /* crate::git::git */",
+    '    const TEXT: &str = "crate::git::git";',
+    '    fn f(top: &Path) { crate::testutil::git(top, &["init"]).unwrap(); git(top, &["add"]); }',
+    "    fn g() { adlc_conformance::test_env::git(); git_quiet::git_status(); }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(findProduct({ "crates/adlc-core/src/x.rs": source }), []);
+});
+
+test("an allowed file may name the product git helper", () => {
+  const files = { "crates/adlc-core/tests/git_helper.rs": 'fn f() { crate::git::git(top, &["init"]); }\n' };
+  assert.equal(findProduct(files).length, 1);
+  assert.deepEqual(findProduct(files, ["crates/adlc-core/tests/git_helper.rs"]), []);
+});
+
+test("no test file may name the product git helper today", () => {
+  assert.deepEqual(PRODUCT_GIT_ALLOWED, []);
 });
 
 test("CI runs this check, and runs the test shards with a hostile global git config", () => {
