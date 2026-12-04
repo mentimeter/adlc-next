@@ -10541,6 +10541,20 @@ The harness's own language-server tools only read: `lsp`, `lsp_hover` and `lsp_d
 [tools.rs](../crates/adlc-paths/src/tools.rs)). Claude Code's `LSP` tool is `lsp`. Any other tool whose name starts
 with `lsp`, such as a tool of an MCP server, is an unmapped tool. The `tool-before.lsp-*` vectors pin this rule.
 
+#### Long write lists
+
+A denial names the step's write limit. When `mayWrite` has more than 8 entries (`LISTED_WRITES` in
+[decide.rs](../crates/adlc-paths/src/decide.rs)), the denial does not repeat the list:
+
+- It names the refused path and the closest entry. That is the entry that shares the most leading folders with the
+  path. A glob wins a tie, then a shorter entry.
+- A glob shows as itself. A plain path shows as its folder, such as "files in `src/`".
+- It points to the step packet's write lists for the full list: `mayWrite`, and at `test-first` also
+  `mayWriteTestModules`. A denial that names no path only points to the packet.
+
+The `tool-before.test-first-long-write-list-*` vectors and
+[long_write_list.rs](../crates/adlc-paths/tests/long_write_list.rs) pin this rule.
+
 #### Arithmetic in expansions
 
 Bash reads the value of a variable as arithmetic in some expansions. A value such as `a[$(cmd)]` then runs `cmd`. So
