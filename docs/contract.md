@@ -11607,7 +11607,8 @@ The same rules apply to the commands inside each substitution and loop body. The
 - Arithmetic can run the code that a variable holds. Bash removes a line continuation before it reads `((` or
   `$((`, so `(` or `$(` with only line continuations before a second `(` is arithmetic too.
 - Substitutions, process substitutions and loops may nest at most 8 deep.
-- The working folder must resolve to the repository root.
+- The working folder must resolve to the repository root. In the four steps of "Read-only forms in build steps", any
+  working folder passes.
 
 A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
 planning steps accept a proven line only when it has no assignment and no `for` loop ("Planning steps"). The
@@ -11621,7 +11622,17 @@ accepts these forms:
 
 - `which` with literal words. It prints where a program is.
 - `env` with no word, or with only `-0` or `--null`. It prints the environment and runs no program.
+- `sleep` with one or more literal durations. A duration is a number with an optional `s`, `m`, `h` or `d` suffix,
+  such as `5`, `0.5` or `1m`.
 - a subshell `( LIST )` whose commands the proof accepts, such as `(ls src; cat Cargo.toml) | head`.
+- a wait loop `while LIST; do LIST; done` or `until LIST; do LIST; done`. The proof must accept the condition and the
+  body, and the condition holds at least one command. So `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
+
+A proven line writes nothing, so in these steps it passes from any working folder. An example is `which cargo` or
+`n=$(jq length result.json)` with the shell in the run folder under `.git`. A write from that folder keeps the path
+rules. `Monitor` with a `command` is read as `Bash` ("The Claude Code adapter"), so a wait loop there passes too. The
+`tool-before.*-in-run-folder-*`, `tool-before.mutation-*-loop-*` and `claude-code-tools.monitor-wait-loop-*` vectors pin
+these forms.
 
 These stay refused:
 
@@ -11630,7 +11641,10 @@ These stay refused:
 - a subshell with a command that the proof refuses, such as `(cd src && ls)` or `(echo x > src/a.rs)`;
 - a redirect after the `)`, such as `(ls) > out.txt`, and `((…))`, which is arithmetic, also with a line
   continuation between the two `(`;
-- a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists").
+- a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists");
+- a wait loop with a write in it or after `done`, such as `while true; do date > now.txt; sleep 5; done`,
+  `until … done > copy.log` or a condition `test -s "$(touch out.log)"`;
+- `sleep` with an expansion, a quoted word or another form, such as `sleep $n`, `sleep '5'` or `sleep inf`.
 
 The planning steps and the other steps do not accept these forms. A line that assigns a variable, also inside a
 subshell, is not a read part of a command list.
