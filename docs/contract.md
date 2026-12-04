@@ -2657,7 +2657,9 @@ The core shows the explained survivors of the last passing check to the owner:
 | The `pull-request` instruction | Each entry, with an instruction to list them in a section of the description. |
 | The finished packet | `mutationExplanations`, and an instruction to list each entry for the owner. |
 
-The core scrubs each text field that it shows, like other packet text. The checks are:
+The core scrubs each text field that it shows, like other packet text. An agent wrote the text. So in every place
+where the owner reads it, control, zero-width and bidirectional characters show as escapes, as in a terminal approval
+(§7.2). In an instruction, a line break in a field shows as a space. The checks are:
 
 - `only_survivors_with_a_valid_reason_are_recorded` and `more_explained_survivors_than_the_cap_are_refused` in
   [`explained_tests.rs`](../crates/adlc-packs/src/mutation/explained_tests.rs),

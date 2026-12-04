@@ -28,6 +28,7 @@ fn contract_states_the_rules_for_explained_survivors() {
         section(&contract, "#### Mutation: explained survivors"),
         &[
             "A run can explain at most 10 survivors",
+            "control, zero-width and bidirectional characters show as escapes",
             "`not-ready` with the cause `mutants-survived`",
             "`explained` list of the statement's `mutation` evidence\n  record",
             "`mutant`, `path`, `line`, `original`, `replacement` and `reason`",
