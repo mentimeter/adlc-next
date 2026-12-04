@@ -8254,7 +8254,7 @@ The dispatch is outstanding at a turn end of the holder when all of these hold:
 - less than 30 minutes passed since the dispatch call (`WAIT_LIMIT_MS` in
   [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs));
 - the step's output file is not there yet, when the step names one (see the table below);
-- no other session reported a turn end since the dispatch call;
+- no session that the holder started reported a turn end since the dispatch call (see below);
 - no planner or builder dispatch record exists. While one exists, the rules for a running planner or builder apply.
 
 How each step with a dispatch sees the return:
@@ -8266,7 +8266,7 @@ How each step with a dispatch sees the return:
 | `test-first`, `build`, `mutation` | None: the 30-minute limit only |
 | `review`, `second-opinion` | None: the 30-minute limit only |
 
-For every step, another session's turn end and a change of open step also end the wait.
+For every step, a turn end of a session that the holder started and a change of open step also end the wait.
 
 `output_for` in [`dispatch_wait.rs`](../crates/adlc-core/src/dispatch_wait.rs) holds the output checks.
 
@@ -8280,8 +8280,14 @@ While the dispatch is outstanding, a turn end of the holder adds no try and spen
 - The reply carries `wakeAfterMs`: the time left until the 30-minute limit, plus one second. A scheduled wake before
   the limit stays silent and sets the timer again.
 
-The dispatch returns when its output file appears, or when another session reports a turn end. The holder's next turn
-end then clears the record and starts a new reminder count for the step.
+The dispatch returns when its output file appears, or when a session that the holder started reports a turn end. The
+holder's next turn end then clears the record and starts a new reminder count for the step.
+
+- A session counts as started by the holder when the holder is on its parent chain. The chain is the parents that
+  `tool-before` and `usage` recorded, or the `parentSession` that the `turn-ended` request names and that parent's
+  recorded chain.
+- A turn end of any other session in the repository is not the return. That covers a session without a known parent.
+  The wait then goes on until the output file appears or the 30-minute limit passes.
 
 A subagent that never returns still reaches the owner:
 
@@ -9593,6 +9599,9 @@ lists an idle event but never emits it.
   again. Otherwise the core logs and drops the stale nudge. An incomplete or invalid log refuses recovery and asks the
   owner to restore the log.
 - An older adapter may omit `turnId`. Each such report is a distinct turn.
+- A `turn-ended` may carry `parentSession`: the session that started this one, as for `tool-before`. The core reads
+  it only to find whether the holder of a dispatch started the session (§7.2, "Rules for `done`: a dispatched subagent
+  of any role"). OpenCode does not send it: its `tool-before` calls and its dispatch `usage` report record the parent.
 - When an identified child completion clears a dispatch, or arrives before its child is bound, the core keeps the
   identity in the dispatch history across later offers. A repeat does not clear a later dispatch or block its child binding.
 - A reply with `wakeAfterMs` for an identified turn also carries `wakeId` and `wakeGeneration`. Each plugin may set
