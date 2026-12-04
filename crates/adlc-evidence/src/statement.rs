@@ -172,7 +172,14 @@ pub enum EvidenceKind {
 pub enum Signer {
     Unsigned,
     Git,
-    Eval { key: Option<PathBuf> },
+    Eval {
+        key: Option<PathBuf>,
+    },
+    /// The run key of a delegated run signer (contract §9.3): an SSH private key with no
+    /// passphrase in the run folder.
+    RunKey {
+        key: PathBuf,
+    },
 }
 
 pub enum Verify<'a> {

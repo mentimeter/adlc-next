@@ -331,25 +331,58 @@ pub(crate) fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<Str
     }
     snapshot::text(top, &["show", &format!("{base}:{path}")]).map(Some)
 }
-fn diff_text(top: &Path, from: &str, to: &str, path: &str) -> Result<String> {
-    snapshot::text(
-        top,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "--literal-pathspecs",
-            "diff",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--unified=0",
-            from,
-            to,
-            "--",
-            path,
-        ],
-    )
+/// The scrub-ready diff of one path. Git reads every file as text and ignores attributes.
+/// Bytes that are not UTF-8 become the replacement character.
+fn diff_text(plain: &snapshot::Plain, from: &str, to: &str, path: &str) -> Result<String> {
+    Ok(String::from_utf8_lossy(&plain.diff(from, to, Some(path))?).into_owned())
+}
+/// Which sides of a diff hold bytes that a reviewer cannot read as text: a NUL byte or
+/// bytes that are not UTF-8. The answer is `(added, removed)`.
+fn unreadable_sides(diff: &[u8]) -> (bool, bool) {
+    let unreadable = |line: &[u8]| line.contains(&0) || std::str::from_utf8(line).is_err();
+    let (mut added, mut removed) = (false, false);
+    // The file header also has `+++` and `---` lines, so count only lines after a hunk starts.
+    for line in diff
+        .split(|byte| *byte == b'\n')
+        .skip_while(|line| !line.starts_with(b"@@ "))
+    {
+        match line.first() {
+            Some(b'+') => added |= unreadable(line),
+            Some(b'-') => removed |= unreadable(line),
+            _ => {}
+        }
+    }
+    (added, removed)
+}
+/// A code file: a built-in pack's `files` globs match the path, or the path has a code file
+/// type of the signals rules.
+fn code_file(packs: &[adlc_packs::manifest::Pack], path: &str) -> bool {
+    adlc_signals::code_file(path) || packs.iter().any(|pack| pack.owns(path))
+}
+/// The diff of one reviewed file as the packet shows it.
+///
+/// - A code file whose added lines are unreadable refuses the review, so no reviewer misses
+///   code that git would call binary.
+/// - Any other file with unreadable changed lines gets a stub that names it.
+fn reviewed_diff(packs: &[adlc_packs::manifest::Pack], path: &str, raw: Vec<u8>) -> Result<String> {
+    let (added, removed) = unreadable_sides(&raw);
+    if !added && !removed {
+        return String::from_utf8(raw).map_err(|_| {
+            "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into()
+        });
+    }
+    if code_file(packs, path) {
+        if added {
+            return Err(format!(
+                "Review cannot show {path}: its changed lines hold a NUL byte or bytes that are not UTF-8, and a reviewer must read every changed line of a code file. Write {path} as UTF-8 text without NUL bytes, then call done."
+            ));
+        }
+        return Ok(String::from_utf8_lossy(&raw).into_owned());
+    }
+    Ok(format!(
+        "{path} is a binary file: its changed lines hold a NUL byte or bytes that are not UTF-8. The diff of {} bytes is left out. To raise a finding on this file, cite line 1.\n",
+        raw.len()
+    ))
 }
 /// The tree that the last passing mutation started from and the tree it passed on.
 /// Mutation starts from the last passing static-checks, build or minimal tree.
@@ -582,6 +615,7 @@ impl Packet {
             .saturating_sub(",\"earlier\":[]".len());
         let run_dir = format!(".adlc/changes/{run}/");
         let mut earlier = vec![];
+        let plain = snapshot::Plain::open(top)?;
         let mut diff_room = MAX_EARLIER_DIFF_BYTES;
         // Set when a fixed or frozen diff did not fit; later entries still try their own diff.
         let mut dropped = false;
@@ -614,7 +648,7 @@ impl Packet {
                 break;
             }
             if include_diff {
-                entry.diff = Some(scrub(&diff_text(top, base, &self.from, &entry.path)?));
+                entry.diff = Some(scrub(&diff_text(&plain, base, &self.from, &entry.path)?));
                 let with_diff = size(&entry)?;
                 if with_diff <= room && with_diff <= diff_room {
                     bytes = with_diff;
@@ -639,7 +673,7 @@ impl Packet {
                     continue;
                 }
                 let before = serde_json::to_string(&entry).map_err(|_| "Cannot encode earlier review context. Restore the run documents and retry done.".to_string())?.len();
-                entry.diff = Some(scrub(&diff_text(top, base, &self.from, &entry.path)?));
+                entry.diff = Some(scrub(&diff_text(&plain, base, &self.from, &entry.path)?));
                 let after = serde_json::to_string(&entry).map_err(|_| "Cannot encode earlier review context. Restore the run documents and retry done.".to_string())?.len();
                 let extra = after.saturating_sub(before);
                 // Reserve a separator even if sorting later makes this entry first.
@@ -676,39 +710,28 @@ impl Packet {
         let mut guide_paths = vec![];
         let paths = snapshot::paths(top, from, to)?;
         let generated = adlc_signals::generated_paths(top, base, &paths);
+        let plain = snapshot::Plain::open(top)?;
+        let builtin = adlc_packs::manifest::builtin().map_err(|e| e.to_string())?;
         for path in paths {
             check_path(&path)?;
-            let mut diff = diff_text(top, from, to, &path)?;
+            let raw = plain.diff(from, to, Some(&path))?;
+            // The lint reads the changed lines of the text diff, also when the packet shows a
+            // binary stub in its place.
+            let mut lint_lines = changed_lines(&String::from_utf8_lossy(&raw))?;
+            let mut diff = reviewed_diff(builtin, &path, raw)?;
             if generated.contains(&path) && diff.len() >= GENERATED_STUB_BYTES {
                 diff = format!(
                     "The run's base marks {path} linguist-generated, and the diff of {} bytes is left out. Review the source that generates it.\n",
                     diff.len()
                 );
+                lint_lines.clear();
             }
-            let lines = changed_lines(&diff)?;
-            let lint_lines = if !diff.lines().any(|line| line.starts_with("@@ "))
-                && diff.lines().any(|line| line.starts_with("Binary files "))
-            {
-                let raw = snapshot::output(snapshot::command(top)?.args([
-                    "-c",
-                    "core.quotePath=false",
-                    "--literal-pathspecs",
-                    "diff",
-                    "--no-color",
-                    "--text",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-renames",
-                    "--unified=0",
-                    from,
-                    to,
-                    "--",
-                    &path,
-                ]))?;
-                changed_lines(&String::from_utf8_lossy(&raw))?
-            } else {
-                lines.clone()
-            };
+            let mut lines = changed_lines(&diff)?;
+            // A diff without a hunk still needs a line that a finding can cite: a stub, a
+            // mode-only change or an empty file.
+            if lines.is_empty() {
+                lines.insert(1);
+            }
             lint_files.push((
                 path.clone(),
                 lint_lines.into_iter().map(|n| n as usize).collect(),
