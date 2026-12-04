@@ -767,7 +767,10 @@ fn late_notice(ctx: &CheckCtx) -> String {
         return String::new();
     };
     crate::state::load_from_dir(ctx.state_dir, ctx.run)
-        .and_then(|st| crate::signals::late_signal_notice(&repo, &st))
+        .and_then(|st| {
+            Ok(crate::signals::late_signal_notice(&repo, &st)?
+                + &crate::human_gates::lapsed_notice(&repo, &st))
+        })
         .unwrap_or_default()
 }
 
@@ -933,6 +936,10 @@ pub(crate) enum ApprovalCoverage {
     PolicyNotApprove,
     Missing,
     OtherText,
+    /// The human gate policy approved the plan text, but a `paths` cap or a floor path
+    /// that the run changed since no longer lets that decision hold
+    /// ([`crate::human_gates::lapsed`]).
+    PolicyLapsed,
     /// The approval covers the plan text but does not record a signal that
     /// needs approval, such as a trust-root change raised after it.
     LateSignals,
@@ -985,6 +992,8 @@ pub(crate) fn approval_coverage(
             coverage = ApprovalCoverage::OtherText;
         } else if !not_approved(top, run, &st.predicate.signals).is_empty() {
             coverage = ApprovalCoverage::LateSignals;
+        } else if actor == "policy" && policy_lapsed(top, run) {
+            coverage = ApprovalCoverage::PolicyLapsed;
         } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })
             || signature_shaped(top, &commit).map_err(crate::signing::evidence_error)?
         {
@@ -992,6 +1001,21 @@ pub(crate) fn approval_coverage(
         }
     }
     Ok(coverage)
+}
+
+/// Whether a policy decision of the open run `run` no longer holds for its change.
+fn policy_lapsed(top: &std::path::Path, run: &str) -> bool {
+    let Ok(repo) = crate::git::discover(top) else {
+        return false;
+    };
+    let Ok(st) = crate::state::load(&repo.common_dir, run) else {
+        return false;
+    };
+    let ids: Vec<_> = run_signal_ids(top, run)
+        .iter()
+        .filter_map(|id| adlc_signals::SignalId::parse(id))
+        .collect();
+    crate::human_gates::lapsed(&repo, &st, &ids).is_some()
 }
 
 #[cfg(test)]
