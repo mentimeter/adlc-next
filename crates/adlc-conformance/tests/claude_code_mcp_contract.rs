@@ -198,8 +198,13 @@ fn contract_states_the_hardened_adapter_rules() {
         "#### Owner questions under Claude Code",
     );
     for text in [
-        "So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:",
+        "So the core denies an agent verb whose folder is in another repository, or in no repository it can read:",
         "The denial says \"The guard looks for runs only in the project's repository\".",
+        "It covers every `Bash` line that names an agent verb",
+        "The **effective folder** of a line is `cwd`, or the project folder without `cwd`, followed by each leading `cd`.",
+        "Every folder that the line may run in must pass.",
+        "The core cannot prove the effective folder of a line that names an agent verb in these cases.",
+        "\"cannot prove the folder it runs in\"",
     ] {
         assert!(adapter.contains(text), "§8 must say {text}");
     }
@@ -232,6 +237,7 @@ fn contract_states_the_hardened_adapter_rules() {
         .collect();
     for id in [
         "claude-code.agent-verb-in-another-repository",
+        "claude-code.agent-verb-line-in-another-repository",
         "claude-code.config-write-adapter-files",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");

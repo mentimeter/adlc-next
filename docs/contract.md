@@ -10498,17 +10498,47 @@ shell, and the context says so. The core sends such a `Bash` call to the guard a
 Any other command goes to the guard as `bash`, so "Arguments to `adlc-next`" and the step rules apply.
 
 An agent verb runs in the shell's folder, the hook's `cwd`. The guard looks for runs only in the repository of the
-project folder. So the core denies an agent verb whose `cwd` is in another repository, or in no repository it can read:
+project folder. So the core denies an agent verb whose folder is in another repository, or in no repository it can read:
 
-- The check compares the Git common directories of `cwd` and of the project folder. A subfolder and another worktree of
-  the same repository pass.
-- It covers the plain agent verb command above and the agent verb pipeline of "Agent verbs in a command list".
+- The check compares the Git common directories of the folder and of the project folder. A subfolder and another
+  worktree of the same repository pass.
+- It covers every `Bash` line that names an agent verb: a word names the `adlc-next` program and a word is an agent
+  verb, as in the subagent check below. This includes the plain agent verb command above, the agent verb pipeline of "Agent verbs in a command list", a verb after other commands, a verb
+  behind `command`, and a verb piped into any program.
+- The **effective folder** of a line is `cwd`, or the project folder without `cwd`, followed by each leading `cd`.
+  Every folder that the line may run in must pass.
 - A nested repository and a submodule are other repositories.
 - The denial says "The guard looks for runs only in the project's repository". Its next action names the project
   folder, and says to start Claude Code in the other repository to work there.
 
-The `claude-code.agent-verb-in-another-repository` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
-rule.
+A leading `cd` is a `cd` before any other command of the line, joined by `&&`, `;` or a line break:
+
+- It has one literal folder, optionally after `--`. The folder is absolute, or starts with `.`, such as `./sub` or
+  `..`. A folder without a leading dot can come from `CDPATH`.
+- The core reads the folder as the shell does by default: `..` removes the folder name before it.
+- When every later separator of the line is `&&` or `|`, a failed `cd` runs nothing more. The folder before the `cd`
+  then drops out. Otherwise both folders count.
+
+The core cannot prove the effective folder of a line that names an agent verb in these cases. It denies the line, with
+"cannot prove the folder it runs in":
+
+- The reader cannot read the line, such as a substitution, a backtick or parentheses.
+- The line has a group in braces, a background job, an assignment, or a shell keyword such as `if`, `for`, `!` or
+  `time`.
+- A program name is expanded by the shell.
+- After the leading `cd` commands, a command is a builtin that can change the folder, a variable or the code that runs:
+  `cd`, `pushd`, `popd`, `dirs`, `source`, `.`, `eval`, `exec`, `builtin`, `command`, `trap`, `alias`, `unalias`,
+  `enable`, `hash`, `shopt`, `set`, `unset`, `export`, `declare`, `typeset`, `local`, `readonly`, `read`, `mapfile`,
+  `readarray`, `let`, `getopts`, or `printf -v`. An assignment or `GIT_DIR` can name another repository.
+- A command names the program but does not run it as its first word, or right after `command` or `command -p`. Another
+  program, such as `env -C`, `sh -c`, `xargs` or `find -execdir`, can choose its own folder.
+
+So text that only mentions the program and a verb, such as a commit message, is denied too, unless every pipeline that
+holds it only looks at the program by name. The next action says to run the verb as a command of its own and to put
+such text in a file.
+
+The `claude-code.agent-verb-in-another-repository` and `claude-code.agent-verb-line-in-another-repository`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` names the parent. So a `Bash` call with
 `agent_id` is denied when it may run an agent verb as another session:

@@ -513,7 +513,7 @@ pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'stat
 /// [`inert_pipeline`]). Pipelines end at `;`, `&&`, `||` and line breaks. A line with a
 /// redirect, a background job, or a `$`, a backtick, a backslash, parentheses, braces or
 /// `#` outside single quotes can hide a command anywhere, so it never has this case.
-fn names_agent_verb(command: &str) -> Option<&'static str> {
+pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
     if let Some((verb, _)) = agent_command(command) {
         return Some(verb);
     }
@@ -557,7 +557,7 @@ fn program_words(text: &str) -> bool {
     text_words(text).iter().any(|word| program_word(word))
 }
 
-fn program_word(word: &str) -> bool {
+pub(crate) fn program_word(word: &str) -> bool {
     matches!(
         word.trim_end_matches('.'),
         "adlc-next"

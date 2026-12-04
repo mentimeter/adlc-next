@@ -4991,34 +4991,64 @@ fn clean_before_check(table: &StepTable, step: &str) -> bool {
         || crate::second_opinion_step::review_like(step)
 }
 
-/// The denial of an agent verb that the shell runs in another repository (contract 8,
-/// "The Claude Code adapter"). The guard looks for runs only in the repository of the
-/// project folder. A run that the verb starts or drives elsewhere is not guarded, so the
-/// verb must run in a folder of the same repository. A folder that is in no repository
-/// is refused too, because the guard cannot prove where the verb runs.
+/// The denial of an agent verb that may run in another repository (contract 8, "The Claude
+/// Code adapter"). The guard looks for runs only in the repository of the project folder.
+/// A run that the verb starts or drives elsewhere is not guarded, so the verb must run in a
+/// folder of the same repository. A folder that is in no repository is refused too, because
+/// the guard cannot prove where the verb runs.
+///
+/// Under Claude Code, a shell line that names an agent verb anywhere is checked, not only
+/// the plain verb. Its folders are the shell's folder and each readable leading `cd`
+/// ([`adlc_paths::shell::line_folders`]). A line whose folders the reader cannot prove is
+/// denied.
 fn other_repo_verb_denial(repo: &Repo, tool: &str, args: &Value, harness: &str) -> Option<Value> {
-    let verb_call = match tool {
-        "adlc_next" => true,
-        "bash" => {
-            harness == "claude-code"
-                && args["command"]
-                    .as_str()
-                    .and_then(adlc_paths::shell::agent_verb_pipeline)
-                    .is_some()
+    let workdir = args["workdir"].as_str();
+    let (folders, verb) = match tool {
+        "adlc_next" => (vec![PathBuf::from(workdir?)], None),
+        "bash" if harness == "claude-code" => {
+            let command = args["command"].as_str()?;
+            let verb = adlc_paths::shell::agent_verb_pipeline(command)
+                .or_else(|| crate::claude_code::names_agent_verb(command))?;
+            let start = workdir.map_or_else(|| repo.top.clone(), PathBuf::from);
+            match adlc_paths::shell::line_folders(command, &start, crate::claude_code::program_word)
+            {
+                Ok(folders) => (folders, Some(verb)),
+                Err(why) => {
+                    return Some(json!({
+                        "ok": true,
+                        "decision": "deny",
+                        "reason": format!(
+                            "This shell line names the adlc-next verb `{verb}`, but the guard cannot prove the folder it runs in: {why}. The guard looks for runs only in the project's repository at {}, so it would not guard a run in another repository.",
+                            repo.top.display()
+                        ),
+                        "next": format!(
+                            "Run `adlc-next {verb} …` as a command of its own from a folder of {}, after a plain `cd {}` if needed. Put text that names the verb, such as a commit message, in a file. To work in another repository, start Claude Code in that repository.",
+                            repo.top.display(),
+                            repo.top.display()
+                        ),
+                    }));
+                }
+            }
         }
-        _ => false,
+        _ => return None,
     };
-    let workdir = args["workdir"].as_str().filter(|_| verb_call)?;
-    let other = match git::discover(Path::new(workdir)) {
-        Ok(other) if other.common_dir == repo.common_dir => return None,
-        Ok(other) => format!("the repository at {}", other.top.display()),
-        Err(_) => "no repository the guard can read".to_string(),
-    };
+    let (folder, other) = folders
+        .iter()
+        .find_map(|folder| match git::discover(folder) {
+            Ok(other) if other.common_dir == repo.common_dir => None,
+            Ok(other) => Some((folder, format!("the repository at {}", other.top.display()))),
+            Err(_) => Some((folder, "no repository the guard can read".to_string())),
+        })?;
+    let what = verb.map_or_else(
+        || "This adlc-next verb".to_string(),
+        |verb| format!("The adlc-next verb `{verb}` of this shell line"),
+    );
     Some(json!({
         "ok": true,
         "decision": "deny",
         "reason": format!(
-            "This adlc-next verb runs in {workdir}, which is in {other}. The guard looks for runs only in the project's repository at {}, so it would not guard a run there.",
+            "{what} runs in {}, which is in {other}. The guard looks for runs only in the project's repository at {}, so it would not guard a run there.",
+            folder.display(),
             repo.top.display()
         ),
         "next": format!(
