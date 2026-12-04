@@ -1107,6 +1107,9 @@ fn remote_approvals(
             question: Some(question.as_deref().unwrap_or("(invalid plan digest)")),
             plan: Some(evidence.plan),
             checks: Some(checks),
+            // The gated signals that the statement records must be signed in the decision.
+            // A decision without `signals` covers none.
+            signals: Some(&statement.predicate.signals),
             commit: None,
             round: None,
             items: None,
@@ -1244,6 +1247,7 @@ fn remote_reopens(
             question: Some(question.as_deref().unwrap_or("(no certificate)")),
             plan: None,
             checks: None,
+            signals: None,
             commit: Some(&certified),
             round: Some(round),
             items: Some(&items),

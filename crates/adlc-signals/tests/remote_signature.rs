@@ -65,6 +65,7 @@ fn expected() -> Expected<'static> {
         question: None,
         plan: None,
         checks: None,
+        signals: None,
         commit: None,
         round: None,
         items: None,
