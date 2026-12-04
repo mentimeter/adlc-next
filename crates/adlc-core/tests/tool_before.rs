@@ -688,16 +688,9 @@ fn a_closed_run_state_that_does_not_load_does_not_block_other_work() {
 fn the_harness_scratchpad_takes_plain_notes_but_no_escapes() {
     let mut model = Model::new("tool-before-scratchpad");
     model.one(Call::send_with("start", json!({ "request": "Add a note" })));
-    let pad = std::env::temp_dir().join(format!(
-        "adlc-tool-before-scratchpad-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&pad).unwrap();
-    let pad = std::fs::canonicalize(pad).unwrap();
+    let guard = adlc_conformance::fixture::Scratch::temp("tool-before-scratchpad");
+    let elsewhere = adlc_conformance::fixture::Scratch::temp("tool-before-elsewhere");
+    let pad = std::fs::canonicalize(&*guard).unwrap();
     let mut write = |path: &str, scratchpad: Value| {
         model.one(Call::send_with(
             "tool-before",
@@ -717,11 +710,10 @@ fn the_harness_scratchpad_takes_plain_notes_but_no_escapes() {
     let reply = write(&notes, Value::Null);
     assert_eq!(reply["decision"], "deny", "{reply}");
     // A link out of the folder keeps the denial.
-    std::os::unix::fs::symlink(std::env::temp_dir(), pad.join("out")).unwrap();
+    std::os::unix::fs::symlink(&*elsewhere, pad.join("out")).unwrap();
     let out = pad.join("out/notes.md").to_string_lossy().into_owned();
     let reply = write(&out, json!(folder));
     assert_eq!(reply["decision"], "deny", "{reply}");
     let reply = write(&notes, json!(7));
     assert_eq!(reply["ok"], false, "{reply}");
-    std::fs::remove_dir_all(pad).unwrap();
 }

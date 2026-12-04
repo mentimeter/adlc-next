@@ -133,19 +133,15 @@ fn hard_linked(path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn scratch(label: &str) -> PathBuf {
-        let base = std::env::temp_dir().join(format!(
-            "adlc-scratchpad-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(base.join("repo/src")).unwrap();
-        std::fs::create_dir_all(base.join("pad")).unwrap();
-        std::fs::create_dir_all(base.join("other")).unwrap();
-        std::fs::canonicalize(base).unwrap()
+    /// A test folder with a repository, a scratchpad and a folder beside them.
+    /// The guard removes the folder at the end of the test.
+    fn scratch(label: &str) -> (adlc_conformance::fixture::Scratch, PathBuf) {
+        let guard = adlc_conformance::fixture::Scratch::temp(&format!("scratchpad-{label}"));
+        std::fs::create_dir_all(guard.join("repo/src")).unwrap();
+        std::fs::create_dir_all(guard.join("pad")).unwrap();
+        std::fs::create_dir_all(guard.join("other")).unwrap();
+        let base = std::fs::canonicalize(&*guard).unwrap();
+        (guard, base)
     }
 
     fn check(base: &Path, raw: &str) -> bool {
@@ -162,16 +158,15 @@ mod tests {
 
     #[test]
     fn a_plain_write_inside_the_folder_passes() {
-        let base = scratch("plain");
+        let (_guard, base) = scratch("plain");
         assert!(check(&base, base.join("pad/notes.md").to_str().unwrap()));
         assert!(check(&base, base.join("pad/new/deep.md").to_str().unwrap()));
         assert!(!check(&base, base.join("pad").to_str().unwrap()));
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn escapes_and_other_folders_stay_out() {
-        let base = scratch("escape");
+        let (_guard, base) = scratch("escape");
         let text = |rel: &str| base.join(rel).to_string_lossy().into_owned();
         assert!(!check(&base, &text("other/notes.md")));
         assert!(!check(&base, &text("pad/../other/notes.md")));
@@ -188,13 +183,12 @@ mod tests {
         std::fs::write(base.join("repo/src/b.rs"), "x").unwrap();
         std::fs::hard_link(base.join("repo/src/b.rs"), base.join("pad/b.rs")).unwrap();
         assert!(!check(&base, &text("pad/b.rs")));
-        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
     fn an_unsafe_folder_is_not_used() {
         use std::os::unix::fs::PermissionsExt;
-        let base = scratch("unsafe");
+        let (_guard, base) = scratch("unsafe");
         let root = base.join("repo");
         let root = root.to_str().unwrap();
         // Relative, missing, the repository, a folder that holds it, or one below it.
@@ -218,6 +212,5 @@ mod tests {
             folder(root, base.join("pad").to_str().unwrap()),
             Some(base.join("pad"))
         );
-        std::fs::remove_dir_all(base).unwrap();
     }
 }

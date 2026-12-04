@@ -10305,14 +10305,13 @@ this rule.
 
 #### Agent notes
 
-The guard denies every write outside the repository, except in the harness's scratchpad (below). The denial covers
-the system temp folder and every other scratch folder. An agent keeps notes, such as a friction log, in one of these
-places:
+The guard denies every write outside the repository. This includes the system temp folder and every scratch folder
+except the harness's scratchpad (below). An agent keeps notes, such as a friction log, in one of these places:
 
 - its reply in the chat;
 - a path that the open step may write;
-- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it;
-- the harness's scratchpad, when the harness names one. Every step may write it.
+- the harness's scratchpad, when the harness names one. Every step may write it;
+- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
 
 The owner adds a `harnessOwned` folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part
 or a link that leads out of the folder gets the normal rules for its real place. The denial of a write outside the
