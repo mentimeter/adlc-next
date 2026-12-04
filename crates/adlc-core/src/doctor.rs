@@ -82,10 +82,157 @@ const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
 #[path = "../tests/support/doctor_pack_tools.rs"]
 mod pack_tool_tests;
 
+#[cfg(test)]
 fn pack_tools(
     top: &Path,
     is_file: impl Fn(&Path) -> bool,
     program_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, adlc_packs::PackError> {
+    pack_tools_with(top, is_file, program_exists, |_| Probe::NotRun)
+}
+
+/// How long doctor waits for one `--version` probe. The probes run at the same time.
+const VERSION_LIMIT: Duration = Duration::from_secs(5);
+/// The oldest git that the core supports: `git patch-id --verbatim` needs git 2.39.
+pub const GIT_MINIMUM: (u32, u32) = (2, 39);
+/// What `<program> --version` gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// Doctor did not run the program.
+    NotRun,
+    /// The program is not on PATH, failed, or did not answer within the limit.
+    Failed,
+    /// The first line of its output.
+    Version(String),
+}
+
+/// The `missing` text and the fix of a pack's version check, or `None` when the probe passes or
+/// doctor did not run the program.
+fn version_check_problem(
+    check: &adlc_packs::manifest::VersionCheck,
+    probe: &Probe,
+) -> Option<(String, String)> {
+    match probe {
+        Probe::NotRun => None,
+        Probe::Failed => Some((check.missing.clone(), check.fix.clone())),
+        Probe::Version(text) => {
+            let minimum = check.minimum_major?;
+            let major = text
+                .trim_start_matches(|c: char| !c.is_ascii_digit())
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<u64>()
+                .ok()?;
+            (major < minimum).then(|| {
+                (
+                    format!(
+                        "{} ({} on PATH is {})",
+                        check.missing,
+                        check.program,
+                        text.trim()
+                    ),
+                    check.fix.clone(),
+                )
+            })
+        }
+    }
+}
+
+/// The first line of `command`'s output, or `None` when it cannot start, fails or takes longer than
+/// `limit`. Doctor never waits longer than `limit` for it.
+fn first_line_within(mut command: std::process::Command, limit: Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(4096).read_to_end(&mut bytes);
+        let _ = send.send(bytes);
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let bytes = receive
+        .recv_timeout(limit.saturating_sub(start.elapsed()))
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text.lines().next()?.trim();
+    (status.success() && !line.is_empty()).then(|| line.to_owned())
+}
+
+/// Runs `<program> --version` for a program that doctor found on PATH. Doctor runs only an absolute
+/// path outside the repository, from the program's own folder, so no file of the clone selects what runs.
+fn version_probe(found: Option<PathBuf>, top: &Path) -> Probe {
+    let Some(found) = found else {
+        return Probe::Failed;
+    };
+    let top = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
+    // A relative PATH entry or a program inside the clone is not run, so doctor cannot tell.
+    let Some(path) = Some(found)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.canonicalize().ok().map(|real| (path, real)))
+        .filter(|(_, real)| !real.starts_with(&top))
+        .map(|(path, _)| path)
+    else {
+        return Probe::NotRun;
+    };
+    let mut command = std::process::Command::new(&path);
+    command.arg("--version");
+    if let Some(folder) = path.parent() {
+        command.current_dir(folder);
+    }
+    match first_line_within(command, VERSION_LIMIT) {
+        Some(line) => Probe::Version(line),
+        None => Probe::Failed,
+    }
+}
+
+/// The `git` line from the first line of `git --version`, or `None` when git did not answer.
+pub fn git_line(version: Option<&str>) -> String {
+    const FIX: &str =
+        "Fix: install git 2.39 or later and put it first on PATH, then run adlc-next doctor again";
+    let Some(text) = version.map(str::trim).filter(|text| !text.is_empty()) else {
+        return format!(
+            "git: missing: doctor found no trusted git on PATH, or git --version did not answer within {} seconds. {FIX}",
+            VERSION_LIMIT.as_secs()
+        );
+    };
+    let shown = text.strip_prefix("git version ").unwrap_or(text);
+    let mut parts = shown.split(['.', ' ']).map(str::parse::<u32>);
+    let (major, minor) = (parts.next(), parts.next());
+    match (major, minor) {
+        (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= GIT_MINIMUM => {
+            format!("git: {shown}")
+        }
+        (Some(Ok(_)), Some(Ok(_))) => format!(
+            "git: missing: git {shown} is older than {}.{}, so start and the build steps fail at git patch-id --verbatim. {FIX}",
+            GIT_MINIMUM.0, GIT_MINIMUM.1
+        ),
+        _ => format!("git: missing: doctor cannot read the git version from `{text}`. {FIX}"),
+    }
+}
+
+/// Like [`pack_tools`], with `probe` giving `<program> --version` for each tool need.
+pub fn pack_tools_with(
+    top: &Path,
+    is_file: impl Fn(&Path) -> bool,
+    program_exists: impl Fn(&str) -> bool,
+    probe: impl Fn(&str) -> Probe,
 ) -> Result<Vec<String>, adlc_packs::PackError> {
     let detected = crate::init::detected_pack_ids(top, &is_file);
     let mut lines = Vec::new();
@@ -150,6 +297,12 @@ fn pack_tools(
             fixes.push(format!(
                 "Install {names} and make sure doctor can find it on PATH."
             ));
+        }
+        for check in &pack.version_checks {
+            if let Some((what, fix)) = version_check_problem(check, &probe(&check.program)) {
+                missing.push(what);
+                fixes.push(fix);
+            }
         }
         let id = &pack.id;
         if missing.is_empty() {
@@ -274,6 +427,8 @@ fn dry_run_line(
 pub enum GitHubAccess {
     /// A token read the repository.
     Reads(String),
+    /// A token read the repository, and GitHub says the account cannot push to it.
+    ReadsWithoutPush(String),
     /// A token exists, but there is no GitHub repository to read.
     TokenOnly(&'static str),
     /// The GitHub API URL or repository setting is wrong. The text names the fix.
@@ -298,6 +453,9 @@ fn github_line(env: &impl Fn(&str) -> Option<String>, access: &GitHubAccess) -> 
     const TOKENS: &str = "no GH_TOKEN or GITHUB_TOKEN is set";
     match access {
         GitHubAccess::Reads(repository) => format!("gh-auth: ok (reads {repository})"),
+        GitHubAccess::ReadsWithoutPush(repository) => format!(
+            "gh-auth: warning: the token reads {repository}, but GitHub says it cannot push to it, so a run cannot push its branch or open its pull request. Fix: use a token with write access to {repository}, in GH_TOKEN or through gh auth login"
+        ),
         GitHubAccess::TokenOnly(why) => format!("gh-auth: ok (token found; {why})"),
         GitHubAccess::Invalid(message) => format!("gh-auth: missing: {message}"),
         GitHubAccess::NoGh => format!(
@@ -512,10 +670,11 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
     let path = format!("/repos/{repository}");
     // A stalled read keeps its own 30 s curl limit; doctor stops waiting sooner.
     std::thread::spawn(move || {
-        let _ = send.send(client.api_call("GET", &path, None).map(|_| ()));
+        let _ = send.send(client.api_call("GET", &path, None));
     });
     match receive.recv_timeout(GITHUB_READ_LIMIT) {
-        Ok(Ok(())) => GitHubAccess::Reads(repository),
+        Ok(Ok(answer)) if push_denied(&answer) => GitHubAccess::ReadsWithoutPush(repository),
+        Ok(Ok(_)) => GitHubAccess::Reads(repository),
         Ok(Err(error)) => {
             let status = error
                 .message
@@ -532,6 +691,76 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
         }
         Err(_) => GitHubAccess::Timeout { repository },
     }
+}
+
+/// Whether GitHub's answer to a repository read says that the account cannot push.
+///
+/// GitHub fills `permissions` for an authenticated read. Without the field, doctor cannot tell,
+/// so it does not warn.
+pub fn push_denied(answer: &serde_json::Value) -> bool {
+    answer
+        .get("permissions")
+        .and_then(|permissions| permissions.get("push"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+}
+
+/// Signing problems that `git-signing: ok` would hide. Each is a `git-signing: missing:` line.
+///
+/// `key` and `format` are git's `user.signingkey` and `gpg.format`. `exists` tells whether a file
+/// exists. `clone_programs` is the signer's own check of the clone's git config
+/// ([`adlc_evidence::signing_programs`]). Its refusal is the one that a signed write would give.
+pub fn signing_problems(
+    key: Option<&str>,
+    format: Option<&str>,
+    home: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+    clone_programs: Option<&adlc_evidence::Error>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let key = key.map(str::trim).filter(|key| !key.is_empty());
+    let ssh = format.map(str::trim) == Some("ssh");
+    // A literal key (`key::` or a bare `ssh-` key) names no file.
+    if let Some(key) =
+        key.filter(|key| ssh && !key.starts_with("key::") && !key.starts_with("ssh-"))
+    {
+        let path = match (key.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(key),
+        };
+        if !exists(&path) {
+            lines.push(format!(
+                "git-signing: missing: user.signingkey names the file {key}, which does not exist, so git cannot sign. Fix: git config user.signingkey <path of your SSH key file>, or create the key with ssh-keygen"
+            ));
+        }
+    }
+    if let Some(error) = clone_programs {
+        lines.push(format!(
+            "git-signing: missing: {} Fix: {}",
+            error.message, error.next
+        ));
+    }
+    lines
+}
+
+/// Put the signing problems in place of `git-signing: ok`, or after the `git-signing` line.
+pub fn with_signing_problems(mut lines: Vec<String>, problems: Vec<String>) -> Vec<String> {
+    if problems.is_empty() {
+        return lines;
+    }
+    match lines.iter().position(|line| line == "git-signing: ok") {
+        Some(at) => {
+            lines.splice(at..=at, problems);
+        }
+        None => {
+            let at = lines
+                .iter()
+                .position(|line| line.starts_with("git-signing:"))
+                .map_or(0, |at| at + 1);
+            lines.splice(at..at, problems);
+        }
+    }
+    lines
 }
 
 /// Outside a repository there is nothing to read and no clone to resolve a trusted
@@ -1452,15 +1681,30 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok());
     let github = github_access(repo.as_ref().map(|repo| repo.top.as_path()));
+    let (git_version, tool_probes) = version_probes(repo.as_ref().map(|repo| repo.top.as_path()));
     match adlc_models::check_curl(adlc_models::curl_program()) {
         Ok((major, minor, patch)) => writeln!(out, "curl: {major}.{minor}.{patch}")?,
         Err(message) => writeln!(out, "curl: warning: {message}")?,
     }
-    for line in prerequisite_checks(
+    writeln!(out, "{}", git_line(git_version.as_deref()))?;
+    let lines = prerequisite_checks(
         |name| std::env::var(name).ok(),
         prerequisite_command,
         &github,
-    ) {
+    );
+    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
+    // The signer refuses a signing program from the clone's own config, so doctor asks it too.
+    let clone_programs = repo
+        .as_ref()
+        .and_then(|repo| adlc_evidence::signing_programs(&repo.top).err());
+    let problems = signing_problems(
+        git_config("user.signingkey").as_deref(),
+        git_config("gpg.format").as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        Path::exists,
+        clone_programs.as_ref(),
+    );
+    for line in with_signing_problems(lines, problems) {
         writeln!(out, "{line}")?;
     }
     if let Some(repo) = &repo {
@@ -1507,6 +1751,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         }
         if let Some(probe) = &publication {
             writeln!(out, "{}", publication_line(probe))?;
+            if let Some(line) = origin_line(probe) {
+                writeln!(out, "{line}")?;
+            }
             if let Some(line) = run_branch_line(probe, repo.branch.as_deref()) {
                 writeln!(out, "{line}")?;
             }
@@ -1518,9 +1765,17 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             writeln!(out, "{line}")?;
         }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
-        match pack_tools(&repo.top, Path::is_file, |command| {
-            lookup.find(command).is_ok()
-        }) {
+        match pack_tools_with(
+            &repo.top,
+            Path::is_file,
+            |command| lookup.find(command).is_ok(),
+            |program| {
+                tool_probes
+                    .iter()
+                    .find(|(name, _)| *name == program)
+                    .map_or(Probe::NotRun, |(_, probe)| probe.clone())
+            },
+        ) {
             Ok(lines) => {
                 for line in lines {
                     writeln!(out, "{line}")?;
@@ -1585,6 +1840,8 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
         )?;
         writeln!(out, "{}", crate::learn::ci::doctor_line(&repo.top))?;
+    } else {
+        writeln!(out, "{OUTSIDE_REPOSITORY_LINE}")?;
     }
     if let Some(value) = crate::eval::process_env() {
         writeln!(
@@ -1594,7 +1851,6 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         )?;
     }
     model_checks(out)?;
-    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
     writeln!(
         out,
         "{}",
@@ -1612,6 +1868,56 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         writeln!(out, "OK")?;
     }
     Ok(())
+}
+
+/// Doctor's line when it runs outside a repository.
+pub const OUTSIDE_REPOSITORY_LINE: &str = "repository: skipped: doctor runs outside a git repository, so it skipped the repository checks (run-documents, publication, pack-tools, static-check and the others). Fix: run adlc-next doctor again from inside the repository that runs will change";
+
+/// The first line of `git --version` and the `--version` probes of the detected packs' tools.
+/// The probes run at the same time, so together they take at most [`VERSION_LIMIT`].
+fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) {
+    // In a repository, doctor asks the trusted git that the core runs.
+    let git = match top {
+        Some(top) => adlc_evidence::git_read_command(top).ok(),
+        None => Some(std::process::Command::new("git")),
+    };
+    let mut programs: Vec<String> = Vec::new();
+    if let (Some(top), Ok(packs)) = (top, adlc_packs::manifest::builtin()) {
+        let detected = crate::init::detected_pack_ids(top, Path::is_file);
+        for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
+            for check in &pack.version_checks {
+                if !programs.contains(&check.program) {
+                    programs.push(check.program.clone());
+                }
+            }
+        }
+    }
+    std::thread::scope(|scope| {
+        let git = scope.spawn(move || {
+            git.and_then(|mut git| {
+                git.arg("--version");
+                first_line_within(git, VERSION_LIMIT)
+            })
+        });
+        let tools: Vec<_> = programs
+            .into_iter()
+            .filter_map(|program| {
+                let top = top?;
+                Some(scope.spawn(move || {
+                    let lookup = adlc_ticket::program::Lookup::from_env(top);
+                    let probe = version_probe(lookup.find(&program).ok(), top);
+                    (program, probe)
+                }))
+            })
+            .collect();
+        (
+            git.join().ok().flatten(),
+            tools
+                .into_iter()
+                .filter_map(|tool| tool.join().ok())
+                .collect(),
+        )
+    })
 }
 
 /// Whether `opencode` is an executable file in a PATH folder.
@@ -1694,6 +2000,16 @@ fn run_branch_line(
     Some(format!(
         "run-branch: warning: the current branch `{branch}` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/"
     ))
+}
+
+/// The doctor line for a clone without origin: runs stay local, and the pull request step refuses.
+/// `None` for any other probe result.
+pub fn origin_line(
+    probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
+) -> Option<String> {
+    matches!(probe, Ok(adlc_evidence::PublicationProbe::NoOrigin)).then(|| {
+        "origin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto".into()
+    })
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.
@@ -1949,15 +2265,7 @@ mod tests {
     fn shallow_line_reports_only_a_shallow_clone() {
         let scratch = crate::testutil::temp_dir("doctor-shallow");
         let top: &Path = &scratch;
-        let git = |args: &[&str]| {
-            let status = adlc_conformance::test_env::git()
-                .arg("-C")
-                .arg(top)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "{args:?}");
-        };
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
         git(&["init", "-q"]);
         assert_eq!(shallow_line(top), None);
         std::fs::write(top.join(".git/shallow"), "0".repeat(40) + "\n").unwrap();

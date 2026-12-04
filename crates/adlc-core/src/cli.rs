@@ -380,23 +380,64 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     // Under Claude Code, the session-start hook names the harness and the session.
     let claude = crate::claude_code::cli_harness(|name| std::env::var(name).ok()).map_err(Usage)?;
+    // A call that names a session that the session-start hook recorded comes from Claude Code,
+    // even when its harness marker was removed. It must keep the marker (contract §8).
+    if claude.is_none() {
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let named = if explicit_session {
+            Some(session.clone())
+        } else {
+            env(crate::claude_code::SESSION_ENV).or_else(|| env("CLAUDE_CODE_SESSION_ID"))
+        };
+        // Reading files only: a plain call keeps its single repository discovery.
+        // The record may be under any `.git` entry above the folder, so each one is read.
+        let common_dirs = match &named {
+            Some(_) => crate::launch_env::common_dirs_by_files(&cwd),
+            None => Ok(Vec::new()),
+        };
+        let common_dirs = match &common_dirs {
+            Ok(dirs) => Ok(dirs.as_slice()),
+            Err(why) => Err(why.as_str()),
+        };
+        if let Some(refusal) = crate::launch_env::unmarked_session(common_dirs, named.as_deref()) {
+            println!("{}", refusal.to_json());
+            return Ok(2);
+        }
+    }
     if let Some(claude) = &claude
         && !explicit_session
         && let Some(id) = &claude.session
     {
         session = id.clone();
     }
+    // Under Claude Code, a verb that changes run state runs only in the repository that the
+    // session was started for, wherever the shell line ran it from (contract §8).
+    if let Some(claude) = &claude
+        && let Some(refusal) =
+            crate::claude_code::project_repo_refusal(&verb, &cwd, claude.project.as_deref())
+    {
+        println!("{}", refusal.to_json());
+        return Ok(2);
+    }
     // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
     // when the session-start hook saw it in Claude Code's launch environment (contract §8).
     // The route variables must match the launch environment too.
     if claude.is_some() {
         let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
-        if let Err(refusal) = crate::launch_env::check(
+        if let Err(refusal) = crate::launch_env::check_markers(
             common_dir.as_deref(),
             &session,
-            std::env::var_os(crate::grant::VARIABLE).as_deref(),
-            crate::eval::process_env().as_deref(),
+            crate::claude_code::HARNESS,
+            claude.as_ref().and_then(|claude| claude.project.as_deref()),
         )
+        .and_then(|()| {
+            crate::launch_env::check(
+                common_dir.as_deref(),
+                &session,
+                std::env::var_os(crate::grant::VARIABLE).as_deref(),
+                crate::eval::process_env().as_deref(),
+            )
+        })
         .and_then(|()| {
             crate::launch_env::check_routes(
                 common_dir.as_deref(),
@@ -887,20 +928,34 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         "init" => {
             use crate::learn::ci::Signing;
-            let flags: Vec<&str> = rest.iter().map(String::as_str).collect();
-            let learn_ci = match flags.as_slice() {
-                [] => None,
-                ["--learn-ci"] => Some(Signing::Signed),
-                ["--learn-ci", "--unsigned"] | ["--unsigned", "--learn-ci"] => {
-                    Some(Signing::Unsigned)
-                }
-                _ => {
-                    return Err(usage(
-                        "Use adlc-next init, adlc-next init --learn-ci, or adlc-next init --learn-ci --unsigned.",
-                    ));
-                }
+            let init_usage = || {
+                usage(
+                    "Use adlc-next init, with --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
+                )
             };
-            return Ok(crate::init::run(&mut io::stdout().lock(), learn_ci));
+            let (mut learn, mut unsigned, mut verify_ci) = (false, false, false);
+            for flag in &rest {
+                let seen = match flag.as_str() {
+                    "--learn-ci" => &mut learn,
+                    "--unsigned" => &mut unsigned,
+                    "--verify-ci" => &mut verify_ci,
+                    _ => return Err(init_usage()),
+                };
+                if std::mem::replace(seen, true) {
+                    return Err(init_usage());
+                }
+            }
+            let learn_ci = match (learn, unsigned) {
+                (false, false) => None,
+                (true, false) => Some(Signing::Signed),
+                (true, true) => Some(Signing::Unsigned),
+                (false, true) => return Err(init_usage()),
+            };
+            return Ok(crate::init::run(
+                &mut io::stdout().lock(),
+                learn_ci,
+                verify_ci,
+            ));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),
     }
@@ -1668,6 +1723,11 @@ fn hook_stdio(
     };
     // Whether Claude Code loaded the adapter's MCP server, for the session-start context only.
     let mut mcp = || mcp_at_start(folder.as_deref());
+    // The real top-level folder of the project's repository, for the project verbs.
+    let project = folder
+        .as_deref()
+        .and_then(|folder| crate::git::discover(folder).ok())
+        .map(|repo| repo.top);
     let output = crate::claude_code::hook_at_start(
         event,
         &input,
@@ -1678,6 +1738,7 @@ fn hook_stdio(
             .map(|file| file as &mut dyn crate::claude_code::EnvFile),
         &mut learnings,
         &mut mcp,
+        project.as_deref(),
     );
     if let Some(text) = output.stdout {
         println!("{text}");
@@ -1746,7 +1807,7 @@ fn record_launch(input: &str) {
     let Some(repo) = cwd.and_then(|cwd| crate::git::discover(&cwd).ok()) else {
         return;
     };
-    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session) {
+    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session, &repo.top) {
         eprintln!(
             "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
             crate::launch_env::records_dir(&repo.common_dir).display()

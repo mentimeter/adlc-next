@@ -210,14 +210,15 @@ pub fn writes_protected_file(
 
 /// The same scan as [`writes_protected_file`], with the reason. A named write wins over an unproven one
 /// when the scan can read that write. A line that cannot be read in full may hide a named write, and
-/// then it stays `Unproven`.
+/// then it stays `Unproven`. A shell line's `~` and `$HOME` name [`home_folder`]. A write to a
+/// path that depends on any other expansion is `Unproven`.
 pub fn protected_file_write(
     root: &std::path::Path,
     protected: &std::path::Path,
     tool: &str,
     args: &Value,
 ) -> Option<ProtectedWrite> {
-    protected_write(root, protected, false, tool, args)
+    protected_write(root, home_folder().as_deref(), protected, false, tool, args)
 }
 
 /// The same scan as [`protected_file_write`] for a protected folder: a write to the folder,
@@ -228,11 +229,45 @@ pub fn protected_folder_write(
     tool: &str,
     args: &Value,
 ) -> Option<ProtectedWrite> {
-    protected_write(root, protected, true, tool, args)
+    protected_write(root, home_folder().as_deref(), protected, true, tool, args)
+}
+
+/// The same scan as [`protected_file_write`], with `home` as the folder that `~` and `$HOME`
+/// name. With no home, a write to a path that starts with them is `Unproven`.
+pub fn protected_file_write_with_home(
+    root: &std::path::Path,
+    home: Option<&std::path::Path>,
+    protected: &std::path::Path,
+    tool: &str,
+    args: &Value,
+) -> Option<ProtectedWrite> {
+    protected_write(root, home, protected, false, tool, args)
+}
+
+/// The same scan as [`protected_folder_write`], with `home` as the folder that `~` and
+/// `$HOME` name.
+pub fn protected_folder_write_with_home(
+    root: &std::path::Path,
+    home: Option<&std::path::Path>,
+    protected: &std::path::Path,
+    tool: &str,
+    args: &Value,
+) -> Option<ProtectedWrite> {
+    protected_write(root, home, protected, true, tool, args)
+}
+
+/// The folder that a shell expands `~` and `$HOME` to: `HOME`, or `USERPROFILE` when `HOME`
+/// is not set.
+pub fn home_folder() -> Option<std::path::PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()))
+        .map(std::path::PathBuf::from)
 }
 
 fn protected_write(
     root: &std::path::Path,
+    home: Option<&std::path::Path>,
     protected: &std::path::Path,
     folder: bool,
     tool: &str,
@@ -270,7 +305,16 @@ fn protected_write(
         let (Some(command), Some(root)) = (args["command"].as_str(), root.to_str()) else {
             return None;
         };
-        let line = shell::known_writes(command, args["workdir"].as_str(), root)?;
+        let workdir = args["workdir"].as_str();
+        let expanded = home
+            .and_then(std::path::Path::to_str)
+            .and_then(|home| shell::expand_home(command, home));
+        let command = expanded.as_deref().unwrap_or(command);
+        let unresolved =
+            || shell::unresolved_write(command, workdir, root).then_some(ProtectedWrite::Unproven);
+        let Some(line) = shell::known_writes(command, workdir, root) else {
+            return unresolved();
+        };
         let named = line.commands.iter().any(|cmd| {
             cmd.targets.iter().any(|target| matches(target, false))
                 || cmd.links.iter().any(|link| {
@@ -305,7 +349,9 @@ fn protected_write(
                 .commands
                 .iter()
                 .any(|cmd| cmd.protected_worktree_unknown);
-        return unproven.then_some(ProtectedWrite::Unproven);
+        return unproven
+            .then_some(ProtectedWrite::Unproven)
+            .or_else(unresolved);
     }
     matches!(crate::tools::classify("opencode", tool, args), Access::Write(targets)
         if targets.iter().any(|target| matches(target, false)))
@@ -557,7 +603,7 @@ fn start_up_variable_denial(
         return None;
     }
     let command = args.get("command").and_then(Value::as_str)?;
-    let (name, family) = shell::start_up_assignment(command)?;
+    let (name, family) = shell::start_up_setting(command)?;
     let configured = root_workdir(&ctx.root, args)
         && shell::simple_runner(command)
             .is_some_and(|runner| listed.iter().any(|entry| entry.matches(ctx, &runner)));

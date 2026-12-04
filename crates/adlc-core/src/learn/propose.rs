@@ -938,9 +938,12 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
     // Only runs that 2 or more distinct people approved count.
     let mut approved = Vec::new();
     let mut not_approved = 0;
-    // A run whose lookup fails does not count, so one bad run cannot stop the proposal. When
-    // every lookup fails, the host itself failed, and the proposal refuses.
+    // A run whose lookup fails does not count, and the reply counts it in `lookupFailed`, not
+    // in `notApproved`. A dry run still shows what the rest would propose. When every lookup
+    // fails, the host itself failed, and the proposal refuses. With `--open-pr`, any failed
+    // lookup refuses, so no pull request opens from part of the evidence.
     let mut answered = 0;
+    let mut lookup_failed = 0;
     let mut failed = None;
     for (run, subject) in &gathered.runs {
         // Only a run with a confirmed review finding or a surviving mutant can count, so only
@@ -964,28 +967,41 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
             match lookup() {
                 Ok(found) => {
                     answered += 1;
-                    found.map_or(0, |set| set.len())
+                    Some(found.map_or(0, |set| set.len()))
                 }
                 Err(refusal) => {
+                    lookup_failed += 1;
                     failed.get_or_insert(refusal);
-                    0
+                    None
                 }
             }
         } else {
-            0
+            Some(0)
         };
-        if confirmed && approvers < MIN_APPROVERS {
+        if confirmed && approvers.is_some_and(|count| count < MIN_APPROVERS) {
             not_approved += 1;
         }
+        let approvers = approvers.unwrap_or(0);
         approved.push(ApprovedRun {
             run: run.clone(),
             approvers,
         });
     }
-    if let Some(refusal) = failed
-        && answered == 0
-    {
-        return Err(refusal);
+    if let Some(refusal) = failed {
+        if answered == 0 {
+            return Err(refusal);
+        }
+        if options.open_pr {
+            return Err(Refusal::new(
+                "learn-host",
+                format!(
+                    "The approver lookup failed for {} of the window, so no pull request was opened. {}",
+                    plural(lookup_failed, "run", "runs"),
+                    refusal.message
+                ),
+                "Check that the token can read pull requests and reviews, then run adlc-next learn propose --open-pr again. A dry run counts the failed lookups in runs.lookupFailed.",
+            ));
+        }
     }
     let counted: Vec<_> = approved
         .iter()
@@ -1257,6 +1273,7 @@ pub fn propose(cwd: &Path, options: Options, host: &dyn Host) -> Result<Value, R
         .collect();
     let mut runs = gathered.counts();
     runs["notApproved"] = json!(not_approved);
+    runs["lookupFailed"] = json!(lookup_failed);
     let mut reply = json!({
         "ok": true,
         "dryRun": !options.open_pr,

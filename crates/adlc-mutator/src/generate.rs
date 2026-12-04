@@ -182,6 +182,7 @@ impl Mutator {
                     carried: false,
                     killing_file: None,
                     recheck: None,
+                    subset: None,
                     matched: false,
                     syntax_check: None,
                     stopped_at: None,

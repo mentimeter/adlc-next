@@ -289,12 +289,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("tests")).unwrap();
         std::fs::write(repo.join("tests/fee.test.ts"), "it('charges a fee')\n").unwrap();
         for args in [&["add", "."][..], &["commit", "--quiet", "-m", "base"][..]] {
-            let status = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(&*repo)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            crate::testutil::git(&repo, args).unwrap();
         }
         let head = git_read(&repo, &["rev-parse", "HEAD"]).unwrap();
         let empty = temp_dir("git-read-env-objects");
@@ -527,12 +522,7 @@ mod tests {
             ("core.worktree", decoy.to_str().unwrap()),
             ("core.fsmonitor", repo.join("fsmonitor").to_str().unwrap()),
         ] {
-            let status = adlc_conformance::test_env::git()
-                .args(["config", "--local", key, value])
-                .current_dir(&repo)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            crate::testutil::git(&repo, &["config", "--local", key, value]).unwrap();
         }
         let path = std::env::join_paths(
             std::iter::once(repo.join("bin"))

@@ -18,7 +18,7 @@ This page covers the problems that people meet most often.
 
 ## Read doctor's output
 
-`adlc-next doctor` prints one line for each check. This table explains the common lines. A missing prerequisite or pack tool still exits with zero, so read
+`adlc-next doctor` prints one line for each check. This table explains each line. A missing prerequisite or pack tool still exits with zero, so read
 every line.
 
 | Line | What it means | What to do |
@@ -28,11 +28,13 @@ every line.
 | `publication:` | Where origin holds a run's evidence. `branch mirror` means `refs/heads/adlc/*`. | On `missing`, see [the remote cannot hold a run](#the-remote-cannot-hold-a-run). |
 | `run-branch: warning:` | The current branch is under `adlc/`, and runs on this remote publish to the branch mirror there. `start` refuses on this branch. | See [a branch under adlc/](#a-branch-under-adlc). |
 | `git-history: warning:` | The clone is shallow, so `start` can fail to find the run base. | See [a shallow clone](#a-shallow-clone). |
+| `run-base: warning:` | The clone has a remote named `origin`, but no local ref of origin's default branch. `start` refuses here, because it cannot find the run base. | Run `git fetch origin`, then `git remote set-head origin --auto`. |
 | `plugin:` | The folder of the OpenCode plugin. | Nothing. |
 | `claude-code-hooks:` | Whether the Claude Code hooks are in place and can run. | On `not installed`, `missing` or `not active`, follow the printed fix. Then start a new Claude Code session. |
 | `harness:` | The harness whose shell runs doctor: `claude-code`, `opencode`, `openchamber` or `none detected`. | Nothing. |
 | `claude-code-session:` | Whether the session-start hook recorded the Claude Code session that runs doctor. | On `missing`, start a new session after `adlc-next enable`. For a cloud session, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions). |
 | `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. | On `missing` or `not loaded`, follow the printed fix. For a cloud session, see [the tool in a cloud session](../adapters/claude-code/README.md#the-adlc_next-tool-in-a-cloud-session). |
+| `machine-lock: warning:` | Doctor cannot open the machine lock files in the temporary folder. Heavy steps, such as the checks of two runs, would then run at the same time. | Remove the file or link that the line names. Or set `TMPDIR` to a folder that only you can write. |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
 | `opencode: note:` | `opencode` is not on `PATH`. Doctor did not install the plugin. | Install OpenCode and run doctor again, or ignore the line when you use only the command line. |
@@ -41,20 +43,38 @@ every line.
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
 | `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
+| `git:` | The git version. `missing` means git is older than 2.39 or did not answer. | Install git 2.39 or later. Then run doctor again. |
+| `origin: warning:` | The clone has no remote named `origin`. A run cannot publish its evidence or open its pull request. | Run the commands that the line prints. |
+| `repository: skipped:` | Doctor ran outside a git repository, so it skipped the repository checks. | Run doctor again from inside the repository. |
 | `cargo-test-wrapper:` | The Cargo test wrapper that this shell sets. Doctor prints it only when `ADLC_NEXT_CARGO_TEST_WRAPPER` is set. | On a warning, set an absolute path to an executable file, or unset it. Then restart OpenCode. |
+| `cargo-target: warning:` | `CARGO_TARGET_DIR` or `CARGO_BUILD_TARGET_DIR` is set. The Cargo checks of every run and your own builds then share one target folder. They wait for each other and rebuild each other's changes. | Unset the variable that the line names. Then restart OpenCode. |
 | `git-signing:` | A git signing key is set. | See [signing](#signing-problems). |
 | `git-signing: warning:` | `git config user.email` is not in `signing.emailDomain`, so the gate refuses your owner approvals. | Run the `git config user.email` command that the line prints. See [signing](#signing-problems). |
 | `git-signing: note:` | `commit.gpgsign` is set. `adlc-next` asks for signatures itself. | Nothing. |
+| `git-signing: missing:` | Git cannot sign: the key file does not exist, or the clone's own git config sets a signing program that the signer refuses. | Follow the printed fix. See [signing](#signing-problems). |
 | `gateway:` | `AI_GATEWAY_API_KEY` is set in this shell. | See [the AI key](#the-ai-key-is-missing). |
 | `gh-auth:` | A GitHub token can read the current repository. The line names the cause when it cannot. | Follow the printed fix. |
+| `gh-auth: warning:` | The token can read the repository, but GitHub says it cannot push. A run cannot push its branch or open its pull request. | Use a token with write access. See [GitHub access fails](#github-access-fails). |
 | `completion:` | Tab completion for the shell that `SHELL` names. `installed` means doctor wrote or updated it. | On `missing`, follow the printed fix. Open a new shell after `installed`. |
 | `run-documents:` | Run files under `.adlc/changes/` can be committed. | Follow the fix it prints. |
 | `runs:` | Each open run that needs attention: a leftover mutant, an older approval schema, a check command group that a dead core left, or evidence from another core version. `runs: ok` means none. | Follow the `Fix:` text on the line. |
+| `worktrees:` | The worktrees that `adlc-next` made for this repository, their size on disk, and the idle ones. `none made by adlc-next` means none. | Nothing. Doctor never removes a worktree. To free disk space, run `git worktree remove <path>` for an idle one. |
+| `learn-ci:` | Whether the workflow that proposes learnings every week is in the repository. `absent` means it is not. | On `absent`, run `adlc-next init --learn-ci` if you want the workflow. On `warning`, remove the file and run `adlc-next init --learn-ci` again, or make the file readable. |
 | `static-check …` | The command for each pack check, and where it comes from. | Check your repository settings if it is not what you expect. |
+| `static-check-run …` | The result of each pack check command, run once. Doctor prints it only with `--run-static-checks`. `broken` means that the command failed but named no file and location, so `test-first` refuses it. | On `failed`, `broken` or `not run`, run the command that the line names and read its output. Follow the printed fix, then run `adlc-next doctor --run-static-checks` again. |
+| `external-pack:` | Each external rule pack that the committed config at `HEAD` names, with its version and digest. `refused` means that the core cannot use the pack. A required pack that is refused makes runs refuse. | On `refused`, correct the pack at the path that the line names, and commit it. On `warning`, follow the printed text. |
+| `base-tests:` | The result of the test command, run once on `HEAD`. Doctor prints it only with `--run-base-tests`. `failed` names the test targets that already fail before any change. | On `failed`, fix those tests on the base branch in a separate pull request, or fix the machine. Read the log that the line names. Then run `adlc-next doctor --run-base-tests` again. |
+| `human-gates:`, `human-gate …` | The human gate table that the repository settings and the organisation policy give: the level, the maximum, and one line for each gate with its decider. The `human-gates paths`, `floorPaths`, `grantKeys`, `remoteApproval`, `promptApproval` and `promptRefreeze` lines show the other keys that are set. Doctor prints the table only when `humanGates` is set. | Check the table if it is not what you expect. On `human-gates: missing:`, follow the printed fix. |
+| `core:` | This `adlc-next` is older than the repository needs. Runs can refuse keys that it does not know. | Update the core. In a terminal, run `adlc-next update`. The line names the other routes, such as `adlc-next update --remote`. |
+| `standing-grant:` | The standing grant of this clone: its ID, its scope, its level and when it ends. Doctor prints it only when a standing grant exists. A `warning` means that the grant is not valid, has expired, is not valid yet, or lasts too long. Runs then ignore it. | On `warning`, run `adlc-next grant --standing` in a terminal for a new grant. If the grant is not valid yet, check the clock of this machine first. |
+| `remote-key:` | Whether the SSH key that git signs with is in `humanGates.grantKeys` on the default branch. `adlc-next approve --remote` and the other `--remote` decisions sign with this key. Doctor prints it only when `gpg.format` is `ssh` and `user.signingkey` names a file. | On `not in humanGates.grantKeys`, add the public key there, or pass `--key` with a listed key. On `cannot read the public half`, pass `--key`. |
+| `remote-approval:` | Only `adlc-next approve --remote` can approve a plan here. This is so when `humanGates.remoteApproval` is `required`, or in a cloud session where neither the chat nor the question prompt can approve. `ok` names the number of keys in `humanGates.grantKeys`. | On `warning`, add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the default branch. Or, when the owner accepts prompt approvals, set `humanGates.promptApproval` to `allowed` there. |
 | `model …` | The model for each role. | Check the model if it is not what you expect. |
+| `models:` | The `models` repository setting cannot be read, or a note on it. A note names a virtual family prefix that no role uses. | Follow the printed fix. See [model families](configuration.md#model-families). |
 | `judge-endpoint:` | The judge URL or key is missing. | Set both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY`, or neither. |
 | `eval:` | The eval config, its key and `ssh-keygen` are usable. Doctor prints it only when `ADLC_NEXT_EVAL` is set. | On `missing`, follow the printed fix. |
 | `signing: note:` | Another program could approve with your key without asking you. The line names the key that git signs with. | Optional: use a key that needs a touch. See [signing keys](signing-keys.md). |
+| `OK` | The last line. The plugin and the skills are current, and `PATH` finds this binary. | Nothing. Read the other lines too. |
 
 ## The binary is not found
 

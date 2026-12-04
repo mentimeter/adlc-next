@@ -27,6 +27,7 @@ pub mod test_targets;
 pub mod trace;
 pub mod visual_capture;
 pub mod visual_check;
+pub mod whole_skip;
 
 /// The identity of this build, for cache keys: the crate version plus the
 /// build commit that a release build bakes in (`ADLC_BUILD_COMMIT`). Without a

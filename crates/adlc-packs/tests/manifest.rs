@@ -397,6 +397,98 @@ fn mutation_package_form_uses_its_own_placeholder_and_same_build_checks() {
 }
 
 #[test]
+fn mutation_coverage_form_is_checked() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    let coverage = json!({
+        "env":[{"name":"COVERAGE_DIR","value":"{dir}/raw"}],
+        "list":["list"],
+        "units":[{"kind":"test","select":["--unit","{name}"]},{"kind":"lib","select":["--lib"]}],
+        "objects":["bin"],
+        "object":["--object","{object}"],
+        "tools":{"dir":["where"],"relative":"bin"},
+        "merge":["merge","{profile}","{raw}"],
+        "report":["report","{profile}","{objects}","--sources","{sources}"],
+        "fix":"Install the programs."
+    });
+    value["mutation"] = json!({"related":[{
+        "endsWith":["runner","check"],
+        "args":["check","--unit","{package}"],
+        "requireTest":false,
+        "package":{"manifest":"unit.conf","table":"unit","key":"name"},
+        "coverage":coverage
+    }]});
+    assert!(parse("rust", &value.to_string()).is_ok());
+    // The shipped pack has a coverage form.
+    assert!(
+        serde_json::from_str::<Value>(RUST).unwrap()["mutation"]["related"][0]["coverage"]
+            .is_object()
+    );
+    // Only a form with package has coverage.
+    let mut without_package = value.clone();
+    without_package["mutation"]["related"][0] = json!({
+        "endsWith":["runner","check"],"args":["check","{file}"],"requireTest":false,
+        "coverage":coverage
+    });
+    assert!(parse("rust", &without_package.to_string()).is_err());
+    let field = "/mutation/related/0/coverage";
+    for (pointer, invalid) in [
+        ("/unknown", json!(true)),
+        ("/env", json!([])),
+        ("/env/0/name", json!("lower")),
+        ("/env/0/value", json!("{raw}")),
+        ("/env/0/value", json!("a\nb")),
+        ("/list", json!([])),
+        ("/list", json!(["{name}"])),
+        ("/units", json!([])),
+        ("/units/0/select", json!(["--unit={name}"])),
+        ("/units/0/select", json!(["{name}", "{name}"])),
+        ("/units/0/select", json!(["{object}"])),
+        ("/object", json!(["--object"])),
+        ("/object", json!(["{object}", "{object}"])),
+        ("/tools/dir", json!(["where", "{dir}"])),
+        ("/tools/relative", json!("")),
+        ("/tools/unknown", json!(true)),
+        ("/merge", json!(["merge", "{profile}"])),
+        ("/merge", json!(["{profile}", "{raw}"])),
+        (
+            "/merge",
+            json!(["merge", "{profile}", "{raw}", "{sources}"]),
+        ),
+        ("/report", json!(["report", "{profile}", "{objects}"])),
+        ("/report", json!(["{sources}", "{profile}", "{objects}"])),
+        (
+            "/report",
+            json!(["report", "{profile}", "{objects}", "x={sources}"]),
+        ),
+        ("/fix", json!("")),
+    ] {
+        let mut changed = value.clone();
+        let pointer = format!("{field}{pointer}");
+        if pointer.ends_with("/unknown") {
+            let (parent, _) = pointer.rsplit_once('/').unwrap();
+            changed.pointer_mut(parent).unwrap()["unknown"] = invalid.clone();
+        } else {
+            *changed.pointer_mut(&pointer).unwrap() = invalid.clone();
+        }
+        assert!(
+            parse("rust", &changed.to_string()).is_err(),
+            "{pointer}: {invalid}"
+        );
+    }
+    // Each required field is required.
+    for name in ["env", "list", "units", "object", "merge", "report", "fix"] {
+        let mut changed = value.clone();
+        changed
+            .pointer_mut(field)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(name);
+        assert!(parse("rust", &changed.to_string()).is_err(), "{name}");
+    }
+}
+
+#[test]
 fn mutation_package_form_options_and_dependents_are_checked() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value["mutation"] = json!({"related":[{
@@ -662,6 +754,52 @@ fn check_outputs_are_exact_relative_paths() {
         let error = parse("rust", &value.to_string()).unwrap_err();
         assert!(
             error.message.contains("/checkOutputs"),
+            "{invalid}: {error}"
+        );
+    }
+}
+
+#[test]
+fn version_checks_name_plain_programs() {
+    use adlc_packs::manifest::VersionCheck;
+    let packs = builtin().unwrap();
+    let checks = |id: &str| {
+        packs
+            .iter()
+            .find(|pack| pack.id == id)
+            .unwrap()
+            .version_checks
+            .clone()
+    };
+    let programs =
+        |id: &str| -> Vec<String> { checks(id).into_iter().map(|check| check.program).collect() };
+    assert_eq!(programs("rust"), ["rustfmt", "cargo-clippy"]);
+    assert!(
+        checks("rust")
+            .iter()
+            .all(|check| check.minimum_major.is_none())
+    );
+    let node = &checks("typescript")[0];
+    assert_eq!(node.program, "node");
+    assert_eq!(node.minimum_major, Some(24));
+
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["versionChecks"] = json!([{"program": "tool", "missing": "the tool", "fix": "Install it.", "minimumMajor": 3}]);
+    assert_eq!(
+        parse("rust", &value.to_string()).unwrap().version_checks,
+        [VersionCheck {
+            program: "tool".into(),
+            missing: "the tool".into(),
+            fix: "Install it.".into(),
+            minimum_major: Some(3),
+        }]
+    );
+    for invalid in ["bin/tool", "./tool", "..\\tool", ".tool", ""] {
+        value["versionChecks"] =
+            json!([{"program": invalid, "missing": "the tool", "fix": "Install it."}]);
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/versionChecks"),
             "{invalid}: {error}"
         );
     }

@@ -32,6 +32,7 @@ pub mod focus_markers;
 pub mod glob;
 pub mod hooks;
 pub mod normalise;
+mod object_id;
 pub mod patch;
 pub mod quote;
 mod read_only;

@@ -107,6 +107,57 @@
                   "args": { "$ref": "#/$defs/words" },
                   "each": { "$ref": "#/$defs/words" }
                 }
+              },
+              "coverage": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["env", "list", "units", "object", "merge", "report", "fix"],
+                "properties": {
+                  "env": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name", "value"],
+                      "properties": {
+                        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+                        "value": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  },
+                  "list": { "$ref": "#/$defs/words" },
+                  "units": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind", "select"],
+                      "properties": {
+                        "kind": { "type": "string", "minLength": 1 },
+                        "select": { "$ref": "#/$defs/words" }
+                      }
+                    }
+                  },
+                  "objects": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "object": { "$ref": "#/$defs/words" },
+                  "tools": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["dir", "relative"],
+                    "properties": {
+                      "dir": { "$ref": "#/$defs/words" },
+                      "relative": { "type": "string", "minLength": 1 }
+                    }
+                  },
+                  "merge": { "$ref": "#/$defs/words" },
+                  "report": { "$ref": "#/$defs/words" },
+                  "fix": { "type": "string", "minLength": 1 }
+                }
               }
             }
           }
@@ -194,6 +245,20 @@
       }
     },
     "checkOutputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "versionChecks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["program", "missing", "fix"],
+        "properties": {
+          "program": { "type": "string", "minLength": 1 },
+          "missing": { "type": "string", "minLength": 1 },
+          "fix": { "type": "string", "minLength": 1 },
+          "minimumMajor": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
     "syntaxCheck": { "type": "string", "minLength": 1 },
     "setup": {
       "type": "object",
