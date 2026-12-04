@@ -92,6 +92,13 @@ pub fn covered_text(covered: &Covered) -> String {
     covered.text()
 }
 
+/// The covered text and notices as the terminal shows them. Controls other than a line
+/// break, and format, bidirectional and invisible characters, show as escapes, so the
+/// text cannot hide or repaint a line. The digest still covers the text as written.
+pub fn terminal_text(text: &str) -> String {
+    crate::remote_decision::escaped(text)
+}
+
 /// A covered section as a Markdown list. Numbered outcomes join indented wraps.
 /// A section that already holds list items or a code fence stays as written.
 fn listed(text: &str, numbered: bool) -> String {

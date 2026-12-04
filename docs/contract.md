@@ -264,6 +264,17 @@ The rule does not recognize other ways to prove absence, such as a repository sc
 The refusal names the check and says: "Check N only proves that something is gone. Add a Done-when outcome for the
 behavior that stays, with a check that runs it." The planner brief says the same.
 
+#### Hidden characters above the line
+
+At `plan`, `questions` and `plan-approval`, the core refuses a spec when a line above the `---` line holds a hidden
+character. A terminal can hide such a character, or it can move, repaint or reorder the text around it. So the owner
+could approve text that they did not see.
+
+- A hidden character is a control character other than a line break or a tab. It is also a format, bidirectional or
+  line separator character, such as `U+200B` or `U+202E`.
+- One problem names each such line and the characters on it as `U+XXXX`.
+- The pull request gate applies the same rule to the spec that the plan approval covers (§10).
+
 #### Docs changes
 
 Docs changes need no test. The planner brief says not to test the wording of docs text. So a spec lists a docs change
@@ -4843,6 +4854,8 @@ An approval that the owner types before the approval request is shown approves n
 #### Plan approval in the terminal
 
 `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the owner to type `approve`.
+The covered text and its notices show control characters other than a line break, and format, bidirectional and
+invisible characters, as escapes such as `\t` or `\u{202E}`. The digest covers the text as written.
 
 `adlc-next approve --without-team-review` first records that the owner continues without the open team review (§6).
 Then it asks for the same approval. The shell guard denies it to agents, as it denies `approve`.
@@ -4856,7 +4869,8 @@ even when the owner then cancels approval. It is not part of the statement.
 waive a step from the terminal. The shell guard denies the command to agents, as it denies `approve`. Under a person's
 grant, the human gate policy can also waive a step (§7.2, "Decisions after the plan").
 
-- It shows the step and the reason of its latest `not-run` statement. It asks the owner to type `waive`.
+- It shows the step and the reason of its latest `not-run` statement. It asks the owner to type `waive`. The reason
+  shows hidden characters as escapes, as the terminal plan approval does.
 - It then writes a `not-run-waiver` statement with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal` (§9.3).
 - The run log gets a `not-run-waived` event with `by`, `source`, `step`, `waived` and `commit`.
 - `<step>` is one of `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`.
@@ -13618,6 +13632,7 @@ steps:
    - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"
      below).
    - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
+   - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
      the chain (see "Signals after approval" below).
    - No statement seen before is missing. Not built yet: this check (§9.5). The gate reports it as `not-checked`.

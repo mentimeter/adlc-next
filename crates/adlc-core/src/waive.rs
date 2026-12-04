@@ -57,8 +57,10 @@ fn target(repo: &Repo, run: &str, step: &str) -> Result<adlc_evidence::WaiverTar
         .ok_or_else(|| nothing_to_waive(step))
 }
 
-/// The text the owner reads before they sign a waiver.
+/// The text the owner reads before they sign a waiver. The reason comes from the agent,
+/// so its hidden characters show as escapes.
 pub fn prompt(step: &str, reason: &str) -> String {
+    let reason = crate::remote_decision::escaped(reason);
     format!(
         "Step {step} did not run: {reason}\n\nA waiver lets the pull request gate accept this change without {step}. It is signed in your name."
     )
