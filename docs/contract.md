@@ -14596,8 +14596,10 @@ More rules:
   target (§6, "`build`: a failed test command"), the log of the whole command's run, `<id>-full.log`, counts too.
 - The log and the output tail of a command get the standard output and the standard error in whole lines. So the text of
   one stream does not stand inside a line of the other, such as Cargo's `Running` inside a result line. A part of more
-  than 64 KiB without a line end does not wait for its end. For that case, the core reads `test <name> ... ` anywhere in
-  a line.
+  than 64 KiB without a line end does not wait for its end.
+- A result counts only at the start of a line. Text after other text on a line can come from any program, such as a
+  warning of a build script. So `warning: test missing ... ok` is no result line, and the frozen test `missing` still
+  needs its own line.
 - A log that the core cannot read holds no line.
 - The refusal names the file, the command and the test. The next action names the settings to look at: the test target
   settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the workspace members, the
@@ -14645,7 +14647,8 @@ The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree`,
 `build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates`,
 `build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets`,
-`build_keeps_the_exit_code_when_it_cannot_read_result_lines` and
+`build_keeps_the_exit_code_when_it_cannot_read_result_lines`,
+`build_refuses_a_result_that_follows_other_text_on_a_line` and
 `a_flaky_pass_reads_the_result_lines_of_the_whole_command_run` in
 [`test_proof_step.rs`](../crates/adlc-packs/tests/support/test_proof_step.rs). The unit tests are in
 [`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs). `each_stream_reaches_the_log_and_the_tail_in_whole_lines` in

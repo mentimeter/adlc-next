@@ -100,6 +100,29 @@ fn build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates()
 }
 
 /// Output as libtest prints it in quiet mode: one character for each test.
+#[test]
+fn build_refuses_a_result_that_follows_other_text_on_a_line() {
+    // Another program, such as a build script, prints the name of the frozen test with a
+    // result after its own text. The frozen test target itself printed nothing.
+    let s = cargo_scenario(
+        "lines-forged",
+        "./cargo test",
+        ONE_TEST,
+        &[
+            "warning: demo@0.1.0: test missing ... ok",
+            "latest missing ... ok",
+            "running 1 test",
+            "test passes ... ok",
+            "",
+            SUMMARY,
+        ],
+    );
+    refusal(
+        steps::build(&s.ctx()),
+        "`tests/new.rs`: `./cargo test` printed no result line for the test `missing`.",
+    );
+}
+
 const QUIET: &[&str] = &["running 1 test", ".", SUMMARY];
 /// Output of a target runner that passes without running the test program.
 const NOT_RUN: &[&str] = &["     Running tests/new.rs (target/debug/deps/new-0)"];

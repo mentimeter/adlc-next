@@ -584,33 +584,34 @@ impl Log {
     /// ran and did not fail, unless the line says `ignored`. Other output can follow the
     /// ` ... ` on the same line when one test runs at a time, so only `ignored` is read.
     ///
-    /// The log gets each stream in whole lines. A long part without a line end does not wait,
-    /// so text of the other stream, such as Cargo's `Running`, can still stand before
-    /// `test ` on a line. The reader takes `test <name> ... ` anywhere in a line.
+    /// A result counts only at the start of a line. The log gets each stream in whole lines,
+    /// so libtest's own line starts a line. Text after other text on a line can come from
+    /// any program, such as a warning of a build script, so it is no result.
     fn parse(text: &str) -> Self {
         let mut tests = BTreeMap::new();
         let mut prints_tests = false;
         for line in text.lines() {
             let line = crate::mutation::test_report::strip_csi(line);
-            for (at, _) in line.match_indices("test ") {
-                let Some((name, result)) = line[at + "test ".len()..].split_once(" ... ") else {
-                    break;
-                };
-                prints_tests = true;
-                let name = name.strip_suffix(" - should panic").unwrap_or(name);
-                if !crate::test_targets::test_name(name) {
-                    continue;
-                }
-                let status = if result.trim_start().starts_with("ignored") {
-                    Status::Ignored
-                } else if result.trim_start().starts_with("FAILED") {
-                    continue;
-                } else {
-                    Status::Ran
-                };
-                let known = tests.entry(name.to_string()).or_insert(status);
-                *known = (*known).max(status);
+            let Some((name, result)) = line
+                .strip_prefix("test ")
+                .and_then(|rest| rest.split_once(" ... "))
+            else {
+                continue;
+            };
+            prints_tests = true;
+            let name = name.strip_suffix(" - should panic").unwrap_or(name);
+            if !crate::test_targets::test_name(name) {
+                continue;
             }
+            let status = if result.trim_start().starts_with("ignored") {
+                Status::Ignored
+            } else if result.trim_start().starts_with("FAILED") {
+                continue;
+            } else {
+                Status::Ran
+            };
+            let known = tests.entry(name.to_string()).or_insert(status);
+            *known = (*known).max(status);
         }
         Self {
             whole: true,
@@ -941,13 +942,12 @@ mod tests {
         assert_eq!(log.tests.get("busy"), Some(&Status::Ran));
         assert_eq!(log.tests.get("broken"), None);
         assert_eq!(log.tests.len(), 5);
-        // Words of the other stream can stand before a result line.
+        // A result after other text on a line is no result line: any program can print it.
         let mixed = Log::parse(
-            "     Runningtest zero_weight_is_free ... ok\n tests/free.rs (target/debug/deps/free-0)\n     Running unittests src/lib.rs test in_words ... ignored\n",
+            "warning: demo@0.1.0: test zero_weight_is_free ... ok\n     Running unittests src/lib.rs test in_words ... ignored\nlatest fastest ... ok\n",
         );
-        assert_eq!(mixed.tests.get("zero_weight_is_free"), Some(&Status::Ran));
-        assert_eq!(mixed.tests.get("in_words"), Some(&Status::Ignored));
-        assert_eq!(mixed.tests.len(), 2);
+        assert!(!mixed.prints_tests);
+        assert!(mixed.tests.is_empty());
         let quiet = Log::parse("running 2 tests\n..\ntest result: ok. 2 passed\n");
         assert!(!quiet.prints_tests);
         // A pass in one target wins over an ignored test of the same name in another.

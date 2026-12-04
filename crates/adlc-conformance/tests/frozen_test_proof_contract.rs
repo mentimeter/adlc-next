@@ -62,7 +62,6 @@ fn contract_describes_the_proof_of_frozen_tests_without_a_results_file() {
         "`CARGO_TERM_QUIET` with a value other than `false`, or a variable `CARGO_TARGET_<TRIPLE>_RUNNER`",
         "A config file that only the working tree holds never counts.",
         "The log and the output tail of a command get the standard output and the standard error in whole lines.",
-        "the core reads `test <name> ... ` anywhere in a line.",
         "When the command prints result lines, each named test needs its line, whatever a config sets.",
         "When a named test has no line in a cut log, `build` refuses. The refusal names the test and says that the output passed the 1 MiB limit.",
         "The next action is to make the command print less",
@@ -76,6 +75,7 @@ fn contract_describes_the_proof_of_frozen_tests_without_a_results_file() {
         "A function with `#[ignore]`, `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name.",
         "The line of a named test says `ignored`.",
         "`<id>-full.log`, counts too",
+        "A result counts only at the start of a line.",
         "(`[[test]]`, `autotests`, `test`, `harness`, `required-features`)",
         // The limits name the script, the manifest and the runner config.
         "These checks do not prove that every frozen test ran.",
@@ -108,6 +108,7 @@ fn contract_describes_the_proof_of_frozen_tests_without_a_results_file() {
             "build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets",
             "build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates",
             "build_keeps_the_exit_code_when_it_cannot_read_result_lines",
+            "build_refuses_a_result_that_follows_other_text_on_a_line",
             "a_flaky_pass_reads_the_result_lines_of_the_whole_command_run",
         ],
     );
