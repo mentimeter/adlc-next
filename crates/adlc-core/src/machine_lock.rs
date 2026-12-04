@@ -110,13 +110,18 @@ pub(crate) fn heavy(step: &str) -> bool {
 /// Holds the lock until it drops. The drop clears the holder note first, while
 /// the lock is still held, so a new holder's note is never cleared.
 pub(crate) struct Guard {
-    _file: File,
+    file: File,
     holder: PathBuf,
 }
 
 impl Drop for Guard {
+    /// Clears the note, then unlocks. Closing the file alone does not free the lock
+    /// while another handle to it is open: a child process that another thread forks
+    /// holds one until it starts its program, so a later `acquire` would find the lock
+    /// busy.
     fn drop(&mut self) {
         write_note(&self.holder, "");
+        let _ = self.file.unlock();
     }
 }
 
@@ -154,7 +159,7 @@ pub(crate) fn acquire(
             Ok(()) => {
                 write_note(&holder_path, &note_text(holder));
                 return Ok(Some(Guard {
-                    _file: file,
+                    file,
                     holder: holder_path,
                 }));
             }
@@ -390,6 +395,18 @@ mod tests {
             ""
         );
         drop(take(&dir, "T-2"));
+    }
+
+    #[test]
+    fn a_dropped_guard_frees_the_lock_while_another_handle_is_open() {
+        let dir = dir("inherited");
+        let guard = take(&dir, "T-1");
+        // A child process that another thread forked holds a copy of the handle
+        // until it starts its program. A duplicate handle stands in for it.
+        let copy = guard.file.try_clone().unwrap();
+        drop(guard);
+        drop(take(&dir, "T-2"));
+        drop(copy);
     }
 
     #[test]

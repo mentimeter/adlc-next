@@ -2111,6 +2111,8 @@ tree at HEAD and every failed target is untouched. Otherwise it asks the frozen-
 wrong". This section's question `handover-build`:
 
 - names the untouched targets, says that the run did not freeze or change them, and shows the report;
+- says whether the base test run of the run base failed in the same targets ("The base test run"), or that no base
+  test run is recorded;
 - does not say that a frozen test is wrong, and does not offer a re-freeze;
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
 - tells the owner to fix the test on the base branch in a separate pull request, or to fix the machine or its setup
@@ -2129,6 +2131,33 @@ The pinning tests are `report_of_a_failed_test_outside_the_change_asks_the_owner
 `a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record` in
 [`steps.rs`](../crates/adlc-packs/tests/steps.rs). The `decision-record.handover-retry-with-a-reason-keeps-its-entry`
 vector pins the record entry.
+
+#### The base test run
+
+A test outside the change can already fail on the run base, or on this machine. The base test run finds that before a
+run starts, so the owner hears it before any build work. It only reports: it skips no check, and no answer makes
+`build` pass without its checks.
+
+- `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
+  checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
+  no scope applies. The time limit is the 1500 s step budget of `build`.
+- The core saves the result in `<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`. It holds the
+  commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
+  and the failed Cargo test targets. The targets are read as in "A test outside the change fails". `failed` is
+  `null` when a failed run named no target that the core can read. The full log is `base-tests.log` beside it.
+- `start` copies that record into the run folder when its tree is the tree of the run base. Any other record stays
+  out of the run.
+- When the copied run did not pass, `start` adds a notice. It names the command, how long it took, and the failed
+  targets, or that the run stopped at its time limit. It tells the agent to tell the owner before build work.
+- The `build` handover of "A test outside the change fails" reads the run folder's copy. It says which failed targets
+  also failed in the base test run, and which did not. When the base test run named no target or stopped, it says
+  that the core cannot tell. With no copy, it says that no base test run is recorded and names the doctor flag.
+- A record with a target name that is not letters, digits, `_` and `-`, or with an object id that is not hex, counts
+  as no record. The gate does not read the record, and no check reads it to pass or skip.
+
+The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
+`report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
 
 #### `build`: a failed test command
 
@@ -3572,6 +3601,22 @@ arguments. A command with `{files}` gets the first three tracked files that the 
 | `not run: <why>` | The program cannot start, or the command uses `{files}` and git tracks no file of the pack |
 
 The dry run never fails doctor.
+
+**Base test run.** `adlc-next doctor --run-base-tests` runs the test command once on `HEAD` and records the result
+(§6, "The base test run"). It prints its lines after the `static-check` lines. The run can take as long as the
+project's test suite, so doctor says so before it starts:
+
+| Line | When |
+|---|---|
+| `` base-tests: running `<command>` once on HEAD (<commit>), as build runs it. It stops at the build step limit of <limit>. `` | Before the command starts. When an earlier base test run is recorded, the line adds `The last base test run here took <duration>.` |
+| `base-tests: ok (passed in <duration> on <commit>; …)` | The command passed. |
+| `` base-tests: failed in <duration> on <commit>: test targets `<a>`, `<b>` already fail before any change. … Fix: … `` | The command failed and named its failed test targets. The fix is to fix those tests on the base branch in a separate pull request, or to fix the machine or its setup. |
+| `base-tests: failed in <duration> on <commit> with exit code <n>, and the output named no failed test target that the core can read. Check: read the log <path>` | The command failed and named no target. |
+| `base-tests: stopped in <duration> on <commit>: … A build step has the same limit. …` | The command hit its time limit or ended by a signal. |
+| `base-tests: not run: <why>. Fix: <fix>, then run adlc-next doctor --run-base-tests again` | No test command is set, `HEAD` has no commit, the checkout has uncommitted changes to tracked files, or the command cannot start. |
+
+- Without the flag, doctor never runs the test command.
+- The run never fails doctor.
 
 **Plugin binary.** When the integration is enabled, doctor pins the core binary for the OpenCode plugin:
 
@@ -9745,10 +9790,17 @@ Before the check, the core maps Claude Code tools to the tool names of "How `too
 | `LS` | `list` |
 | `NotebookEdit` | `edit` |
 | `WebFetch`, `WebSearch`, `TodoWrite`, `Skill` | The same name in lower case |
-| `Task`, `Agent` | `task` |
+| `Task`, `Agent` | `task`, when the input has no `isolation` |
 | `AskUserQuestion` | `question` |
+| `Monitor` with a `command` | `bash` |
 
 - `file_path` and `notebook_path` become `filePath`. Other argument names stay.
+- `Monitor` runs its `command` in the same shell as `Bash`. So the core reads it exactly as a `Bash` call with that
+  command: the agent verb rules, the `cwd` rules and the step rules all apply. This holds only when the input has a
+  `command` text, an optional `description` text and an optional `timeout_ms` number, and nothing else.
+- `Monitor` with only a `ws` source runs no command. It is a harness read tool ("Harness read tools"). Any other
+  `Monitor` form, and `Task` or `Agent` with `isolation`, keep their names. The guard reads them as tools that run what
+  it cannot read ("Tools that run what the guard cannot read").
 - A tool not in the table keeps its name and arguments. The guard reads it as an unmapped tool (see "How
   `tool-before` reads a call").
 
@@ -10165,7 +10217,16 @@ guard reads its path-like values as write targets and judges them by the normal 
   - is `.` or `..`, or starts with `./` or `../`;
   - names a file or folder that exists in the repository, or a path whose parent folder below the root exists.
 - `content`, `contents`, `old_string` and `new_string` hold file text, not paths. The guard does not read them.
-- An unmapped tool writes nothing only when its arguments hold no path-like value.
+- A command key is an argument name such as `command`, `cmd`, `script`, `code`, `program`, `exec`, `shell`, `argv`,
+  `args`, `run` or `bin` (`EXEC_KEYS` in [tools.rs](../crates/adlc-paths/src/tools.rs)). The guard compares names as
+  for path keys and reads them at any depth, also inside an object or a list under a content key.
+- The list of command keys is a heuristic. A tool can name its command with a key that is not on the list.
+- A string under a command key that is not empty or blank makes the call a command whose writes the guard cannot
+  read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules first. Then a
+  step with frozen files or a narrow `mayWrite` denies the call.
+- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
+  The guard proves that its `code` runs nothing else, in every step.
+- An unmapped tool writes nothing only when its arguments hold no path-like value and no command.
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 
@@ -11192,6 +11253,7 @@ and its queue of notifications. The guard knows these tools from an exact list f
 |---|---|---|
 | `claude-code` | `ToolSearch` | `query` (text) and, optionally, `max_results` (a whole number), and nothing else |
 | `claude-code` | `ReadNotifications` | None |
+| `claude-code` | `Monitor` | `ws` (an object with a `url` text and, optionally, `protocols`, a list of text) and, optionally, `description` (text) and `timeout_ms` (a number), and nothing else |
 | `opencode` | None | |
 
 - A name matches only under its own harness, exactly, in the same letter case.
@@ -11201,6 +11263,28 @@ and its queue of notifications. The guard knows these tools from an exact list f
 - The signing scan of command-like arguments still applies.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
 - The `tool-before.*-harness-read-*` vectors pin these rules.
+
+#### Tools that run what the guard cannot read
+
+Some harness tools run a command, start a process or write files in a form that the guard cannot read. The guard knows
+these tools from an exact list for each harness, `OPAQUE_TOOLS` in [tools.rs](../crates/adlc-paths/src/tools.rs).
+
+| Harness | Tool | Why the guard cannot read it |
+|---|---|---|
+| `claude-code` | `Monitor` | A form other than the shell form or the `ws` form ("The Claude Code adapter") |
+| `claude-code` | `PowerShell` | The guard reads shell commands as bash, not as PowerShell |
+| `claude-code` | `EnterWorktree`, `ExitWorktree` | They create or remove a worktree under `.claude/worktrees` and `.git` |
+| `claude-code` | `Task`, `Agent` | Only with `isolation`: the subagent writes in another worktree or machine |
+| `claude-code` | `Workflow`, `REPL` | They run a script or code |
+| `opencode` | None | |
+
+- A name matches only under its own harness, exactly, in the same letter case.
+- The guard reads the call as a command whose writes it cannot read. Its path-like values are still write targets and
+  pass the normal rules first.
+- So a step with frozen files or a narrow `mayWrite` denies the call, such as `plan`. Other steps allow it, as they
+  allow an unknown shell command.
+- The signing scan of command-like arguments still applies.
+- The [claude-code-tools vectors](../conformance/vectors/adapter/claude-code-tools.jsonl) pin these rules.
 
 #### Session discovery in planning steps
 
@@ -16165,7 +16249,11 @@ config (§7.5). No repository strength or effort override applies to it.
     Its next action is to let the other run's step finish and call `done` again.
   - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
     check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
-  - The lock is released when the check ends, before a judge reads the diff.
+  - The lock is released when the check ends, before a judge reads the diff. The core unlocks the file before it
+    closes it. A child process that another thread starts holds a copy of the file until its program runs, so a
+    close alone can leave the lock held. The pinning test is
+    `a_dropped_guard_frees_the_lock_while_another_handle_is_open` in
+    [`machine_lock.rs`](../crates/adlc-core/src/machine_lock.rs).
   - Every command that the core starts gets the environment variable `ADLC_NEXT_MACHINE_LOCK=held`. A core that
     starts with this value takes no machine-wide lock: it runs inside the check of the core that holds it. So a test
     that drives `adlc-next` itself does not wait for the lock of the core that runs the test. The pinning test is

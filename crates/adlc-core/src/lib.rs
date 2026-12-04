@@ -7,6 +7,7 @@ mod affected_tests;
 mod answer_choice;
 pub mod approve;
 pub mod away;
+mod base_tests;
 pub mod build_info;
 mod build_steps;
 pub mod claude_code;

@@ -95,6 +95,7 @@ pub fn message_tools(harness: &str) -> impl Iterator<Item = &'static str> + '_ {
 pub const HARNESS_READ_TOOLS: &[(&str, &str)] = &[
     ("claude-code", "ToolSearch"),
     ("claude-code", "ReadNotifications"),
+    ("claude-code", "Monitor"),
 ];
 
 /// Whether `tool` is a read-only harness tool of `harness`, called with arguments of its
@@ -120,8 +121,57 @@ pub fn is_harness_read_tool(harness: &str, tool: &str, args: &Value) -> bool {
                 })
         }
         "ReadNotifications" => object.is_empty(),
+        // The WebSocket form streams frames from `ws.url` and runs no command. The Claude
+        // Code adapter reads the `command` form as `Bash`.
+        "Monitor" => {
+            object.get("ws").is_some_and(websocket_source)
+                && object.iter().all(|(key, value)| match key.as_str() {
+                    "ws" => true,
+                    "description" => value.is_string(),
+                    "timeout_ms" => value.is_number(),
+                    _ => false,
+                })
+        }
         _ => false,
     }
+}
+
+/// A Monitor `ws` value: a URL and an optional list of subprotocol names.
+fn websocket_source(ws: &Value) -> bool {
+    ws.as_object().is_some_and(|ws| {
+        ws.get("url").is_some_and(Value::is_string)
+            && ws.iter().all(|(key, value)| match key.as_str() {
+                "url" => true,
+                "protocols" => value
+                    .as_array()
+                    .is_some_and(|names| names.iter().all(Value::is_string)),
+                _ => false,
+            })
+    })
+}
+
+/// Harness tools that can run a command, start a process or write files in a form the
+/// guard cannot read, by harness (contract section 8, "Tools that run what the guard cannot
+/// read"). A name must match exactly, in the same letter case, under its own harness. The
+/// guard reads such a call as a command it cannot read, so a step that restricts writes
+/// denies it. The Claude Code adapter maps the forms it can read first: `Monitor` with only
+/// a `command` becomes `bash`, and `Task` or `Agent` without `isolation` becomes `task`.
+pub const OPAQUE_TOOLS: &[(&str, &str)] = &[
+    ("claude-code", "Monitor"),
+    ("claude-code", "PowerShell"),
+    ("claude-code", "EnterWorktree"),
+    ("claude-code", "ExitWorktree"),
+    ("claude-code", "Task"),
+    ("claude-code", "Agent"),
+    ("claude-code", "Workflow"),
+    ("claude-code", "REPL"),
+];
+
+/// Whether `tool` of `harness` can run or write in a form the guard cannot read.
+pub fn is_opaque_tool(harness: &str, tool: &str) -> bool {
+    OPAQUE_TOOLS
+        .iter()
+        .any(|(name, opaque)| *name == harness && *opaque == tool)
 }
 
 /// The read-only harness tools of `harness`.
@@ -362,6 +412,36 @@ const PATH_KEYS: &[&str] = &[
     "from",
 ];
 
+/// Argument names that hold a command or code to run, for a tool the map does not know.
+/// Names are compared after `command_key`. A nonempty string under such a key, at any
+/// depth, makes the call one whose writes the guard cannot read.
+const EXEC_KEYS: &[&str] = &[
+    "command",
+    "commands",
+    "cmd",
+    "cmds",
+    "cmdline",
+    "commandline",
+    "script",
+    "scripts",
+    "code",
+    "program",
+    "exec",
+    "executable",
+    "shell",
+    "bash",
+    "sh",
+    "powershell",
+    "pwsh",
+    "argv",
+    "args",
+    "arguments",
+    "run",
+    "bin",
+    "binary",
+    "exe",
+];
+
 /// Argument names that hold file text, not a path, for a tool the map does not know.
 const CONTENT_KEYS: &[&str] = &["content", "contents", "oldstring", "newstring"];
 
@@ -385,6 +465,13 @@ pub(crate) fn classify_for_step(
     if is_message_tool(harness, tool) || is_harness_read_tool(harness, tool, args) {
         // Its arguments are a message and an address, or a query of the harness, not paths.
         return Access::Read;
+    }
+    if is_opaque_tool(harness, tool) {
+        return Access::Unknown {
+            why: format!(
+                "`{tool}` can run a command or write files in a form the guard cannot read"
+            ),
+        };
     }
     if let Some(args) = without_message_ids(harness, tool, args) {
         return guess_by_argument_names(&args, root);
@@ -457,17 +544,53 @@ fn shell_access(tool: &str, args: &Value, pull_request: Option<shell::PullReques
     }
 }
 
-/// A tool the map does not know (contract section 8). Its path-like values are
-/// write targets: every string under a path key, at any depth, and any other
-/// string that looks like a path. With no path-like value it writes nothing.
+/// A tool the map does not know (contract section 8). A nonempty string under a
+/// command key makes the call one whose writes the guard cannot read. Otherwise its
+/// path-like values are write targets: every string under a path key, at any depth,
+/// and any other string that looks like a path. With no path-like value it writes
+/// nothing.
 fn guess_by_argument_names(args: &Value, root: Option<&Path>) -> Access {
+    let found = match guess(args, root) {
+        Ok(found) => found,
+        Err(why) => return Access::Unreadable { why },
+    };
+    if let Some(key) = found.command_key {
+        return Access::Unknown {
+            why: format!(
+                "the tool may run the command under `{key}`, and the guard cannot read what an unmapped tool runs"
+            ),
+        };
+    }
+    if found.targets.is_empty() {
+        Access::Read
+    } else {
+        Access::Write(found.targets)
+    }
+}
+
+/// The path-like values of a tool call, read as for a tool the map does not know. A call
+/// that the guard reads as a command it cannot read still writes these paths, so a step
+/// checks them before the rule for unknown commands.
+pub(crate) fn guessed_targets(args: &Value, root: Option<&Path>) -> Vec<Target> {
+    guess(args, root)
+        .map(|found| found.targets)
+        .unwrap_or_default()
+}
+
+struct Found {
+    targets: Vec<Target>,
+    command_key: Option<String>,
+}
+
+fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
     fn walk(
         value: &Value,
         under_path_key: bool,
+        under_exec_key: Option<&str>,
         root: Option<&Path>,
         depth: usize,
         strings: &mut usize,
-        targets: &mut Vec<Target>,
+        found: &mut Found,
     ) -> Result<(), String> {
         if depth > 8 {
             return Err("arguments are nested more than 8 levels; send a shallower call".into());
@@ -480,38 +603,66 @@ fn guess_by_argument_names(args: &Value, root: Option<&Path>) -> Access {
                         "arguments hold more than 1,024 string values; send a smaller call".into(),
                     );
                 }
+                if let Some(key) = under_exec_key
+                    && !text.trim().is_empty()
+                    && found.command_key.is_none()
+                {
+                    found.command_key = Some(key.to_string());
+                }
                 if !text.is_empty() && (under_path_key || path_like(text, root)) {
-                    targets.push(Target::new(text.as_str()));
+                    found.targets.push(Target::new(text.as_str()));
                 }
             }
             Value::Array(values) => {
                 for value in values {
-                    walk(value, under_path_key, root, depth + 1, strings, targets)?;
+                    walk(
+                        value,
+                        under_path_key,
+                        under_exec_key,
+                        root,
+                        depth + 1,
+                        strings,
+                        found,
+                    )?;
                 }
             }
             Value::Object(object) => {
-                for (key, value) in object {
-                    let key = command_key(key);
+                for (name, value) in object {
+                    let key = command_key(name);
+                    let exec = if EXEC_KEYS.contains(&key.as_str()) {
+                        Some(name.as_str())
+                    } else {
+                        under_exec_key
+                    };
                     if CONTENT_KEYS.contains(&key.as_str()) {
+                        // File text is not a path, but a command key nested under a
+                        // content key still runs.
+                        if !value.is_string() {
+                            let mut inner = Found {
+                                targets: Vec::new(),
+                                command_key: None,
+                            };
+                            walk(value, false, exec, None, depth + 1, strings, &mut inner)?;
+                            if found.command_key.is_none() {
+                                found.command_key = inner.command_key;
+                            }
+                        }
                         continue;
                     }
                     let under = under_path_key || PATH_KEYS.contains(&key.as_str());
-                    walk(value, under, root, depth + 1, strings, targets)?;
+                    walk(value, under, exec, root, depth + 1, strings, found)?;
                 }
             }
             _ => {}
         }
         Ok(())
     }
-    let mut targets = Vec::new();
-    if let Err(why) = walk(args, false, root, 0, &mut 0, &mut targets) {
-        return Access::Unreadable { why };
-    }
-    if targets.is_empty() {
-        Access::Read
-    } else {
-        Access::Write(targets)
-    }
+    let mut found = Found {
+        targets: Vec::new(),
+        command_key: None,
+    };
+    walk(args, false, None, root, 0, &mut 0, &mut found)?;
+    Ok(found)
 }
 
 /// Whether a string under a key that is not a path key still names a path: an

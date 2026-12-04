@@ -665,6 +665,25 @@ fn decide_line(
         pull_request,
         Some(std::path::Path::new(&ctx.root)),
     );
+    // A literal read-only session call or catalog lookup is proven to run nothing else
+    // ("Session discovery in planning steps"). Its code keeps the path reading only.
+    if matches!(access, Access::Unknown { .. })
+        && ctx.harness == "opencode"
+        && matches!(
+            crate::session_tools::session_call(tool, args),
+            Some(
+                crate::session_tools::SessionCall::ReadOnly
+                    | crate::session_tools::SessionCall::Discovery
+            )
+        )
+    {
+        let targets = crate::tools::guessed_targets(args, Some(std::path::Path::new(&ctx.root)));
+        access = if targets.is_empty() {
+            Access::Read
+        } else {
+            Access::Write(targets)
+        };
+    }
     // A line that the shell reader cannot read may still be proven read-only:
     // substitutions, plain assignments and loops around listed reads.
     if matches!(access, Access::Unknown { .. })
@@ -785,6 +804,17 @@ fn decide_line(
                     );
                 }
                 return check_runners(ctx, runners).unwrap_or(Decision::Allow);
+            }
+            // A tool that runs what the guard cannot read still writes its path-like
+            // values. Those writes pass the normal rules first.
+            if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+                let targets =
+                    crate::tools::guessed_targets(args, Some(std::path::Path::new(&ctx.root)));
+                if !targets.is_empty()
+                    && let Some(denial) = check_line_writes(ctx, None, targets, test_config_repair)
+                {
+                    return denial;
+                }
             }
             decide_unknown(ctx, tool, &why, args, wrapper_active)
         }

@@ -2753,6 +2753,17 @@ pub const SPECS: &[Spec] = &[
         check: check_claude_code_cwd,
     },
     Spec {
+        file: "adapter/claude-code-tools.jsonl",
+        id_prefix: "claude-code-tools.",
+        fields: &[
+            opt("evalFolders", Ty::StrList),
+            req("context", Ty::Obj),
+            req("hook", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: check_claude_code_cwd,
+    },
+    Spec {
         file: "adapter/session-learnings.jsonl",
         id_prefix: "session-learnings.",
         fields: &[
