@@ -98,6 +98,7 @@
                   "selectAll": { "$ref": "#/$defs/words" }
                 }
               },
+              "scriptOptions": { "$ref": "#/$defs/words" },
               "dependents": {
                 "type": "object",
                 "additionalProperties": false,

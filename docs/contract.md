@@ -2847,6 +2847,40 @@ that the file is inside the folder.
 The folder must exist inside the repository and its path must not pass through a symbolic link. If any check fails, the
 mutant runs the selected command. On Windows, the folder check always fails, so scoped forms run the selected command.
 
+A selected test command can also run a package script: `npm test`, `npm run <name>`, `pnpm test`, `pnpm <name>`,
+`yarn test`, `yarn <name>` or `bun run <name>`. The core names related tests for it only when it can prove the script's
+text plain. It uses the script rule of runner results at `build` (§11.1, "Runner results at `build`"):
+
+- The package manager passes arguments through to the script, and the selected command has no words after the script
+  name.
+- The script's text is the same at the run base and in the working tree.
+- The text holds only plain words and sets no variables.
+- The text starts with the runner of a related form as a bare program name, such as `vitest run` or `jest`.
+- Each word after the runner is one of the form's `scriptOptions`.
+
+| Form | Script options |
+| --- | --- |
+| `vitest run` | `--passWithNoTests`, `--silent`, `--no-color` |
+| `jest` | `--passWithNoTests`, `--silent`, `--ci`, `--colors` |
+
+The related command reaches the runner through the package manager in one of two ways:
+
+- **Through the script.** The form's arguments only add words after the runner, so the core appends them to the selected
+  command. npm needs `--` before them. pnpm, yarn and bun need no separator. So `npm test` becomes
+  `npm test -- --findRelatedTests <file> --bail`.
+- **Through `exec`.** A script cannot turn `vitest run` into `vitest related`. So the core runs the runner through the
+  manager's `exec`: `npm exec --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx`. The form's arguments
+  follow, then the script's options, which a recheck also keeps at its end. The prefix must be one of the pack's
+  `mutation.relatedPrefixes`. The script must have no `pre` or `post` script, because `exec` leaves it out.
+
+A script in another folder, named with `--dir`, `-C`, `--prefix` or `--cwd`, gets the file path relative to that folder,
+with the folder checks above. npm, yarn and bun have no `exec` form for another folder. A command that selects workspaces,
+such as `pnpm --filter web test` or `npm --workspace web test`, names no single script.
+
+In each of these cases, and when any check fails, the mutant runs the selected command. The one-off mutation reply has no
+run base, so it names no related tests through a script. The checks are in
+[`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
+
 The Rust pack names related tests when the selected test command is `cargo test`, with optional variable assignments
 before it. Only these words may follow `cargo test`:
 
@@ -3162,6 +3196,8 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
 - `mutation.related[].options`, with optional `keep`, `select` and `selectAll` word lists. They name the words that may
   follow `endsWith` in the selected command. `keep` words stay on the related command. Each `select` word takes a package
   name as the next word. Only a form with `package` has `options`. Without `options`, no word may follow `endsWith`.
+- `mutation.related[].scriptOptions`, a word list for a form without `package`. It names the words that may follow
+  `endsWith` in the text of a package script that the selected command runs. Each word starts with `-` and is not `--`.
 - `mutation.related[].dependents`, with `roots`, `args` and `each` word lists. `roots` lists the tested packages. `args`
   lists the packages that depend on `{package}`. The core adds `each` to the related command for each tested
   dependent, with its name as `{package}`. Only a form with `package` has `dependents`.

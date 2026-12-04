@@ -556,6 +556,44 @@ fn mutation_package_form_options_and_dependents_are_checked() {
 }
 
 #[test]
+fn mutation_script_options_are_options_of_a_file_form() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    let form = json!({
+        "endsWith":["runner","check"],
+        "args":["related","{file}"],
+        "requireTest":true,
+        "scriptOptions":["--quiet","--color=never"]
+    });
+    value["mutation"] = json!({"related":[form.clone()]});
+    assert!(parse("rust", &value.to_string()).is_ok());
+    for invalid in [
+        json!([]),
+        json!(["quiet"]),
+        json!(["--"]),
+        json!(["--{file}"]),
+        json!("--quiet"),
+    ] {
+        let mut changed = value.clone();
+        changed["mutation"]["related"][0]["scriptOptions"] = invalid.clone();
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(
+            error.message.contains("/mutation/related/0"),
+            "{invalid}: {error}"
+        );
+    }
+    // A form with a package reads no package script.
+    let mut changed = value.clone();
+    changed["mutation"]["related"][0]["args"] = json!(["check", "{package}"]);
+    changed["mutation"]["related"][0]["package"] =
+        json!({"manifest":"unit.conf","table":"unit","key":"name"});
+    let error = parse("rust", &changed.to_string()).unwrap_err();
+    assert!(
+        error.message.contains("/mutation/related/0/scriptOptions"),
+        "{error}"
+    );
+}
+
+#[test]
 fn mutation_stop_at_names_each_line_and_runs_one_test_alone() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     let valid =

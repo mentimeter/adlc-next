@@ -17,9 +17,13 @@
     "related": [
       {
         "endsWith": ["vitest", "run"], "args": ["related", "{file}", "--run", "--bail=1", "--isolate"], "requireTest": true,
+        "scriptOptions": ["--passWithNoTests", "--silent", "--no-color"],
         "recheck": { "args": ["run", "{file}", "--isolate"], "project": ["--project", "{project}"] }
       },
-      { "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true }
+      {
+        "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true,
+        "scriptOptions": ["--passWithNoTests", "--silent", "--ci", "--colors"]
+      }
     ]
   },
   "test": {

@@ -97,6 +97,61 @@ fn recheck_contract_matches_typescript_pack() {
 }
 
 #[test]
+fn script_related_contract_matches_typescript_pack() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let pack: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/typescript/pack.json")).unwrap())
+            .unwrap();
+    let related = pack["mutation"]["related"].as_array().unwrap();
+    let options = |ends_with: Value| {
+        related
+            .iter()
+            .find(|form| form["endsWith"] == ends_with)
+            .unwrap()["scriptOptions"]
+            .clone()
+    };
+    assert_eq!(
+        options(json!(["vitest", "run"])),
+        json!(["--passWithNoTests", "--silent", "--no-color"])
+    );
+    assert_eq!(
+        options(json!(["jest"])),
+        json!(["--passWithNoTests", "--silent", "--ci", "--colors"])
+    );
+    // Each `exec` form that the core writes must be a related prefix of the pack.
+    for prefix in [
+        json!(["npm", "exec", "--"]),
+        json!(["pnpm", "exec"]),
+        json!(["pnpm", "--dir", "{dir}", "exec"]),
+        json!(["yarn", "exec", "--"]),
+        json!(["bunx"]),
+    ] {
+        assert!(
+            pack["mutation"]["relatedPrefixes"]
+                .as_array()
+                .unwrap()
+                .contains(&prefix),
+            "{prefix}"
+        );
+    }
+    for text in [
+        "| `vitest run` | `--passWithNoTests`, `--silent`, `--no-color` |",
+        "| `jest` | `--passWithNoTests`, `--silent`, `--ci`, `--colors` |",
+        "The script's text is the same at the run base and in the working tree.",
+        "The text holds only plain words and sets no variables.",
+        "`npm test -- --findRelatedTests <file> --bail`",
+        "`npm exec --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx`",
+        "The script must have no `pre` or `post` script, because `exec` leaves it out.",
+        "npm, yarn and bun have no `exec` form for another folder.",
+        "names no single script",
+        "`mutation.related[].scriptOptions`",
+    ] {
+        assert!(contract.contains(text), "contract must describe {text}");
+    }
+}
+
+#[test]
 fn rust_related_contract_matches_the_rust_pack() {
     let root = vectors::repo_root();
     let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
