@@ -88,10 +88,13 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   generous, well above the expected time, and well below the time of the failure it catches.
 - A test starts git through `test_env::git()` in [test_env.rs](crates/adlc-conformance/src/test_env.rs). It keeps the
   global and system git config and inherited `GIT_*` variables out of the test. The `scripts` job runs
-  [test-git-starts.ts](.github/scripts/test-git-starts.ts), which rejects `Command::new("git")` in test code.
+  [test-git-starts.ts](.github/scripts/test-git-starts.ts), which rejects `Command::new("git")` in test code, in any
+  spelling, and a shell that runs git. It also rejects a test start of a program that is not a string literal,
+  unless the program is the test binary, a cargo-built binary, or an entry in its `PROGRAM_ALLOWED` list.
 - A core test builds its fixture repository with `crate::testutil::git` in
   [testutil.rs](crates/adlc-core/src/testutil.rs), not with the product helper `crate::git::git`. The product helper
-  runs git with the person's config. The same script rejects the product helper in test code.
+  runs git with the person's config. The same script rejects the product helper and its siblings `git_input`,
+  `git_read` and `git_read_raw` in test code, also through `use super::*` from a parent that imports them.
 - A unit test in another crate builds its fixture with `test_env::git_in`, or `test_env::git_in_with_input` when git
   reads standard input. A unit test does not write its own git helper function or closure around `test_env::git()`.
   It calls `test_env::git()` directly in the test function only when it needs the raw command. The same script

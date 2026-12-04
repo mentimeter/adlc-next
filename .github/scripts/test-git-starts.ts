@@ -1,4 +1,6 @@
-// Rejects a test that starts git directly, with `Command::new("git")`.
+// Rejects a test that starts git directly, with `Command::new("git")` in any spelling: a raw string, the
+// `.exe` name, a path, a `Command` imported under another name, or a shell that runs git. Also rejects a
+// test that starts a program it does not name with a string literal, unless the start is allowed below.
 // A test fixture starts git through `adlc_conformance::test_env::git()`, which keeps the computer's
 // global and system git config and inherited GIT_* variables out of the test.
 // Also rejects test code that names the product git helper `crate::git::git`, which runs git with the
@@ -14,14 +16,52 @@ import { dirname, join, posix } from "node:path";
 // The helper itself starts git.
 const HELPER = "crates/adlc-conformance/src/test_env.rs";
 
-const GIT_START = /Command::new\(\s*"git"\s*\)/g;
+// A program name that is git: `git`, `git.exe`, or a path that ends in one of them.
+const GIT_PROGRAM = /^(?:.*[\/\\])?git(?:\.exe)?$/i;
+
+// A program name that is a shell, which can start git from its script.
+const SHELL_PROGRAM = /^(?:.*[\/\\])?(?:sh|bash|dash|zsh|cmd|powershell|pwsh)(?:\.exe)?$/i;
+
+// A git command in a shell script. A lookup such as `command -v git` does not run git.
+const SHELL_GIT = /(?:^|(?<!\b(?:command\s+-v|which|type|hash))[\s;&|(`])git(?:\.exe)?(?:\s|$)/;
+
+// Programs that a test may start without a string literal: the test binary itself, and a binary that
+// cargo built for the test.
+const BUILT_PROGRAM = /^(?:std::env::current_exe\(\)[\s\S]*|env!\(\s*"CARGO_BIN_EXE_[^"]*"\s*\)|(?:[a-z_]+::)*BIN)$/;
+
+// Other test starts of a program that is not a string literal. Each names its file, the program
+// argument as written (spaces removed), and why the program is never git.
+export const PROGRAM_ALLOWED: readonly { path: string; program: string; reason: string }[] = [
+  {
+    path: "crates/adlc-core/src/github_token.rs",
+    program: "&gh",
+    reason: "a fake gh program that the test writes",
+  },
+  {
+    path: "crates/adlc-core/src/machine_lock.rs",
+    program: 'ifcfg!(windows){"cmd"}else{"true"}',
+    reason: "a program that exits at once; the cmd branch runs no script",
+  },
+  { path: "crates/adlc-core/tests/cli.rs", program: "&self.installed", reason: "the installed adlc-next binary" },
+  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "binary", reason: "the adlc-next binary" },
+  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "path", reason: "node, found on PATH" },
+  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "&node", reason: "node, found on PATH" },
+  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "script", reason: "a fake npm script" },
+  { path: "crates/adlc-packs/tests/command.rs", program: "perl", reason: "perl, found by the program lookup" },
+];
 
 // Test files that may name the product git helper. Add a path only with a reason in a comment.
 export const PRODUCT_GIT_ALLOWED: readonly string[] = [];
 
+// The product git helpers: `git`, and the siblings that write input or read.
+const PRODUCT_NAMES = "git(?:_input|_read|_read_raw)?";
+
 // The product git helper in any spelling: `crate::git::git`, `git::git` after `use crate::git`, a
 // closure or a function value that wraps it, and an import such as `use crate::git::{Repo, git}`.
-const PRODUCT_GIT = /\bgit\s*::\s*(?:git\b|\{[^{}]*\bgit\b(?!\s*::))/g;
+const PRODUCT_GIT = new RegExp(
+  `\\bgit\\s*::\\s*(?:${PRODUCT_NAMES}\\b|\\{[^{}]*\\b${PRODUCT_NAMES}\\b(?!\\s*::))`,
+  "g",
+);
 
 export type Finding = { path: string; line: number };
 
@@ -143,14 +183,23 @@ function childFolder(path: string): string {
 
 // Whether the index `at` of a file is test code, given every Rust file under crates/ and its source.
 function testCode(files: Map<string, string>): (path: string, at: number) => boolean {
-  // Files that are test code as a whole: integration tests, and modules declared under cfg(test).
+  // Files that are test code as a whole: integration tests, benches, examples, and modules declared
+  // under cfg(test). Ranges that are test code: cfg(test) items, and `#[test]` functions anywhere.
   const testFiles = new Set<string>();
   const testFolders: string[] = [];
   const ranges = new Map<string, [number, number][]>();
   for (const [path, source] of files) {
-    if (path.split("/").includes("tests")) testFiles.add(path);
+    if (path.split("/").some((part) => part === "tests" || part === "benches" || part === "examples")) {
+      testFiles.add(path);
+    }
     const items = testItems(source);
-    ranges.set(path, items.ranges);
+    const skipped = /#\[\s*test\s*\]/.test(source) ? stringsAndComments(source) : [];
+    const tests = /#\[\s*test\s*\]/.test(source)
+      ? functions(source, skipped)
+          .filter((body) => body.test)
+          .map(({ from, to }): [number, number] => [from, to])
+      : [];
+    ranges.set(path, [...items.ranges, ...tests]);
     for (const module of items.modules) {
       if (module.path) {
         testFiles.add(posix.normalize(posix.join(posix.dirname(path), module.path)));
@@ -177,14 +226,126 @@ function sorted(findings: Finding[]): Finding[] {
   return findings.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 }
 
-// The direct git starts in test code, given every Rust file under crates/ and its source.
+// A program start in a source file: where it is, its program argument as written, and the statement
+// after it.
+type Start = { at: number; program: string; rest: string };
+
+// The `Command::new(...)` starts in a source file outside strings and comments, also through a
+// `Command` imported under another name.
+function starts(source: string, skipped: [number, number][]): Start[] {
+  const code = (at: number) => !skipped.some(([from, to]) => at >= from && at < to);
+  const names = ["Command"];
+  for (const alias of source.matchAll(/\bCommand\s+as\s+([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    if (code(alias.index)) names.push(alias[1]);
+  }
+  const found: Start[] = [];
+  for (const match of source.matchAll(new RegExp(`\\b(?:${names.join("|")})\\s*::\\s*new\\s*\\(`, "g"))) {
+    if (!code(match.index)) continue;
+    const open = match.index + match[0].length - 1;
+    const close = closing(source, open, "(", ")");
+    // The statement after the start ends at a `;` at its own depth or at the bracket around it.
+    let end = close;
+    let depth = 0;
+    while (end < source.length) {
+      const skip = skipToken(source, end);
+      if (skip !== -1) {
+        end = skip;
+        continue;
+      }
+      const c = source[end];
+      if ("([{".includes(c)) depth += 1;
+      if (")]}".includes(c)) {
+        if (depth === 0) break;
+        depth -= 1;
+      }
+      if (c === ";" && depth === 0) break;
+      end += 1;
+    }
+    found.push({ at: match.index, program: source.slice(open + 1, close - 1).trim(), rest: source.slice(close, end) });
+  }
+  return found;
+}
+
+// The index after the bracket that closes the bracket at `open`.
+function closing(source: string, open: number, left: string, right: string): number {
+  let depth = 0;
+  let i = open;
+  while (i < source.length) {
+    const end = skipToken(source, i);
+    if (end !== -1) {
+      i = end;
+      continue;
+    }
+    if (source[i] === left) depth += 1;
+    if (source[i] === right) {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+// The value of a Rust string literal that is the whole of `text`, or undefined.
+function literal(text: string): string | undefined {
+  const raw = /^r(#*)"([\s\S]*)"\1$/.exec(text);
+  if (raw) return raw[2];
+  const plain = /^"((?:[^"\\]|\\[\s\S])*)"$/.exec(text);
+  return plain ? plain[1].replace(/\\([\\"])/g, "$1") : undefined;
+}
+
+// The values of the string literals in `text`.
+function literals(text: string): string[] {
+  const values: string[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const end = skipToken(text, i);
+    if (end === -1) {
+      i += 1;
+      continue;
+    }
+    const value = literal(text.slice(i, end));
+    if (value !== undefined) values.push(value);
+    i = end;
+  }
+  return values;
+}
+
+// The direct git starts in test code, given every Rust file under crates/ and its source: a start of
+// git by name or path, and a shell whose script runs git.
 export function findGitStarts(files: Map<string, string>): Finding[] {
   const isTest = testCode(files);
   const findings: Finding[] = [];
   for (const [path, source] of files) {
-    if (path === HELPER) continue;
-    for (const match of source.matchAll(GIT_START)) {
-      if (isTest(path, match.index)) findings.push({ path, line: lineOf(source, match.index) });
+    if (path === HELPER || !/::\s*new\s*\(/.test(source)) continue;
+    for (const start of starts(source, stringsAndComments(source))) {
+      if (!isTest(path, start.at)) continue;
+      const program = literal(start.program);
+      if (program === undefined) continue;
+      const shellGit = SHELL_PROGRAM.test(program) && literals(start.rest).some((text) => SHELL_GIT.test(text));
+      if (GIT_PROGRAM.test(program) || shellGit) findings.push({ path, line: lineOf(source, start.at) });
+    }
+  }
+  return sorted(findings);
+}
+
+// The starts in test code of a program that is not a string literal, given every Rust file under
+// crates/ and its source. Such a program could be git. A start of the test binary, a cargo-built
+// binary, or an entry of `allowed` does not count.
+export function findUncheckedPrograms(
+  files: Map<string, string>,
+  allowed: readonly { path: string; program: string }[] = PROGRAM_ALLOWED,
+): Finding[] {
+  const isTest = testCode(files);
+  const findings: Finding[] = [];
+  for (const [path, source] of files) {
+    if (path === HELPER || !/::\s*new\s*\(/.test(source)) continue;
+    for (const start of starts(source, stringsAndComments(source))) {
+      if (!isTest(path, start.at) || literal(start.program) !== undefined) continue;
+      const program = start.program.replace(/\s+/g, "");
+      if (BUILT_PROGRAM.test(program)) continue;
+      if (allowed.some((entry) => entry.path === path && entry.program === program)) continue;
+      findings.push({ path, line: lineOf(source, start.at) });
     }
   }
   return sorted(findings);
@@ -213,19 +374,93 @@ export function findProductGitCalls(
   allowed: readonly string[] = PRODUCT_GIT_ALLOWED,
 ): Finding[] {
   const isTest = testCode(files);
+  const parents = declaringFiles(files);
   const findings: Finding[] = [];
   for (const [path, source] of files) {
     if (allowed.includes(path)) continue;
-    const matches = [...source.matchAll(PRODUCT_GIT)].filter((match) => isTest(path, match.index));
-    if (matches.length === 0) continue;
     const skipped = stringsAndComments(source);
-    for (const match of matches) {
-      const at = match.index;
-      if (skipped.some(([from, to]) => at >= from && at < to)) continue;
-      findings.push({ path, line: lineOf(source, at) });
+    const code = (at: number) => !skipped.some(([from, to]) => at >= from && at < to);
+    const spellings = [PRODUCT_GIT];
+    // A module imported under another name: `use crate::git as g;` and then `g::git(...)`.
+    for (const alias of source.matchAll(/\buse\s+(?:crate|adlc_core|super(?:\s*::\s*super)*)\s*::\s*git\s+as\s+([A-Za-z_]\w*)/g)) {
+      if (!code(alias.index)) continue;
+      spellings.push(new RegExp(`\\b${alias[1]}\\s*::\\s*(?:${PRODUCT_NAMES}\\b|\\{[^{}]*\\b${PRODUCT_NAMES}\\b(?!\\s*::))`, "g"));
+    }
+    for (const spelling of spellings) {
+      for (const match of source.matchAll(spelling)) {
+        if (isTest(path, match.index) && code(match.index)) findings.push({ path, line: lineOf(source, match.index) });
+      }
+    }
+    // A test module that takes the product helper from its parent through `use super::*`, and calls it by
+    // its bare name.
+    for (const { from, to, parent } of globTestModules(path, source, files, parents)) {
+      const names = productImports(parent);
+      const range = source.slice(from, to);
+      for (const name of names) {
+        // The module calls its own helper of that name: an import, a function or a binding.
+        const rebound = new RegExp(`\\buse\\b[^;]*\\b${name}\\b[^;]*;|\\bfn\\s+${name}\\b|\\blet\\s+(?:mut\\s+)?${name}\\b`);
+        if (rebound.test(range)) continue;
+        for (const call of range.matchAll(new RegExp(`(?<![\\w:.])${name}\\s*\\(`, "g"))) {
+          const at = from + call.index;
+          if (code(at)) findings.push({ path, line: lineOf(source, at) });
+        }
+      }
     }
   }
-  return sorted(findings);
+  return sorted(findings.filter((finding, i) => findings.findIndex((other) => other.path === finding.path && other.line === finding.line) === i));
+}
+
+// The product git helpers that a source file imports by their bare names, outside test code.
+function productImports(source: string): string[] {
+  const names = new Set<string>();
+  const skipped = stringsAndComments(source);
+  const { ranges } = testItems(source);
+  const outside = (at: number) =>
+    !skipped.some(([from, to]) => at >= from && at < to) && !ranges.some(([from, to]) => at >= from && at < to);
+  for (const use of source.matchAll(/\buse\s+(?:crate|adlc_core|super(?:\s*::\s*super)*)\s*::\s*git\s*::\s*(\{[^{}]*\}|[A-Za-z_]\w*)\s*;/g)) {
+    if (!outside(use.index)) continue;
+    for (const item of use[1].replace(/[{}]/g, "").split(",")) {
+      const name = item.trim();
+      if (new RegExp(`^${PRODUCT_NAMES}$`).test(name)) names.add(name);
+    }
+  }
+  return [...names];
+}
+
+// For each module file declared under cfg(test), the file that declares it.
+function declaringFiles(files: Map<string, string>): Map<string, string> {
+  const parents = new Map<string, string>();
+  for (const [path, source] of files) {
+    for (const module of testItems(source).modules) {
+      if (module.path) {
+        parents.set(posix.normalize(posix.join(posix.dirname(path), module.path)), path);
+        continue;
+      }
+      const folder = childFolder(path);
+      parents.set(`${folder}/${module.name}.rs`, path);
+      parents.set(`${folder}/${module.name}/mod.rs`, path);
+    }
+  }
+  return parents;
+}
+
+// The test code of a file that glob-imports its parent module, with the source of that parent: each
+// inline cfg(test) item with `use super::*`, or the whole file when a parent declares it under
+// cfg(test) and it has `use super::*`.
+function globTestModules(
+  path: string,
+  source: string,
+  files: Map<string, string>,
+  parents: Map<string, string>,
+): { from: number; to: number; parent: string }[] {
+  const glob = /\buse\s+super\s*::\s*\*\s*;/;
+  const parentPath = parents.get(path);
+  if (parentPath !== undefined) {
+    return glob.test(source) ? [{ from: 0, to: source.length, parent: files.get(parentPath) ?? "" }] : [];
+  }
+  return testItems(source)
+    .ranges.filter(([from, to]) => glob.test(source.slice(from, to)))
+    .map(([from, to]) => ({ from, to, parent: source }));
 }
 
 // The function bodies in a source file, with whether each is a `#[test]` function.
@@ -328,9 +563,11 @@ function main(): void {
   const starts = findGitStarts(files);
   const productCalls = findProductGitCalls(files);
   const localHelpers = findLocalGitHelpers(files);
-  if (starts.length === 0 && productCalls.length === 0 && localHelpers.length === 0) {
+  const unchecked = findUncheckedPrograms(files);
+  if (starts.length === 0 && productCalls.length === 0 && localHelpers.length === 0 && unchecked.length === 0) {
     console.log(
-      `No direct git starts, no product git helper and no local git helper in test code (${files.size} Rust files read).`,
+      `No direct git starts, no unchecked program starts, no product git helper and no local git helper in test code ` +
+        `(${files.size} Rust files read).`,
     );
     return;
   }
@@ -348,6 +585,13 @@ function main(): void {
       `${productCalls.length} test uses of crate::git::git run git with the person's config. ` +
         `Build the fixture with crate::testutil::git (or adlc_conformance::test_env::git()) instead. ` +
         `If the test checks the product helper itself, add its file to PRODUCT_GIT_ALLOWED with a reason.`,
+    );
+  }
+  for (const { path, line } of unchecked) console.error(`${path}:${line}: starts a program that is not a string literal.`);
+  if (unchecked.length > 0) {
+    console.error(
+      `${unchecked.length} test program starts name their program with an expression, which could be git. ` +
+        `Name the program with a string literal, or add the start to PROGRAM_ALLOWED with the reason it is never git.`,
     );
   }
   for (const { path, line } of localHelpers) console.error(`${path}:${line}: starts git in a local helper.`);

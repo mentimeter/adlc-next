@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { PRODUCT_GIT_ALLOWED, findGitStarts, findLocalGitHelpers, findProductGitCalls } from "./test-git-starts.ts";
+import { existsSync, readFileSync as read } from "node:fs";
+import {
+  PRODUCT_GIT_ALLOWED,
+  PROGRAM_ALLOWED,
+  findGitStarts,
+  findLocalGitHelpers,
+  findProductGitCalls,
+  findUncheckedPrograms,
+} from "./test-git-starts.ts";
 
 const find = (files: Record<string, string>) => findGitStarts(new Map(Object.entries(files)));
 
@@ -91,6 +99,102 @@ test("the helper call is not a direct git start", () => {
   assert.deepEqual(find({ "crates/a/tests/repo.rs": "adlc_conformance::test_env::git().arg(\"init\");\n" }), []);
 });
 
+test("git started by its exe name, a path, a raw string, or a renamed Command is found", () => {
+  const source = [
+    "use std::process::Command as Cmd;",
+    "fn f() {",
+    '    Command::new("git.exe");',
+    '    Command::new("/usr/bin/git");',
+    '    Command::new(r"C:\\Program Files\\Git\\cmd\\git.exe");',
+    '    Command::new(r#"git"#);',
+    '    Cmd::new("git");',
+    '    Command::new("gitk");',
+    '    Command::new("/usr/bin/git-lfs");',
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    find({ "crates/a/tests/repo.rs": source }).map((finding) => finding.line),
+    [3, 4, 5, 6, 7],
+  );
+});
+
+test("a shell that runs git is found, and a shell that only looks git up is not", () => {
+  const source = [
+    "fn f() {",
+    '    Command::new("sh").args(["-c", "git init && git commit -m x"]).status();',
+    '    Command::new("bash").arg("-c").arg("cd repo; git add .").status();',
+    '    Command::new("cmd").args(["/C", "git status"]).status();',
+    '    Command::new("sh").args(["-c", "command -v git"]).output();',
+    '    Command::new("sh").args(["-c", "echo legit"]).output();',
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    find({ "crates/a/tests/repo.rs": source }).map((finding) => finding.line),
+    [2, 3, 4],
+  );
+});
+
+test("a test function outside a cfg(test) item, and benches and examples, are test code", () => {
+  const files = {
+    "crates/a/src/lib.rs": 'pub fn product() { Command::new("git"); }\n#[test]\nfn t() { Command::new("git"); }\n',
+    "crates/a/benches/speed.rs": 'fn f() { Command::new("git"); }\n',
+    "crates/a/examples/demo.rs": 'fn f() { Command::new("git"); }\n',
+  };
+  assert.deepEqual(find(files), [
+    { path: "crates/a/benches/speed.rs", line: 1 },
+    { path: "crates/a/examples/demo.rs", line: 1 },
+    { path: "crates/a/src/lib.rs", line: 3 },
+  ]);
+});
+
+const findUnchecked = (files: Record<string, string>, allowed?: { path: string; program: string }[]) =>
+  findUncheckedPrograms(new Map(Object.entries(files)), allowed);
+
+test("a test start of a program in a constant, a variable or an owned string is found", () => {
+  const source = [
+    'const GIT: &str = "git";',
+    "fn f(program: &Path) {",
+    "    Command::new(GIT);",
+    "    Command::new(program);",
+    '    Command::new(String::from("git"));',
+    '    Command::new("git".to_string());',
+    '    Command::new(format!("{}", "git"));',
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    findUnchecked({ "crates/a/tests/repo.rs": source }).map((finding) => finding.line),
+    [3, 4, 5, 6, 7],
+  );
+});
+
+test("the test binary, a cargo-built binary, an allowed start, and product code are not unchecked", () => {
+  const test = [
+    "fn f(script: &Path) {",
+    "    Command::new(std::env::current_exe().unwrap());",
+    '    Command::new(env!("CARGO_BIN_EXE_adlc-next"));',
+    "    Command::new(support::BIN);",
+    "    Command::new(BIN);",
+    "    Command::new(script);",
+    '    Command::new("node");',
+    "}",
+  ].join("\n");
+  const files = {
+    "crates/a/tests/repo.rs": test,
+    "crates/a/src/lib.rs": "pub fn f(program: &Path) { Command::new(program); }\n",
+  };
+  assert.deepEqual(findUnchecked(files, [{ path: "crates/a/tests/repo.rs", program: "script" }]), []);
+  assert.deepEqual(findUnchecked(files, []), [{ path: "crates/a/tests/repo.rs", line: 6 }]);
+});
+
+test("each allowed program start names a reason, and is still in its file", () => {
+  for (const { path, program, reason } of PROGRAM_ALLOWED) {
+    assert.ok(reason.length > 0, `${path} ${program}`);
+    const file = new URL(`../../${path}`, import.meta.url);
+    assert.ok(existsSync(file), path);
+    assert.ok(read(file, "utf8").replace(/\s+/g, "").includes(`::new(${program})`), `${path} ${program}`);
+  }
+});
+
 const findProduct = (files: Record<string, string>, allowed?: string[]) =>
   findProductGitCalls(new Map(Object.entries(files)), allowed);
 
@@ -165,7 +269,7 @@ test("the fixture helpers, strings, and comments are not the product git helper"
     "#[cfg(test)]",
     "mod tests {",
     "    use crate::testutil::git;",
-    "    use crate::git::{Repo, git_input};",
+    "    use crate::git::{Repo, discover};",
     "    use crate::git::fixtures::{Repo, git};",
     "    /// It has the shape of [`crate::git::git`], which runs the person's git.",
     "    // git::git(top, args) would read the global config.",
@@ -176,6 +280,66 @@ test("the fixture helpers, strings, and comments are not the product git helper"
     "}",
   ].join("\n");
   assert.deepEqual(findProduct({ "crates/adlc-core/src/x.rs": source }), []);
+});
+
+test("the sibling product helpers for input and read are found in test code", () => {
+  const source = [
+    "#[cfg(test)]",
+    "mod tests {",
+    '    fn a(top: &Path) { crate::git::git_input(top, &["hash-object", "--stdin"], b"x").unwrap(); }',
+    '    fn b(top: &Path) { crate::git::git_read(top, &["rev-parse", "HEAD"]).unwrap(); }',
+    "    use crate::git::{Repo, git_read_raw};",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    findProduct({ "crates/adlc-core/src/x.rs": source }).map((finding) => finding.line),
+    [3, 4, 5],
+  );
+});
+
+test("a product helper through a renamed module import is found", () => {
+  const source = [
+    "#[cfg(test)]",
+    "mod tests {",
+    "    use crate::git as g;",
+    '    fn a(top: &Path) { g::git(top, &["init"]).unwrap(); }',
+    '    fn b(top: &Path) { g::discover(top).unwrap(); }',
+    "}",
+  ].join("\n");
+  assert.deepEqual(findProduct({ "crates/adlc-core/src/x.rs": source }), [
+    { path: "crates/adlc-core/src/x.rs", line: 4 },
+  ]);
+});
+
+test("a bare call of a product helper that a test module takes from its parent is found", () => {
+  const parent = [
+    "use crate::git::{Repo, git, git_input};",
+    'pub fn product(top: &Path) { git(top, &["status"]).unwrap(); }',
+    "#[cfg(test)]",
+    "mod tests {",
+    "    use super::*;",
+    "    #[test]",
+    '    fn t() { git(top, &["commit", "-m", "x"]).unwrap(); git_input(top, &["mktree"], b"").unwrap(); }',
+    "}",
+    "#[cfg(test)]",
+    "mod fixture_tests {",
+    "    use super::*;",
+    "    use crate::testutil::git;",
+    "    #[test]",
+    '    fn t() { git(top, &["commit", "-m", "x"]).unwrap(); }',
+    "}",
+    "#[cfg(test)]",
+    "mod file_tests;",
+  ].join("\n");
+  const files = {
+    "crates/adlc-core/src/step.rs": parent,
+    "crates/adlc-core/src/step/file_tests.rs": 'use super::*;\nfn t() { git(top, &["init"]).unwrap(); }\n',
+    "crates/adlc-core/src/other.rs": 'use crate::git::Repo;\n#[cfg(test)]\nmod tests { use super::*; fn t() { git(top, &["init"]); } }\n',
+  };
+  assert.deepEqual(findProduct(files), [
+    { path: "crates/adlc-core/src/step.rs", line: 7 },
+    { path: "crates/adlc-core/src/step/file_tests.rs", line: 2 },
+  ]);
 });
 
 test("an allowed file may name the product git helper", () => {
