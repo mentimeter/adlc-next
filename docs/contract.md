@@ -9810,6 +9810,8 @@ prints the core's output unchanged. The core holds the mapping:
   `session_id` as its parent. A stop with `agent_id` sends nothing.
 - `tool-before` carries `harness: "claude-code"`. The core accepts `opencode` and `claude-code` there and refuses any
   other value. The field picks the message tools ("Message tools") and the tool names in denials.
+- When the hook input has a non-empty `scratchpad_dir` text, `tool-before` carries it as `scratchpad`. A
+  `scratchpad` that is not a text is a bad request. See "Agent notes".
 - The `post-tool-use` hook reads only `AskUserQuestion` calls. Every other tool passes in silence. See "Owner
   questions under Claude Code" below.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
@@ -10346,17 +10348,40 @@ this rule.
 
 #### Agent notes
 
-The guard denies every write outside the repository. This includes the system temp folder and a harness's own
-scratch folder. An agent keeps notes, such as a friction log, in one of these places:
+The guard denies every write outside the repository. This includes the system temp folder and every scratch folder
+except the harness's scratchpad (below). An agent keeps notes, such as a friction log, in one of these places:
 
 - its reply in the chat;
 - a path that the open step may write;
+- the harness's scratchpad, when the harness names one. Every step may write it;
 - a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
 
-The owner adds the folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part or a link
-that leads out of the folder gets the normal rules for its real place. The denial of a write outside the repository
-names these places in its next action. The `tool-before.notes-*`
-[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+The owner adds a `harnessOwned` folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part
+or a link that leads out of the folder gets the normal rules for its real place. The denial of a write outside the
+repository names these places in its next action.
+
+The scratchpad is a per-session folder outside the repository. Only the harness names it, in the `scratchpad` field
+of `tool-before`. No config file, tool argument or environment variable names it.
+
+The Claude Code adapter fills the field from the `scratchpad_dir` field of its hook input. The guard uses the folder
+only when all of these hold:
+
+- the path is absolute;
+- the folder exists as a real folder, not a link, and other users cannot write it;
+- the folder does not hold the repository, and the repository does not hold it;
+- the guard checks real places on disk. On Windows it does not, so there the guard never uses the folder.
+
+A write passes in the scratchpad only when it is a plain write, such as a file tool write, a redirect or `mkdir`. Its
+real place on disk must also be inside the folder. These writes keep the denial for a path outside the repository:
+
+- a path with a `..` part, or one that a link leads out of the folder. A path that leads into the repository gets the
+  repository's rules;
+- a broken link, or an existing file with more than one hard link;
+- a part named `.git` or ending in `.git`;
+- a link or hard link made in the folder, and a removal or move of a path in it;
+- any write during the test config repair, as for `harnessOwned`.
+
+The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 #### The signing check
 

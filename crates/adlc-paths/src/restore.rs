@@ -145,6 +145,7 @@ mod tests {
             may_write: vec![".adlc/changes/T-x/review-r1-correctness.json".into()],
             frozen: frozen.iter().map(|p| p.to_string()).collect(),
             harness_owned: vec![],
+            scratchpad: None,
         }
     }
 

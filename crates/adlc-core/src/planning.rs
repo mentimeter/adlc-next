@@ -1045,6 +1045,7 @@ pub(crate) mod tests {
             may_write: vec![format!(".adlc/changes/{RUN}/**")],
             frozen: vec![],
             harness_owned: vec![],
+            scratchpad: None,
         };
         assert_eq!(
             adlc_paths::decide::decide(&ctx, "bash", &serde_json::json!({"command": command})),
