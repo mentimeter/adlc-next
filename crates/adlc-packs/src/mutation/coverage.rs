@@ -218,6 +218,12 @@ fn measured(record: &Value, key: &str) -> bool {
     record["key"] == key && record["status"] == "measured" && record["units"].is_array()
 }
 
+/// True when the record names every unit of the command under `key`. Only then can it
+/// choose tests: a unit that is not measured yet could run any line.
+fn usable(record: &Value, key: &str) -> bool {
+    measured(record, key) && record["complete"] == true
+}
+
 /// Measures, for each full command with enough pending mutants, which units run the
 /// mutated lines of its files. It saves what it learns in `records`, by full command.
 /// A record that cannot be made says why, and its mutants run as without coverage.
@@ -254,7 +260,19 @@ pub(crate) fn measure(
             record["key"] == ctx.key
                 && (record["status"] == "unavailable" || record["complete"] == true)
         });
-        if done || pending.get(command).copied().unwrap_or(0) < MIN_MUTANTS || left().is_zero() {
+        if done || left().is_zero() {
+            continue;
+        }
+        let waiting = pending.get(command).copied().unwrap_or(0);
+        if waiting < MIN_MUTANTS {
+            // A measurement builds everything once more and runs every unit once. With so
+            // few mutants, that costs more than the full runs it could save.
+            if !records.get(command).is_some_and(|r| measured(r, ctx.key)) {
+                records.insert(
+                    command.to_owned(),
+                    json!({"key":ctx.key,"status":"skipped","pending":waiting,"minimum":MIN_MUTANTS}),
+                );
+            }
             continue;
         }
         let (_, keep, form) = files
@@ -321,6 +339,14 @@ pub(crate) fn measure(
             note("the checkout has no canonical path.".into());
             continue;
         };
+        // A mutated file behind a link, or outside the checkout, has no sure name in a report.
+        if files
+            .keys()
+            .any(|file| top.join(file).canonicalize().ok() != Some(top.join(file)))
+        {
+            note("a mutated file is behind a link or outside the checkout.".into());
+            continue;
+        }
         let sources = files
             .keys()
             .filter_map(|file| top.join(file).to_str().map(str::to_owned))
@@ -426,14 +452,15 @@ pub(crate) fn measure(
     Ok(())
 }
 
-/// The words of the first `count` measured units that passed and cover `line` of `file`,
-/// and how many such units there are.
-fn covering(record: &Value, count: usize, file: &str, line: usize) -> (usize, Vec<String>) {
+/// The words of the units that may run `line` of `file`, and how many there are. A unit
+/// that passed counts when its report holds the line. A unit that did not pass is unknown,
+/// so it always counts.
+fn covering(record: &Value, file: &str, line: usize) -> (usize, Vec<String>) {
     let mut units = 0;
     let mut words = Vec::new();
-    for unit in record["units"].as_array().into_iter().flatten().take(count) {
-        let covers = unit["passed"] == true
-            && unit["lines"][file]
+    for unit in record["units"].as_array().into_iter().flatten() {
+        let covers = unit["passed"] != true
+            || unit["lines"][file]
                 .as_array()
                 .is_some_and(|lines| lines.iter().any(|l| l.as_u64() == Some(line as u64)));
         if !covers {
@@ -443,9 +470,7 @@ fn covering(record: &Value, count: usize, file: &str, line: usize) -> (usize, Ve
             continue;
         };
         units += 1;
-        for word in select {
-            words.push(word);
-        }
+        words.extend(select);
     }
     (units, words)
 }
@@ -464,10 +489,8 @@ pub(crate) fn subsets(
         .filter(|mutant| mutant.outcome == "pending")
         .filter_map(|mutant| {
             let (command, keep, _) = base(prepared, selected, &mutant.file)?;
-            let record = records
-                .get(command)
-                .filter(|record| measured(record, key))?;
-            let (units, words) = covering(record, usize::MAX, &mutant.file, mutant.line);
+            let record = records.get(command).filter(|record| usable(record, key))?;
+            let (units, words) = covering(record, &mutant.file, mutant.line);
             let subset = if units == 0 {
                 None
             } else {
@@ -480,8 +503,7 @@ pub(crate) fn subsets(
 
 /// True when a saved kill by covering tests has its own evidence under the result's key:
 /// the baseline of its full command passed, and the measurement of that command gives the
-/// mutant's command for its file and line. A measurement grows in listing order,
-/// so the command may come from any leading part of it.
+/// mutant's command for its file and line.
 pub(crate) fn verified(result: &Value, mutant: &Value) -> bool {
     let (Some(key), Some(command), Some(file), Some(line)) = (
         result["key"].as_str(),
@@ -500,7 +522,6 @@ pub(crate) fn verified(result: &Value, mutant: &Value) -> bool {
             .into_iter()
             .flatten()
             .any(|(related, record)| {
-                let count = record["units"].as_array().map_or(0, Vec::len);
                 let Ok(keep) = serde_json::from_value::<Vec<String>>(record["keep"].clone()) else {
                     return false;
                 };
@@ -509,12 +530,11 @@ pub(crate) fn verified(result: &Value, mutant: &Value) -> bool {
                 let baseline = (result["testCommand"] == related.as_str()
                     && result["baselineMs"].is_u64())
                     || related::passed(&result["relatedBaselines"][related], key, related);
-                measured(record, key)
+                let (units, words) = covering(record, file, line);
+                usable(record, key)
                     && baseline
-                    && (1..=count).any(|count| {
-                        let (units, words) = covering(record, count, file, line);
-                        units > 0 && with_words(related, &keep, &words).as_deref() == Some(command)
-                    })
+                    && units > 0
+                    && with_words(related, &keep, &words).as_deref() == Some(command)
             })
 }
 

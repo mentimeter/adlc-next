@@ -2940,13 +2940,13 @@ The **full command** of a mutant is the command that it runs without coverage. T
 baseline passed. Otherwise it is the selected command. The selected command has covering tests only when the pack's
 related form matches it, so only words that the form's `options` name follow the runner.
 
-These rules keep the verdict as strict:
+Coverage only chooses which tests run first. It never decides an outcome. These rules keep the verdict as strict:
 
 - The covering tests can only kill a mutant. They never make a survivor, a timeout or an unviable mutant.
-- A kill needs a failed test. The run stops at a failed test that also fails alone (see "Mutation: stopping at the
-  first failed test"), or it exits with a failure and reports a failed test (see "Mutation: outcomes").
-- Anything else proves nothing. This covers a pass, a timeout, a build error and a unit that no longer exists. The
-  `syntaxCheck` never makes a kill here.
+- A kill needs the evidence of "Mutation: stopping at the first failed test". The run stops at the failed-test line
+  of a test that passed in the baseline of the full command. Then that test, run alone, fails with the same line.
+- Anything else proves nothing. This covers a pass, a timeout, a build error, a unit that no longer exists, a failed
+  test that the baseline does not name and a test that passes alone. The `syntaxCheck` never makes a kill here.
 - Then the full command runs with `min(per-mutant limit, time left)` and decides the outcome as without coverage. So a
   mutant is `survived` only after the full command passed.
 - A mutant on a line that no measured unit runs has no covering tests. It runs the full command at once.
@@ -2978,14 +2978,16 @@ tree, with the pack's `env` set:
   `target.kind`, `target.name` and `profile.test`. With `profile.test` true, it names a unit of the first kind in
   `target.kind`. Otherwise it names a program that the report also reads, when the pack's `objects` list its kind.
 - The core leaves out a unit whose kind the pack does not name, and a unit whose name starts with `-`.
-- A unit that fails or gives no whole report is recorded as not passed. It never covers a line. A unit that the end
-  of the measurement's time cuts is not recorded.
+- A unit that fails or gives no whole report is recorded as not passed. What it runs is unknown, so every covering
+  command includes it. A unit that the end of the measurement's time cuts is not recorded.
+- Each unit runs alone, and the core empties the raw profile folder before it.
 - The report is in the lcov form. A `DA:<line>,<count>` line with a count above zero, after the `SF:<file>` line of
   a mutated file, means that the unit runs that line.
 - The Rust `env` builds into a folder of its own inside the run's state, outside the checkout. So the measured build
   never replaces the build that the mutants use. The core removes that folder when no mutant is pending.
 - The measurement may use at most half of the time left when it starts. A later call with the same key measures the
-  units that are left. Until then, a mutant uses the units that are measured.
+  units that are left. Until every unit is measured, the record chooses no tests and each mutant runs its full command.
+- With fewer than 4 pending mutants, the record has the status `skipped`, with `pending` and `minimum`.
 - After the measurement, the core checks that no file changed, as for a related baseline.
 
 **When coverage cannot be measured.** The mutants of that full command run as without coverage, and the record says
@@ -2993,7 +2995,12 @@ why in `note`. The step summary repeats the note. This holds when:
 
 - a coverage program is missing. The note names it and gives the pack's `fix`,
 - the build and list command fails, or does not finish in its share of the time,
-- the list names no unit.
+- the list or a report is cut at 8 MiB,
+- the list names no unit,
+- a mutated file is behind a symbolic link or outside the checkout.
+
+With `tools`, a program counts only as a file in the folder that the active toolchain names. A program of the same
+name on `PATH` does not count.
 
 `adlc-next doctor` reports the programs (§7.1, "Pack tools").
 
@@ -3001,7 +3008,7 @@ why in `note`. The step summary repeats the note. This holds when:
 
 | Field | Meaning |
 |---|---|
-| `status` | `measured` or `unavailable` |
+| `status` | `measured`, `unavailable` or `skipped` |
 | `note` | Why coverage is not used. Only with `unavailable`. |
 | `complete` | False while units are left to measure |
 | `units` | For each measured unit: `select`, `passed`, `ms` and `lines`, the mutated lines that it runs, by file |
@@ -3022,11 +3029,12 @@ the full command with `tests: related` or `tests: selected`. So `subset.killed`,
 and `ms` less `subset.ms` is the time of the full command.
 
 A saved kill by covering tests is reused only with its own evidence under the same key: the passing baseline of its
-full command, and a measurement that gives the same covering command for the mutant's file and line. Otherwise the mutant runs again.
+full command, and a complete measurement that gives the same covering command for the mutant's file and line.
+Otherwise the mutant runs again. A new cache key, such as after a source change, starts a new measurement.
 
 The checks are:
 
-- `only_a_reported_failed_test_is_a_kill_by_the_covering_tests`,
+- `only_a_named_baseline_test_that_fails_again_alone_is_a_kill_by_the_covering_tests`,
   `a_full_run_after_the_covering_tests_without_its_full_limit_stays_pending`,
   `a_mutant_without_a_covering_unit_runs_the_full_command_at_once`,
   `measurement_keeps_the_units_that_pass_and_the_mutated_lines_they_run`,
@@ -3277,9 +3285,12 @@ progress.
 #### Mutation: known limits
 
 - **Covering tests.** The measurement uses a build with coverage instrumentation, which can differ from the build
-  that the mutants use. A unit can then miss a line, or pass alone when it would not. That costs time or adds a full
-  run, not a survivor: a kill still needs a failed test in the build that the mutants use. A test that fails alone but
-  passes in the full command can kill a mutant, as for a stop at the first failed test.
+  that the mutants use. A unit can then miss a line. A test that starts a program without its environment loses that
+  program's coverage, so its lines look uncovered. Both cost a full run, not a survivor: a kill still needs a failed
+  test in the build that the mutants use.
+- **Where covering tests save time.** They save time for a mutant that a test in few units kills. They save little
+  for a mutant that the first unit of the full command kills, because the run stops there already. A survivor costs
+  more: the covering command and then the full command.
 - **Profiles outside the coverage folder.** The pack's `env` tells each measured program where to write its raw
   profile. A test that starts a program without that environment can leave a profile file in the checkout. The core
   then refuses with the cause `code-changed`, as for any test command that changes files.

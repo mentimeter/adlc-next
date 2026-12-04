@@ -93,7 +93,7 @@ fn result() -> &'static Value {
     RESULT.get_or_init(|| {
         let scratch = workspace("coverage-cargo");
         let result = mutate_reply(
-            &json!({"repo":scratch.path,"pack":"rust","testCommand":"cargo test",
+            &json!({"repo":scratch.path,"pack":"rust","testCommand":"cargo test","coverage":true,
             "changed":[{"file":"base/src/lib.rs","lines":null}]}),
         );
         assert!(result["mutants"].is_array(), "{result}");
@@ -207,12 +207,17 @@ fn rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_comman
 fn rust_run_with_few_mutants_measures_no_coverage() {
     let scratch = workspace("coverage-cargo-few");
     let result = mutate_reply(
-        &json!({"repo":scratch.path,"pack":"rust","testCommand":"cargo test",
+        &json!({"repo":scratch.path,"pack":"rust","testCommand":"cargo test","coverage":true,
         "changed":[{"file":"base/src/lib.rs","lines":[9]}]}),
     );
     let mutants = on_lines(&result, IDLE);
     assert!(mutants.len() < 4, "{result}");
-    assert_eq!(result["coverage"], json!({}), "{result}");
+    assert_eq!(result["coverage"][RELATED]["status"], "skipped", "{result}");
+    assert_eq!(
+        result["coverage"][RELATED]["pending"],
+        mutants.len(),
+        "{result}"
+    );
     for mutant in mutants {
         assert_eq!(mutant["outcome"], "killed", "{result}");
         assert_eq!(mutant["tests"], "related", "{result}");

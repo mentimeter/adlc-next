@@ -373,9 +373,9 @@ impl CommandRunner<'_> {
     }
 
     /// Runs only the units that cover the mutant's line. True only for a proven kill: the
-    /// run stopped at a failed test that also fails alone, or it ended with a failure and
-    /// a reported failed test. A pass, a timeout and a failure without a reported failed
-    /// test, such as a build error, prove nothing.
+    /// run stopped at the failed-test line of a test that passed in the full command's
+    /// baseline, and that test fails again alone. A pass, a timeout, a build error and any
+    /// other failure prove nothing.
     fn covering(
         &mut self,
         file: &str,
@@ -388,7 +388,9 @@ impl CommandRunner<'_> {
         self.syntax_check = None;
         self.stopped_at = None;
         // The units are part of the full command, so its baseline names their tests.
-        let (ran, stopped) = self.run_mutant_tests(file, subset, timeout, Some(command))?;
+        let (_, stopped) = self.run_mutant_tests(file, subset, timeout, Some(command))?;
+        // A failure without such a line, also one that reports a failed test, proves nothing
+        // here. The full command decides it.
         let killed = match stopped {
             Some(line) => {
                 let left = timeout.saturating_sub(start.elapsed());
@@ -398,10 +400,7 @@ impl CommandRunner<'_> {
                 }
                 alone
             }
-            None => {
-                matches!(ran.exit, Exit::Code(code) if code != 0)
-                    && test_report::reports_failed_test(&ran.tail)
-            }
+            None => false,
         };
         if killed {
             self.syntax_check = Some(adlc_mutator::SyntaxCheck::not_run());
@@ -883,19 +882,22 @@ pub fn mutate_reply(input: &Value) -> Value {
             || Ok(()),
         )?;
         let mut coverage = serde_json::Map::new();
-        coverage::measure(
-            &coverage::Measure {
-                top,
-                dir: &state.join("coverage"),
-                key: "",
-                deadline,
-                selected: command,
-            },
-            &prepared,
-            &generated.mutants,
-            &mut coverage,
-            || Ok(()),
-        )?;
+        // The one-off reply measures coverage only when the caller asks for it.
+        if input["coverage"] == true {
+            coverage::measure(
+                &coverage::Measure {
+                    top,
+                    dir: &state.join("coverage"),
+                    key: "",
+                    deadline,
+                    selected: command,
+                },
+                &prepared,
+                &generated.mutants,
+                &mut coverage,
+                || Ok(()),
+            )?;
+        }
         let _ = fs::remove_dir_all(state.join("coverage"));
         let subsets = coverage::subsets(&prepared, command, &generated.mutants, "", &coverage);
         let mut runner = CommandRunner {
