@@ -395,6 +395,16 @@ impl Engine {
         // Refusals from here until persist() still reach the log, without saving state.
         let logged = |refusal: Refusal| log_refused_before_save(&dir, req, refusal);
         let mut st = state::load(&repo.common_dir, &st.run).map_err(logged)?;
+        // This call holds the run lock, so a `done` marker beside it is stale. A `done` marks
+        // itself until it returns, so a stop hook does not wait for it (contract §8).
+        crate::done_running::clear_stale(&dir);
+        let _done_running = (op == "done").then(|| {
+            crate::done_running::Marker::begin(
+                &dir,
+                &session,
+                self.open_step(&st, &repo).map(|step| step.id),
+            )
+        });
         crate::eval::check_run(self.eval.as_ref(), &repo, &st).map_err(logged)?;
         if op == "done"
             && let Some(mode) = &self.eval

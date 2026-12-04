@@ -10586,6 +10586,21 @@ prints the core's output unchanged. The core holds the mapping:
 - A one-shot hook cannot set a timer. So the adapter ignores `wakeAfterMs`, and the next stop reports the turn.
 - Claude Code can run an `Agent` call in the background. While that dispatch is outstanding (§7.2, a dispatched
   subagent of any role), the first stop blocks once with the wait nudge, and later stops pass.
+- `turn-ended` from the `stop` hook carries `harness: "claude-code"`. Only that exact text changes the rules below.
+  Other adapters, OpenCode included, keep the rules of "Turn ended and nudges".
+- A `done` call holds the run lock while it works. It writes the marker `done-running.json` in the run folder when it
+  takes the lock, and removes it before it releases the lock. The marker names the session and the open step. See
+  [done_running.rs](../crates/adlc-core/src/done_running.rs).
+- Only the busy run lock proves that a `done` still runs. A marker beside a free lock is stale. The core ignores it
+  and removes it at the next call that takes the lock.
+- When the lock is busy and the marker exists, the `stop` hook does not wait for the lock. The turn end spends no
+  reminder, counts toward no handover and asks for no `done`. The holder's stop blocks with a nudge that says that a
+  `done` call is running and to wait for its reply. A stop with `stopHookActive: true`, or of another session, passes.
+- While a mutation check has a mutant applied, its journal `mutation/restore.json` exists (§6, "Mutation: restoring
+  the source"). Then that nudge names the journaled file. It says that the change is the core's own mutant, that the
+  running `done` restores it, and that the agent must not commit, stash, revert or push it, even when another hook
+  asks for a commit.
+- A busy lock without the marker belongs to another operation. The `stop` hook then waits for the lock.
 - When the hook input has `stop_hook_active: true`, the request carries `stopHookActive: true`. The core counts
   identical nudges for each session while that flag stays true. After 3 identical nudges (`STOP_HOOK_REPEAT_LIMIT` in
   [adapter.rs](../crates/adlc-core/src/engine/adapter.rs)), the next identical nudge becomes `nudge: null`, so the

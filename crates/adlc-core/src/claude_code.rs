@@ -1141,7 +1141,8 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
     if input["agent_id"].as_str().is_some_and(|a| !a.is_empty()) {
         return HookOutput::silent();
     }
-    let mut request = json!({"op": "turn-ended", "session": session});
+    // The harness lets the core answer while a `done` call holds the run (contract §8).
+    let mut request = json!({"op": "turn-ended", "session": session, "harness": HARNESS});
     if input["stop_hook_active"].as_bool() == Some(true) {
         // The agent is already carrying an earlier block of this hook. The core caps repeats.
         request["stopHookActive"] = json!(true);
@@ -1919,7 +1920,10 @@ mod tests {
             json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":false}),
             json!({"ok":true,"nudge":"Call done."}),
         );
-        assert_eq!(sent, [json!({"op":"turn-ended","session":"s-1"})]);
+        assert_eq!(
+            sent,
+            [json!({"op":"turn-ended","session":"s-1","harness":"claude-code"})]
+        );
         assert_eq!(
             stdout(&output),
             json!({"decision":"block","reason":"Call done."})
@@ -1931,7 +1935,9 @@ mod tests {
         );
         assert_eq!(
             sent,
-            [json!({"op":"turn-ended","session":"s-1","stopHookActive":true})]
+            [
+                json!({"op":"turn-ended","session":"s-1","harness":"claude-code","stopHookActive":true})
+            ]
         );
         let (output, _) = run(
             "stop",
