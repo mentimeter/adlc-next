@@ -710,8 +710,45 @@ pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> 
         return Err(unknown_run(run));
     }
     let path = dir.join(STATE_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|_| unknown_run(run))?;
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            unknown_run(run)
+        } else {
+            unreadable_state(&path, run, &error.to_string())
+        }
+    })?;
     parse_state(&path, run, &text)
+}
+
+/// The refusal for a run folder whose saved state does not load, if one exists.
+///
+/// A run that does not load has no known branch, status or sessions. So no
+/// lookup can prove that it does not govern the caller. Callers refuse instead
+/// of reading the run as absent.
+///
+/// A folder without `state.json` holds no run: a refused start leaves one. A
+/// state that is JSON and says `finished` or `stopped` is closed, and a closed
+/// run governs no call.
+pub(crate) fn damaged_run(common_dir: &Path) -> Option<Refusal> {
+    let mut names: Vec<String> = std::fs::read_dir(runs_dir(common_dir))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| crate::ids::is_ticket_id(name))
+        .collect();
+    names.sort();
+    names.into_iter().find_map(|name| {
+        let path = run_dir(common_dir, &name).join(STATE_FILE);
+        if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            return None;
+        }
+        let refusal = load(common_dir, &name).err()?;
+        let closed = crate::writer::saved_state(&path)
+            .as_ref()
+            .and_then(|state| state["status"].as_str())
+            .is_some_and(|status| matches!(status, "finished" | "stopped"));
+        (refusal.code != "unknown-run" && !closed).then_some(refusal)
+    })
 }
 
 pub(crate) fn load_archive(dir: &Path, run: &str) -> Result<RunState, Refusal> {
@@ -741,17 +778,27 @@ fn unknown_run(run: &str) -> Refusal {
     )
 }
 
+fn unreadable_state(path: &Path, run: &str, reason: &str) -> Refusal {
+    Refusal::new(
+        "state-unreadable",
+        format!(
+            "The state of run {run} is not valid ({}): {reason}.",
+            path.display()
+        ),
+        "Do not edit the file by hand. Ask the owner to move the run folder outside the runs folder, then call start <request> again.",
+    )
+}
+
 fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> {
-    let unreadable = |reason: String| {
-        Refusal::new(
-            "state-unreadable",
-            format!(
-                "The state of run {run} is not valid ({}): {reason}.",
-                path.display()
-            ),
-            "Do not edit the file by hand. Ask the owner to move the run folder outside the runs folder, then call start <request> again.",
-        )
-    };
+    let unreadable = |reason: String| unreadable_state(path, run, &reason);
+    // A newer core may save a state that this core cannot read. Name the update,
+    // not a damaged file (§13, "The run's writer").
+    if let Err(error) = serde_json::from_str::<RunState>(text) {
+        if let Ok(raw) = serde_json::from_str::<Value>(text) {
+            crate::writer::check(&raw, run, &crate::writer::Writer::current())?;
+        }
+        return Err(unreadable(error.to_string()));
+    }
     let mut state: RunState = serde_json::from_str(text).map_err(|e| unreadable(e.to_string()))?;
     // Callers build paths from `state.run`, so it must be the folder's own id.
     if !crate::ids::is_ticket_id(&state.run) || state.run != run {
