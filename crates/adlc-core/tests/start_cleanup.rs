@@ -138,12 +138,10 @@ fn block_state_and_cleanup(ctx: &CheckCtx) -> Option<Dispatch> {
 #[test]
 fn failed_state_removal_names_manual_cleanup() {
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
-    let uid = Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success());
-    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
-        eprintln!("skipped: root can list a directory with mode 333");
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "failed_state_removal_names_manual_cleanup",
+    ) {
         return;
     }
 
@@ -200,12 +198,10 @@ fn block_log_and_cleanup(ctx: &CheckCtx) -> Option<Dispatch> {
 #[test]
 fn failed_cleanup_does_not_leave_an_open_run() {
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
-    let uid = Command::new("id").arg("-u").output().unwrap();
-    assert!(uid.status.success());
-    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
-        eprintln!("skipped: root can list a directory with mode 333");
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "failed_cleanup_does_not_leave_an_open_run",
+    ) {
         return;
     }
 

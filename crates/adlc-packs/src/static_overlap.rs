@@ -39,6 +39,21 @@ pub(crate) fn snapshot_digest(snapshot: &Value) -> String {
     )
 }
 
+/// The digest of `.adlc/config.json`, or `none` without the file.
+fn config_digest(top: &Path) -> Result<String, PackError> {
+    match adlc_paths::config::read_regular(&top.join(".adlc/config.json")) {
+        Ok(bytes) => Ok(format!(
+            "sha256:{}",
+            adlc_evidence::lower_hex(&Sha256::digest(bytes))
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok("none".into()),
+        Err(error) => Err(PackError::new(
+            format!("Cannot read .adlc/config.json: {error}."),
+            "Make .adlc/config.json readable, then call done.",
+        )),
+    }
+}
+
 /// Forget the passes of the last build. Every build check starts here. The cache never
 /// refuses a check: a file that cannot be removed is still keyed by the files it ran on.
 pub(crate) fn clear(run_dir: &Path) {
@@ -52,7 +67,7 @@ pub(crate) fn save(top: &Path, run_dir: &Path, snapshot: &Value, passed: &[Passe
     if passed.is_empty() {
         return;
     }
-    let Ok(config) = crate::review_rerun::config_digest(top) else {
+    let Ok(config) = config_digest(top) else {
         return;
     };
     let checks: Vec<Value> = passed
@@ -91,7 +106,7 @@ pub(crate) fn reusable(top: &Path, run_dir: &Path, snapshot: &Value) -> Vec<Pass
     let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
         return Vec::new();
     };
-    let Ok(config) = crate::review_rerun::config_digest(top) else {
+    let Ok(config) = config_digest(top) else {
         return Vec::new();
     };
     if record["schema"] != SCHEMA
@@ -142,7 +157,7 @@ pub(crate) fn save_reused(
         "schema": SCHEMA,
         "step": "build",
         "tree": tree,
-        "configDigest": crate::review_rerun::config_digest(top)?,
+        "configDigest": config_digest(top)?,
         "checks": checks,
     });
     write(run_dir, REUSED_FILE, &record)

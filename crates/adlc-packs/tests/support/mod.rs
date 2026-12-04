@@ -115,19 +115,21 @@ pub fn needs_node(name: &str, tools: bool) -> bool {
         .find("node")
         .is_err()
     {
-        Some("node not found; install Node 24".to_owned())
+        Some(("the program `node`", "Install Node 24."))
     } else if tools
         && !typescript_repo()
             .join("node_modules/typescript/bin/tsc")
             .is_file()
     {
-        Some("run npm ci --ignore-scripts --no-audit --no-fund in conformance/packs/typescript/test-repo".to_owned())
+        Some((
+            "the TypeScript fixture dependencies",
+            "Run npm ci --ignore-scripts --no-audit --no-fund in conformance/packs/typescript/test-repo.",
+        ))
     } else {
         None
     };
-    if let Some(reason) = reason {
-        assert!(std::env::var_os("CI").is_none(), "{reason} ({name})");
-        eprintln!("skipped: {reason} ({name})");
+    if let Some((need, fix)) = reason {
+        adlc_conformance::test_env::skip(name, need, fix);
         return false;
     }
     true

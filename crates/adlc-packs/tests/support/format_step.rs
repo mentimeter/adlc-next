@@ -234,6 +234,8 @@ fn passed_format_check_is_not_refused_after_the_deadline() {
         exit: Exit::Code(0),
         tail: String::new(),
         took: Duration::ZERO,
+        stderr: None,
+        late_output: false,
     };
     assert!(test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).is_ok());
 }
@@ -244,6 +246,8 @@ fn failed_format_check_is_refused_after_the_deadline() {
         exit: Exit::Code(1),
         tail: String::new(),
         took: Duration::ZERO,
+        stderr: None,
+        late_output: false,
     };
     let error = test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).unwrap_err();
     assert!(
@@ -260,6 +264,8 @@ fn timed_out_format_check_is_refused_before_the_step_deadline() {
         exit: Exit::TimedOut,
         tail: String::new(),
         took: Duration::ZERO,
+        stderr: None,
+        late_output: false,
     };
     assert!(
         test_file_check_budget(

@@ -132,7 +132,10 @@ impl Retired {
         {
             return Some("runs");
         }
-        if self.window.days == 0 || self.window.runs == 0 || !hex(&self.window.base, &[40, 64]) {
+        if self.window.days == 0
+            || self.window.runs == 0
+            || !adlc_evidence::object_id(&self.window.base)
+        {
             return Some("window");
         }
         let digest_ok = self
@@ -1247,6 +1250,12 @@ mod tests {
         assert_eq!(bad.problem(), Some("runs"));
         bad.reason = Reason::TargetGone;
         assert_eq!(bad.problem(), None);
+        bad.window.base = bad
+            .window
+            .base
+            .to_uppercase()
+            .replace(char::is_numeric, "A");
+        assert_eq!(bad.problem(), Some("window"));
     }
 
     #[test]

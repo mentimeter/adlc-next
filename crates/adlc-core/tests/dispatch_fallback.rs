@@ -134,17 +134,19 @@ fn failed_catalogue_stays_and_is_cached() {
 }
 
 #[test]
-fn stalled_catalogue_fails_open_under_three_seconds() {
+fn stalled_catalogue_fails_open_before_the_stall_ends() {
     let start = Instant::now();
+    // The catalogue stalls past the 2 s discovery budget and the 10 s catalogue limit. The event
+    // is that dispatch goes on within the budget; the bound leaves room for a loaded host.
     let (stub, mut model, reply) = fixture(
-        Response::stall(Duration::from_secs(5)),
+        Response::stall(Duration::from_secs(60)),
         "gateway",
         true,
         false,
         true,
     );
     assert!(
-        start.elapsed() < Duration::from_secs(3),
+        start.elapsed() < Duration::from_secs(8),
         "elapsed: {:?}",
         start.elapsed()
     );

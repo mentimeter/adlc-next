@@ -1252,11 +1252,26 @@ impl Reruns {
         if !matches!(check.source, CheckSource::Test { .. }) {
             return Rerun::None;
         }
-        let Some(failed) = crate::test_targets::cargo_failed_targets(&check.command, &ran.tail)
+        // A helper module under `tests/` has no target of its own, so any failed target
+        // can be one of the run's own tests.
+        if self.unsure {
+            return Rerun::None;
+        }
+        // Cargo prints its list on standard error. The mixed output can end with a line of
+        // standard output that a reader thread delivered late.
+        let Some(failed) = ran
+            .stderr
+            .as_deref()
+            .and_then(|stderr| crate::test_targets::cargo_failed_targets(&check.command, stderr))
+            .or_else(|| crate::test_targets::cargo_failed_targets(&check.command, &ran.tail))
         else {
             return self.attempt_by_name(ctx, step, check, ran, exit);
         };
         if failed.iter().any(|target| self.protected.contains(target)) {
+            return Rerun::None;
+        }
+        // The end of the output chose the targets. Every other line must agree with it.
+        if !self.output_names_only(ctx, step, check, ran, &failed, 1) {
             return Rerun::None;
         }
         let command = crate::test_targets::cargo_rerun(&check.command, &failed);
@@ -1288,6 +1303,41 @@ impl Reruns {
         }
     }
 
+    /// Whether the whole output of a failed test command names only `allowed` as failed
+    /// integration test targets, in at most `lists` failed-target lists (contract §11.1,
+    /// "Rerun of failed test files"). The run's tests print into this output, so text at
+    /// its end alone proves nothing: a rerun needs every line to agree.
+    ///
+    /// The core reads the standard error from its own memory, because the log file is in
+    /// the run folder. It reads the log too, for a list that a program printed elsewhere.
+    fn output_names_only(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+        check: &CheckCommand,
+        ran: &command::Ran,
+        allowed: &[String],
+        lists: usize,
+    ) -> bool {
+        // A process that outlived the command can write below Cargo's last line.
+        if ran.late_output {
+            return false;
+        }
+        // Cut output can hide a line that names one of the run's own tests.
+        let Some(stderr) = &ran.stderr else {
+            return false;
+        };
+        let log = full_output(ctx, step, check, ran);
+        [stderr.as_str(), log.as_str()].into_iter().all(|output| {
+            let named = crate::test_targets::cargo_named_failures(output);
+            named.lists <= lists
+                && named
+                    .targets
+                    .iter()
+                    .all(|target| allowed.contains(target) && !self.protected.contains(target))
+        })
+    }
+
     /// Rerun the failed tests of `check` once, alone, by name, when every one of them is
     /// outside the change and outside the frozen set (contract §6, "`build`: a failed test
     /// command"). A fail-fast command never ran the targets after the failed one, so after
@@ -1311,6 +1361,16 @@ impl Reruns {
             let (frozen, changed) = self.kind_of(ctx, test);
             frozen || changed
         }) {
+            return Rerun::None;
+        }
+        // Every line that names a failed test file must name a target read above.
+        let targets: Vec<String> = found
+            .tests
+            .iter()
+            .filter_map(|test| test.integration_target().map(str::to_owned))
+            .collect();
+        let lists = usize::from(!found.fail_fast);
+        if !self.output_names_only(ctx, step, check, ran, &targets, lists) {
             return Rerun::None;
         }
         let alone = crate::test_targets::cargo_rerun_tests(&check.command, &found.tests);
@@ -1695,7 +1755,7 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
             restart,
         )
     };
-    if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(&commit) {
         return Err(unreadable("the run log names no commit"));
     }
     let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.run);
@@ -1812,7 +1872,6 @@ fn build_checked<'a>(
     verify_config_freeze(ctx.top, ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
     let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
-    crate::review_rerun::clear_reused(ctx.run_dir)?;
     crate::static_overlap::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof.
     let packs = manifest::builtin()?;
@@ -1824,20 +1883,9 @@ fn build_checked<'a>(
     } else {
         Some(crate::test_results::Folder::create()?)
     };
-    // The last review rerun may already have run this full command on this tree.
-    // A reused run left no results, so it cannot prove the frozen tests.
-    let reused =
-        if full && needed.is_empty() && selected.paths.is_none() && selected.more.is_empty() {
-            let head = adlc_evidence::subject(ctx.top, "HEAD", None)
-                .map_err(|e| PackError::new(e.message, e.next))?;
-            crate::review_rerun::reusable(ctx.top, ctx.run_dir, &head.git_tree, &selected.command)?
-        } else {
-            None
-        };
     let mut checks: Vec<_> = selected
         .runs()
         .into_iter()
-        .filter(|_| reused.is_none())
         .enumerate()
         .map(|(index, (command, paths))| {
             let id = command_id("test", index);
@@ -1948,9 +1996,6 @@ fn build_checked<'a>(
             ));
         }
         result?;
-        if let Some(reused) = &reused {
-            crate::review_rerun::save_reused(ctx.run_dir, reused)?;
-        }
         save_flaky(ctx, step, reruns.flaky)?;
         crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);
         // Only the fresh post-command read may feed the following static checks.

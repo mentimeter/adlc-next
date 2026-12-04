@@ -8,7 +8,24 @@
     "item": "mod_item",
     "attributeItem": "attribute_item",
     "attribute": "#[cfg(test)]",
-    "excludeAttributes": ["#[path"]
+    "excludeAttributes": ["#[path"],
+    "innerAttributeItem": "inner_attribute_item",
+    "conditionAttributes": ["#![cfg"],
+    "assertionNames": [
+      "assert",
+      "assert_eq",
+      "assert_ne",
+      "debug_assert",
+      "debug_assert_eq",
+      "debug_assert_ne",
+      "panic",
+      "unreachable",
+      "todo",
+      "unimplemented"
+    ],
+    "definitionItems": ["macro_definition"],
+    "importItem": "use_declaration",
+    "pathSeparator": "::"
   },
   "testFocusSkipMarkers": ["#[ignore"],
   "mutation": {

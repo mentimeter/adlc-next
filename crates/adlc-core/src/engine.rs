@@ -385,6 +385,9 @@ fn start_git_timeout() -> Refusal {
     )
 }
 
+/// How long a packet waits for the gateway catalogue before it keeps the resolved model.
+pub(crate) const DISPATCH_DISCOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+
 pub(crate) fn check_start_git_deadline(phased: bool) -> Result<(), Refusal> {
     if phased && adlc_evidence::git_deadline_expired() {
         Err(start_git_timeout())
@@ -695,6 +698,11 @@ impl Engine {
             // pull request feedback of a feedback round, read from GitHub.
             announce(ReplyBudget::Work(Duration::from_secs(120)));
         }
+        if op == "tool-before" && self.eval.is_none() && git::outside_any_checkout(&self.cwd) {
+            // No checkout holds a run, so the guard has nothing to protect. The adapters'
+            // outage rule lets the same calls pass (contract section 8).
+            return Ok(json!({"ok": true, "decision": "allow"}));
+        }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
         // The question of where a request runs comes before any run exists.
@@ -920,6 +928,17 @@ impl Engine {
             }
             refusal
         })?;
+        // A reopen that stopped after its statement was signed completes first, from the
+        // statement's round evidence (contract §6).
+        let st = if matches!(op, "next" | "done" | "status")
+            && self.eval.is_none()
+            && st.status == state::RunStatus::Finished
+            && crate::reopen::recover(&repo, &st.run, &self.table)?
+        {
+            state::load(&repo.common_dir, &st.run)?
+        } else {
+            st
+        };
         let dir = state::run_dir(&repo.common_dir, &st.run);
         // An owner's signed decision from another machine acts before the run lock is
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").
@@ -1496,9 +1515,21 @@ impl Engine {
             }
             _ => args,
         };
+        // The harness's per-session notes folder, from its own hook input.
+        let scratchpad = match obj.get("scratchpad") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(folder)) => Some(folder.as_str()),
+            Some(_) => {
+                return Err(bad_request(
+                    "`scratchpad` must be a folder path.",
+                    "Pass the folder that the harness names as its scratchpad, or leave `scratchpad` out.",
+                ));
+            }
+        };
         let runs = StoreLookup::new(repo, &self.table, session, parent)
             .with_eval(self.eval.as_ref())
-            .with_harness(harness);
+            .with_harness(harness)
+            .with_scratchpad(scratchpad);
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
@@ -4474,7 +4505,7 @@ impl Engine {
         repo: &Repo,
         settings: &Settings,
     ) -> Result<Value, Refusal> {
-        let catalogue_deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let catalogue_deadline = std::time::Instant::now() + DISPATCH_DISCOVERY_BUDGET;
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -5465,6 +5496,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         may_write: vec![],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     };
     (adlc_paths::decide::decide(&context, "openchamber_render", &page)
         == adlc_paths::decide::Decision::Allow)
@@ -5908,6 +5940,16 @@ fn other_repo_verb_denial(repo: &Repo, tool: &str, args: &Value, harness: &str) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dispatch_discovery_waits_two_seconds() {
+        // dispatch_fallback.rs checks that a stalled catalogue cannot hold a packet past this
+        // budget by a wide margin; this pins the budget itself.
+        assert_eq!(
+            super::DISPATCH_DISCOVERY_BUDGET,
+            std::time::Duration::from_secs(2)
+        );
+    }
+
     use super::*;
 
     #[cfg(unix)]

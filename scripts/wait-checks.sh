@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Wait until every required check of a PR exists on its head commit and passed.
 # Then block on an open main-red issue unless ADLC_MAIN_FIX=1 (this PR fixes main).
-# Exit: 0 passed, 1 failed check, 2 timeout, 3 main red or its issue query failed.
+# Exit: 0 passed, 1 failed check, 2 timeout, 3 main red or its issue query failed,
+# 4 the required checks of main could not be read.
 # Usage: wait-checks.sh <pr> [minutes]
 set -u
 pr=$1; mins=${2:-60}; repo=${ADLC_REPO:-mentimeter/adlc-next}
-req=$(gh api "repos/$repo/rules/branches/main" --jq '[.[]|select(.type=="required_status_checks").parameters.required_status_checks[].context]|.[]')
+if ! req=$(gh api "repos/$repo/rules/branches/main" --jq '[.[]|select(.type=="required_status_checks").parameters.required_status_checks[].context]|.[]'); then
+  echo "BLOCKED: could not read the required checks of main in $repo. Check gh auth and the repository name, then retry."
+  exit 4
+fi
+if [ -z "$req" ]; then
+  echo "BLOCKED: main in $repo has no required checks, so there is nothing to wait for. Check the branch rules and the repository name, then retry."
+  exit 4
+fi
 for ((i=0; i<mins*2; i++)); do
   sha=$(gh pr view "$pr" -R "$repo" --json headRefOid --jq .headRefOid)
   runs=$(gh api "repos/$repo/commits/$sha/check-runs?per_page=100" --jq '.check_runs[]|"\(.name)\t\(.status)\t\(.conclusion)"')

@@ -854,56 +854,42 @@ fn fixer_brief_drops_a_rerun_result_after_the_rerun_passes() {
     assert!(!dir.join("review-test-rerun.json").exists());
 }
 
-const FULL_RERUN: &str = "review-full-rerun.json";
-
-fn stale_full_rerun(repo: &Repo, run: &str) -> std::path::PathBuf {
+/// The files of the run folder whose names say that they hold a rerun for build to reuse.
+fn rerun_records(repo: &Repo, run: &str) -> Vec<String> {
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    std::fs::write(dir.join(FULL_RERUN), "{\"stale\":true}").unwrap();
-    dir
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains("full-rerun") || name.contains("reused-rerun"))
+        .collect()
 }
 
 #[test]
-fn a_passing_full_review_rerun_is_kept_for_build() {
+fn a_review_rerun_keeps_no_record_for_build() {
+    // A passing full rerun, a passing scoped rerun and a failing rerun: none leaves a
+    // record that build could reuse. Build runs the test command itself.
     let (repo, engine, run) = scoped_fix(
         json!([{"paths":["src/**"],"command":SRC_TESTS}]),
         &["src/a.rs", "guide.md"],
     );
-    let dir = stale_full_rerun(&repo, &run);
     assert_eq!(ask(&engine, "done")["ok"], true);
     assert_eq!(rerun_commands(&repo), ["full"]);
-    let record: Value =
-        serde_json::from_slice(&std::fs::read(dir.join(FULL_RERUN)).unwrap()).unwrap();
-    assert_eq!(record["command"], FULL_TESTS);
-    assert_eq!(record["full"], true);
-    assert_eq!(record["step"], "review");
-    assert_eq!(record["round"], 1);
-    assert_eq!(
-        record["tree"],
-        adlc_review::snapshot::tree(&repo.top).unwrap()
-    );
-}
+    assert_eq!(rerun_records(&repo, &run), Vec::<String>::new());
 
-#[test]
-fn a_scoped_review_rerun_leaves_nothing_to_reuse() {
     let (repo, engine, run) = scoped_fix(
         json!([{"paths":["src/**"],"command":SRC_TESTS}]),
         &["src/a.rs"],
     );
-    let dir = stale_full_rerun(&repo, &run);
     assert_eq!(ask(&engine, "done")["ok"], true);
     assert_eq!(rerun_commands(&repo), ["src"]);
-    assert!(!dir.join(FULL_RERUN).exists());
-}
+    assert_eq!(rerun_records(&repo, &run), Vec::<String>::new());
 
-#[test]
-fn a_failing_review_rerun_leaves_nothing_to_reuse() {
     let (repo, engine, run) = scoped_fix(
         json!([{"paths":["src/**"],"command":FAILING_TESTS}]),
         &["src/a.rs"],
     );
-    let dir = stale_full_rerun(&repo, &run);
     assert_eq!(ask(&engine, "done")["refusal"]["code"], "not-ready");
-    assert!(!dir.join(FULL_RERUN).exists());
+    assert_eq!(rerun_records(&repo, &run), Vec::<String>::new());
 }
 
 #[test]

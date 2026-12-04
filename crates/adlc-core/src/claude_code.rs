@@ -678,6 +678,14 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// The session's scratchpad folder, from the hook input's `scratchpad_dir`. Claude Code
+/// writes that field itself, so the agent cannot choose the folder. The core checks it.
+pub fn scratchpad(input: &Value) -> Option<&str> {
+    input["scratchpad_dir"]
+        .as_str()
+        .filter(|folder| !folder.is_empty())
+}
+
 /// The id of the Claude Code session, or of a subagent inside it, and its parent.
 fn sessions(input: &Value) -> Option<(String, Option<String>)> {
     let session = input["session_id"]
@@ -949,14 +957,18 @@ fn pre_tool_use(
         Ok(call) => call,
         Err((reason, next)) => return HookOutput::deny(&reason, &next),
     };
-    let reply = handle(&json!({
+    let mut request = json!({
         "op": "tool-before",
         "session": session,
         "parentSession": parent,
         "harness": HARNESS,
         "tool": tool,
         "args": args,
-    }));
+    });
+    if let Some(folder) = scratchpad(input) {
+        request["scratchpad"] = json!(folder);
+    }
+    let reply = handle(&request);
     match (reply["ok"].as_bool(), reply["decision"].as_str()) {
         // Allow defers to Claude Code's own permission check; it never skips it.
         (Some(true), Some("allow")) => {
@@ -1482,6 +1494,31 @@ mod tests {
             "adlc-next: Not in this step. Next: Call next."
         );
         assert_eq!(output.code, 0);
+    }
+
+    #[test]
+    fn the_hook_scratchpad_goes_to_the_guard_and_tool_input_cannot_name_one() {
+        let call = |extra: Value| {
+            let mut input = json!({"session_id":"s-1","hook_event_name":"PreToolUse",
+                "tool_name":"Write","tool_input":{"file_path":"/pad/a.md","content":"x",
+                "scratchpad_dir":"/elsewhere"}});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            run("pre-tool-use", input, json!({"ok":true,"decision":"allow"})).1
+        };
+        let sent = call(json!({"scratchpad_dir":"/pad"}));
+        assert_eq!(sent[0]["scratchpad"], "/pad");
+        // Only Claude Code's own field counts; a tool argument of that name does not.
+        for extra in [
+            json!({}),
+            json!({"scratchpad_dir":""}),
+            json!({"scratchpad_dir":7}),
+        ] {
+            let sent = call(extra);
+            assert!(sent[0].get("scratchpad").is_none(), "{}", sent[0]);
+        }
     }
 
     #[test]

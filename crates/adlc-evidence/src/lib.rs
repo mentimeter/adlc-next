@@ -16,6 +16,7 @@ mod grant;
 mod identity;
 mod memo;
 mod not_run;
+mod object_id;
 #[cfg(unix)]
 mod private_group;
 mod program;
@@ -26,18 +27,20 @@ mod scrub;
 mod settings;
 mod sha;
 mod sign;
+mod signer;
 mod statement;
 mod time;
 pub mod visual;
 mod waiver;
 pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
+pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
     append, append_express, append_feedback_round, append_local, append_person, append_person_from,
     append_person_local, append_policy, append_waiver, chain_signals, check_chain,
-    check_chain_entries_allowed, check_chain_entries_with_approvals,
+    check_chain_entries_allowed, check_chain_entries_delegated, check_chain_entries_with_approvals,
     check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
     closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
@@ -47,10 +50,10 @@ pub use close::{
 };
 pub use evidence::{
     Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
-    check_usage_entries, in_branch_mirror, local_refs, mirror_name, origin_head_branch,
-    probe_publication, probe_publication_cache, probe_publication_reading, probe_publication_with,
-    publish, publish_plan_branch, publish_to, push, push_run_branch, put_evidence,
-    remove_created_refs, set_reviewed, unreferenced_usage, usage_bytes_safe,
+    check_usage_entries, in_branch_mirror, kept_probe_ref, local_refs, mirror_name,
+    origin_head_branch, probe_publication, probe_publication_cache, probe_publication_reading,
+    probe_publication_with, publish, publish_plan_branch, publish_to, push, push_run_branch,
+    put_evidence, remove_created_refs, set_reviewed, unreferenced_usage, usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
 pub use flagged::crlf_checkout;
@@ -98,6 +101,10 @@ pub use sha::shard;
 pub use sign::{
     ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, has_signature,
     signature_header, signature_shaped, validate_eval_key, windows_path,
+};
+pub use signer::{
+    Delegation, SIGNER_FILE, delegable, delegated_outcome, fetch_origin_signer, generate_run_key,
+    judge_delegated, publish_signer, run_public_key, signed_by, signer_ref, valid_signer_key,
 };
 pub use statement::*;
 /// Current statement timestamp in UTC.

@@ -88,8 +88,7 @@ impl BaseRun {
         }
         let id = |key: &str| -> Option<String> {
             let id = value[key].as_str()?;
-            ([40, 64].contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()))
-                .then(|| id.to_string())
+            adlc_evidence::object_id(id).then(|| id.to_string())
         };
         let failed = match &value["failed"] {
             Value::Null => None,
@@ -383,7 +382,7 @@ pub(crate) fn adopt(repo: &Repo, run_dir: &Path) -> Option<String> {
     let _ = std::fs::remove_file(run_dir.join(FILE));
     let run = read(&shared_dir(&repo.common_dir).join(FILE))?;
     let base = adlc_packs::changes::base(run_dir).ok()?;
-    let tree = crate::git::git(
+    let tree = crate::git::git_read(
         &repo.top,
         &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
     )

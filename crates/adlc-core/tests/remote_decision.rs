@@ -62,6 +62,8 @@ struct World {
     owner_public: String,
     bare: PathBuf,
     ssh: String,
+    /// The `signing` settings of the base config.
+    signing: Value,
 }
 
 impl World {
@@ -84,9 +86,10 @@ impl World {
             .arg("--version")
             .output();
         if !script.is_ok_and(|output| output.status.success()) {
-            assert!(
-                std::env::var_os("CI").is_none(),
-                "Install script (util-linux) to run the remote decision tests"
+            adlc_conformance::test_env::skip(
+                "the remote decision tests",
+                "the program `script`",
+                "Install script (util-linux).",
             );
             return None;
         }
@@ -126,6 +129,7 @@ impl World {
             owner_public,
             bare,
             ssh,
+            signing: json!({"mode":"unsigned"}),
         })
     }
 
@@ -150,7 +154,7 @@ impl World {
         let repo = model.repo.clone();
         let env = self.env();
         run_git(&repo, &[], &["remote", "add", "origin", ORIGIN]);
-        let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},
+        let config = json!({"signing":self.signing,"test":{"command":"git status --short"},
             "humanGates":{"level":"standard","gates":gates,"grantKeys":[self.owner_public]}});
         std::fs::write(repo.join(".adlc/config.json"), config.to_string()).unwrap();
         run_git(&repo, &[], &["add", "--", ".adlc/config.json"]);
@@ -308,6 +312,15 @@ impl World {
     }
 
     fn push_files(&self, run: &str, name: &str, decision: &[u8], signature: &[u8]) {
+        self.push_files_to(
+            &format!("refs/adlc/remote/{run}/{name}"),
+            decision,
+            signature,
+        );
+    }
+
+    /// Writes a decision commit straight to `reference` on origin.
+    fn push_files_to(&self, reference: &str, decision: &[u8], signature: &[u8]) {
         let bare = &self.bare;
         let blob_a = run_git_input(bare, &["hash-object", "-w", "--stdin"], decision);
         let blob_b = run_git_input(bare, &["hash-object", "-w", "--stdin"], signature);
@@ -329,15 +342,7 @@ impl World {
             ],
             &["commit-tree", &tree, "-m", "Remote decision"],
         );
-        run_git(
-            bare,
-            &[],
-            &[
-                "update-ref",
-                &format!("refs/adlc/remote/{run}/{name}"),
-                &commit,
-            ],
-        );
+        run_git(bare, &[], &["update-ref", reference, &commit]);
     }
 }
 
@@ -630,6 +635,13 @@ fn a_remote_approval_covers_only_the_gated_signals_that_the_owner_signed() {
     let reply = model.one(Call::send("next"));
     assert_eq!(outcomes(&reply), ["applied"], "{reply}");
     let (_, statement) = approval(&model.repo, &run).unwrap();
+    // The statement carries the time at which the core checked the decision.
+    let checked = model
+        .log(&run)
+        .into_iter()
+        .rfind(|event| event["event"] == "remote-decision" && event["outcome"] == "applied")
+        .unwrap();
+    assert_eq!(statement["predicate"]["time"], checked["at"], "{checked}");
     assert!(
         statement["predicate"]["signals"]
             .as_array()
@@ -637,6 +649,45 @@ fn a_remote_approval_covers_only_the_gated_signals_that_the_owner_signed() {
             .contains(&json!("sensitive-code")),
         "{statement}"
     );
+}
+
+#[test]
+fn a_ref_in_one_namespace_does_not_hide_a_decision_of_the_same_name_in_the_other() {
+    let Some(world) = World::new("remote-shadow") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_approval("remote-shadow");
+    model.one(Call::send("next"));
+    // The owner's stop, signed but not pushed yet.
+    let decision = fresh_stop(&run);
+    let bytes = format!("{decision}\n");
+    let file = world.dir.path.join("shadowed.json");
+    std::fs::write(&file, &bytes).unwrap();
+    let signed = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-Y", "sign", "-n", "adlc-next-remote", "-f"])
+        .arg(&world.owner_key)
+        .arg(&file)
+        .status()
+        .unwrap();
+    assert!(signed.success());
+    let signature = std::fs::read(world.dir.path.join("shadowed.json.sig")).unwrap();
+    let name = format!(
+        "20260101T000001Z-{}",
+        adlc_signals::remote::id(bytes.as_bytes())
+    );
+    // Junk under the same name in the canonical namespace is checked and refused first.
+    world.push_files(&run, &name, b"{}", b"");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["remote-invalid"], "{reply}");
+    // The genuine decision under that name in the branch mirror is still checked.
+    world.push_files_to(
+        &format!("refs/heads/adlc/remote/{run}/{name}"),
+        bytes.as_bytes(),
+        &signature,
+    );
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    assert_eq!(reply["status"], "stopped", "{reply}");
 }
 
 #[test]
@@ -1636,4 +1687,119 @@ esac
             assert_eq!(output.status.code(), Some(2), "{args:?}");
         }
     }
+}
+
+/// The decision file that the ref `reference` holds on origin.
+fn decision_on_origin(world: &World, reference: &str) -> Value {
+    let text = run_git(
+        &world.bare,
+        &[],
+        &["cat-file", "blob", &format!("{reference}:decision.json")],
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn the_owners_remote_approval_delegates_the_run_signer_where_the_base_allows_it() {
+    let Some(mut world) = World::new("remote-delegate") else {
+        return;
+    };
+    // The agent's committer email, a@example.org, is outside this domain.
+    world.signing = json!({"mode":"git","emailDomain":"example.com","delegatedSigners":"allowed"});
+    let (mut model, run) = world.run_at_approval("remote-delegate");
+    let packet = model.one(Call::send("next"));
+    let elsewhere = &packet["approveElsewhere"];
+    // The command does not change: the owner needs no extra flag.
+    assert_eq!(
+        elsewhere["approve"],
+        format!("adlc-next approve --remote feature --run {run}"),
+        "{packet}"
+    );
+    let signer = elsewhere["signer"].as_str().unwrap_or_default().to_string();
+    assert!(adlc_evidence::valid_signer_key(&signer), "{packet}");
+    // Origin holds the public key, and only that.
+    let published = run_git(
+        &world.bare,
+        &[],
+        &[
+            "cat-file",
+            "blob",
+            &format!("refs/adlc/signer/{run}:signer.pub"),
+        ],
+    );
+    assert_eq!(published, signer);
+
+    let clone = world.owner_clone("delegate");
+    let key = world.owner_key.to_str().unwrap();
+    let signed = world.owner(
+        &clone,
+        &[
+            "approve", "--remote", "feature", "--run", &run, "--key", key,
+        ],
+        "approve",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
+    assert_eq!(decision["signer"], signer, "{decision}");
+    let issued = adlc_signals::remote::seconds(decision["issued"].as_str().unwrap()).unwrap();
+    let until = adlc_signals::remote::seconds(decision["signerExpires"].as_str().unwrap()).unwrap();
+    assert_eq!(until - issued, 7 * 24 * 60 * 60, "{decision}");
+
+    // A listed key delegates another key than the run's: the core signs nothing for it.
+    let other = std::fs::read_to_string(world.agent_key.with_extension("pub")).unwrap();
+    let other = other.trim().rsplit_once(' ').unwrap().0.to_string();
+    let mut wrong = decision.clone();
+    wrong["signer"] = json!(other);
+    wrong["nonce"] = json!("33333333333333333333333333333333");
+    // The newest name is checked first.
+    world.push_signed(&run, &world.owner_key, &wrong, "20991231T235959Z");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["remote-signer", "applied"], "{reply}");
+
+    // The run key signed the approval, not the git signer.
+    let (commit, statement) = approval(&model.repo, &run).unwrap();
+    assert!(adlc_evidence::signed_by(&model.repo, &commit, &signer));
+    assert!(!adlc_evidence::signed_by(&model.repo, &commit, &other));
+    let message = run_git(&model.repo, &[], &["log", "-1", "--format=%B", &commit]);
+    assert!(message.contains("Adlc-Signer: run-key"), "{message}");
+    assert_eq!(
+        adlc_evidence::approval_source(&model.repo, &commit).unwrap(),
+        Some(adlc_evidence::ApprovalSource::Remote)
+    );
+    assert_eq!(
+        statement["predicate"]["evidence"].as_array().unwrap().len(),
+        4,
+        "{statement}"
+    );
+}
+
+#[test]
+fn without_the_opt_in_no_run_key_exists_and_the_approval_delegates_nothing() {
+    let Some(mut world) = World::new("remote-no-delegate") else {
+        return;
+    };
+    world.signing = json!({"mode":"unsigned","emailDomain":"example.com"});
+    let (mut model, run) = world.run_at_approval("remote-no-delegate");
+    let packet = model.one(Call::send("next"));
+    assert!(
+        packet["approveElsewhere"].get("signer").is_none(),
+        "{packet}"
+    );
+    let listed = run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/signer"]);
+    assert_eq!(listed, "");
+    let clone = world.owner_clone("no-delegate");
+    let key = world.owner_key.to_str().unwrap();
+    let signed = world.owner(
+        &clone,
+        &[
+            "approve", "--remote", "feature", "--run", &run, "--key", key,
+        ],
+        "approve",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
+    assert!(decision.get("signer").is_none(), "{decision}");
+    assert!(decision.get("signerExpires").is_none(), "{decision}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
 }

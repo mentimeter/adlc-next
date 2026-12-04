@@ -75,6 +75,9 @@ pub(crate) enum Source<'a> {
         round: u64,
         /// The `remote-decision` record: the decision file and its signature.
         record: Value,
+        /// The time at which the core checked the decision. The statement carries it, so
+        /// the gate checks the decision's window at the same time.
+        at: &'a str,
     },
     /// The owner's click on the core's confirmation page in a top-level chat (contract 7.2,
     /// "Feedback rounds from chat"). The values are the ones that the page showed.
@@ -575,17 +578,62 @@ pub(crate) fn reopen_from(
         FEEDBACK_ROUND_EVIDENCE,
         &bytes,
     )?;
-    let signer = signing::load_for_approval(&repo.top)?.signer;
+    let signer = signing::for_person(repo, &st)?.signer;
     let commit = adlc_evidence::append_feedback_round(
         &repo.top,
         &st.run,
-        statement(&repo.top, &st.run, evidence)?,
+        {
+            let mut statement = statement(&repo.top, &st.run, evidence)?;
+            if let Source::Remote { at, .. } = &source {
+                statement.predicate.time = (*at).to_string();
+            }
+            statement
+        },
         &signer,
         source.signed(),
     )
     .map_err(signing::evidence_error)?;
+    let mut event = json!({"source":source.signed().as_str()});
+    match &source {
+        Source::Remote { id, .. } => event["decision"] = json!(id),
+        Source::Page { session, .. } => {
+            event["session"] = json!(session);
+            event["kind"] = json!(crate::reopen_page::KIND);
+        }
+        Source::Terminal(_) => {}
+    }
+    let (picked, queued) = finish(repo, &mut st, table, &mut round, &commit, event, false)?;
+    Ok(json!({
+        "ok": true,
+        "run": st.run,
+        "round": round["round"],
+        "items": picked,
+        "steps": queued,
+        "commit": commit,
+        "next": "Ask the agent to call next in the run's session. The build step addresses the picked items.",
+    }))
+}
+
+/// The local half of a reopen, after its `feedback-round` statement is signed: the
+/// queued steps, the round file, the reopened run state and the log event. `event`
+/// holds the source fields of the log event. Returns the picked item ids and the
+/// queued steps. [`recover`] runs it again when a reopen stopped between the two halves.
+fn finish(
+    repo: &git::Repo,
+    st: &mut RunState,
+    table: &StepTable,
+    round: &mut Value,
+    commit: &str,
+    mut event: Value,
+    resume: bool,
+) -> Result<(Vec<Value>, Vec<String>), Refusal> {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
     let build = st.open;
-    let queued = crate::signals::schedule_feedback_round(repo, &mut st, table)?;
+    let queued = if resume {
+        crate::signals::resume_feedback_round(repo, st, table)?
+    } else {
+        crate::signals::schedule_feedback_round(repo, st, table)?
+    };
     // The person's round reviews its own diff with a fresh round, not the old limit.
     for step in queued
         .iter()
@@ -619,22 +667,29 @@ pub(crate) fn reopen_from(
         st.setup_refusals.remove(step);
         st.waits.remove(step);
     }
-    state::save_atomic(&dir, &st).map_err(|error| {
+    state::save_atomic(&dir, st).map_err(|error| {
         Refusal::new(
             "state-io",
             format!("Cannot save the reopened run: {error}."),
             "Make the run folder writable, then call next.",
         )
     })?;
-    let picked: Vec<_> = items.iter().map(|item| item["id"].clone()).collect();
-    let mut event = json!({"ts":crate::engine::now_millis(),"event":"feedback-round","by":"person","source":source.signed().as_str(),"round":round["round"],"items":picked,"steps":queued,"commit":commit});
-    match &source {
-        Source::Remote { id, .. } => event["decision"] = json!(id),
-        Source::Page { session, .. } => {
-            event["session"] = json!(session);
-            event["kind"] = json!(crate::reopen_page::KIND);
-        }
-        Source::Terminal(_) => {}
+    let picked: Vec<Value> = round["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| item["id"].clone())
+        .collect();
+    for (key, value) in [
+        ("ts", json!(crate::engine::now_millis())),
+        ("event", json!("feedback-round")),
+        ("by", json!("person")),
+        ("round", round["round"].clone()),
+        ("items", json!(picked)),
+        ("steps", json!(queued)),
+        ("commit", json!(commit)),
+    ] {
+        event[key] = value;
     }
     state::append_log(&dir, &event).map_err(|_| {
         Refusal::new(
@@ -643,15 +698,66 @@ pub(crate) fn reopen_from(
             "Make the run folder writable, then call next.",
         )
     })?;
-    Ok(json!({
-        "ok": true,
-        "run": st.run,
-        "round": round["round"],
-        "items": picked,
-        "steps": queued,
-        "commit": commit,
-        "next": "Ask the agent to call next in the run's session. The build step addresses the picked items.",
-    }))
+    Ok((picked, queued))
+}
+
+/// Completes a reopen that stopped after its `feedback-round` statement was signed and
+/// before the run state was saved: the run is finished, but the tip of its chain is a
+/// `feedback-round` statement. The round comes back from that statement's round
+/// evidence. Returns whether the run was reopened. Any other run is left as it is.
+pub(crate) fn recover(repo: &git::Repo, run: &str, table: &StepTable) -> Result<bool, Refusal> {
+    let tip = || -> Option<(String, Statement)> {
+        let entries = adlc_evidence::checked_chain(&repo.top, run).ok()?;
+        let (commit, bytes) = entries.last()?;
+        let statement = serde_json::from_slice::<Statement>(bytes).ok()?;
+        (statement.predicate.step == FEEDBACK_ROUND_STEP).then(|| (commit.clone(), statement))
+    };
+    // Most finished runs end with a certificate: they take no lock here.
+    if tip().is_none() {
+        return Ok(false);
+    }
+    let dir = state::run_dir(&repo.common_dir, run);
+    let _lock = state::lock(&dir)?;
+    let mut st = state::load(&repo.common_dir, run)?;
+    if st.eval || st.status != RunStatus::Finished {
+        return Ok(false);
+    }
+    let Some((commit, statement)) = tip() else {
+        return Ok(false);
+    };
+    let commit = commit.as_str();
+    let unreadable = || {
+        Refusal::new(
+            "evidence",
+            format!(
+                "The run's last feedback round {commit} has no readable round record, so the run cannot reopen."
+            ),
+            "Publish or restore the run's evidence ref, then call next.",
+        )
+    };
+    let entry = statement
+        .predicate
+        .evidence
+        .iter()
+        .find(|entry| entry.name == FEEDBACK_ROUND_EVIDENCE)
+        .ok_or_else(unreadable)?;
+    let record = adlc_evidence::read_evidence(&repo.top, run, entry)
+        .map_err(signing::evidence_error)?
+        .ok_or_else(unreadable)?;
+    let mut round: Value = serde_json::from_slice(&record).map_err(|_| unreadable())?;
+    if round["run"] != run {
+        return Err(unreadable());
+    }
+    let source = adlc_evidence::approval_source(&repo.top, commit)
+        .ok()
+        .flatten()
+        .map_or("terminal", |source| source.as_str());
+    let mut event = json!({"source": source, "recovered": true});
+    if let Some(id) = round["remote"]["id"].as_str() {
+        event["decision"] = json!(id);
+    }
+    finish(repo, &mut st, table, &mut round, commit, event, true)?;
+    Ok(true)
 }
 
 /// Checks a reopen of `st` on the items `ids` against the run, its certificate, the pull

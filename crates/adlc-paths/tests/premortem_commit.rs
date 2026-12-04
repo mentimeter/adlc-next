@@ -16,6 +16,7 @@ fn premortem() -> StepContext {
         may_write: vec![ANSWER.into()],
         frozen: vec![],
         harness_owned: vec![],
+        scratchpad: None,
     }
 }
 

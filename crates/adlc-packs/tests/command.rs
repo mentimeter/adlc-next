@@ -99,7 +99,11 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
     }).map(|perl| (perl, "detach.pl", "use POSIX qw(setsid);\nmy $pid = fork();\ndie 'fork failed' unless defined $pid;\nif ($pid == 0) {\n    setsid() >= 0 or die 'setsid failed';\n    open my $out, '>', 'detached.pid' or die 'pid file failed';\n    print $out $$;\n    close $out;\n    sleep 30;\n} else { sleep 30; }\n"))
         .or_else(|| lookup.find("python3").ok().map(|python| (python, "detach.py", "import os, time\nif os.fork() == 0:\n    os.setsid()\n    open('detached.pid', 'w').write(str(os.getpid()))\n    time.sleep(30)\nelse:\n    time.sleep(30)\n")));
     let Some((program, file, source)) = runtime else {
-        eprintln!("skipped: perl with POSIX or python3 is needed for a setsid-detached descendant");
+        adlc_conformance::test_env::skip(
+            "detached_descendant_cannot_hold_output_readers_past_timeout",
+            "perl with POSIX or python3, for a setsid-detached descendant",
+            "Install perl or python3.",
+        );
         return;
     };
     std::fs::write(top.join(file), source).unwrap();
@@ -109,19 +113,21 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
         &format!("#!/bin/sh\nexec '{}' {file}\n", program.display()),
         0o755,
     );
-    // A watchdog also bounds this regression on the unfixed implementation.
-    // Kill the detached child even if the core gets stuck joining its readers.
+    // A watchdog bounds this regression on the unfixed implementation: after 20 s it kills the
+    // detached child, even if the core is stuck joining its readers.
+    let pid_file = top.join("detached.pid");
     for _ in 0..3 {
-        let cleanup_top = top.path.clone();
-        let cleanup = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(3));
-            let Ok(pid) = std::fs::read_to_string(cleanup_top.join("detached.pid")) else {
-                return false;
-            };
-            let _ = Command::new("/bin/kill")
-                .args(["-KILL", pid.trim()])
-                .status();
-            true
+        let _ = std::fs::remove_file(&pid_file);
+        let (done, until_done) = std::sync::mpsc::channel::<()>();
+        let watched = pid_file.clone();
+        let watchdog = std::thread::spawn(move || {
+            if until_done.recv_timeout(Duration::from_secs(20)).is_err()
+                && let Ok(pid) = std::fs::read_to_string(&watched)
+            {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", pid.trim()])
+                    .status();
+            }
         });
         let start = Instant::now();
         let result = run(
@@ -133,15 +139,40 @@ fn detached_descendant_cannot_hold_output_readers_past_timeout() {
             },
         );
         let elapsed = start.elapsed();
-        if !cleanup.join().unwrap() {
+        // The child writes its pid right after the fork. Give a busy host time to get there.
+        let wait_for_pid = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            if let Ok(pid) = std::fs::read_to_string(&pid_file)
+                && !pid.trim().is_empty()
+            {
+                break Some(pid.trim().to_owned());
+            }
+            if Instant::now() >= wait_for_pid {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // The event: the core returned while the detached child still held the output pipes.
+        let held = pid.as_ref().is_some_and(|pid| {
+            Command::new("/bin/kill")
+                .args(["-0", pid])
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+        if let Some(pid) = &pid {
+            let _ = Command::new("/bin/kill").args(["-KILL", pid]).status();
+        }
+        let _ = done.send(());
+        watchdog.join().unwrap();
+        if pid.is_none() {
             // On a busy host the parent may be killed before the interpreter
             // forks. Retry setup; never pass without exercising a detached child.
             continue;
         }
         assert_eq!(result.unwrap().exit, Exit::TimedOut);
         assert!(
-            elapsed < Duration::from_secs(2),
-            "output readers held the core for {elapsed:?}"
+            held && elapsed < Duration::from_secs(15),
+            "output readers held the core until the detached child ended ({elapsed:?})"
         );
         return;
     }
@@ -303,6 +334,57 @@ fn a_command_that_leaves_a_process_holding_its_output_fails() {
     let error = result.unwrap_err();
     assert!(error.message.contains("holding its output"), "{error}");
     assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
+
+#[test]
+fn a_process_that_holds_the_output_past_the_settle_time_is_late_output() {
+    use adlc_packs::command::OUTPUT_SETTLE;
+    let top = support::scratch("late-output");
+    // The background process outlives the settle time and ends before the drain limit.
+    evidence_repo::write_executable(
+        &top.join("late"),
+        "#!/bin/sh\n(sleep 0.3; echo below) &\necho last >&2\nexit 3\n",
+        0o755,
+    );
+    assert!(OUTPUT_SETTLE < Duration::from_millis(300));
+    let ran = run(&top, "./late", &Limits::default()).unwrap();
+    assert_eq!(ran.exit, Exit::Code(3));
+    assert!(ran.late_output);
+    assert_eq!(ran.stderr.as_deref(), Some("last\n"));
+    assert!(ran.tail.ends_with("below\n"), "{}", ran.tail);
+}
+
+#[test]
+fn a_command_that_closes_its_output_at_exit_has_no_late_output() {
+    let top = support::scratch("prompt-output");
+    // More output than a pipe holds, and a child that ends before the command does.
+    evidence_repo::write_executable(
+        &top.join("prompt"),
+        "#!/bin/sh\n(echo child >&2) &\nwait\ni=0\nwhile [ $i -lt 4000 ]; do echo 'a line of ordinary test output' ; i=$((i+1)); done\necho 'error: 1 target failed:' >&2\nexit 101\n",
+        0o755,
+    );
+    for _ in 0..20 {
+        let ran = run(&top, "./prompt", &Limits::default()).unwrap();
+        assert_eq!(ran.exit, Exit::Code(101));
+        assert!(!ran.late_output);
+        assert_eq!(
+            ran.stderr.as_deref(),
+            Some("child\nerror: 1 target failed:\n")
+        );
+    }
+}
+
+#[test]
+fn standard_error_at_the_log_limit_is_not_whole() {
+    let top = support::scratch("cut-stderr");
+    evidence_repo::write_executable(
+        &top.join("loud"),
+        "#!/bin/sh\nhead -c 1048576 /dev/zero >&2\n",
+        0o755,
+    );
+    let ran = run(&top, "./loud", &Limits::default()).unwrap();
+    assert!(ran.passed());
+    assert_eq!(ran.stderr, None);
 }
 
 #[test]

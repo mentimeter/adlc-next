@@ -9,11 +9,18 @@
 /conformance/               @rebelliard
 **/testdata/                @rebelliard
 **/fixtures/                @rebelliard
+**/test/                    @rebelliard
 
 # CI workflows, CI scripts, Dependabot, and this file.
 /.github/                   @rebelliard
 /.github/CODEOWNERS         @rebelliard
+/scripts/                   @rebelliard
+
+# Secret scan and test runner configuration. gitleaks reads /.gitleaks.toml when it
+# exists, so the path is owned before the file lands.
 /.gitleaks.toml             @rebelliard
+/.gitleaksignore            @rebelliard
+/.config/                   @rebelliard
 
 # Certificate and gate code (reserved).
 /crates/adlc-cert/          @rebelliard

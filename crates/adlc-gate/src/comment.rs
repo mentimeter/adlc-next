@@ -23,6 +23,15 @@ pub trait Comments {
             crate::bots::HOST_NEXT,
         ))
     }
+    /// The host's creation time of the pull request, `YYYY-MM-DDTHH:MM:SSZ`. The run
+    /// cannot write it. A host that cannot report it fails each check that relies on a
+    /// statement time (contract §10, "Statement times").
+    fn created(&self, _pr: u64) -> Result<String, Error> {
+        Err(error(
+            "The host did not report when the pull request was opened.",
+            crate::bots::HOST_NEXT,
+        ))
+    }
 }
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
@@ -167,6 +176,26 @@ impl Comments for GitHubComments {
     }
     fn pull_request(&self, pr: u64) -> Result<crate::bots::PullRequest, Error> {
         crate::bots::read_github(&self.0, pr)
+    }
+    fn created(&self, pr: u64) -> Result<String, Error> {
+        let pull = self
+            .0
+            .api_call(
+                "GET",
+                &format!("/repos/{}/pulls/{pr}", self.0.repository()),
+                None,
+            )
+            .map_err(comment_error)?;
+        pull["created_at"]
+            .as_str()
+            .filter(|time| adlc_signals::remote::seconds(time).is_some())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                error(
+                    "GitHub returned a pull request without a creation time; rerun the job.",
+                    crate::bots::HOST_NEXT,
+                )
+            })
     }
 }
 

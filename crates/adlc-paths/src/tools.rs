@@ -5,6 +5,7 @@
 //! adapter maps its tools to these names first. A tool the map does not know is
 //! checked by the names of its arguments.
 
+use crate::quote::shell_quote;
 use crate::{patch, shell};
 use serde_json::Value;
 use std::path::Path;
@@ -167,6 +168,52 @@ pub const OPAQUE_TOOLS: &[(&str, &str)] = &[
     ("claude-code", "REPL"),
 ];
 
+/// Harness tools that keep only the harness's own state, by harness (contract section 8,
+/// "Unlisted tools in narrow steps"). Each writes no file and runs no command. A name must
+/// match exactly, in the same letter case, under its own harness. The guard still reads their
+/// arguments as those of an unmapped tool. The list only exempts them from the denial of an
+/// unlisted tool in a narrow step.
+pub const HARNESS_STATE_TOOLS: &[(&str, &str)] = &[
+    // The task list.
+    ("claude-code", "TaskCreate"),
+    ("claude-code", "TaskGet"),
+    ("claude-code", "TaskList"),
+    ("claude-code", "TaskUpdate"),
+    ("claude-code", "TaskOutput"),
+    ("claude-code", "TaskStop"),
+    // Plan mode.
+    ("claude-code", "EnterPlanMode"),
+    ("claude-code", "ExitPlanMode"),
+    // Tool search, agents and notifications, in any argument shape.
+    ("claude-code", "ToolSearch"),
+    ("claude-code", "ListAgents"),
+    ("claude-code", "ReadNotifications"),
+    ("claude-code", "PushNotification"),
+    // MCP resources, read through the harness.
+    ("claude-code", "ListMcpResourcesTool"),
+    ("claude-code", "ReadMcpResourceTool"),
+];
+
+/// Whether `tool` is a harness-state tool of `harness`.
+pub fn is_harness_state_tool(harness: &str, tool: &str) -> bool {
+    HARNESS_STATE_TOOLS
+        .iter()
+        .any(|(name, state)| *name == harness && *state == tool)
+}
+
+/// Whether `tool` of `harness` is on none of the guard's lists: not mapped, not a message
+/// tool, not a harness read or state tool, and not an opaque tool. A narrow step denies such a
+/// tool even when its arguments name no path and no command (contract section 8, "Unlisted
+/// tools in narrow steps").
+pub fn unlisted_tool(harness: &str, tool: &str, args: &Value) -> bool {
+    !known_tool(tool)
+        && !is_message_tool(harness, tool)
+        && !has_message_ids(harness, tool)
+        && !is_harness_read_tool(harness, tool, args)
+        && !is_harness_state_tool(harness, tool)
+        && !is_opaque_tool(harness, tool)
+}
+
 /// Whether `tool` of `harness` can run or write in a form the guard cannot read.
 pub fn is_opaque_tool(harness: &str, tool: &str) -> bool {
     OPAQUE_TOOLS
@@ -285,10 +332,6 @@ fn command_argument(key: &str) -> bool {
 
 fn argv_key(key: &str) -> bool {
     ARGV_KEYS.contains(&key)
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn quoted_argv(value: &Value) -> Option<String> {
@@ -476,6 +519,12 @@ const CONTENT_KEYS: &[&str] = &["content", "contents", "oldstring", "newstring"]
 /// Classifies one tool call of `harness`.
 pub fn classify(harness: &str, tool: &str, args: &Value) -> Access {
     classify_for_step(harness, tool, args, None, None)
+}
+
+/// Classifies one tool call of `harness`, with relative paths read against the repository at
+/// `root`.
+pub fn classify_at(harness: &str, tool: &str, args: &Value, root: &Path) -> Access {
+    classify_for_step(harness, tool, args, None, Some(root))
 }
 
 pub(crate) fn classify_for_step(

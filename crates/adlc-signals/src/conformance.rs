@@ -291,6 +291,7 @@ pub fn grants_reply(v: &Value) -> Value {
             repository: binding["repository"].as_str(),
             request: binding["request"].as_str().unwrap_or_default(),
             at: binding["at"].as_str().unwrap_or_default(),
+            terminal: binding["terminal"] == true,
         });
         return match bound {
             Ok(()) => json!({"id": v["id"], "bound": true}),

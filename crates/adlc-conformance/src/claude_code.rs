@@ -12,9 +12,12 @@ const RUN_STATE: &str = ".git/adlc-next/runs/T-01J0000000000000000000000A/state.
 
 /// Runs every vector of `adapter/claude-code.jsonl` that `select` keeps.
 pub fn run_vectors(bin: &Path, scratch_base: &Path, select: impl Fn(&Value) -> bool) {
-    if Command::new("node").arg("--version").output().is_err() {
-        assert!(std::env::var_os("CI").is_none(), "node is required in CI");
-        core::say("skipped: node not found (adapter_claude_code)");
+    if crate::test_env::skip_without_program(
+        "adapter_claude_code",
+        "node",
+        &["--version"],
+        "Install Node 24.",
+    ) {
         return;
     }
     let shim = crate::vectors::repo_root().join("adapters/claude-code/hook.mjs");

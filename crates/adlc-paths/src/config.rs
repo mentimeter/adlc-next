@@ -221,6 +221,32 @@ pub fn harness_owned(config_json: Option<&str>) -> Result<Vec<String>, ConfigErr
     Ok(patterns)
 }
 
+/// The harness-owned folders of the config file. Each pattern passes the
+/// checks of [`harness_owned`] and names a folder: its first part is a plain
+/// name without wildcards, and it is not `.git` or `.adlc`. So a pattern
+/// cannot match every path, a whole top-level wildcard, git metadata or run
+/// files.
+pub fn harness_owned_folders(config_json: Option<&str>) -> Result<Vec<String>, ConfigError> {
+    let patterns = harness_owned(config_json)?;
+    for pattern in &patterns {
+        let first = pattern.split('/').next().unwrap_or_default();
+        let problem = if first.contains(['*', '?', '[', ']', '{', '}', '!']) {
+            "starts with a wildcard, so it can match source files"
+        } else if first.eq_ignore_ascii_case(".git") || first.eq_ignore_ascii_case(".adlc") {
+            "is inside `.git` or `.adlc`, which hold git data and run files"
+        } else if first.is_empty() || first == "." {
+            "names no folder"
+        } else {
+            continue;
+        };
+        return Err(error(format!(
+            "{FILE}: the pattern \"{pattern}\" in \"{HARNESS_OWNED_KEY}\" {problem}. \
+             Start it with a plain folder name for notes, such as \".harness/scratch/**\"."
+        )));
+    }
+    Ok(patterns)
+}
+
 /// A pattern is relative to the repository root, so it may not be empty, start
 /// with `/` or `./`, or have a `..` part.
 fn check_pattern(pattern: &str) -> Result<(), ConfigError> {
@@ -322,12 +348,13 @@ pub fn read_regular_to_string(path: &Path) -> std::io::Result<String> {
         .map_err(|_| std::io::Error::new(ErrorKind::InvalidData, "the file is not UTF-8"))
 }
 
-/// The harness-owned patterns of the repository at `root`. A missing file
-/// holds none.
+/// The harness-owned folders in the working tree's config at `root`. A
+/// missing file holds none. The guard of an open run reads the run base's
+/// config instead.
 pub fn load_harness_owned(root: &Path) -> Result<Vec<String>, ConfigError> {
     let path = root.join(".adlc").join("config.json");
     match read_regular_to_string(&path) {
-        Ok(text) => harness_owned(Some(&text)),
+        Ok(text) => harness_owned_folders(Some(&text)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(error(format!(
             "cannot read {FILE} ({e}). Check that it is a readable file in {}.",

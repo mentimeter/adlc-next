@@ -733,6 +733,7 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
             may_write: vec!["**".into()],
             frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
             harness_owned: vec![],
+            scratchpad: None,
         };
         if let Decision::Deny { reason, .. } = decide(&context, tool, args)
             && (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`")))

@@ -449,7 +449,7 @@ pub fn for_review_with(
     extra: Vec<Doc>,
     choice: &crate::rule_packs::Choice,
 ) -> Result<Report, PackError> {
-    if ![40, 64].contains(&tree.len()) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !adlc_evidence::object_id(tree) {
         return Err(PackError::new(
             "Invalid lint review tree.",
             "Restore the review tree and retry done.",

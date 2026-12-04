@@ -227,7 +227,7 @@ pub(crate) fn probe(
             }
             st.publication = adlc_evidence::Namespace::Branches;
             let notice = match left {
-                Some(text) => format!("{} {text}", mirror_notice()),
+                Some(text) => format!("{} {}", mirror_notice(), kept_probe_line(&text)),
                 None => mirror_notice(),
             };
             Ok((Some(tips), Some(notice)))
@@ -240,8 +240,19 @@ pub(crate) fn probe(
 /// The `start` notice for a run that publishes to the branch mirror.
 pub(crate) fn mirror_notice() -> String {
     format!(
-        "Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin. Keep adlc/** out of push-triggered workflows. To refuse instead, set {BRANCH_MIRROR_KEY} to false in .adlc/config.json. This key steers only the core; the gate reads either name."
+        "Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin. Keep adlc/** out of push-triggered workflows. To refuse instead, set {BRANCH_MIRROR_KEY} to false in .adlc/config.json."
     )
+}
+
+/// The one `start` notice line for a mirror probe branch that origin kept.
+pub(crate) fn kept_probe_line(text: &str) -> String {
+    match adlc_evidence::kept_probe_ref(text) {
+        Some(name) => format!(
+            "Origin kept the probe branch {}. It is harmless, and the next probe reuses it.",
+            name.strip_prefix("refs/heads/").unwrap_or(name)
+        ),
+        None => text.to_owned(),
+    }
 }
 
 /// The first line of `init` and doctor when origin refused the probe push.

@@ -35,6 +35,9 @@ pub struct StepContext {
     pub may_write: Vec<String>,
     pub frozen: Vec<String>,
     pub harness_owned: Vec<String>,
+    /// The harness's own per-session notes folder, as its hook input names it.
+    /// Plain writes may land inside it (contract 8, "Agent notes").
+    pub scratchpad: Option<String>,
 }
 
 /// Extra guard permissions that do not change the public step packet.
@@ -500,6 +503,46 @@ fn decide_line(
     test_config_repair: TestConfigRepair,
     hooks_confirmed: bool,
 ) -> Decision {
+    let decision = decide_line_by_rules(
+        ctx,
+        listed,
+        tool,
+        args,
+        number,
+        test_config_repair,
+        hooks_confirmed,
+    );
+    // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
+    // that may write the whole worktree may do that. An earlier denial keeps its reason.
+    if decision == Decision::Allow
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && !ctx.may_write.iter().any(|pattern| pattern == "**")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(crate::shell::moves_or_orphans_branch)
+    {
+        return deny(
+            format!(
+                "Step `{}` may not force-create a branch or make an orphan branch.",
+                ctx.step
+            ),
+            "Create a new branch with `git checkout -b <name>`, or stay on the branch of the run."
+                .into(),
+        );
+    }
+    decision
+}
+
+fn decide_line_by_rules(
+    ctx: &StepContext,
+    listed: &[Listed],
+    tool: &str,
+    args: &Value,
+    number: Option<u64>,
+    test_config_repair: TestConfigRepair,
+    hooks_confirmed: bool,
+) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
     }
@@ -713,16 +756,15 @@ fn decide_line(
     );
     // A literal read-only session call or catalog lookup is proven to run nothing else
     // ("Session discovery in planning steps"). Its code keeps the path reading only.
-    if matches!(access, Access::Unknown { .. })
-        && ctx.harness == "opencode"
+    let proven_session_call = ctx.harness == "opencode"
         && matches!(
             crate::session_tools::session_call(tool, args),
             Some(
                 crate::session_tools::SessionCall::ReadOnly
                     | crate::session_tools::SessionCall::Discovery
             )
-        )
-    {
+        );
+    if matches!(access, Access::Unknown { .. }) && proven_session_call {
         let targets = crate::tools::guessed_targets(args, Some(std::path::Path::new(&ctx.root)));
         access = if targets.is_empty() {
             Access::Read
@@ -757,6 +799,34 @@ fn decide_line(
         return deny(
             "This command has an unquoted `\\`, which bash reads as an escape and cmd reads as a folder separator.".into(),
             "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
+        );
+    }
+    // A narrow step, or one with frozen files, allows only tools that the guard knows. An
+    // unlisted tool can write or run under argument names that the guard does not read
+    // (contract section 8, "Unlisted tools in narrow steps").
+    if matches!(access, Access::Read)
+        && !proven_session_call
+        && (is_narrow(&ctx.may_write) || !ctx.frozen.is_empty())
+        && crate::tools::unlisted_tool(&ctx.harness, tool, args)
+    {
+        return deny(
+            format!(
+                "`{tool}` is not on the guard's tool lists, and step `{}` {}, so it allows only tools the guard knows. An unlisted tool can write or run under argument names that the guard does not read.",
+                ctx.step,
+                if is_narrow(&ctx.may_write) {
+                    "writes only some paths"
+                } else {
+                    "has frozen files"
+                }
+            ),
+            format!(
+                "Use {} for this step's work, or call done. If the owner needs this tool in such a step, ask them to add it to the guard's tool lists.",
+                if ctx.harness == "claude-code" {
+                    "Read, Grep, Glob, WebSearch, WebFetch or the file tools"
+                } else {
+                    "read, grep, glob, webfetch or the file tools"
+                }
+            ),
         );
     }
     match access {
@@ -982,7 +1052,7 @@ fn check_line_writes(
         }
     }
     for target in &targets {
-        if let Some(denial) = check_write_target(ctx, target, false, test_config_repair) {
+        if let Some(denial) = check_write_target(ctx, target, false, test_config_repair, true) {
             return Some(denial);
         }
     }
@@ -2409,6 +2479,12 @@ fn frozen_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
 fn check_held_frozen(ctx: &StepContext, target: &Target, lexical: bool) -> Option<Decision> {
     let mut paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
+        // The scratchpad is outside the repository, so it holds no frozen file.
+        Err(ResolveError::Path(PathError::OutsideRoot { .. }))
+            if !lexical && scratchpad_write(ctx, target, false) =>
+        {
+            return None;
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     if lexical && paths.text.is_some() {
@@ -2456,18 +2532,39 @@ fn holds_frozen(root: &str, pattern: &str, path: &str) -> bool {
     }
 }
 
-fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
-    check_write_target(ctx, target, directory, TestConfigRepair::Inactive)
+/// Whether `target` is a plain write inside the harness's scratchpad folder.
+fn scratchpad_write(ctx: &StepContext, target: &Target, directory: bool) -> bool {
+    crate::scratchpad::allows(
+        &ctx.root,
+        ctx.scratchpad.as_deref(),
+        target.cwd.as_deref(),
+        &target.raw,
+        directory,
+    )
 }
 
+/// The check for a link's place and target. It never uses the scratchpad.
+fn check_target_kind(ctx: &StepContext, target: &Target, directory: bool) -> Option<Decision> {
+    check_write_target(ctx, target, directory, TestConfigRepair::Inactive, false)
+}
+
+/// The denial for one written path, or `None` when it may be written. With
+/// `scratchpad`, a plain write into the harness's notes folder passes too. A link
+/// passes no `scratchpad`, so no link is made in that folder.
 fn check_write_target(
     ctx: &StepContext,
     target: &Target,
     directory: bool,
     test_config_repair: TestConfigRepair,
+    scratchpad: bool,
 ) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
+        Err(ResolveError::Path(PathError::OutsideRoot { .. }))
+            if scratchpad && scratchpad_write(ctx, target, directory) =>
+        {
+            return None;
+        }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     let frozen = frozen_spellings(ctx, false);
@@ -2555,9 +2652,18 @@ fn repair_path(
 
 /// The next action for a write outside the repository. Agents often reach for a scratch folder
 /// such as the system temp folder, so the action names where notes may go instead.
+/// When the harness names a usable scratchpad, the action names it first.
 fn outside_next(ctx: &StepContext) -> String {
+    let scratchpad = ctx
+        .scratchpad
+        .as_deref()
+        .filter(|raw| crate::scratchpad::folder(&ctx.root, raw).is_some())
+        .map(|raw| {
+            format!("For notes, use a new file in your scratchpad folder {raw}. Otherwise, ")
+        })
+        .unwrap_or_else(|| "For notes, ".into());
     format!(
-        "Use a path inside {}. For notes, use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply.",
+        "Use a path inside {}. {scratchpad}use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply.",
         ctx.root
     )
 }
@@ -2945,6 +3051,7 @@ fn decide_outside(run: &str, guarded: &GuardedStep, tool: &str, args: &Value) ->
         step: OUTSIDE_STEP.into(),
         may_write: Vec::new(),
         harness_owned: Vec::new(),
+        scratchpad: None,
         ..guarded.context.clone()
     };
     match decide_guarded(
@@ -3191,6 +3298,7 @@ mod git_dir_tests {
                 may_write,
                 frozen: vec![],
                 harness_owned: vec![],
+                scratchpad: None,
             };
             match git_dir_denial(&ctx, "/work/repo/.git/config") {
                 Decision::Deny { reason, next } => {
