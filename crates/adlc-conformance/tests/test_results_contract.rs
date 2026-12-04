@@ -30,7 +30,6 @@ fn contract_describes_per_test_results_at_build() {
         "A missing file adds no test cases.",
         "has no test case in the results, or when one of its cases was skipped or\n  did not pass",
         "A deleted frozen\n  test needs none.",
-        "`build` does not reuse the quick test rerun",
         "| `skipped` child of a `testcase` | The case was skipped |",
         "| `failure` or `error` child of a `testcase` | The case did not pass |",
         "../conformance/vectors/packs/test-results.jsonl",
@@ -61,9 +60,10 @@ fn contract_describes_per_test_results_at_build() {
         ),
         "11.1 must say which formats the core reads"
     );
-    let reuse = section(&contract, "#### Build reuse of the quick test rerun");
+    // Build never reuses a quick test rerun, so every build writes its own results.
+    let after = section(&contract, "#### Build after the quick test rerun");
     assert!(
-        reuse.contains("- No frozen test needs per-test results."),
-        "build reuse must exclude runs that need per-test results"
+        after.contains("Build after review always runs `test.command` itself."),
+        "build must run the test command that writes the results"
     );
 }

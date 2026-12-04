@@ -187,43 +187,6 @@ fn a_flaky_pass_reads_the_result_lines_of_the_whole_command_run() {
     );
 }
 
-#[test]
-fn a_reused_review_rerun_proves_the_frozen_tests_from_its_own_log() {
-    let s = cargo_scenario("lines-reused", "./cargo test", ONE_TEST, &[SUMMARY]);
-    // The command must not run again: the build reuses the review rerun.
-    evidence_repo::write_executable(&s.top.join("cargo"), "#!/bin/sh\nexit 1\n", 0o755);
-    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
-    let save = || {
-        adlc_packs::review_rerun::save(
-            &s.top,
-            &s.state,
-            &adlc_packs::review_rerun::FullRerun {
-                step: "review",
-                round: 1,
-                tree: &tree,
-                command: "./cargo test",
-            },
-        )
-        .unwrap();
-    };
-    let log = s.state.join("output/review/test-1.log");
-    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-    std::fs::write(&log, "test passes ... ok\n").unwrap();
-    save();
-    refusal(
-        steps::build_full(&s.ctx()),
-        "printed no result line for the test `missing`",
-    );
-    std::fs::write(&log, "test passes ... ok\ntest missing ... ok\n").unwrap();
-    save();
-    assert_eq!(steps::build_full(&s.ctx()), Verdict::Pass);
-    assert!(
-        adlc_packs::review_rerun::reused(&s.state)
-            .unwrap()
-            .is_some()
-    );
-}
-
 /// A run whose test command is a fake package manager. The run base holds `package`. The
 /// run froze its tests, then changed code, and the command passes.
 fn script_scenario(label: &str, command: &str, package: &str) -> Scenario {

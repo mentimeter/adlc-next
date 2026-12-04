@@ -59,7 +59,6 @@ fn contract_describes_the_proof_of_frozen_tests_without_a_results_file() {
         "A named test has no line that starts with `test <name> ... `, and each log of the covering commands is whole.",
         "The line of a named test says `ignored`.",
         "`<id>-full.log`, counts too",
-        "the core reads the log of that rerun, `output/<step>/test-1.log` in the run folder",
         "(`[[test]]`, `autotests`, `test`, `harness`, `required-features`)",
         // The limits name the script, the manifest and the runner config.
         "These checks do not prove that every frozen test ran.",
@@ -86,7 +85,6 @@ fn contract_describes_the_proof_of_frozen_tests_without_a_results_file() {
             "build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates",
             "build_keeps_the_exit_code_when_it_cannot_read_result_lines",
             "a_flaky_pass_reads_the_result_lines_of_the_whole_command_run",
-            "a_reused_review_rerun_proves_the_frozen_tests_from_its_own_log",
         ],
     );
     let results = section(&contract, "#### Per-test results at `build`");
@@ -95,11 +93,6 @@ fn contract_describes_the_proof_of_frozen_tests_without_a_results_file() {
             "With no format, `build` proves the frozen tests from the test command's exit code and from the checks of [frozen tests without a results file](#frozen-tests-without-a-results-file)."
         ),
         "the results section must point to the checks"
-    );
-    let reuse = section(&contract, "#### Build reuse of the quick test rerun");
-    assert!(
-        reuse.contains("then reads the log of the reused rerun"),
-        "build reuse must say which log the result-line check reads"
     );
 }
 
