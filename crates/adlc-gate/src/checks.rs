@@ -368,6 +368,7 @@ pub(crate) fn check(
             policy_waiver: allow_policy_waiver,
         },
         &delegations,
+        clock.now(),
     )?;
     let mut delegated: Vec<(String, usize)> = Vec::new();
     for id in report

@@ -234,6 +234,7 @@ fn signing_reply(input: &Value) -> Value {
                     .as_str()
                     .and_then(adlc_evidence::ApprovalSource::parse),
                 input["time"].as_str().unwrap_or_default(),
+                input["now"].as_str().unwrap_or_default(),
             )
             .0
         }

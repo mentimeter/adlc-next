@@ -154,13 +154,14 @@ pub fn check_chain_entries_allowed(
     entries: &[(String, Vec<u8>)],
     allowed: crate::Allowed,
 ) -> Result<ChainReport, Error> {
-    check_chain_entries_delegated(repo, ticket, verify, entries, allowed, &[])
+    check_chain_entries_delegated(repo, ticket, verify, entries, allowed, &[], "")
 }
 
 /// Checks like [`check_chain_entries_allowed`]. Each of `delegations` is a delegation of a
 /// run signer that the caller found to hold (contract §10, "Delegated run signers"). A
 /// statement that the host and the domain do not certify is certified when its signature
-/// verifies with a delegated key and [`crate::judge_delegated`] accepts it.
+/// verifies with a delegated key and [`crate::judge_delegated`] accepts it. `now` is the
+/// caller's own clock, a UTC time `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn check_chain_entries_delegated(
     repo: &Path,
     ticket: &str,
@@ -168,6 +169,7 @@ pub fn check_chain_entries_delegated(
     entries: &[(String, Vec<u8>)],
     allowed: crate::Allowed,
     delegations: &[crate::Delegation],
+    now: &str,
 ) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
     let mut signatures = Vec::new();
@@ -207,6 +209,7 @@ pub fn check_chain_entries_delegated(
                 &actor,
                 source,
                 &st.predicate.time,
+                now,
             );
             delegated = by;
             outcome

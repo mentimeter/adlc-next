@@ -13174,9 +13174,10 @@ key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
   delegation.
 - A run whose harness offers a chat approval or the approval prompt gets no `approveElsewhere` (§7.2). So it makes
   no run key.
-- A statement from the expiry on is evidence only. This includes a feedback round that starts later.
-- Statement times come from the agent's machine. The gate bounds them (§10, "Statement times"), but it cannot prove
-  them. So a process that holds the key can keep a statement's time before the expiry within those bounds.
+- The gate checks the expiry against its own clock, not only against the statement times that the run writes
+  (§10, "Delegated run signers"). So from the expiry on, every statement that only the delegated key certifies is
+  evidence only, whatever its time. This includes a pull request that is still open then, and a feedback round that
+  starts later. The run then needs a new remote plan approval.
 - The opt-in and the owner keys come from the trusted base. So a delegation is only as strong as the protection
   of the default branch: whoever can change that branch can change both.
 
@@ -14017,8 +14018,9 @@ signature against each delegated key, without the host. When one key verifies, t
    checks the remote decision itself (see "Remote approvals" and "Remote reopens").
 2. A `plan-approval` must have the actor `person`. One with the actor `express` or `policy` is `evidence-only` with
    `delegated-signer-approval`.
-3. The statement's `time` must be a UTC time before `signerExpires`. Otherwise the statement is `evidence-only` with
-   `delegated-signer-expired`.
+3. The gate's own clock must be before `signerExpires`, and so must the statement's `time`, a UTC time. Otherwise
+   the statement is `evidence-only` with `delegated-signer-expired`. The run writes the statement's time, so a
+   statement with an earlier time does not outlive the delegation. The run then needs a new remote plan approval.
 4. Any other statement is `certified`.
 
 - So the key never stands for a person. Under it, a plan is approved only by the owner's signed remote decision.

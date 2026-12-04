@@ -5584,8 +5584,8 @@ fn delegating_record(
 
 /// A chain that the run key `run_key` signed, as in a cloud container. Its plan approval
 /// comes from a remote decision that `owner_key` signed. `signing` is added to the base's
-/// signing settings, `signer` is what the decision delegates, and `later` is the time of
-/// the statements after the approval.
+/// signing settings, `signer` is what the decision delegates, `later` is the time of the
+/// statements after the approval, and `now` is the gate's clock.
 fn delegated_report(
     owner_key: &std::path::Path,
     owner_public: &str,
@@ -5593,6 +5593,7 @@ fn delegated_report(
     signing: serde_json::Value,
     signer: Option<(&str, &str)>,
     later: &str,
+    now: &str,
 ) -> Report {
     let mut settings = json!({"mode":"git","emailDomain":"example.org"});
     for (name, value) in signing.as_object().unwrap() {
@@ -5636,7 +5637,9 @@ fn delegated_report(
             }
         })
     });
-    f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
+    with_host_times(None, Some(now), || {
+        f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
+    })
 }
 
 #[test]
@@ -5656,6 +5659,7 @@ fn a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract() {
         json!({"delegatedSigners":"allowed"}),
         Some((run_public, "2026-12-16T00:00:00Z")),
         "2026-12-10T01:00:00Z",
+        "2026-12-15T23:59:59Z",
     );
     assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
     assert!(
@@ -5682,16 +5686,24 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
     let other_public = other_public.rsplit_once(' ').unwrap().0;
     let until = "2026-12-16T00:00:00Z";
     let soon = "2026-12-10T01:00:00Z";
-    // Each case: the base's extra signing settings, what the decision delegates, and the
-    // time of the statements after the approval.
+    let before = "2026-12-11T00:00:00Z";
+    // Each case: the base's extra signing settings, what the decision delegates, the time
+    // of the statements after the approval, and the gate's clock.
     let cases = [
         // Without the opt-in, nothing changes.
-        ("no opt-in", json!({}), Some((run_public, until)), soon),
+        (
+            "no opt-in",
+            json!({}),
+            Some((run_public, until)),
+            soon,
+            before,
+        ),
         (
             "opt-in off",
             json!({"delegatedSigners":"off"}),
             Some((run_public, until)),
             soon,
+            before,
         ),
         // The owner delegated nothing.
         (
@@ -5699,6 +5711,7 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
             json!({"delegatedSigners":"allowed"}),
             None,
             soon,
+            before,
         ),
         // The owner delegated another key than the one that signed.
         (
@@ -5706,6 +5719,16 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
             json!({"delegatedSigners":"allowed"}),
             Some((other_public, until)),
             soon,
+            before,
+        ),
+        // The gate's clock is at the expiry. The statements have earlier times, which the
+        // run writes: a backdated statement does not outlive the delegation.
+        (
+            "backdated",
+            json!({"delegatedSigners":"allowed"}),
+            Some((run_public, until)),
+            soon,
+            until,
         ),
         // The statements are from the expiry on.
         (
@@ -5713,10 +5736,19 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
             json!({"delegatedSigners":"allowed"}),
             Some((run_public, until)),
             until,
+            "2026-12-16T00:01:00Z",
         ),
     ];
-    for (name, signing, signer, later) in cases {
-        let report = delegated_report(&owner_key, &owner_public, &run_key, signing, signer, later);
+    for (name, signing, signer, later, now) in cases {
+        let report = delegated_report(
+            &owner_key,
+            &owner_public,
+            &run_key,
+            signing,
+            signer,
+            later,
+            now,
+        );
         assert_eq!(report.verdict, Verdict::Fail, "{name}: {}", report.text);
         assert!(
             report.text.contains("Signatures: evidence-only."),
@@ -5724,7 +5756,7 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
             report.text
         );
         assert!(
-            !report.text.contains("Signed by a delegated run signer") || name == "expired",
+            !report.text.contains("Signed by a delegated run signer"),
             "{name}: {}",
             report.text
         );

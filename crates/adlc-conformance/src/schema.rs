@@ -2158,6 +2158,8 @@ pub const SPECS: &[Spec] = &[
                 Ty::OneOf(&["terminal", "chat", "remote", "prompt"]),
             ),
             req("time", Ty::Str),
+            // The checker's own clock.
+            req("now", Ty::Str),
             // The holding delegation whose key signed the statement. Absent: there is none.
             opt("delegation", Ty::Obj),
             opt("allowExpress", Ty::Bool),

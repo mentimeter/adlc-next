@@ -140,6 +140,7 @@ fn delegated_signer_vectors_match_the_judgment() {
             actor,
             v["source"].as_str().and_then(ApprovalSource::parse),
             v["time"].as_str().unwrap(),
+            v["now"].as_str().unwrap(),
         );
         let reply = serde_json::to_value(&outcome).unwrap();
         assert_eq!(reply["outcome"], v["expect"], "{}", v["id"]);
