@@ -365,6 +365,30 @@ pub(crate) fn decide_guarded(
         return agent_tool(verb);
     }
     let Some(mut parts) = crate::shell::top_level_parts(command) else {
+        // A leading `cd` to the repository root, joined by `&&` to a line that only the
+        // read-only proof can read, such as a loop: the line is judged at the root on its
+        // own. Every later separator is `&&`, so if the `cd` fails, nothing runs in the old
+        // folder (contract section 8, "Command lists").
+        if let Some((folder, rest)) = crate::shell::leading_cd(command)
+            && same_folder(&folder, &ctx.root)
+            && crate::read_only::proven_and_list(rest, runs_unlisted_programs(&ctx.step))
+        {
+            let mut rest_args = args.clone();
+            rest_args["command"] = Value::String(rest.to_owned());
+            rest_args["workdir"] = Value::String(ctx.root.clone());
+            if decide_line(
+                ctx,
+                listed,
+                tool,
+                &rest_args,
+                number,
+                test_config_repair,
+                hooks_confirmed,
+            ) == Decision::Allow
+            {
+                return Decision::Allow;
+            }
+        }
         return decision;
     };
     // A leading `cd` to the repository root, joined by `&&`, moves the later parts to the
@@ -1047,7 +1071,7 @@ fn transfer_folder(ctx: &StepContext, cmd: &shell::CommandWrites, target: &Targe
 }
 
 /// The one commit form that steps with a commit scope accept from the shell.
-const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. A second `-m` may hold only `Key: value` trailer lines. Name files or a folder inside this step's mayWrite.";
+const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. A second `-m` may hold only `Key: value` trailer lines. Put a body paragraph inside the first `-m`. Name files or a folder inside this step's mayWrite.";
 
 /// A git add or commit in another form, in a step that accepts only the scoped form.
 fn scoped_commit_attempt(ctx: &StepContext, tool: &str, args: &Value) -> bool {

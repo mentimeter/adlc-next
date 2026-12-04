@@ -190,8 +190,17 @@ pub(crate) fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
     }
     let commands = tokenise(command).and_then(split_commands).ok()?;
     let (first, filters) = commands.split_first()?;
+    // The verb command may copy one descriptor to another, such as `2>&1`. A copy to a
+    // plain number writes no file.
+    let descriptor_copy = |(kind, word): &(Redirect, Word)| {
+        *kind == Redirect::Duplicate
+            && word.plain
+            && !word.text.is_empty()
+            && word.text.bytes().all(|b| b.is_ascii_digit())
+    };
     if first.before.is_some()
-        || commands.iter().any(|cmd| !cmd.redirects.is_empty())
+        || !first.redirects.iter().all(descriptor_copy)
+        || filters.iter().any(|cmd| !cmd.redirects.is_empty())
         || filters.iter().any(|cmd| cmd.before != Some(Sep::Pipe))
         || commands
             .last()?
@@ -334,6 +343,30 @@ pub(crate) fn cd_target(part: &str) -> Option<String> {
             .literal()
             .is_ok_and(|text| text.starts_with('/') || has_drive(text)))
     .then(|| folder.text.clone())
+}
+
+/// The folder of a leading `cd <folder> &&` and the text after the `&&`, when the
+/// folder is one unquoted word of plain path characters and the rest is not empty.
+/// The caller checks the folder with [`cd_target`] and reads the rest on its own.
+pub(crate) fn leading_cd(command: &str) -> Option<(String, &str)> {
+    let rest = command.trim_start_matches([' ', '\t']).strip_prefix("cd")?;
+    let folder_at = rest.trim_start_matches([' ', '\t']);
+    if folder_at.len() == rest.len() {
+        return None;
+    }
+    let end = folder_at
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':')))
+        .unwrap_or(folder_at.len());
+    let (folder, after) = folder_at.split_at(end);
+    let after = after
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix("&&")?
+        .trim_start_matches([' ', '\t']);
+    if after.is_empty() {
+        return None;
+    }
+    let folder = cd_target(&format!("cd {folder}"))?;
+    Some((folder, after))
 }
 
 /// What the signing scan of a message finds (contract §8, "Message tools").
@@ -9521,13 +9554,14 @@ pub(crate) const READ_ONLY: &[&str] = &[
 ];
 
 /// Programs that only read in some forms: [`reads_only`] checks their arguments.
-pub(crate) const READ_ONLY_FORMS: &[&str] = &["date", "sed", "jq", "python3", "python"];
+pub(crate) const READ_ONLY_FORMS: &[&str] = &["date", "sed", "awk", "jq", "python3", "python"];
 
 /// Whether a program from [`READ_ONLY`] or [`READ_ONLY_FORMS`] only reads with these literal arguments.
 pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
     match program {
         "date" => date_reads(args),
         "sed" => sed_prints(args),
+        "awk" => awk_reads(args),
         "jq" => jq_reads(args),
         "python3" | "python" => json_tool(args) == Some(JsonTool::Isolated),
         _ => READ_ONLY.contains(&program),
@@ -9994,6 +10028,64 @@ fn sed_prints(args: &[&str]) -> bool {
         && files
             .iter()
             .all(|file| !file.is_empty() && !file.starts_with('-'))
+}
+
+/// `awk [-F SEP] [-v NAME=VALUE]… [--] 'PROGRAM' [FILE]…`, with a program that
+/// [`awk_program_reads`] accepts. Any other option may load or write a file, such as `-f`,
+/// `-i`, `-l`, `-o`, `-p` or `-d` in gawk. No file may start with `-`, except a bare `-`.
+fn awk_reads(args: &[&str]) -> bool {
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        match *arg {
+            "-F" => at += 2,
+            "-v" if args.get(at + 1).is_some_and(|value| awk_assignment(value)) => at += 2,
+            "--" => {
+                at += 1;
+                break;
+            }
+            _ if arg.len() > 2 && arg.starts_with("-F") => at += 1,
+            _ if arg.strip_prefix("-v").is_some_and(awk_assignment) => at += 1,
+            _ if arg.starts_with('-') => return false,
+            _ => break,
+        }
+    }
+    let Some((program, files)) = args.get(at..).and_then(<[&str]>::split_first) else {
+        return false;
+    };
+    awk_program_reads(program)
+        && files
+            .iter()
+            .all(|file| !file.is_empty() && (*file == "-" || !file.starts_with('-')))
+}
+
+/// `NAME=VALUE` with a plain name.
+fn awk_assignment(text: &str) -> bool {
+    text.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+/// Whether an awk program writes no file and runs no program. The check reads the raw
+/// text, not awk's grammar, so a string or a regular expression cannot hide a word from it:
+///
+/// - no `system` and no `getline` anywhere, so no command runs and no other input is read;
+/// - no `extension`, which loads a library in old gawk versions;
+/// - no `@`, which loads gawk extensions and source files;
+/// - no `|` other than `||`, so no output or input pipe;
+/// - no `>` after the first `{`. Output redirection is only in `print` and `printf`, which
+///   are only inside an action. A `>` before the first `{` is in the first pattern, where it
+///   compares, such as `NR>1 { print }`.
+fn awk_program_reads(program: &str) -> bool {
+    let after_action = program.find('{').map_or("", |at| &program[at..]);
+    !program.trim().is_empty()
+        && !program.contains(['\0', '@'])
+        && !program.contains("system")
+        && !program.contains("getline")
+        && !program.contains("extension")
+        && !program.replace("||", "").contains('|')
+        && !after_action.contains('>')
 }
 
 /// Used only after program_targets accepts this runner's subcommand.
@@ -11229,6 +11321,7 @@ fn program_targets(
         "adlc-next" if adlc_help_or_version(args) => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         "date" if literal_texts(args).is_some_and(|texts| date_reads(&texts)) => Ok(Vec::new()),
+        "awk" if literal_texts(args).is_some_and(|texts| awk_reads(&texts)) => Ok(Vec::new()),
         "jq" if literal_texts(args).is_some_and(|texts| jq_reads(&texts)) => Ok(Vec::new()),
         "python3" | "python"
             if literal_texts(args)
@@ -12705,8 +12798,8 @@ fn sort(args: &[Word]) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod message_and_list_tests {
     use super::{
-        MESSAGE_STARTS, MessageSigning, agent_verb_pipeline, cd_target, message_signing,
-        plain_pipelines,
+        MESSAGE_STARTS, MessageSigning, agent_verb_pipeline, awk_reads, cd_target, leading_cd,
+        message_signing, plain_pipelines,
     };
 
     fn read(text: &str) -> MessageSigning {
@@ -12752,6 +12845,79 @@ mod message_and_list_tests {
     }
 
     #[test]
+    fn awk_reads_only_a_proven_program() {
+        for args in [
+            &["{print $1}", "a.txt"][..],
+            &["-F", ":", "NR>1 {print $1}", "a.txt", "-"],
+            &[
+                "-F:",
+                "-v",
+                "n=2",
+                "-vm=3",
+                "--",
+                "$2 > n {c++} END {print c}",
+            ],
+            &["/x/ || /y/ {print}", "a.txt"],
+            &["NR==1", "a.txt", "FS=,"],
+        ] {
+            assert!(awk_reads(args), "{args:?}");
+        }
+        for args in [
+            &[][..],
+            &["", "a.txt"],
+            &["-f", "x.awk", "a.txt"],
+            &["-i", "inplace", "{print}", "a.txt"],
+            &["-l", "lib", "{print}"],
+            &["-o", "{print}"],
+            &["-v", "1n=2", "{print}"],
+            &["-v", "{print}"],
+            &["-F"],
+            &["{print}", "-i", "a.txt"],
+            &["BEGIN { system(\"ls\") }"],
+            &["BEGIN { \"ls\" | getline x }"],
+            &["BEGIN { getline l < \"a.txt\" }"],
+            &["{ print > \"out.txt\" }", "a.txt"],
+            &["{ print >> \"out.txt\" }", "a.txt"],
+            &["{ if ($1 > 2) print }", "a.txt"],
+            &["{ print | \"sh\" }", "a.txt"],
+            &["{ print |& \"sh\" }", "a.txt"],
+            &["/a|b/", "a.txt"],
+            &["@load \"x\"; {print}"],
+            &["@include \"x.awk\""],
+            &["BEGIN { extension(\"x.so\", \"f\") }"],
+            &["/\"/ { print } /\"/; BEGIN { system(\"ls\") }"],
+        ] {
+            assert!(!awk_reads(args), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn leading_cd_splits_only_a_plain_folder_and_and() {
+        assert_eq!(
+            leading_cd("cd /repo && for f in a; do cat $f; done"),
+            Some(("/repo".into(), "for f in a; do cat $f; done"))
+        );
+        assert_eq!(
+            leading_cd("  cd\t/repo&&ls $x"),
+            Some(("/repo".into(), "ls $x"))
+        );
+        for command in [
+            "cd /repo; ls $x",
+            "cd /repo || ls $x",
+            "cd /repo &&",
+            "cd '/repo' && ls $x",
+            "cd $HOME && ls $x",
+            "cd ~/repo && ls $x",
+            "cd repo && ls $x",
+            "cd -P /repo && ls $x",
+            "cd /repo x && ls $x",
+            "cdx /repo && ls $x",
+        ] {
+            assert_eq!(leading_cd(command), None, "{command}");
+        }
+    }
+
+    #[test]
     fn agent_verb_pipelines_are_literal_and_read_no_file() {
         for (command, verb) in [
             ("adlc-next done", "done"),
@@ -12764,6 +12930,9 @@ mod message_and_list_tests {
             ("adlc-next why | grep -i owner", "why"),
             ("adlc-next why | grep -in -e owner -e step", "why"),
             ("adlc-next why | grep -C 2 owner", "why"),
+            ("adlc-next done 2>&1", "done"),
+            ("adlc-next done 2>&1 | head -80", "done"),
+            ("adlc-next next 2>&1 >&2 | jq .step", "next"),
         ] {
             assert_eq!(agent_verb_pipeline(command), Some(verb), "{command}");
         }
@@ -12774,6 +12943,15 @@ mod message_and_list_tests {
             "adlc-next done | head x.txt",
             "adlc-next done | sort",
             "adlc-next done > x",
+            "adlc-next done 2> x",
+            "adlc-next done 2>&1 > x",
+            "adlc-next done >&x",
+            "adlc-next done 2>&\"1\"",
+            "adlc-next done 2>&1-",
+            "adlc-next done {fd}>&1",
+            "adlc-next done 2>&1 &> x",
+            "adlc-next done < x",
+            "adlc-next done | head -80 2>&1",
             "adlc-next done &",
             "adlc-next done && true",
             "adlc-next answer \"$X\"",
