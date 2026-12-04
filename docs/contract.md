@@ -15405,7 +15405,7 @@ pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jes
 `build_refuses_runner_results_that_the_core_cannot_read`, `a_failed_runner_command_fails_as_before` and
 `only_the_scope_command_that_covers_the_frozen_test_is_asked` in
 [`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs). The unit tests are in
-[`test_runner.rs`](../crates/adlc-packs/src/test_runner.rs) and
+[`test_runner_unit.rs`](../crates/adlc-packs/tests/support/test_runner_unit.rs) and
 [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
 #### Frozen tests without a results file
