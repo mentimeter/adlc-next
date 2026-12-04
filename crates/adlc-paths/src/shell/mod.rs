@@ -191,6 +191,71 @@ pub fn reserved_signing(command: &str) -> bool {
 /// "The Claude Code adapter").
 pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why", "rebase"];
 
+/// The words of `command` when it is one simple command made of plain words and
+/// single-quoted text only. Each character outside single quotes is a space, a tab, an ASCII
+/// letter or digit, or one of `_./:,@%+=-`. Anything the shell could expand, redirect, chain
+/// or skip, such as a comment or a line continuation, is `None`.
+pub fn single_quoted_words(command: &str) -> Option<Vec<String>> {
+    let mut skipped = false;
+    let tokens = read_tokens(command, &mut skipped).ok()?;
+    if skipped {
+        return None;
+    }
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            Token::Word(word) if word.simple => Some(word.text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An agent verb command, as [`agent_command`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCommand {
+    pub verb: &'static str,
+    /// The values of the `--session` flags before the verb.
+    pub sessions: Vec<String>,
+}
+
+/// The agent verb command of `command` when it is exactly
+/// `adlc-next [--session <session>] [--run <id>] <verb> <word>…` with the words of
+/// [`single_quoted_words`]. The flags may come in any order and more than once.
+pub fn agent_command(command: &str) -> Option<AgentCommand> {
+    let words = single_quoted_words(command)?;
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (verb, sessions) = agent_words(&words)?;
+    Some(AgentCommand {
+        verb,
+        sessions: sessions.into_iter().map(str::to_string).collect(),
+    })
+}
+
+/// The agent verb and the `--session` values of the words of one command:
+/// `adlc-next`, then `--session <session>` and `--run <id>` pairs in any order, then an agent
+/// verb. This is the one reader of that form, for [`agent_command`] and
+/// [`agent_verb_pipeline`].
+fn agent_words<'a>(words: &[&'a str]) -> Option<(&'static str, Vec<&'a str>)> {
+    let (program, mut rest) = words.split_first()?;
+    if *program != "adlc-next" {
+        return None;
+    }
+    let mut sessions = Vec::new();
+    while let [flag, value, more @ ..] = rest {
+        match *flag {
+            "--session" => sessions.push(*value),
+            "--run" => {}
+            _ => break,
+        }
+        rest = more;
+    }
+    let verb = AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| rest.first() == Some(verb))?;
+    Some((verb, sessions))
+}
+
 /// The agent verb of `command` when it is one literal agent verb command, optionally piped
 /// into `head` or `tail` with only line or byte counts: `adlc-next [--run <id>] <verb>
 /// <word>… [| head -n 20]`. It has no `--session`, no redirect, no expansion and no other
@@ -225,21 +290,13 @@ pub fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
         return None;
     }
     let words: Vec<&str> = first.words.iter().map(|word| word.text.as_str()).collect();
-    if words.first() != Some(&"adlc-next")
-        || words
-            .iter()
-            .any(|word| *word == "--session" || word.starts_with("--session="))
+    if words
+        .iter()
+        .any(|word| *word == "--session" || word.starts_with("--session="))
     {
         return None;
     }
-    let mut rest = &words[1..];
-    while let ["--run", _, more @ ..] = rest {
-        rest = more;
-    }
-    let verb = AGENT_VERBS
-        .iter()
-        .copied()
-        .find(|verb| rest.first() == Some(verb))?;
+    let (verb, _) = agent_words(&words)?;
     filters
         .iter()
         .all(|cmd| output_filter(&cmd.words))
@@ -7685,6 +7742,190 @@ mod message_and_list_tests {
             "cat <<E\nx\nE",
         ] {
             assert!(plain_pipelines(command).is_none(), "{command}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod agent_verb_tests {
+    use super::{AgentCommand, agent_command, agent_verb_pipeline, single_quoted_words};
+
+    /// Each row: a command, the verb that [`agent_command`] reads (the Claude Code adapter's
+    /// plain form), and the verb that [`agent_verb_pipeline`] reads (the command-list form).
+    /// The rows hold every form that either reader refuses, and near misses that one or both
+    /// accept.
+    const VECTORS: &[(&str, Option<&str>, Option<&str>)] = &[
+        // Accepted by both.
+        ("adlc-next next", Some("next"), Some("next")),
+        ("  adlc-next\tnext  ", Some("next"), Some("next")),
+        (
+            "adlc-next --run T-1 status --json",
+            Some("status"),
+            Some("status"),
+        ),
+        (
+            "adlc-next --run T-1 --run T-2 done",
+            Some("done"),
+            Some("done"),
+        ),
+        ("adlc-next start 'a b'", Some("start"), Some("start")),
+        ("adlc-next start 'x=y'", Some("start"), Some("start")),
+        ("adlc-next done ''", Some("done"), Some("done")),
+        ("'adlc-next' next", Some("next"), Some("next")),
+        (
+            "adlc-next answer D1 a_./:,@%+=-b",
+            Some("answer"),
+            Some("answer"),
+        ),
+        // Accepted by the plain form only.
+        ("adlc-next --session s-1 done", Some("done"), None),
+        ("adlc-next --run T-1 --session s-1 done", Some("done"), None),
+        ("adlc-next done --session s-1", Some("done"), None),
+        ("adlc-next start x=y", Some("start"), None),
+        (
+            "adlc-next start 'Fix it; then $HOME & `x` > y'",
+            Some("start"),
+            None,
+        ),
+        ("adlc-next start 'a\rb'", Some("start"), None),
+        ("adlc-next start 'a\\b'", Some("start"), None),
+        ("adlc-next start 'two\nlines'", Some("start"), Some("start")),
+        // Accepted by the command-list form only.
+        ("adlc-next done | head", None, Some("done")),
+        ("adlc-next done | head -n 5 | tail -1", None, Some("done")),
+        ("adlc-next next | jq .step", None, Some("next")),
+        ("adlc-next done 2>&1", None, Some("done")),
+        ("adlc-next done 2>&1 | head -80", None, Some("done")),
+        ("adlc-next done |& head", None, Some("done")),
+        ("adlc-next done;", None, Some("done")),
+        ("adlc-next done\n", None, Some("done")),
+        ("adlc-next done # note", None, Some("done")),
+        ("adlc-next start \"text\"", None, Some("start")),
+        ("adlc-next \"next\"", None, Some("next")),
+        ("adlc-next start a#b", None, Some("start")),
+        ("adlc-next start a~b", None, Some("start")),
+        ("adlc-next start a]b", None, Some("start")),
+        ("adlc-next start a!b", None, Some("start")),
+        ("adlc-next start a^b", None, Some("start")),
+        ("adlc-next start \u{e9}", None, Some("start")),
+        ("adlc-next start a\u{b}b", None, Some("start")),
+        // Refused by both.
+        ("", None, None),
+        ("adlc-next", None, None),
+        ("adlc-next stop", None, None),
+        ("adlc-next approve", None, None),
+        ("adlc-next approve | head", None, None),
+        ("adlc-next update | head", None, None),
+        ("adlc-next Next", None, None),
+        ("adlc-next nexts", None, None),
+        ("adlc-next --verbose next", None, None),
+        ("adlc-next --run T-1", None, None),
+        ("adlc-next --run", None, None),
+        ("adlc-next --session=s-1 done", None, None),
+        ("adlc-next --session s-1 done | head", None, None),
+        ("adlc-next done --session=s-1 | head", None, None),
+        ("adlc-next $V done", None, None),
+        ("adlc-next done $X", None, None),
+        ("adlc-next answer D1 \"$TEXT\"", None, None),
+        ("adlc-next $'next'", None, None),
+        ("adlc-next done ${X}", None, None),
+        ("adlc-next done *", None, None),
+        ("adlc-next done a?", None, None),
+        ("adlc-next done {a,b}", None, None),
+        ("adlc-next done [ab]", None, None),
+        ("adlc-next done ~/x", None, None),
+        ("adlc-next done a\\ b", None, None),
+        ("adlc-next answer D1 it\\'s", None, None),
+        ("adlc-next \\\ndone", None, None),
+        ("adlc-next done \\", None, None),
+        ("adlc-next done a\rb", None, None),
+        ("adlc-next done\0", None, None),
+        ("adlc-next done $(cat x)", None, None),
+        ("adlc-next done `cat x`", None, None),
+        ("adlc-next done (x)", None, None),
+        ("adlc-next done 'open", None, None),
+        ("adlc-next done \"open", None, None),
+        ("adlc-next done > out.txt", None, None),
+        ("adlc-next done >> out.txt", None, None),
+        ("adlc-next done &> out.txt", None, None),
+        ("adlc-next done 2>err.txt", None, None),
+        ("adlc-next done >&out.txt", None, None),
+        ("adlc-next done < in.txt", None, None),
+        ("adlc-next done <<< x", None, None),
+        ("adlc-next done << EOF", None, None),
+        ("adlc-next done | head 2>&1", None, None),
+        ("adlc-next done | head > x", None, None),
+        ("adlc-next done | head /etc/passwd", None, None),
+        ("adlc-next done | tee x", None, None),
+        ("adlc-next done | sort", None, None),
+        ("adlc-next done && touch x", None, None),
+        ("adlc-next done || touch x", None, None),
+        ("adlc-next done; rm -rf src", None, None),
+        ("adlc-next done\ntouch x", None, None),
+        ("adlc-next done &", None, None),
+        ("adlc-next done & head", None, None),
+        ("date && adlc-next done", None, None),
+        ("ADLC_NEXT_EVAL=x adlc-next next", None, None),
+        ("adlc-next done x=y | head", None, None),
+        ("env adlc-next next", None, None),
+        ("./adlc-next next", None, None),
+        ("/usr/local/bin/adlc-next next", None, None),
+        ("adlc-next.exe next", None, None),
+        ("# adlc-next next", None, None),
+    ];
+
+    #[test]
+    fn both_agent_verb_readers_refuse_the_same_vectors() {
+        for &(command, plain, listed) in VECTORS {
+            assert_eq!(
+                agent_command(command).map(|found| found.verb),
+                plain,
+                "agent_command {command:?}"
+            );
+            assert_eq!(
+                agent_verb_pipeline(command),
+                listed,
+                "agent_verb_pipeline {command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_plain_form_keeps_each_session_before_the_verb() {
+        for (command, sessions) in [
+            ("adlc-next next", &[][..]),
+            ("adlc-next --session a next", &["a"][..]),
+            (
+                "adlc-next --run T-1 --session a --session b next",
+                &["a", "b"],
+            ),
+            ("adlc-next --session 'a b' next", &["a b"]),
+            ("adlc-next next --session a", &[]),
+        ] {
+            assert_eq!(
+                agent_command(command),
+                Some(AgentCommand {
+                    verb: "next",
+                    sessions: sessions.iter().map(|s| s.to_string()).collect(),
+                }),
+                "{command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_quoted_words_read_only_plain_and_single_quoted_text() {
+        assert_eq!(
+            single_quoted_words("a 'b c'd '' e"),
+            Some(vec!["a".into(), "b cd".into(), "".into(), "e".into()])
+        );
+        assert_eq!(single_quoted_words(""), Some(vec![]));
+        for command in [
+            "a \"b\"", "a $b", "a\\ b", "a # b", "a \\\nb", "a;", "a\nb", "a | b", "a > b", "a~",
+            "a*", "a{", "a}", "a[", "a]", "a?", "a!", "a^", "a&", "a<b", "(a)", "`a`", "a\rb",
+            "a\u{b}", "\u{e9}", "'open",
+        ] {
+            assert_eq!(single_quoted_words(command), None, "{command:?}");
         }
     }
 }
