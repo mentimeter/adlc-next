@@ -2588,7 +2588,11 @@ impl Engine {
             }
         } else if let Some(path) = &self.repo_list {
             // A personal-state failure must not refuse a persisted start.
-            let _ = crate::dashboard::repos::add_at(path, &repo.common_dir);
+            let _ = if crate::dashboard::repos::named_by_environment() {
+                crate::dashboard::repos::add_named(path, &repo.common_dir)
+            } else {
+                crate::dashboard::repos::add_at(path, &repo.common_dir)
+            };
         }
         if let (Some(notice), Ok(reply)) = (&repair_notice, &mut result) {
             let combined = reply["notice"]

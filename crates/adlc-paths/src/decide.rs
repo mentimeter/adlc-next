@@ -1385,6 +1385,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     match denial {
         shell::SigningDenial::Eval => eval_denial(EVAL_VARIABLE_NEXT),
         shell::SigningDenial::Grant => grant_denial(),
+        shell::SigningDenial::LaunchPath => launch_path_denial(),
         shell::SigningDenial::GrantVerb => deny("Granting a run is reserved for the person.".into(), "Ask the owner to run adlc-next grant in their terminal.".into()),
         shell::SigningDenial::ReopenVerb => deny("Reopening a run for a feedback round is reserved for the person.".into(), "Show the person the items from adlc-next feedback, and ask them to run adlc-next reopen with the ids to address in their terminal.".into()),
         shell::SigningDenial::RemoteAnswerVerb => deny("Answering an owner question from another machine is reserved for the person.".into(), "Show the owner the open question and the commands in answerElsewhere, and ask them to run one in their own terminal. Then call next.".into()),
@@ -3064,6 +3065,13 @@ fn grant_denial() -> Decision {
     )
 }
 
+fn launch_path_denial() -> Decision {
+    deny(
+        "ADLC_NEXT_REPOS, ADLC_NEXT_SETTINGS and ADLC_NEXT_GH are set only by the process that starts the core.".into(),
+        "Run the command without these variables; ask the person who starts the harness to set them.".into(),
+    )
+}
+
 fn eval_denial(next: &str) -> Decision {
     deny(
         "Eval mode is set only by the process that starts the core.".into(),
@@ -3148,6 +3156,12 @@ pub fn eval_boundary_at(
     }
     if commands.iter().any(|s| shell::names_grant_variable(s)) {
         return Some(grant_denial());
+    }
+    if commands
+        .iter()
+        .any(|s| shell::names_launch_path_variable(s))
+    {
+        return Some(launch_path_denial());
     }
     if folders.is_empty() {
         return None;

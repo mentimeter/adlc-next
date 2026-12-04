@@ -122,15 +122,13 @@ pub fn record(run_dir: &Path, request: &Value) -> Result<Value, Refusal> {
             _ => skipped.push(json!({"index":index,"reason":"invalid-message"})),
         }
     }
-    let finish = std::fs::read_to_string(run_dir.join("log.jsonl"))
-        .ok()
-        .and_then(|log| {
-            let entries: Vec<Value> = log
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect();
-            timing::finish_time(&entries)
-        });
+    let finish = crate::state::read_log_tail(run_dir).ok().and_then(|log| {
+        let entries: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        timing::finish_time(&entries)
+    });
     if finish.is_some_and(|end| {
         records.iter().any(
             |r| matches!(r, usage::Record::Message(m) if m.created > end.saturating_add(600_000)),
