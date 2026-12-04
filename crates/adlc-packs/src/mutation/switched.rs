@@ -302,7 +302,7 @@ fn init_repository(top: &Path, copy: &Path) -> Result<(), String> {
         fs::remove_file(&git).map_err(|e| format!("cannot remove `.git`: {e}"))?;
     }
     let mut command = adlc_evidence::git_read_command(top)
-        .map_err(|e| format!("cannot locate trusted git: {}", e.message))?;
+        .map_err(|e| format!("cannot find the isolated git of the core: {}", e.message))?;
     command
         .current_dir(copy)
         .stdin(std::process::Stdio::null())
