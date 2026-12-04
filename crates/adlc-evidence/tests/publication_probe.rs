@@ -168,7 +168,7 @@ impl Daemon {
                 .local_addr()
                 .unwrap()
                 .port();
-            let child = std::process::Command::new("git")
+            let child = adlc_conformance::test_env::git()
                 .args([
                     "daemon",
                     "--export-all",

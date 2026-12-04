@@ -10,7 +10,7 @@ pub enum Severity {
     High,
     Critical,
 }
-pub const DELETION_RULE: &str = "For a deletion-only +N,0 hunk cite max(N,1) as its anchor line; for a deleted file cite line 1.";
+pub const DELETION_RULE: &str = "For a deletion-only +N,0 hunk cite max(N,1) as its anchor line; for a deleted file, or a file whose diff shows no hunk, cite line 1.";
 pub const EARLIER_RULE: &str = "In a later round, `earlier` lists the paths this run changed before the fix. It holds the earlier diff of the frozen tests and of the files in `files` that the run had already changed; its line numbers are from before the fix. Round 1 reviewed them. Raise findings only on `files`, and do not report as missing a test or code that `earlier` holds.";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

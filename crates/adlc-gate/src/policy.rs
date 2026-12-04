@@ -18,6 +18,9 @@ pub struct BasePolicy {
     pub bot_accounts: Vec<String>,
     pub mode: Mode,
     pub signing: Settings,
+    /// Whether the trusted base allows delegated run signers: one file sets
+    /// `signing.delegatedSigners` to `allowed`, and no file sets `off` (contract §12).
+    pub delegated_signers: bool,
     pub rules: RepoRules,
     /// The effective `humanGates` table of the base config and its policy file, when
     /// either holds the section (contract §12).
@@ -133,6 +136,7 @@ impl BasePolicy {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| error("Base config must be UTF-8.", HISTORY_NEXT))?;
         let mut signing = signing_settings(text)?;
+        let mut delegated = vec![signing.delegated_signers];
         let test_data = adlc_packs::test_data::TestData::from_config(Some(text)).map_err(|e| {
             error(
                 format!(
@@ -185,6 +189,7 @@ impl BasePolicy {
             organisation_gates = human_gates(&org, "policy")?;
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
+                delegated.push(signing.delegated_signers);
             }
             // A run reads the floor of humanGates only from .adlc/config.json; so does the gate.
             rules = rules.union(
@@ -203,6 +208,7 @@ impl BasePolicy {
             allow_express: express,
             bot_accounts: bots,
             mode: selected,
+            delegated_signers: delegated.contains(&Some(true)) && !delegated.contains(&Some(false)),
             signing,
             human_gates: (repository_gates.is_some() || organisation_gates.is_some()).then(|| {
                 let mut table = effective(repository_gates.as_ref(), organisation_gates.as_ref());

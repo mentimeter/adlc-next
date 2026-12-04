@@ -70,3 +70,16 @@ fn contract_states_the_run_branch_push() {
     let configuration = fs::read_to_string(root.join("docs/configuration.md")).unwrap();
     assert!(configuration.contains("| `publication.pushRunBranch` |"));
 }
+
+#[test]
+fn contract_refuses_a_run_branch_inside_the_branch_mirror() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    assert_says(
+        &contract,
+        "The run branch",
+        &[
+            "`start` refuses with `publication-refused` for the owner on a branch named `adlc` or under `adlc/`, whatever namespace origin accepts.",
+        ],
+    );
+}

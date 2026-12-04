@@ -680,7 +680,7 @@ mod tests {
     use super::*;
 
     fn git_in(dir: &Path, args: &[&str]) {
-        let status = std::process::Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(dir)
             .status()

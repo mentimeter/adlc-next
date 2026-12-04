@@ -222,7 +222,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         };
         // No eval setup, no engine, no run lock and no model. The report, the export, verify
         // and a dry run of propose write nothing; --open-pr writes only through the host API.
-        let reply = if let Some((statement, head)) = verify {
+        let reply = if (propose || retire)
+            && (open_pr || statement.is_some())
+            && let Some(refusal) =
+                crate::learn::propose::agent_refusal(&cwd, |name| std::env::var(name).ok())
+        {
+            refusal.to_json()
+        } else if let Some((statement, head)) = verify {
             crate::learn::verify::verify(&cwd, &statement, &head)
                 .unwrap_or_else(|refusal| refusal.to_json())
         } else if export {
@@ -1195,7 +1201,8 @@ impl crate::stop::Confirm for TerminalConfirm {
 
 fn confirm_waiver(text: &str) -> bool {
     println!(
-        "{text}\n\nType {} to sign this waiver:",
+        "{}\n\nType {} to sign this waiver:",
+        crate::remote_decision::escaped(text),
         crate::waive::CONFIRM_WORD
     );
     if io::stdout().flush().is_err() {
@@ -1214,6 +1221,7 @@ const APPROVE_KEY_NOTE: &str = concat!(
 
 impl crate::approve::Confirm for TerminalConfirm {
     fn confirm(&mut self, text: &str, digest: &str) -> bool {
+        let text = crate::approve::terminal_text(text);
         println!("{text}\n\nDigest: {digest}\n{APPROVE_KEY_NOTE}\nType approve to sign this plan:");
         if io::stdout().flush().is_err() {
             return false;

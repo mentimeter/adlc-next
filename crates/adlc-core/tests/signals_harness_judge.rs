@@ -10,7 +10,7 @@ use std::{path::Path, time::Duration};
 
 fn serve(repo: &Path, stub: &Stub) -> Serve {
     support::signing::signal_repo(repo);
-    let commit = std::process::Command::new("git")
+    let commit = adlc_conformance::test_env::git()
         .args([
             "-c",
             "commit.gpgsign=false",
@@ -319,7 +319,7 @@ fn minimal_run(label: &str) -> (adlc_conformance::fixture::Scratch, Serve, Stub)
         &["add", "Guide.mdx"][..],
         &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "Guide"],
     ] {
-        let out = std::process::Command::new("git")
+        let out = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(&repo)
             .output()
@@ -513,7 +513,7 @@ fn start_without_judge(name: &str, files: &[(&str, &str)], request: &str) -> Val
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(full, text).unwrap();
     }
-    let add = std::process::Command::new("git")
+    let add = adlc_conformance::test_env::git()
         .args(["add", "-A"])
         .current_dir(&repo)
         .output()
@@ -603,7 +603,7 @@ fn without_any_judge_a_symbolic_link_in_scope_fails_closed_with_the_cause() {
     std::fs::write(repo.join("rows.rs"), "fn rows() {}\n").unwrap();
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::os::unix::fs::symlink("../rows.rs", repo.join("src/list.rs")).unwrap();
-    let add = std::process::Command::new("git")
+    let add = adlc_conformance::test_env::git()
         .args(["add", "-A"])
         .current_dir(&repo)
         .output()
@@ -637,7 +637,7 @@ fn without_any_judge_a_path_through_a_linked_folder_outside_the_worktree_fails_c
     std::fs::write(outside.join("list.rs"), "fn rows() {}\n").unwrap();
     let repo = support::scratch_repo("no-judge-scope-outside");
     std::os::unix::fs::symlink(&outside, repo.join("lib")).unwrap();
-    let add = std::process::Command::new("git")
+    let add = adlc_conformance::test_env::git()
         .args(["add", "-A"])
         .current_dir(&repo)
         .output()

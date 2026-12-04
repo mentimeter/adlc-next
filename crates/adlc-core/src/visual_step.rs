@@ -224,10 +224,9 @@ mod tests {
     use super::*;
     use crate::testutil::temp_repo;
     use adlc_evidence::{Statement, StepResult};
-    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = adlc_conformance::test_env::git()
             .args(args)
             .current_dir(dir)
             .status()
@@ -440,7 +439,7 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
             );
         }
         // The images are never committed to the working branch.
-        let tracked = Command::new("git")
+        let tracked = adlc_conformance::test_env::git()
             .args(["ls-files", "--", "*.png"])
             .current_dir(&*repo)
             .output()
@@ -458,7 +457,7 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
         let home = record.shots.iter().find(|s| s.name == "home").unwrap();
         for digest in [&home.base[0], &home.head[0]] {
             let hex = digest.strip_prefix("sha256:").unwrap();
-            let held = Command::new("git")
+            let held = adlc_conformance::test_env::git()
                 .args(["cat-file", "-e", &format!("{commit}:sha256/{hex}")])
                 .current_dir(&*repo)
                 .status()

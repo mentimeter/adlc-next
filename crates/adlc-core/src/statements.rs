@@ -488,6 +488,7 @@ fn clean_paths(
     let action = match step {
         "start" => "start".to_owned(),
         "rebase" => "move the run onto a newer base".to_owned(),
+        "reopen" => "reopen the run".to_owned(),
         _ => format!("record {step}"),
     };
     if !hidden.is_empty() {
@@ -1779,6 +1780,7 @@ mod tests {
                 .env("ADLC_STATUS_REPO", &repo.top)
                 .env("ADLC_STATUS_ACCEPTS", setting)
                 .env("GIT_CONFIG_GLOBAL", &config)
+                .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
                 .env(
                     "GIT_CONFIG_SYSTEM",
                     if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -1824,7 +1826,7 @@ mod tests {
     }
 
     fn config_hooks_supported(top: &std::path::Path) -> bool {
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .current_dir(top)
             .args([
                 "-c",
@@ -1877,7 +1879,7 @@ mod tests {
     fn submodule_repo() -> Flagged {
         let mut repo = flagged_repo("clean-submodule");
         let source = flagged_repo("submodule-source");
-        let output = std::process::Command::new("git")
+        let output = adlc_conformance::test_env::git()
             .current_dir(&repo.top)
             .args([
                 "-c",
@@ -2063,6 +2065,7 @@ mod tests {
             .args(["--exact", name, "--nocapture"])
             .env("ADLC_MOVED_SUBMODULE_REPO", &repo.top)
             .env("GIT_CONFIG_GLOBAL", &config)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
             .env(
                 "GIT_CONFIG_SYSTEM",
                 if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -2149,6 +2152,7 @@ mod tests {
                         (setting == "true" && !edited).to_string(),
                     )
                     .env("GIT_CONFIG_GLOBAL", &config)
+                    .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
                     .env(
                         "GIT_CONFIG_SYSTEM",
                         if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -2210,6 +2214,7 @@ mod tests {
                     .env("ADLC_CR_BLOB_REPO", &top)
                     .env("ADLC_CR_BLOB_ACCEPTS", (!converted).to_string())
                     .env("GIT_CONFIG_GLOBAL", &config)
+                    .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
                     .env(
                         "GIT_CONFIG_SYSTEM",
                         if cfg!(windows) { "NUL" } else { "/dev/null" },
