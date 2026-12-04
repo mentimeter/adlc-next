@@ -2950,7 +2950,8 @@ These tests pin the limits:
 #### Review: rounds
 
 Review runs one full round. Then it re-reviews each fix's diff with the reviewer that fits. Then the fixer fixes what
-that re-review finds. The number of rounds is a repository setting.
+that re-review finds. The number of rounds is a repository setting, `review.rounds`. The limit is the smaller of the
+values in the run base and in the working tree, so a change cannot raise its own limit.
 
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
@@ -9367,7 +9368,7 @@ The adapter owns these naming facts. The core applies the mapping in one place:
 
 The core compares a base with the gateway base by these rules:
 
-- The base must use HTTPS or loopback HTTP. It must have no credentials, query or fragment.
+- The base must use HTTPS. Only a test build also accepts loopback HTTP. It must have no credentials, query or fragment.
 - Scheme and host are compared without case.
 - Default ports are dropped. Trailing slashes are trimmed.
 - Paths must match exactly.
@@ -10854,7 +10855,8 @@ session to `<git common dir>/adlc-next/claude-code/`. The record holds:
 
 - the SHA-256 of the `ADLC_NEXT_GRANT` value, or null when the variable is unset or empty;
 - the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
-- the path that `CLAUDE_ENV_FILE` names.
+- the path that `CLAUDE_ENV_FILE` names;
+- under `routes`, the route variables that are set, as "Route variables" below holds them.
 
 A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
 checks the record before it reads a grant or an eval config:
@@ -10862,17 +10864,22 @@ checks the record before it reads a grant or an eval config:
 - It reads the record of the call's session, from `--session` or `ADLC_NEXT_SESSION`.
 - Each of `ADLC_NEXT_GRANT` and `ADLC_NEXT_EVAL` that is set must have the digest that the record holds.
 - A missing, unreadable or invalid record holds no grant and no eval mode. No Git repository holds no record.
+- Each route variable must be set as the record holds it, or be unset when the record does not hold it. A missing
+  record, or a record without `routes` from an older core, allows only unset route variables. The home folder is
+  always set, so it counts only against a record that holds `routes`. An unreadable or invalid record refuses when
+  a route variable is set.
 - A failed check prints a `launch-environment` refusal for the owner and exits 2. No verb runs.
 
-To use a grant or eval mode under Claude Code, the person sets the variable before starting Claude Code.
+To use a grant, eval mode or a route variable under Claude Code, the person sets the variable before starting Claude
+Code. The MCP server applies the same checks to each call.
 
 With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
   session-start records."
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
-  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH` in its arguments, when its target is one of the files
-  below.
+  `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its arguments, when its target
+  is one of the files below.
 - A shell command that names one of those variables in its arguments and may write one of the files below:
   - When the shell scan knows every write of the command, the command counts only when a write target is one of the
     files, names one of them, or holds `$`, `%`, `` ` `` or `~`.
@@ -10901,6 +10908,43 @@ The files are:
 The denial says "The launch environment is set only by the person who starts the harness." Other writes to the shell
 files stay allowed. Writes to Claude Code's config files are denied by "Claude Code's config files" below. The `claude-code.launch-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin these
 rules.
+
+#### Route variables
+
+The **route variables** choose where the core sends model packets, keys and GitHub calls, and which programs send
+them. A process with other values could send every packet and the real key to its own program, or answer every
+reviewer with "no findings". So the core pins them.
+
+| Variable | What it selects | Held as |
+|---|---|---|
+| `ADLC_CURL` | The curl program for the gateway, the judge endpoint and the advisory database. | SHA-256 |
+| `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
+| `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
+| `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
+| `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
+| `ADLC_NEXT_GH`, `GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_API_URL` | The `gh` program, its host and login, and the GitHub API. | SHA-256 |
+| `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN` | GitHub tokens. | Presence |
+| `ADLC_NEXT_STEP_TABLE`, `ADLC_NEXT_SETTINGS`, `ADLC_NEXT_REPOS` | The step table, the personal settings file and the repository list. | SHA-256 |
+| `HOME`, or `USERPROFILE` on Windows | The home folder, which holds the personal settings file when `ADLC_NEXT_SETTINGS` is unset. | SHA-256 |
+| `ADLC_NEXT_CARGO_TEST_WRAPPER` | The program that runs configured Cargo test commands. Its exit code decides the test checks. | SHA-256 |
+| `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
+
+The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
+An unset or empty variable is left out, so a variable that was unset at start must stay unset. The home folder is
+pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
+read it, because shell files name it for many reasons.
+
+- Under Claude Code, the session-start record holds the launch environment's route variables ("The launch environment
+  under Claude Code").
+- `start` holds the route variables of its process in the run state, under `routes`. It leaves out
+  `ADLC_NEXT_STEP_TABLE`, because the run already binds its step table.
+- `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
+  start. The refusal names the variables. `status` and `stop` stay open.
+- A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
+  gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
+
+The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
+fixtures.
 
 #### Claude Code's config files
 
@@ -16993,6 +17037,8 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 - `init` writes `"virtualFamilies": []`. The built-in setting is an empty list.
 - Each step that only reads a packet can run through a provider or through the harness. A provider runs it in
   parallel and the core counts its cost. The harness lets plan credits be used.
+- `review` and `second-opinion` read the `models` settings from `.adlc/config.json` at the run base, not from the
+  working tree. So a change cannot pick its own reviewer models or families.
 
 The built-in model settings equal the settings that `init` writes. Both use one shared default list. That list is
 checked offline against the saved gateway catalogue.
