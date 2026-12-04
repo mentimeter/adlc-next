@@ -10,6 +10,7 @@ use adlc_core::learn::{Kind, fingerprint_id};
 use adlc_core::session_learnings::summary;
 use serde_json::{Value, json};
 use std::path::Path;
+use support::git;
 
 const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
 /// Evidence references of every synthetic ledger line. The summary must never show them.
@@ -137,16 +138,6 @@ fn session_learnings_vectors_pass() {
             );
         }
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let out = adlc_conformance::test_env::git()
-        .args(args)
-        .current_dir(dir)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 fn write(dir: &Path, path: &str, text: &str) {
