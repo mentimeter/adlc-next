@@ -1281,7 +1281,11 @@ Rules for `Cargo.toml` and `package.json`:
 
 Module lines of a Rust file:
 
-- A module line is a `mod <name>;` line with the attributes above it. Visibility, order and whitespace do not count.
+- A module line is a `mod <name>;` item at the top level of the file, with the attributes above it. Visibility, order,
+  whitespace and comments do not count.
+- The rule reads the file without comments and without the text of strings and characters. So a `mod <name>;` line
+  inside a block comment, a multi-line string, a block such as `mod off { … }` or the brackets of a macro call is no
+  module line. When such a line takes the place of a module line, the change removes that module line.
 - A module line counts when the change removes it or changes its attributes, such as a new `#[cfg(...)]` or `#[path]`.
 - The module's file is `<name>.rs` or `<name>/mod.rs`, beside the Rust file or in the folder of the Rust file's name.
   The `#[path]` target of the old line or of the new line is the module's file too. So is each file below the
