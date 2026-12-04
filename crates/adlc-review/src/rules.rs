@@ -20,10 +20,9 @@ pub fn freshness(
     rules: &TeamRules,
 ) -> Result<Vec<String>> {
     let git = |args: &[&str]| -> Result<Option<String>> {
-        let output = snapshot::command(top)?
-            .args(args)
-            .output()
-            .map_err(|_| "Cannot run git for review. Install git and retry done.".to_string())?;
+        let output = snapshot::command(top)?.args(args).output().map_err(|e| {
+            format!("Cannot run git for review: {e}. Fix the cause, then retry done.")
+        })?;
         Ok(output
             .status
             .success()

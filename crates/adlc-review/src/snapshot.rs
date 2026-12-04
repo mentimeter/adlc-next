@@ -60,7 +60,7 @@ fn tree_command(top: &Path) -> Result<impl Fn() -> Command> {
 pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
     let output = command
         .output()
-        .map_err(|_| "Cannot run git for review. Install git and retry done.".to_string())?;
+        .map_err(|e| format!("Cannot run git for review: {e}. Fix the cause, then retry done."))?;
     if !output.status.success() {
         return Err("Git could not build the review snapshot. Check the run base and repository, then retry done.".into());
     }

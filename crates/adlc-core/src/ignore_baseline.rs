@@ -626,7 +626,7 @@ fn run(
             Refusal::new(
                 "evidence",
                 format!("Cannot run git: {error}."),
-                "Install git and put it on PATH, then retry.",
+                "Fix the cause that the message names, then retry.",
             )
         }
     })

@@ -151,10 +151,10 @@ pub(crate) fn run(top: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
     command.args(args);
     // The shared runner drains output while it feeds stdin, so a large diff-tree batch
     // cannot fill both pipes. A write error after git succeeded is an error.
-    let out = adlc_evidence::git_output(&mut command, input).map_err(|_| {
+    let out = adlc_evidence::git_output(&mut command, input).map_err(|e| {
         error(
-            "Cannot run git; install git and retry verify.",
-            "Install git on the runner, then retry verify.",
+            format!("Cannot run git: {e}."),
+            "Fix the cause that the message names on the runner, then retry verify.",
         )
     })?;
     if !out.status.success() {
@@ -214,10 +214,10 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map_err(|_| {
+        .map_err(|e| {
             error(
-                "Cannot compare statement ancestry; install git and retry.",
-                "Install git on the runner, then retry verify.",
+                format!("Cannot compare statement ancestry: cannot run git: {e}."),
+                "Fix the cause that the message names on the runner, then retry verify.",
             )
         })?;
     match status.code() {

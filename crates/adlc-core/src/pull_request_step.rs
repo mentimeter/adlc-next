@@ -485,7 +485,7 @@ fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     let output = command
         .args(args)
         .output()
-        .map_err(|_| host_error("Cannot run git; install git and retry."))?;
+        .map_err(|e| host_error(format!("Cannot run git: {e}. Fix the cause, then retry.")))?;
     if !output.status.success() {
         return Err(host_error("Cannot read the run branch from git."));
     }
