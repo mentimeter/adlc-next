@@ -136,7 +136,12 @@ impl World {
     /// A run on branch `feature` at its first step, with origin and the owner's key in
     /// the base's grantKeys. `gates` overrides human gates of the base.
     fn started(&self, label: &str, gates: Value) -> (Model, String) {
-        let mut model = Model::builtin(label).with_env(vec![
+        self.started_on(Model::builtin(label), gates)
+    }
+
+    /// [`World::started`] on `model`.
+    fn started_on(&self, model: Model, gates: Value) -> (Model, String) {
+        let mut model = model.with_env(vec![
             ("GIT_SSH_COMMAND", self.ssh.clone()),
             ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
@@ -178,7 +183,12 @@ impl World {
 
     /// A run on branch `feature` that waits for the owner's plan approval.
     fn run_at_approval(&self, label: &str) -> (Model, String) {
-        let (mut model, run) = self.started(label, json!({}));
+        self.run_at_approval_on(Model::builtin(label))
+    }
+
+    /// [`World::run_at_approval`] on `model`.
+    fn run_at_approval_on(&self, model: Model) -> (Model, String) {
+        let (mut model, run) = self.started_on(model, json!({}));
         let repo = model.repo.clone();
         let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
         ticket["id"] = json!(run);
@@ -524,6 +534,73 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_ne!(reply["step"], "plan-approval", "{reply}");
+}
+
+#[test]
+fn a_remote_approval_covers_only_the_gated_signals_that_the_owner_signed() {
+    let Some(world) = World::new("remote-signals") else {
+        return;
+    };
+    // A run with signal state: its approval statement records the run's signals.
+    let (mut model, run) = world.run_at_approval_on(Model::signal_driven("remote-signals"));
+    model.one(Call::send("next"));
+    let clone = world.owner_clone("signals");
+    let key = world.owner_key.to_str().unwrap();
+    let approve = [
+        "approve", "--remote", "feature", "--run", &run, "--key", key,
+    ];
+    // The owner signs the gated signal that the plan's ticket records.
+    let signed = world.owner(&clone, &approve, "approve");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reference = format!(
+        "refs/adlc/remote/{run}/{}",
+        signed["ref"].as_str().unwrap().rsplit('/').next().unwrap()
+    );
+    let bytes = run_git(
+        &world.bare,
+        &[],
+        &[
+            "show",
+            &format!("{}:decision.json", signed["commit"].as_str().unwrap()),
+        ],
+    );
+    let mut decision: Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(decision["signals"], json!(["sensitive-code"]), "{decision}");
+    run_git(&world.bare, &[], &["update-ref", "-d", &reference]);
+
+    // The same approval with an empty list, or without the key, covers no gated signal.
+    for (at, signals) in [(1, Some(json!([]))), (2, None)] {
+        match signals {
+            Some(signals) => decision["signals"] = signals,
+            None => {
+                decision.as_object_mut().unwrap().remove("signals");
+            }
+        }
+        decision["nonce"] = json!(format!("{at}").repeat(32));
+        world.push_signed(
+            &run,
+            &world.owner_key,
+            &decision,
+            &format!("20260101T00000{at}Z"),
+        );
+        let reply = model.one(Call::send("next"));
+        assert_eq!(outcomes(&reply), ["remote-signals"], "{reply}");
+        assert!(approval(&model.repo, &run).is_none());
+    }
+
+    // The owner's own command signs it, and the approval records it.
+    let signed = world.owner(&clone, &approve, "approve");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    let (_, statement) = approval(&model.repo, &run).unwrap();
+    assert!(
+        statement["predicate"]["signals"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("sensitive-code")),
+        "{statement}"
+    );
 }
 
 #[test]

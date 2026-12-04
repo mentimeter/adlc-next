@@ -1733,7 +1733,16 @@ impl Engine {
                 "Check out the branch of the run, or pass the run id with `run`.",
             ));
         };
-        state::find_run(&repo.common_dir, branch).ok_or_else(|| {
+        let found = state::find_run(&repo.common_dir, branch);
+        // A run that does not load may be the open run of this branch.
+        if found
+            .as_ref()
+            .is_none_or(|run| run.status != RunStatus::Open)
+            && let Some(refusal) = state::damaged_run(&repo.common_dir)
+        {
+            return Err(refusal);
+        }
+        found.ok_or_else(|| {
             if let Ok(work) = crate::existing_work::local::gather(repo) {
                 let message = format!(
                     "This branch already has {} commits that no run has checked.",
@@ -1895,6 +1904,13 @@ impl Engine {
                 "Check out a branch, then call start again.",
             ));
         };
+        // A run that does not load may be the open run of this branch. Do not
+        // open a second run beside it.
+        if state::find_run(&repo.common_dir, branch).is_none_or(|run| run.status != RunStatus::Open)
+            && let Some(refusal) = state::damaged_run(&repo.common_dir)
+        {
+            return Err(refusal);
+        }
         let unreadable_open_ancestry = state::find_run(&repo.common_dir, branch)
             .is_some_and(|run| run.status == RunStatus::Open)
             && crate::adoption::checked_chain(&repo.common_dir, session).is_err();
