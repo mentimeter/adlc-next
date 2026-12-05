@@ -880,3 +880,92 @@ fn ask_mode_here_starts_where_the_session_is() {
     assert!(moved["worktree"]["branch"].is_null(), "{moved}");
     assert!(moved.get("request").is_none(), "{moved}");
 }
+
+/// The working files of `dir`, outside its git folder, byte for byte.
+fn files(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(path);
+            } else {
+                let name = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                found.insert(name.replace('\\', "/"), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_new_worktree_has_the_same_files_whatever_the_global_attributes() {
+    let scratch = adlc_conformance::target_scratch!("worktree-attributes-new");
+    if adlc_conformance::test_env::in_global_attributes_children(&scratch) {
+        return;
+    }
+    let f = Fixture::new("worktree-attributes-new-child");
+    let latest = f.advance_origin();
+    let hand_off = f.hand_off(WorktreeMode::Reuse, NOW);
+    assert!(!hand_off.reused);
+    assert_eq!(hand_off.base, latest);
+    let expected: std::collections::BTreeMap<String, Vec<u8>> =
+        [("NEWS.md", "Later\n"), ("README.md", "Synthetic project\n")]
+            .into_iter()
+            .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+            .collect();
+    assert_eq!(files(&hand_off.path), expected, "the files are the blobs");
+    // A reused worktree checks out the next base the same way.
+    expire(&hand_off.path);
+    git(&f.main, &["merge", "--quiet", "--ff-only", "origin/main"]);
+    std::fs::write(f.main.join("NEWS.md"), "Later still\n").unwrap();
+    git(&f.main, &["add", "NEWS.md"]);
+    git(&f.main, &["commit", "--quiet", "-m", "Later still"]);
+    git(&f.main, &["push", "--quiet", "origin", "HEAD:main"]);
+    let again = f.hand_off(WorktreeMode::Reuse, NOW + 1);
+    assert!(again.reused, "{again:?}");
+    assert_eq!(again.path, hand_off.path);
+    assert_eq!(
+        files(&again.path)["NEWS.md"],
+        b"Later still\n",
+        "the reused checkout writes the blob"
+    );
+}
+
+#[test]
+fn carrying_copies_the_same_files_whatever_the_global_attributes() {
+    let scratch = adlc_conformance::target_scratch!("worktree-attributes-carry");
+    if adlc_conformance::test_env::in_global_attributes_children(&scratch) {
+        return;
+    }
+    let f = Fixture::new("worktree-attributes-carry-child");
+    let head = dirty_topic(&f);
+    let before = state(&f.main);
+    let hand_off = match carry(&f) {
+        Decision::HandOff(hand_off) => hand_off,
+        other => panic!("expected a hand-off, got {other:?}"),
+    };
+    assert!(hand_off.carried);
+    assert_eq!(hand_off.base, head);
+    let path = &hand_off.path;
+    assert_eq!(state(path), before, "the worktree has the same changes");
+    let expected: std::collections::BTreeMap<String, Vec<u8>> = [
+        (".gitignore", "build/\n"),
+        ("README.md", "staged, then edited\n"),
+        ("new.txt", "a new staged file\n"),
+        ("notes/draft.txt", "untracked\n"),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+    .collect();
+    assert_eq!(files(path), expected, "the copy is byte for byte");
+    no_scratch_left(&f);
+}

@@ -5772,6 +5772,13 @@ A dirty working tree does not stop a hand-off. New work never changes the sessio
 Worktree writes run the person's git, so the repository's own checkout hooks run. When a step fails, the request
 starts here and the text names the failure.
 
+Worktree writes read no global or system git attributes file. The trusted reader reads neither file, and the core
+compares the worktree's files with it. So a person's `eol` or `binary` attribute cannot make a worktree file differ
+from its blob on one computer only. The `.gitattributes` files of the repository still apply.
+`a_new_worktree_has_the_same_files_whatever_the_global_attributes` and
+`carrying_copies_the_same_files_whatever_the_global_attributes` in
+[`worktree.rs`](../crates/adlc-core/tests/worktree.rs) pin this.
+
 **Continuing this branch.** The core moves the branch and its uncommitted changes to a managed worktree. The session
 checkout keeps its own copy of the changes. The core takes the same lock. Then:
 
@@ -7132,6 +7139,11 @@ Then the core moves the run:
 
 The fetch and the reset use trusted git with hooks turned off (§9.3, "Trusted git for publication"). When a step
 after the reset fails, the core resets the branch to the old base.
+
+The reset reads no global or system git attributes file, as worktree writes do (§7.1, "New work in a worktree"). So
+each file that it writes is its blob as the trusted reader of `done` reads it, on every computer.
+`the_moved_files_are_the_same_whatever_the_global_attributes` in [`rebase.rs`](../crates/adlc-core/tests/rebase.rs)
+pins this.
 
 Each refusal before step 7 leaves the branch and the run state as they were. Refusals at steps 1 to 6 can leave the
 tracking ref at origin's newer tip. A `rebase-move` refusal can leave changes that git names. Every refusal names the

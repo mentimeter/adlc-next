@@ -290,6 +290,78 @@ pub fn in_git_isolated_child() -> bool {
     true
 }
 
+/// Global attributes files that a person can have, by name. Each one changes how git writes and reads
+/// working files. `none` names no attributes file.
+pub const GLOBAL_ATTRIBUTES: [(&str, &str); 3] = [
+    ("none", ""),
+    ("crlf", "* text eol=crlf\n"),
+    ("binary", "* binary\n"),
+];
+
+/// Set in a child test process that [`in_global_attributes_children`] started, to `<test>=<name>`.
+const GLOBAL_ATTRIBUTES_CHILD: &str = "ADLC_TEST_GLOBAL_ATTRIBUTES_CHILD";
+
+/// Runs the calling test again in one child test process for each of [`GLOBAL_ATTRIBUTES`], and
+/// returns `true` in the parent once every child passed. Returns `false` in a child, which runs the
+/// test body. Start the test with `if in_global_attributes_children(&folder) { return; }`.
+///
+/// Each child gets a global git config in `folder` that names its attributes file in
+/// `core.attributesFile`, with the fixture identity. [`git`] in the child keeps that config, so the
+/// fixture and the code under test both read the attributes, as on the computer of such a person.
+/// The test body asserts one result, so every attributes file must give the same result.
+pub fn in_global_attributes_children(folder: &std::path::Path) -> bool {
+    let thread = std::thread::current();
+    let name = thread
+        .name()
+        .filter(|name| *name != "main")
+        .expect("in_global_attributes_children reads the test name from the test thread. Call it from the test function itself.");
+    if std::env::var(GLOBAL_ATTRIBUTES_CHILD)
+        .is_ok_and(|value| value.split_once('=').is_some_and(|(test, _)| test == name))
+    {
+        return false;
+    }
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|error| panic!("Cannot find the test binary to rerun {name}: {error}."));
+    for (label, attributes) in GLOBAL_ATTRIBUTES {
+        let home = folder.join(format!("global-attributes-{label}"));
+        std::fs::create_dir_all(home.join("xdg")).unwrap();
+        let mut config = format!(
+            "[user]\n\tname = {FIXTURE_GIT_NAME}\n\temail = {FIXTURE_GIT_EMAIL}\n[commit]\n\tgpgSign = false\n"
+        );
+        if !attributes.is_empty() {
+            let file = home.join("attributes");
+            std::fs::write(&file, attributes).unwrap();
+            let file = file.to_string_lossy().replace('\\', "/");
+            config.push_str(&format!("[core]\n\tattributesFile = {file}\n"));
+        }
+        let global = home.join("gitconfig");
+        std::fs::write(&global, config).unwrap();
+        let mut command = Command::new(&exe);
+        command.args(["--exact", name, "--nocapture", "--include-ignored"]);
+        isolate_git_config(&mut command);
+        command
+            .env(GLOBAL_ATTRIBUTES_CHILD, format!("{name}={label}"))
+            .env(GIT_CONFIG_FROM_PARENT, "1")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("XDG_CONFIG_HOME", home.join("xdg"));
+        let output = command.output().unwrap_or_else(|error| {
+            panic!("Cannot rerun {name} in a child test process: {error}.")
+        });
+        relay_skips(&output.stderr);
+        if child_skipped(&output) {
+            continue;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{name} failed with the global attributes file `{label}` ({attributes:?}).\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    true
+}
+
 /// Whether `variable` is `1`, or the `CI` variable is set.
 fn required(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| value == "1") || std::env::var_os("CI").is_some()
