@@ -5135,6 +5135,23 @@ A `config` refusal whose message names an unknown key changes by the order:
   can be a typo.
 - The harness only picks the route text. Nothing here installs a core or widens what the agent may run.
 
+#### A core built from another commit than the run's base
+
+A run checks its change with the running core. When the adlc-next source tree runs on itself, the core can come from
+another commit than the run's base. `start` then says so.
+
+- `start` compares the core's build commit with the run's base. When they differ, it adds a notice to its reply's
+  `notice`. The run still starts.
+- The notice says "This core's build commit <short commit> <order> the run's base <short base>, so the run checks its
+  change with a core built from another commit. The run still starts." `<order>` is `is behind`, `is ahead of` or
+  `has diverged from`.
+- The notice then names the supported way to a core for the base: "For a core built from the run's base, update the
+  core from main just before start, which bases the run on the newest main." The update routes follow, as in "A core
+  older than the repository".
+- A core without a build commit, a build commit that the checkout does not hold, and an eval run get no notice.
+- A run never rebuilds or replaces its own core. Updating the core stays reserved for the owner (§8, "Updating the
+  core"). The guard's denial of an agent's core update names the same way to a core for the run's base.
+
 #### Report a problem: `adlc-next report`
 
 `adlc-next report [--run ID]` shows the run of this branch, or the named run. It shows:
@@ -12388,6 +12405,10 @@ Rules for the denials:
   `adlc-next update` in their own terminal for a local session, and the `adlc-next update --remote` command from
   `updateElsewhere` for a release build in a run. Otherwise, the owner starts a new session in an environment that
   builds from main. `adlc-next update` without a terminal gives the same next action when it runs under Claude Code.
+- Under every harness, the next action also says how to get a core for a run's base: "For a core built from a run's
+  base, the owner builds from main just before `start`, which bases the run on the newest main." It adds that `start`
+  reports a core whose build commit differs from the run's base, and that a run never rebuilds or replaces its own
+  core.
 - Claude Code's question prompt does not offer a core update. A process that the guard does not see could forge
   its hooks (§8, "Plan approval through the prompt"), and an install runs code on the machine.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."

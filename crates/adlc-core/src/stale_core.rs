@@ -272,6 +272,58 @@ pub(crate) fn start_notice(
         .then(|| format!("{} {}", refusal.message, refusal.next))
 }
 
+/// The `start` notice when this core's build commit differs from the run's base. A run then checks
+/// its change with a core built from another commit. Only a checkout that holds the build commit,
+/// such as the adlc-next source tree, gets the notice: elsewhere the two commits are unrelated.
+/// `claude_code` only picks the route text.
+pub(crate) fn build_base_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    claude_code: bool,
+) -> Option<String> {
+    if st.eval {
+        return None;
+    }
+    let base = crate::signals::trusted_run_base(repo, st).ok()??;
+    build_base_notice_with(&repo.top, build_commit().as_deref(), &base, claude_code)
+}
+
+pub(crate) fn build_base_notice_with(
+    top: &Path,
+    commit: Option<&str>,
+    base: &str,
+    claude_code: bool,
+) -> Option<String> {
+    let commit = commit?;
+    if commit.eq_ignore_ascii_case(base) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    crate::git::git(top, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).ok()?;
+    let order = if ancestor(top, commit, base) {
+        "is behind"
+    } else if ancestor(top, base, commit) {
+        "is ahead of"
+    } else {
+        "has diverged from"
+    };
+    Some(format!(
+        "This core's build commit {} {order} the run's base {}, so the run checks its change with a core built from another commit. The run still starts. {}",
+        short(commit),
+        short(base),
+        base_route(claude_code)
+    ))
+}
+
+/// The supported way to get a core built for a run's base. `start` bases a run on the newest main,
+/// so the owner updates the core from main just before `start`. The run itself never rebuilds or
+/// replaces its own core.
+pub(crate) fn base_route(claude_code: bool) -> String {
+    format!(
+        "For a core built from the run's base, update the core from main just before start, which bases the run on the newest main. {}",
+        update_routes(claude_code)
+    )
+}
+
 /// Doctor's `core` line when the checkout proves that this core is older.
 pub(crate) fn doctor_line(top: &Path, claude_code: bool) -> Option<String> {
     match compare_current(top) {
@@ -396,6 +448,63 @@ mod tests {
         let git = |args: &[&str]| crate::testutil::git(dir, args).unwrap();
         git(&["commit", "--allow-empty", "-q", "-m", message]);
         git(&["rev-parse", "HEAD"]).trim().to_owned()
+    }
+
+    #[test]
+    fn start_reports_a_build_commit_that_differs_from_the_run_base() {
+        let scratch = crate::testutil::temp_repo("stale-core-build-base");
+        let dir: &Path = &scratch;
+        let first = commit(dir, "first");
+        let second = commit(dir, "second");
+        // The same commit, in any case: no notice.
+        assert_eq!(
+            build_base_notice_with(dir, Some(&second), &second, false),
+            None
+        );
+        assert_eq!(
+            build_base_notice_with(dir, Some(&second.to_ascii_uppercase()), &second, false),
+            None
+        );
+        // A core without a build commit, or one that the checkout does not hold: no notice.
+        assert_eq!(build_base_notice_with(dir, None, &second, false), None);
+        let unknown = "f".repeat(40);
+        assert_eq!(
+            build_base_notice_with(dir, Some(&unknown), &second, false),
+            None
+        );
+
+        let behind = build_base_notice_with(dir, Some(&first), &second, false).unwrap();
+        assert!(
+            behind.starts_with(&format!(
+                "This core's build commit {} is behind the run's base {}, so the run checks its change with a core built from another commit. The run still starts. ",
+                &first[..8],
+                &second[..8]
+            )),
+            "{behind}"
+        );
+        // The notice names the supported way to a core built for the base.
+        assert!(behind.contains(
+            "For a core built from the run's base, update the core from main just before start, which bases the run on the newest main."
+        ));
+        assert!(behind.contains("confirms kind update-core"), "{behind}");
+
+        let ahead = build_base_notice_with(dir, Some(&second), &first, true).unwrap();
+        assert!(ahead.contains(&format!(
+            "build commit {} is ahead of the run's base {}",
+            &second[..8],
+            &first[..8]
+        )));
+        // Under Claude Code, only routes that exist there.
+        assert!(ahead.contains("start a new session in an environment that builds from main"));
+        assert!(!ahead.contains("update-core"), "{ahead}");
+
+        crate::testutil::git(dir, &["checkout", "-q", "-b", "side", &first]).unwrap();
+        let side = commit(dir, "side");
+        let diverged = build_base_notice_with(dir, Some(&side), &second, false).unwrap();
+        assert!(
+            diverged.contains("has diverged from the run's base"),
+            "{diverged}"
+        );
     }
 
     #[test]

@@ -105,3 +105,19 @@ fn the_contract_names_only_claude_code_update_routes_that_exist() {
         assert!(contract.contains(rule), "the contract must state: {rule}");
     }
 }
+
+#[test]
+fn the_contract_states_a_core_built_from_another_commit_than_the_run_base() {
+    let contract = contract();
+    for rule in [
+        "#### A core built from another commit than the run's base",
+        "`start` compares the core's build commit with the run's base. When they differ, it adds a notice to its reply's `notice`. The run still starts.",
+        "`<order>` is `is behind`, `is ahead of` or `has diverged from`.",
+        "\"For a core built from the run's base, update the core from main just before start, which bases the run on the newest main.\"",
+        "A core without a build commit, a build commit that the checkout does not hold, and an eval run get no notice.",
+        "A run never rebuilds or replaces its own core. Updating the core stays reserved for the owner",
+        "\"For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main.\"",
+    ] {
+        assert!(contract.contains(rule), "the contract must state: {rule}");
+    }
+}

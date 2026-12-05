@@ -1522,13 +1522,13 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
 }
 
 /// The next action for any denied core update, under a harness whose tool has the `confirm` action.
-pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine.";
+pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine. For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main. `start` reports a core whose build commit differs from the run's base. A run never rebuilds or replaces its own core.";
 
 /// The next action for any denied core update under Claude Code. Its `adlc_next` tool has no
 /// `confirm` action, so the text names only routes that exist there. Claude Code's own question
 /// prompt is not a route: a process that the guard does not see could forge its hooks, and an
 /// install runs code on this machine.
-pub const CORE_UPDATE_NEXT_CLAUDE_CODE: &str = "The adlc_next tool has no confirm action, and the agent cannot update the core. Ask the owner for one of these routes. In a local session, the owner runs `adlc-next update` in their own terminal. For a release build in a run, the owner runs the `adlc-next update --remote` command from the `updateElsewhere` field of `adlc-next status` on their own machine. Otherwise, the owner starts a new session in an environment that builds from main.";
+pub const CORE_UPDATE_NEXT_CLAUDE_CODE: &str = "The adlc_next tool has no confirm action, and the agent cannot update the core. Ask the owner for one of these routes. In a local session, the owner runs `adlc-next update` in their own terminal. For a release build in a run, the owner runs the `adlc-next update --remote` command from the `updateElsewhere` field of `adlc-next status` on their own machine. Otherwise, the owner starts a new session in an environment that builds from main. For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main. `start` reports a core whose build commit differs from the run's base. A run never rebuilds or replaces its own core.";
 
 /// The next action for a denied core update under `harness`.
 pub fn core_update_next(harness: &str) -> &'static str {
