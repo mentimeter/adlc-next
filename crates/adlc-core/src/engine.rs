@@ -1359,6 +1359,13 @@ impl Engine {
                 ));
             }
         };
+        let proxy = match obj.get("source").and_then(Value::as_str) {
+            Some(crate::proxy_answer::SOURCE) => crate::proxy_answer::request("answer", obj)?,
+            _ => None,
+        };
+        if proxy.is_some() {
+            self.check_proxy_answer(st, repo, id, text)?;
+        }
         if id.starts_with("approval-") && text.trim().eq_ignore_ascii_case("approve") {
             return Err(Refusal::new(
                 "person-approval-required",
@@ -1412,11 +1419,23 @@ impl Engine {
             }
         };
         let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
+        // A number can pick `stop`, so the chosen option is checked again.
+        if proxy.is_some() && chosen.text.trim().eq_ignore_ascii_case("stop") {
+            return Err(crate::proxy_answer::not_allowed("stop the run"));
+        }
         // An answer that fails after it changed the state leaves nothing half applied, so
         // the owner can answer again. The away path and the settlement loop restore the
         // same way.
         let before = st.clone();
-        let recorded = self.record_answer(st, repo, index, &chosen.text, reply, AnswerBy::Owner);
+        let by = if proxy.is_some() {
+            AnswerBy::Proxy
+        } else {
+            AnswerBy::Owner
+        };
+        if let Some(name) = &proxy {
+            st.proxy_sources.insert(id.to_string(), name.clone());
+        }
+        let recorded = self.record_answer(st, repo, index, &chosen.text, reply, by);
         if recorded.is_err() {
             Self::restore_after_failed_answer(st, repo, before);
         }
@@ -1585,8 +1604,11 @@ impl Engine {
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
         self.packet(st, repo)?;
-        if matches!(by, AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy)
-            && question.recommended.is_some()
+        // The ticket names who answered. The core's later sync writes `owner` only where
+        // no decision exists yet.
+        if (by == AnswerBy::Proxy
+            || matches!(by, AnswerBy::Away | AnswerBy::Eval | AnswerBy::Policy)
+                && question.recommended.is_some())
             && self
                 .open_step(st, repo)
                 .is_some_and(|s| s.id == "questions")
@@ -1786,6 +1808,10 @@ impl Engine {
                 "step":scope["step"], "round":scope["round"],
                 "commands":scope["commands"], "full":scope["full"],
             });
+        }
+        let proxy_answers = crate::proxy_answer::answers(st);
+        if !proxy_answers.is_empty() {
+            reply["proxyAnswers"] = json!(proxy_answers);
         }
         if st.eval {
             reply["eval"] = json!(true);

@@ -5213,6 +5213,274 @@ fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
     assert!(denied.contains("no tool call from this agent"), "{denied}");
 }
 
+/// A model whose base commit sets `humanGates` to `gates`, when given, at the questions
+/// step with `questions` open.
+fn proxy_model(label: &str, gates: Option<Value>, questions: Value) -> (Model, String) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    if let Some(gates) = gates {
+        let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates});
+        std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+        support::planning::commit(&model.repo, ".adlc/config.json");
+    }
+    let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, questions);
+    (model, run)
+}
+
+fn proxy_answer(model: &mut Model, id: &str, text: &str) -> Value {
+    model.one(Call::send_with(
+        "answer",
+        json!({"question":id,"text":text,"source":"proxy","proxy":"advisor session"}),
+    ))
+}
+
+fn answers_of(model: &Model, run: &str) -> Vec<Value> {
+    run_state(model, run)["answers"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_proxy_answer_is_refused_without_the_base_opt_in() {
+    for (label, gates) in [
+        ("proxy-off-missing", None),
+        ("proxy-off-no-key", Some(json!({"level":"strict"}))),
+        ("proxy-off-off", Some(json!({"proxyAnswers":"off"}))),
+    ] {
+        let (mut model, run) = proxy_model(label, gates, two_formats());
+        assert_refusal(&proxy_answer(&mut model, "D1", "CSV"), "proxy-answer-off");
+        assert!(answers_of(&model, &run).is_empty(), "{label}");
+    }
+    // The opt-in on the run branch is the agent's own tree, not the trusted base.
+    let (mut model, run) = proxy_model("proxy-off-working-tree", None, two_formats());
+    let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":{"proxyAnswers":"allowed"}});
+    std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    assert_refusal(&proxy_answer(&mut model, "D1", "CSV"), "proxy-answer-off");
+    assert!(answers_of(&model, &run).is_empty());
+    // A request that half names a proxy, or names another source, stays a bad request.
+    for request in [
+        json!({"question":"D1","text":"CSV","source":"proxy"}),
+        json!({"question":"D1","text":"CSV","source":"proxy","proxy":" "}),
+        json!({"question":"D1","text":"CSV","proxy":"advisor session"}),
+        json!({"question":"D1","text":"CSV","source":"advisor"}),
+    ] {
+        assert_refusal(
+            &model.one(Call::send_with("answer", request.clone())),
+            "bad-request",
+        );
+    }
+    assert!(answers_of(&model, &run).is_empty());
+    // The owner's own answer still records as the owner's.
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+    assert_eq!(answers_of(&model, &run)[0]["by"], "owner");
+}
+
+#[test]
+fn a_proxy_answer_is_recorded_as_proxy_and_the_run_shows_it() {
+    let (mut model, run) = proxy_model(
+        "proxy-recorded",
+        Some(json!({"proxyAnswers":"allowed"})),
+        two_formats(),
+    );
+    let reply = proxy_answer(&mut model, "D1", "2");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state = run_state(&model, &run);
+    let recorded = &state["answers"][0];
+    assert_eq!(recorded["question"], "D1");
+    assert_eq!(recorded["text"], "TSV");
+    assert_eq!(recorded["by"], "proxy", "{state}");
+    assert_eq!(state["proxySources"]["D1"], "advisor session", "{state}");
+    // The ticket names the proxy, never the owner.
+    let decision = ticket(&model, &run)["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "D1")
+        .cloned()
+        .unwrap();
+    assert_eq!(decision["by"], "proxy", "{decision}");
+    // Status and the log carry the mark.
+    let status = model.one(Call::send("status"));
+    assert_eq!(
+        status["proxyAnswers"],
+        json!([{"question":"D1","text":"TSV","proxy":"advisor session","at":recorded["at"]}]),
+        "{status}"
+    );
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .any(|entry| entry["request"]["source"] == "proxy"
+                && entry["request"]["proxy"] == "advisor session"
+                && entry["reply"]["ok"] == true),
+        "the log names the proxy"
+    );
+    // A proxy answer cannot replace itself or answer a question that is not open.
+    assert_refusal(
+        &proxy_answer(&mut model, "D1", "CSV"),
+        "proxy-answer-not-allowed",
+    );
+    // The owner answers the rest, and the approval request shows the proxy's answer.
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let text = reply["questions"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("Answered by a proxy")
+            && text.contains("D1: TSV (by proxy advisor session, not the owner)"),
+        "{text}"
+    );
+    let by: Vec<_> = run_state(&model, &run)["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["question"].clone(), a["by"].clone()))
+        .collect();
+    assert_eq!(
+        by,
+        vec![(json!("D1"), json!("proxy")), (json!("D2"), json!("owner"))]
+    );
+}
+
+#[test]
+fn a_proxy_answer_cannot_approve_reopen_stop_grant_waive_or_delegate() {
+    // Stop: a proxy never picks stop, by its text or by its number.
+    let mut questions = two_formats();
+    questions[0]["options"] = json!(["Keep going", "Stop"]);
+    questions[0]["recommended"] = json!("Keep going");
+    let (mut model, run) = proxy_model(
+        "proxy-limits",
+        Some(json!({"proxyAnswers":"allowed"})),
+        questions,
+    );
+    let proxy = |request: Value| {
+        let mut request = request;
+        request["source"] = json!("proxy");
+        request["proxy"] = json!("advisor session");
+        request
+    };
+    let reply = model.one(Call::send("next"));
+    assert_eq!(
+        reply["questions"][0]["options"],
+        json!(["Keep going", "Stop"]),
+        "{reply}"
+    );
+    for text in ["Stop", "stop", "2"] {
+        assert_refusal(
+            &proxy_answer(&mut model, "D1", text),
+            "proxy-answer-not-allowed",
+        );
+    }
+    // A handover is not a planner question.
+    assert_refusal(
+        &proxy_answer(&mut model, "handover-build", "stop"),
+        "proxy-answer-not-allowed",
+    );
+    assert!(answers_of(&model, &run).is_empty());
+    assert_eq!(run_state(&model, &run)["status"], "open");
+
+    // Approve: neither as an answer nor with the approve op.
+    assert_refusal(
+        &proxy_answer(&mut model, "approval-0123456789ab", "approve"),
+        "proxy-answer-not-allowed",
+    );
+    // Reopen, grant, waive and delegate, and approve and stop as ops: no op takes a proxy.
+    for request in [
+        json!({"op":"approve","question":"approval-0123456789ab","reply":"approve"}),
+        json!({"op":"confirm","kind":"reopen","params":{},"reason":"Synthetic"}),
+        json!({"op":"stop"}),
+        json!({"op":"grant"}),
+        json!({"op":"waive"}),
+        json!({"op":"delegate"}),
+        json!({"op":"next"}),
+    ] {
+        let op = request["op"].as_str().unwrap().to_owned();
+        let mut fields = proxy(request);
+        fields.as_object_mut().unwrap().remove("op");
+        let reply = model.one(Call::send_with(&op, fields));
+        assert_refusal(&reply, "proxy-answer-not-allowed");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("act for `{op}`")),
+            "{reply}"
+        );
+    }
+    // Where or whether a run starts stays with a person.
+    for id in ["worktree-choice-1", "existing-work-choice-1"] {
+        assert_refusal(
+            &proxy_answer(&mut model, id, "1"),
+            "proxy-answer-not-allowed",
+        );
+    }
+    assert!(answers_of(&model, &run).is_empty());
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    // The planner's own option still moves forward.
+    assert_eq!(proxy_answer(&mut model, "D1", "Keep going")["ok"], true);
+    assert_eq!(answers_of(&model, &run)[0]["by"], "proxy");
+}
+
+#[test]
+fn a_proxy_answer_rewritten_to_another_author_in_the_ticket_is_refused_at_done() {
+    let (mut model, run) = proxy_model(
+        "proxy-rewritten",
+        Some(json!({"proxyAnswers":"allowed"})),
+        two_formats(),
+    );
+    assert_eq!(proxy_answer(&mut model, "D1", "CSV")["ok"], true);
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    assert_eq!(ticket(&model, &run)["decisions"][0]["by"], "proxy");
+    for author in ["owner", "away", "policy"] {
+        let mut value = ticket(&model, &run);
+        for decision in value["decisions"].as_array_mut().unwrap() {
+            decision["noChange"] = json!(true);
+            if decision["id"] == "D1" {
+                decision["by"] = json!(author);
+            }
+        }
+        save_ticket(&mut model, &run, &value);
+        let reply = model.one(Call::send("done"));
+        assert_refusal(&reply, "not-ready");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Decision D1: by differs from the core's recorded answer source."),
+            "{author}: {reply}"
+        );
+        // Run state keeps the proxy as the author.
+        assert_eq!(answers_of(&model, &run)[0]["by"], "proxy", "{author}");
+    }
+    // Three refusals hand over to a person. A proxy cannot answer the handover.
+    assert_refusal(
+        &proxy_answer(&mut model, "handover-questions", "retry"),
+        "proxy-answer-not-allowed",
+    );
+    assert_eq!(
+        answer(&mut model, "handover-questions", "retry")["ok"],
+        true
+    );
+    // Restored, the plan moves on and still shows the proxy.
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        if decision["id"] == "D1" {
+            decision["by"] = json!("proxy");
+        }
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+}
+
 const SHOWN_QUESTIONS: &str = r#"[{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},{"id":"D2","text":"Which separator?","options":["Comma","Tab"],"recommended":"Comma","reason":"Matches the format."}]"#;
 
 /// Asks D1 and D2 with options, answers both and links the answers. The next `done` opens plan approval.

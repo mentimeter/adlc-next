@@ -96,10 +96,11 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away`, `eval` or `policy`.
+  - `by` is `owner`, `away`, `eval`, `policy` or `proxy`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
+  - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
 - `tests.skipReason` is filled when no failing test is required. Examples: styling, copy, config, a dependency bump,
   generated files.
 - The ticket holds no approvals, results or timings. They are statements (§9).
@@ -8432,7 +8433,8 @@ has these fields:
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, else `core` |
-| `source` | `owner`, `away`, `express` or `policy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry |
+| `source` | `owner`, `away`, `express`, `policy` or `proxy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry |
+| `proxy` | The proxy's name. Only for `source: proxy` |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
 | `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
@@ -11229,7 +11231,8 @@ For each entry, the core then does this:
   it checks again that the session holds the run, and that the question is open and has the same entry.
 - The log request has `op: answer`, `source: prompt`, `session`, `tool`, `mode`, `question` and `text`.
 - Only the core sets `source` on an `answer`. An `answer` request with a `source` field refuses `bad-request`, so an
-  agent's relayed answer never reads as a prompt answer in the log.
+  agent's relayed answer never reads as a prompt answer in the log. The one exception is `source: proxy` (§12, "Proxy
+  answers").
 - A refused answer, such as a handover answer that is not an option, records nothing for that question.
 
 When nothing binds, or the core refuses an answer:
@@ -11913,6 +11916,7 @@ The tool takes these text fields, and no others:
 | `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
 | `reply` | Only for `answer`: the owner's own words, as in the OpenCode tool. |
 | `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
+| `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
 - `refreeze` is not a shell verb. It becomes the core's `confirm` request of kind `refreeze-tests` (§7.2): `text` is
@@ -11925,6 +11929,8 @@ The tool takes these text fields, and no others:
   field, so `start --grant` stays a shell command.
 - Only `answer` takes `reply`. The core records it as the `reply` of `answer --reply` (§7.2, "Reading an answer").
   The hook and the server deny `reply` on any other action.
+- Only `answer` takes `proxy`. The server adds `source: proxy` to the core request. It refuses `proxy` on any other
+  action with `proxy-answer-not-allowed`.
 - The tool result holds the core's reply as JSON text.
 
 Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window
@@ -15034,9 +15040,9 @@ A real run's closing statement carries one `gate-record` evidence entry when the
 section (§12), or when the human gate policy decided for the run. Its JSON has these fields:
 
 - `schema: "adlc.gate-record/1"`.
-- `counts`: `{person, policy, grant}`. `person` counts the answers by the owner and away answers. `policy` counts the
-  answers by the policy without the grant. `grant` counts the answers by the policy that the grant opened. It is
-  omitted when zero.
+- `counts`: `{person, policy, grant, proxy}`. `person` counts the answers by the owner and away answers. `policy`
+  counts the answers by the policy without the grant. `grant` counts the answers by the policy that the grant opened.
+  `proxy` counts proxy answers (§12, "Proxy answers"). `grant` and `proxy` are omitted when zero.
 - `decisions`: one `{gate, question, answer, approver, grant}` for each policy decision, in order. A plan approval
   gives one entry for each of its plan-approval gates. `grant` is the id of the grant that opened the decision. It is
   omitted when the grant did not.
@@ -16100,6 +16106,9 @@ The gate checks each decision of the human gate policy (§12) against the effect
   signals must not hold `gate-policy-change` or `ownership-change`, and the diff must not touch the fixed floor of
   §7.2, "Decisions after the plan". The signals may hold `trust-root-change` only when the run's valid grant also
   opens `trustRoot`.
+- A ticket decision `by: proxy`, or a `gate-record` whose `proxy` count is above zero, needs a trusted base whose
+  effective `humanGates.proxyAnswers` is `allowed` (§12, "Proxy answers"). Otherwise the finding ends with "the owner
+  must answer in a new run".
 
 A violation fails the check in `warn` and in `enforce`. The finding names the human gate and ends with "a person must
 decide in a new run", or "a person must approve the plan in a new run" for an approval. When a `paths` entry caps the
@@ -16117,7 +16126,8 @@ Human gates: 1 decided by a person, 2 by the policy.
 Decided by the human gate policy (`rules`): `planApproval.unclear-request` for `approval-0123456789ab`: `approve`
 ```
 
-With a grant decision, the counts end with `, <n> under grant <id>`, and the decision's line names its approver and
+With proxy answers, the counts end with `, <n> answered by a proxy, not a person`. With a grant decision, the counts
+end with `, <n> under grant <id>` before that, and the decision's line names its approver and
 the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A decision with a `reason` adds
 ``. Reason: `<reason>` `` to its line. When the policy decided after the plan in a change with
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
@@ -19135,6 +19145,7 @@ optional.
 | `ownerCountersign` | `off` or `required`. `required` lets the gate certify a chain only with the owner's countersignature of its closing statement, and counts only remote decisions as a person's statements (§10, "Owner countersignature"). It also requires remote approvals, as `remoteApproval: required` does. Either file can require it, and `off` in the other file does not turn it off | `off` |
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | `off` or `allowed`. `allowed` lets a person confirm a re-freeze in the harness's native question prompt (§8, "Re-freeze through the prompt"; §10, "Re-frozen tests"). It holds as `promptApproval` does. `promptApproval` does not cover it | `off` |
+| `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
 
 Values, from the most to the least supervised:
 
@@ -19304,6 +19315,47 @@ can. The repository's value wins over the organisation's.
 The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`. The
 `gates.owner-countersign-*` vectors pin `ownerCountersign`. The
 `gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` vectors pin `promptRefreeze`.
+The `gates.proxy-answers-*` vectors pin `proxyAnswers`.
+
+#### Proxy answers
+
+A **proxy answer** is an answer that a relayed proxy gives in place of the owner, such as an advisor session in an
+unattended dogfood run. It is never the owner's answer. The core accepts one only when all of these hold:
+
+- The run's trusted base sets `humanGates.proxyAnswers` to `allowed`, and no file of the base sets it to `off`. The core
+  reads it only from the trusted base, never from the working tree. Eval runs never take one.
+- The request is `answer` with `source: proxy` and `proxy`: the proxy's name, one line of 1 to 100 characters.
+- The question is an open planner question at the `questions` step. The planner's checked `questions.json` lists it.
+- The recorded answer is not `stop`, by its text or by its number.
+
+Otherwise the core records nothing:
+
+| Case | Refusal |
+|---|---|
+| The trusted base does not allow proxy answers | `proxy-answer-off` |
+| Any other question, the answer `stop`, or a question that is not open | `proxy-answer-not-allowed` |
+| Any other op with `source: proxy` or `proxy`, such as `approve`, `confirm` or `stop` | `proxy-answer-not-allowed` |
+| `source: proxy` without a valid `proxy`, or `proxy` without `source: proxy` | `bad-request` |
+
+So a proxy answer can never approve a plan, reopen a run, stop a run, grant, waive or delegate. It never makes a run
+certify: plan approval and every decision after the plan still need a person, the policy or a person's grant.
+
+The core does not verify the proxy's name, and the agent itself can be the source of a proxy answer. On a base with
+the opt-in and a policy that may approve plans, a run can finish with no person involved; the gate summary shows the
+proxy count.
+
+A recorded proxy answer is marked everywhere:
+
+- Run state and the ticket record it `by: proxy`. Run state keeps the proxy's name in `proxySources`.
+- The decision record entry has `source: proxy` and `proxy`, the proxy's name (§7.2, "The decision record").
+- `status` lists it in `proxyAnswers`: `question`, `text`, `proxy` and `at`. The key is absent without one.
+- The plan approval request lists it under "Answered by a proxy".
+- The `gate-record` of the closing statement counts it in `proxy`, apart from `person` (§9.2, "Close evidence").
+- The gate fails a run with a proxy answer when the trusted base does not allow proxy answers (§10, "Human gate
+  decisions").
+
+The Claude Code `adlc_next` tool takes `proxy` for `answer` and sends `source: proxy` with it (§8). The OpenCode tool
+has no such field.
 
 #### Reading the config of the run base
 
@@ -19909,7 +19961,7 @@ place up to the open step differs.
 
 - `asked` in `state.json` maps each planning question id to the Unix milliseconds when the core first asked it.
 - Each answer holds `by` and `at`.
-  - `by` is `owner`, `away`, `eval`, `express` or `policy`. Older state without `by` defaults to `owner`.
+  - `by` is `owner`, `away`, `eval`, `express`, `policy` or `proxy`. Older state without `by` defaults to `owner`.
   - `at` is in Unix milliseconds.
 - An answer may also have `reply`: the owner's own words, when they differ from the recorded answer. A number that
   picked an option keeps the submitted words when the agent sent no `reply`. Older state without `reply` stays

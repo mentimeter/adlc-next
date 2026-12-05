@@ -263,6 +263,11 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   other mode, such as `auto` or `bypassPermissions`, the prompt can return without you. The core then records
   nothing, signs nothing and does not ask through the prompt again. The agent asks you in the chat, and you answer
   there in your own words. For plan approval, use `adlc-next approve --remote` or the approval page.
+- A dogfood repository can let a relayed proxy, such as an advisor session, answer planner questions in an
+  unattended run. Its trusted base sets `"humanGates": {"proxyAnswers": "allowed"}`. The agent then calls `adlc_next`
+  with action `answer` and `proxy` set to the proxy's name. The core records the answer as `proxy`, never as yours,
+  and the run shows it. A proxy cannot approve, reopen, stop, grant, waive or delegate. See
+  [the contract](../../docs/contract.md#proxy-answers).
 - A question that the prompt cannot show, such as a free-text question or one with more than four options, comes in
   the chat.
 - Plan approval: by default, the prompt only tells you that the plan waits. It approves nothing. Approve with
