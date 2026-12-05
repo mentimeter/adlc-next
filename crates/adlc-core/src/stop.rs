@@ -135,12 +135,13 @@ pub(crate) enum StopSource<'a> {
     Signed {
         decision: &'a str,
     },
-    /// The owner's `Stop the run` in the native question prompt, bound by a one-time code
-    /// (contract §8, "Plan approval through the prompt"). `check` runs under the run lock,
-    /// rechecks the binding and uses the code up.
+    /// The owner's `Stop the run` in the native question prompt (contract §8, "Plan
+    /// approval through the prompt" and "Stop through the prompt"). An approval or
+    /// re-freeze prompt is bound by a one-time `code`; the stop prompt has none. `check`
+    /// runs under the run lock, rechecks the binding and uses the prompt up.
     Prompt {
         session: &'a str,
-        code: &'a str,
+        code: Option<&'a str>,
         check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
     },
 }
@@ -176,9 +177,10 @@ pub(crate) fn stop_confirmed(
         StopSource::Signed { decision } => Some(*decision),
         _ => None,
     };
-    let code = match &source {
-        StopSource::Prompt { code, .. } => Some(*code),
-        _ => None,
+    // The stop prompt has no code; its log request says `prompt: stop`.
+    let (prompt, code) = match &source {
+        StopSource::Prompt { code, .. } => (true, *code),
+        _ => (false, None),
     };
     let (source, session, confirmation, words) = match source {
         StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None, None),
@@ -241,9 +243,12 @@ pub(crate) fn stop_confirmed(
     if let Some(decision) = decision {
         request["decision"] = json!(decision);
     }
-    if let Some(code) = code {
-        request["code"] = json!(code);
+    if prompt {
         request["holder"] = json!(st.session);
+        match code {
+            Some(code) => request["code"] = json!(code),
+            None => request["prompt"] = json!("stop"),
+        }
     }
     if let Some(words) = words {
         request["words"] = json!(words);

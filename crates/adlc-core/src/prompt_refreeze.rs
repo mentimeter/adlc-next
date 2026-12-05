@@ -409,7 +409,7 @@ fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String 
         None,
         crate::stop::StopSource::Prompt {
             session,
-            code: &code,
+            code: Some(&code),
             check: &mut bound,
         },
     ) {

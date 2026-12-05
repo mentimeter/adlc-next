@@ -32,6 +32,9 @@ impl Engine {
         if crate::prompt_refreeze::is_refreeze_prompt(questions) {
             return crate::prompt_refreeze::record_allowed(&repo, session, call, questions);
         }
+        if crate::prompt_stop::is_stop_prompt(questions) {
+            return crate::prompt_stop::record_allowed(&repo, session, call, questions);
+        }
         crate::prompt_approval::record_allowed(&repo, session, call, questions)
     }
 
@@ -61,6 +64,10 @@ impl Engine {
             return Some(ask::HookText::agent(crate::prompt_refreeze::complete(
                 &repo, &st, session, completed,
             )));
+        }
+        // So does a stop prompt.
+        if crate::prompt_stop::is_stop_prompt(&completed["questions"]) {
+            return Some(crate::prompt_stop::complete(&repo, &st, session, completed));
         }
         self.question_answers(&repo, &st, session, completed)
             .map(ask::HookText::agent)

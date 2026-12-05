@@ -89,8 +89,9 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
                 "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
-                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {}",
+                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {} {}",
                 mcp_actions().join(", "),
+                crate::claude_code::STOP_HINT,
                 crate::claude_code::REFREEZE_HINT
             ),
         ));

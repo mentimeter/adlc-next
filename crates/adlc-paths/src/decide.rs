@@ -1514,6 +1514,8 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         shell::SigningDenial::ArchiveVerb => deny("Archiving a run from the command line is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `archive`, or to run adlc-next archive --remote in their terminal.".into()),
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
+        // Claude Code's adlc_next tool has no confirm action, so the owner stops in the stop prompt.
+        shell::SigningDenial::Stop if harness == "claude-code" => deny("Stopping a run is reserved for the person.".into(), STOP_NEXT_CLAUDE_CODE.into()),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
         shell::SigningDenial::Update => core_update_denial(shell::CoreUpdateDenial::Update, harness),
         shell::SigningDenial::Completion => deny("`adlc-next __complete` is for shell completion, not for the agent.".into(), "Use adlc-next status or next to read the run.".into()),
@@ -1531,6 +1533,11 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         shell::SigningDenial::HiddenCode => deny("Cannot read code supplied to this command.".into(), "Write the command out in the shell call, or run a script file, so the core can read it.".into()),
     }
 }
+
+/// The next action for a denied stop under Claude Code. Its `adlc_next` tool has no `confirm`
+/// action, so the owner stops the run in the stop prompt that `status` offers (contract §8,
+/// "Stop through the prompt"), in their terminal, or with a signed remote stop.
+pub const STOP_NEXT_CLAUDE_CODE: &str = "When the owner asks to stop the run, run adlc-next status and call the tool in its stopPrompt.tool with stopPrompt.args exactly. The adlc-next hook stops the run only when the owner picks `Stop the run` in that prompt; never answer it yourself. If stopPrompt says that the session is unattended, relay its instruction to the owner. The owner can also run adlc-next stop in their own terminal, or the stop --remote command in their own clone.";
 
 /// The next action for any denied core update, under a harness whose tool has the `confirm` action.
 pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine. For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main. `start` reports a core whose build commit differs from the run's base. A run never rebuilds or replaces its own core.";

@@ -4957,6 +4957,174 @@ fn the_owner_stops_the_run_from_the_prompt_only_for_the_recorded_prompt() {
     assert!(reply.get("nativeQuestion").is_none(), "{reply}");
 }
 
+/// A model started with `nativeQuestion` and no `humanGates` opt-in, in permission mode
+/// `mode`. Returns the model, the run and the `status` reply.
+fn stop_prompt_model(label: &str, mode: &str) -> (Model, String, Value) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"nativeQuestion":true}}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    attend(&model, mode);
+    let status = model.one(Call::send("status"));
+    (model, run, status)
+}
+
+fn stop_logged(model: &Model, run: &str) -> Vec<Value> {
+    model
+        .log(run)
+        .into_iter()
+        .filter(|entry| entry["request"]["op"] == "stop")
+        .collect()
+}
+
+#[test]
+fn the_owner_stops_the_run_from_the_stop_prompt_only_for_the_recorded_prompt() {
+    let (mut model, run, status) = stop_prompt_model("stop-prompt", "default");
+    let prompt = &status["stopPrompt"];
+    assert_eq!(prompt["tool"], "AskUserQuestion", "{status}");
+    assert_eq!(prompt["answeredBy"], "hook", "{status}");
+    let questions = prompt["args"]["questions"].clone();
+    assert_eq!(questions[0]["header"], "Stop run");
+    assert_eq!(questions[0]["question"], format!("Stop run {run}?"));
+    let labels: Vec<&str> = questions[0]["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| option["label"].as_str().unwrap())
+        .collect();
+    // Keep comes first, so a prompt that resolves on its own changes nothing.
+    assert_eq!(labels, ["Keep the run", "Stop the run"]);
+    // Without the PreToolUse record, the run keeps going.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Stop the run"),
+    ));
+    assert!(context.contains("did not record this prompt"), "{context}");
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    // The hook shows the person the core's text of what the prompt does.
+    let message = hook_message(&model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)));
+    assert!(message.contains(&format!("Run: {run}")), "{message}");
+    assert!(message.contains("Request: Export rows"), "{message}");
+    assert!(message.contains("certifies nothing"), "{message}");
+    // Keep changes nothing.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Keep the run"),
+    ));
+    assert!(context.contains("kept the run"), "{context}");
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    // A newer prompt replaces the record, so the older call stops nothing.
+    model.hook("pre-tool-use", &pre_tool_use("call-2", &questions));
+    let output = model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Stop the run"),
+    );
+    assert!(
+        hook_context(&output)
+            .contains("not the one that the adlc-next PreToolUse hook let through"),
+        "{output}"
+    );
+    assert!(hook_message(&output).contains("did nothing"), "{output}");
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    assert!(stop_logged(&model, &run).is_empty());
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-2", &questions, "Stop the run"),
+    ));
+    assert!(
+        context.contains("stopped the run for the owner"),
+        "{context}"
+    );
+    let state = run_state(&model, &run);
+    assert_eq!(state["status"], "stopped", "{state}");
+    assert_eq!(state["stopped"]["by"], "owner", "{state}");
+    let logged = stop_logged(&model, &run);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0]["request"]["source"], "prompt");
+    assert_eq!(logged[0]["request"]["prompt"], "stop");
+    assert_eq!(logged[0]["request"]["session"], "s-1");
+    assert_eq!(logged[0]["request"]["holder"], "s-1");
+    // The prompt acts once: the stopped run has nothing more to stop.
+    let output = model.hook(
+        "post-tool-use",
+        &post_tool_use("call-2", &questions, "Stop the run"),
+    );
+    assert!(!output.contains("stopped the run"), "{output}");
+    assert_eq!(stop_logged(&model, &run).len(), 1);
+    assert!(
+        !model
+            .repo
+            .join(format!(".git/adlc-next/runs/{run}/prompt-stop.json"))
+            .exists()
+    );
+}
+
+#[test]
+fn a_stop_prompt_that_no_person_may_have_answered_stops_nothing() {
+    let (mut model, run, status) = stop_prompt_model("stop-prompt-unattended", "auto");
+    // The status reply offers no prompt in a mode that can answer without a person, and
+    // names the routes that work.
+    let prompt = &status["stopPrompt"];
+    assert_eq!(prompt["unattended"], true, "{status}");
+    assert!(prompt.get("args").is_none(), "{status}");
+    let instruction = prompt["instruction"].as_str().unwrap();
+    assert!(instruction.contains("permission mode"), "{instruction}");
+    assert!(instruction.contains("adlc-next stop"), "{instruction}");
+    // A prompt answered in such a mode stops nothing, even when the hook recorded it.
+    attend(&model, "default");
+    let status = model.one(Call::send("status"));
+    let questions = status["stopPrompt"]["args"]["questions"].clone();
+    model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    let mut unattended = post_tool_use("call-1", &questions, "Stop the run");
+    unattended["permission_mode"] = json!("auto");
+    let output = model.hook("post-tool-use", &unattended);
+    assert!(
+        hook_context(&output).contains("did not stop the run"),
+        "{output}"
+    );
+    assert!(hook_message(&output).contains("did nothing"), "{output}");
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    assert!(stop_logged(&model, &run).is_empty());
+}
+
+#[test]
+fn a_stop_prompt_for_another_run_or_from_another_session_stops_nothing() {
+    let (mut model, run, status) = stop_prompt_model("stop-prompt-forged", "default");
+    let questions = status["stopPrompt"]["args"]["questions"].clone();
+    // A prompt that names another run is not the core's stop prompt: the hook records
+    // nothing and shows no message.
+    let mut other = questions.clone();
+    other[0]["question"] = json!("Stop run T-0000000000-00000?");
+    let output = model.hook("pre-tool-use", &pre_tool_use("call-1", &other));
+    assert!(!output.contains("systemMessage"), "{output}");
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &other, "Stop the run"),
+    ));
+    assert!(context.contains("not the core's stop prompt"), "{context}");
+    // Another session that does not hold the run gets no prompt and stops nothing.
+    let mut foreign = pre_tool_use("call-2", &questions);
+    foreign["session_id"] = json!("s-2");
+    let output = model.hook("pre-tool-use", &foreign);
+    assert!(!output.contains("systemMessage"), "{output}");
+    let mut foreign = post_tool_use("call-2", &questions, "Stop the run");
+    foreign["session_id"] = json!("s-2");
+    model.hook("post-tool-use", &foreign);
+    assert_eq!(run_state(&model, &run)["status"], "open");
+    assert!(stop_logged(&model, &run).is_empty());
+}
+
+#[test]
+fn status_offers_no_stop_prompt_without_the_native_question_capability() {
+    let mut model = Model::builtin("stop-prompt-none").with_personal_settings();
+    model.one(Call::send_with("start", json!({"request":"Export rows"})));
+    attend(&model, "default");
+    let status = model.one(Call::send("status"));
+    assert!(status.get("stopPrompt").is_none(), "{status}");
+}
+
 /// A bare origin for `model` that refuses `refused` ref prefixes, and marks the run as one
 /// that publishes to the branch mirror, as `start` does when origin refuses `refs/adlc/*`.
 fn mirror_origin(model: &Model, run: &str, refused: &[&str]) -> std::path::PathBuf {

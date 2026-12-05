@@ -109,6 +109,10 @@ pub const MCP_REFREEZE: &str = "refreeze";
 /// asks with [`MCP_REFREEZE`].
 pub const REFREEZE_HINT: &str = "To ask the owner for a re-freeze at build (the `confirm` request of kind `refreeze-tests`), use the action refreeze: text holds the reason, files the frozen tests to change, one per line; leave files out to ask to accept the committed change.";
 
+/// Where the owner asks to stop the run, the `adlc_next` tool offers the stop prompt of
+/// `status` (contract §8, "Stop through the prompt").
+pub const STOP_HINT: &str = "When the owner asks to stop the run, call the action status and follow its stopPrompt: only the owner's pick in that prompt stops the run.";
+
 /// The actions of the `adlc_next` MCP tool: the agent verbs and [`MCP_REFREEZE`].
 pub fn mcp_actions() -> Vec<&'static str> {
     AGENT_VERBS
@@ -159,7 +163,7 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
                 "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
-                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {REFREEZE_HINT}",
+                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {STOP_HINT} {REFREEZE_HINT}",
                 mcp_actions().join(", ")
             ),
         ));

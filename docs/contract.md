@@ -6918,6 +6918,9 @@ consequences. A confirmed stop has the same state, `sessions` and `notice` as th
 does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
 owner signs a remote stop ("Act on a run from another machine" below).
 
+Under Claude Code, the agent's tool has no `confirm` action. There the owner stops the run in the stop prompt that
+the `status` reply offers (§8, "Stop through the prompt").
+
 #### Act on a run from another machine
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
@@ -9374,6 +9377,20 @@ cannot record the question's generation.
 - `text` asks the agent to give the owner the command for the owner's own clone. It says when the core installs the
   release, and that a branch build needs a new session.
 
+#### Status field: `stopPrompt`
+
+`stopPrompt` is present in the `status` reply when the run's adapter reported `nativeQuestion`, the run is open and
+outside eval mode, and the calling session holds the run or is an ancestor of the holder. It carries the stop prompt
+of §8, "Stop through the prompt".
+
+| Field | Value |
+|---|---|
+| `tool` | The harness's question tool, `AskUserQuestion` |
+| `args` | The prompt's exact arguments: `{"questions": [<the stop prompt entry>]}` |
+| `answeredBy` | `hook` |
+| `instruction` | Use the prompt only when the owner asks to stop the run, and never answer it |
+| `unattended` | `true` in place of `tool`, `args` and `answeredBy` when the session's last permission mode can answer a prompt without a person. The instruction then names the modes in which the prompt works and the other stop routes |
+
 #### Refusals
 
 A **refusal** always names the next action and its audience:
@@ -11449,6 +11466,69 @@ The [tests](../crates/adlc-core/tests/run_passes_gate.rs)
 `owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate` and
 `refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen` cover these rules. The
 `claude-code.mcp-refreeze-only-asks` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins the tool action.
+
+##### Stop through the prompt
+
+Claude Code's `adlc_next` tool has no `confirm` action, and the guard denies `adlc-next stop` to the agent. So an
+owner with no terminal, such as one in a cloud session, stops the run in the native question prompt. The stop
+prompt needs no opt-in in the base. It needs all of these:
+
+- The adapter reported `nativeQuestion`, and the run is open and outside eval mode.
+- The session that asks holds the run or is an ancestor of the holder.
+
+**The prompt.** The `status` reply carries it in `stopPrompt` (§7.2, "Status field: `stopPrompt`"). When the owner
+asks to stop the run, the agent calls the tool with these arguments exactly. Its one entry has:
+
+- the header `Stop run` and the question `Stop run <run id>?`. The run id binds the prompt to one run;
+- the options `Keep the run` and `Stop the run`, in that order. `Keep the run` comes first, so a prompt that resolves
+  without the person changes nothing.
+
+The prompt has no code. A stop signs nothing, and a stopped run cannot stop again.
+
+**Before the call.** When the guard allows the harness's question call, the hook gives the core the call's id and its
+questions. The core records them in `prompt-stop.json` in the run's state folder only when the questions are exactly
+the stop prompt of the session's open run and the session holds the run. A newer prompt replaces the record. When the
+core records the prompt, the hook's `systemMessage` shows the person the run, branch, step and request, and says that
+stopping keeps the commits and the run folder and certifies nothing. The core drops control characters from the
+request.
+
+**After the call.** The core stops the run only when all of these hold. It checks them again under the run lock, and
+removes the record before it stops, so one prompt acts once:
+
+- The session holds the run or is an ancestor of the holder.
+- The tool's result holds the questions that the agent asked, and they are exactly the stop prompt of the run.
+- The record holds the same call id, the same session and the same questions, and the answer came less than 24 hours
+  after the hook recorded the prompt.
+- `attended` is `true` (see "Owner questions under Claude Code").
+- The answer is exactly `Stop the run`.
+
+The stop is a confirmed owner stop, with the state, `sessions` and `notice` of the terminal path. `stopped.by` is
+`owner`, and the log request has `op: stop`, `source: prompt`, `prompt: stop` and `holder`.
+
+- `Keep the run` changes nothing. The text for the agent says to go on with the run.
+- Any other answer changes nothing. The text for the agent quotes the owner's words and asks it to reply to them.
+- A failed check stops nothing and is never silent for the person. The hook's `systemMessage` starts `adlc-next: your
+  answer in this stop prompt did nothing.` and gives the reason.
+- With `attended: false`, the text tells the agent not to ask through the stop prompt again in that permission mode.
+  The owner switches the session to a mode that `ATTENDED_MODES` lists, or stops the run in their terminal or with a
+  signed remote stop. The agent cannot relay a chat stop: no agent verb stops a run.
+
+**Known limits.** The limits of the approval prompt apply (see "Plan approval through the prompt"): the source is a
+record and not a proof, and the Claude app may not show the hook's message.
+
+- In a step that lets the agent write and run files, a script that the agent wrote can run both hooks with a forged
+  input. The core then stops the run. A stop keeps all work and certifies nothing, so this gives the agent no approval
+  and no signature.
+- A harness permission handler without a prompt can answer in place of the person. Auto-resolve picks
+  `Keep the run`, so it changes nothing.
+
+The planning [tests](../crates/adlc-core/tests/planning.rs)
+`the_owner_stops_the_run_from_the_stop_prompt_only_for_the_recorded_prompt`,
+`a_stop_prompt_that_no_person_may_have_answered_stops_nothing`,
+`a_stop_prompt_for_another_run_or_from_another_session_stops_nothing` and
+`status_offers_no_stop_prompt_without_the_native_question_capability` cover these rules. The
+`tool-before.claude-code-stop-denied-stop-prompt` [vector](../conformance/vectors/path-rules/tool-before.jsonl) pins
+the guard's next action.
 
 ##### A Cursor adapter
 

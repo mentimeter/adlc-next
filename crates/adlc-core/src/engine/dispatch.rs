@@ -648,7 +648,15 @@ impl Engine {
                 }
                 self.answer(&mut st, &repo, obj)
             }
-            "status" => Ok(self.status(&st, &repo)),
+            "status" => {
+                let mut reply = self.status(&st, &repo);
+                // The owner's route to stop the run from the chat (contract §8, "Stop
+                // through the prompt").
+                if let Some(prompt) = crate::prompt_stop::field(&repo, &st, &session) {
+                    reply["stopPrompt"] = prompt;
+                }
+                Ok(reply)
+            }
             _ => self.why(&st, &repo, obj),
         };
         if let Err(refusal) = &result
