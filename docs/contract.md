@@ -2673,6 +2673,25 @@ says to call done. The next call reuses the saved baseline and gives mutants nea
 not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
 
+#### Mutation: survivors as they are found
+
+A mutant that survives in a call is printed on stderr as soon as `result.json` holds its outcome. The agent can then
+start on its tests while the other mutants run. stdout keeps only the JSON verdict.
+
+`Mutant survived at <file>:<line>: <id> (<original> → <replacement>)`
+
+- The text after the second colon is the same entry that the refusal with the cause `mutants-survived` lists.
+- A mutant that a parallel worker decides is printed when the call keeps that outcome.
+- A cut mutant stays `pending` and is not printed.
+- A carried or cached survivor is not printed again. The refusal at the end of the step lists every survivor without a
+  valid explanation, carried and cached ones included.
+- A call that the budget cuts has already printed the survivors that it found before the cut.
+
+The pinning tests are `each_survivor_is_reported_when_it_is_decided_before_the_pass_ends` and
+`a_cut_mutant_is_not_reported` in [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs), and
+`survivors_are_printed_as_found_and_match_the_refusal` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
+
 #### Mutation: the per-mutant limit and the cache
 
 The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. The test command and any classification check share

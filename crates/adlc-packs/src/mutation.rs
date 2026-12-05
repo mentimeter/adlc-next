@@ -1540,6 +1540,42 @@ pub(crate) fn pending_result(
     Err(error)
 }
 
+/// One survivor as the refusal of the step lists it: `<id> (<original> → <replacement>)`.
+fn survivor_entry(id: &str, original: &str, replacement: &str) -> String {
+    format!("{id} ({original} → {replacement})")
+}
+
+/// The line that the step prints when a mutant survives, before the other mutants finish.
+/// It holds the same entry as the refusal at the end of the step.
+fn survivor_line(mutant: &adlc_mutator::Mutant) -> String {
+    format!(
+        "Mutant survived at {}:{}: {}",
+        mutant.file,
+        mutant.line,
+        survivor_entry(&mutant.id, &mutant.original, &mutant.replacement)
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The survivor lines that this test thread printed, in order.
+    pub(crate) static REPORTED_SURVIVORS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Prints a survivor as soon as it has its outcome, so the agent can start on its tests while
+/// the other mutants run. Other outcomes print nothing.
+pub(crate) fn report_survivor(mutant: &adlc_mutator::Mutant) {
+    if mutant.outcome != "survived" {
+        return;
+    }
+    let line = survivor_line(mutant);
+    // stdout carries only the JSON verdict.
+    eprintln!("{line}");
+    #[cfg(test)]
+    REPORTED_SURVIVORS.with(|lines| lines.borrow_mut().push(line));
+}
+
 fn summary(ctx: &Ctx, message: &str) -> Result<(), PackError> {
     let state = ctx.run_dir.join("mutation");
     fs::create_dir_all(&state).map_err(|e| error(e.to_string()))?;
@@ -2637,13 +2673,14 @@ fn mutation_check(
         // the time left can finish, as within one loop.
         let ran =
             if decided == 0 || parallel::time_for_next(&generated.mutants, &runner, ctx.deadline) {
-                adlc_mutator::run(
+                adlc_mutator::run_reporting(
                     ctx.top,
                     &state,
                     &mut generated.mutants,
                     ctx.deadline,
                     timeout(baseline),
                     &mut runner,
+                    &mut report_survivor,
                 )
                 .map_err(|error| runner.into_pack_error(error))
             } else {
@@ -2689,13 +2726,8 @@ fn mutation_check(
             .iter()
             .take(20)
             .map(|m| {
-                let text = |key: &str| m[key].as_str().unwrap_or("").to_string();
-                format!(
-                    "{} ({} → {})",
-                    text("id"),
-                    text("original"),
-                    text("replacement")
-                )
+                let text = |key: &str| m[key].as_str().unwrap_or("");
+                survivor_entry(text("id"), text("original"), text("replacement"))
             })
             .collect::<Vec<_>>()
             .join("\n");
