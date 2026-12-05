@@ -696,6 +696,23 @@ fn mutation_workers_default_to_one_and_refuse_values_outside_one_to_eight() {
 }
 
 #[test]
+fn mutation_workers_can_follow_the_cores() {
+    use adlc_packs::config::{auto_workers, cores, mutation_workers_from};
+    use serde_json::json;
+    // `auto` takes half of the cores that the process may use, from 1 to 8.
+    assert_eq!(
+        mutation_workers_from(&json!({"mutation":{"workers":"auto"}}).to_string()).unwrap(),
+        auto_workers(cores())
+    );
+    for (cores, workers) in [(1, 1), (2, 1), (3, 1), (4, 2), (8, 4), (16, 8), (64, 8)] {
+        assert_eq!(auto_workers(cores), workers, "{cores} cores");
+    }
+    let error =
+        mutation_workers_from(&json!({"mutation":{"workers":"all"}}).to_string()).unwrap_err();
+    assert!(error.next.contains("\"auto\""), "{error}");
+}
+
+#[test]
 fn mutation_workers_come_from_the_config_at_the_run_base() {
     let top = support::scratch("mutation-workers-base");
     std::fs::write(top.join("README.md"), "base\n").unwrap();

@@ -190,31 +190,41 @@ fn adds_more() {
 ";
 
 fn mutate(top: &Path) -> Value {
+    mutate_with(top, Value::Null)
+}
+
+/// A mutation run of every line of `base` with the given `workers`.
+fn mutate_with(top: &Path, workers: Value) -> Value {
     let result = mutate_reply(
         &json!({"repo":top,"pack":"rust","testCommand":"cargo test","switched":true,
-            "changed":[{"file":"base/src/lib.rs","lines":null}]}),
+            "workers":workers,"changed":[{"file":"base/src/lib.rs","lines":null}]}),
     );
     assert!(result["mutants"].is_array(), "{result}");
     result
+}
+
+/// The workspace of [`result`], with every test file.
+fn full_workspace(name: &str) -> adlc_conformance::fixture::Scratch {
+    workspace(
+        name,
+        SOURCE,
+        &[
+            ("fees.rs", FEES),
+            ("weak.rs", WEAK),
+            ("child.rs", CHILD),
+            ("order.rs", ORDER),
+            ("spawn.rs", SPAWN),
+            ("setup.rs", SETUP),
+            ("exact.rs", EXACT_TESTS),
+        ],
+    )
 }
 
 /// One mutation run of every line of `base`, shared by the tests.
 fn result() -> &'static Value {
     static RESULT: OnceLock<Value> = OnceLock::new();
     RESULT.get_or_init(|| {
-        let scratch = workspace(
-            "switched-cargo",
-            SOURCE,
-            &[
-                ("fees.rs", FEES),
-                ("weak.rs", WEAK),
-                ("child.rs", CHILD),
-                ("order.rs", ORDER),
-                ("spawn.rs", SPAWN),
-                ("setup.rs", SETUP),
-                ("exact.rs", EXACT_TESTS),
-            ],
-        );
+        let scratch = full_workspace("switched-cargo");
         let result = mutate(&scratch.path);
         assert_eq!(result["switched"]["status"], "ready", "{result}");
         result
@@ -417,6 +427,55 @@ fn rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_uni
         assert_eq!(mutant["command"], RELATED, "{mutant}");
         assert_eq!(mutant["tests"], "related", "{mutant}");
         assert_eq!(mutant["stoppedAt"], "test parent ... FAILED", "{mutant}");
+    }
+}
+
+/// The source of the workers check: `fee`, which `tests/fees.rs` checks, and `cleared`,
+/// which a program that `tests/child.rs` starts with a cleared environment runs.
+const WORKERS_SOURCE: &str = "pub fn fee(weight: u32) -> u32 {
+    if weight > 30 {
+        return 9;
+    }
+    4
+}
+
+pub fn cleared(n: u32) -> u32 {
+    n + 5
+}
+";
+
+#[test]
+fn rust_workers_decide_the_same_verdicts_as_one_worker() {
+    let scratch = workspace(
+        "switched-workers",
+        WORKERS_SOURCE,
+        &[("fees.rs", FEES), ("child.rs", CHILD)],
+    );
+    let one = mutate(&scratch.path);
+    let workers = mutate_with(&scratch.path, json!(4));
+    for result in [&one, &workers] {
+        assert_eq!(result["switched"]["status"], "ready", "{result}");
+    }
+    let verdict = |m: &Value| {
+        json!({"id": m["id"], "outcome": m["outcome"], "path": m["path"], "reach": m["reach"],
+            "command": m["command"]})
+    };
+    let verdicts = |result: &Value| {
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(verdict)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(verdicts(&workers), verdicts(&one));
+    // With two cores or more, the workers decided mutants. That includes the kills by the
+    // program that `parent` starts with a cleared environment: it read its worker's value.
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) >= 2 {
+        assert!(workers["byWorkers"].as_u64().unwrap() > 0, "{workers}");
+    }
+    for mutant in on_lines(&workers, 9..=11) {
+        assert_eq!(mutant["outcome"], "killed", "{mutant}");
     }
 }
 

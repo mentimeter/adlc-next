@@ -681,15 +681,15 @@ fn dependents_cycle(scopes: &[ScopedCommand]) -> Option<Vec<usize>> {
 /// The most mutant workers that `mutation.workers` may ask for.
 pub const MUTATION_WORKERS_MAX: u64 = 8;
 
-/// `mutation.workers` in the text of a `.adlc/config.json`: how many worker copies may run
+/// `mutation.workers` in the text of a `.adlc/config.json`: how many workers may run
 /// mutants of a pack that allows it. Absent means 1, which keeps every mutant on the
-/// sequential path.
+/// sequential path. `"auto"` means [`auto_workers`] of the cores that this process may use.
 pub fn mutation_workers_from(text: &str) -> Result<usize, PackError> {
     let error = |message: String| {
         PackError::new(
             format!(".adlc/config.json: {message}"),
             format!(
-                "Set mutation.workers to an integer from 1 to {MUTATION_WORKERS_MAX}, or remove it, then call done."
+                "Set mutation.workers to an integer from 1 to {MUTATION_WORKERS_MAX} or to \"auto\", or remove it, then call done."
             ),
         )
     };
@@ -697,10 +697,24 @@ pub fn mutation_workers_from(text: &str) -> Result<usize, PackError> {
         serde_json::from_str(text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
     match config.get("mutation").map(|section| section.get("workers")) {
         None | Some(None) => Ok(1),
+        Some(Some(Value::String(auto))) if auto == "auto" => Ok(auto_workers(cores())),
         Some(Some(value)) => value
             .as_u64()
             .filter(|workers| (1..=MUTATION_WORKERS_MAX).contains(workers))
             .and_then(|workers| usize::try_from(workers).ok())
             .ok_or_else(|| error(format!("mutation.workers is {value}."))),
     }
+}
+
+/// The cores that this process may use. The standard library reads the CPU affinity and,
+/// on Linux, the CPU quota of the process's cgroup.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
+/// The workers for `cores` cores: half of them, from 1 to the most that the setting allows.
+/// The other half is headroom for the threads of each test run and for the programs that
+/// tests start.
+pub fn auto_workers(cores: usize) -> usize {
+    (cores / 2).clamp(1, MUTATION_WORKERS_MAX as usize)
 }

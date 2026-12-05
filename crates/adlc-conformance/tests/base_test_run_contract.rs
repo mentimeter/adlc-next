@@ -42,6 +42,11 @@ fn the_base_test_run_reports_before_build_and_skips_no_check() {
         "It says which failed targets also failed in the base test run, and which did not.",
         "With no copy, it says that no base test run is recorded and names the doctor flag.",
         "The gate does not read the record, and no check reads it to pass or skip.",
+        "The record also holds `packages`: the package of each failed target that Cargo named with `-p`.",
+        "The notices name such a target as Cargo does, `-p <package> --test <target>`, so the reader sees which crate failed.",
+        "The record also holds `needs_node`: the Node major version from a `needs Node <n> or newer` line in the log of a failed run, or `null`.",
+        "The notices then say that the cause can be the Node version on this machine and not the code, and name the version.",
+        "A record without `packages` or `needs_node` reads as one with none.",
     ] {
         assert!(section.contains(text), "§6 must say {text}");
     }
@@ -75,6 +80,8 @@ fn doctor_runs_the_base_tests_only_when_asked_and_says_how_long_first() {
         "It stops at the build step limit of <limit>.",
         "`The last base test run here took <duration>.`",
         "already fail before any change.",
+        "reads `` `-p <package> --test <target>` ``.",
+        "When the log says that a test needs Node `<n>` or newer, the line says that the cause can be the Node version on this machine",
         "A build step has the same limit.",
         "the checkout has uncommitted changes to tracked files",
         "Without the flag, doctor never runs the test command.",

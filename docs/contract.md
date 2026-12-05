@@ -620,6 +620,11 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
     [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
   - A span that starts with `std::`, `core::` or `alloc::` gives no name.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
+- A line that names a test file binds each name on it to that file, as in
+  ``Change `usage_errors_exit_2` in `tests/cli.rs`.``
+  - A name that every line binds finds only the test files that bind it. Another test with the same name in another
+    file is not a hint.
+  - A name on a line without a test file finds every test file that holds it.
 - A name that more than 10 test files hold is too common to be a hint. It finds no file.
   - When the step is refused, the next action names each such name.
   - The plan approval request names each such name too, so the owner sees what the hint did not check.
@@ -2297,6 +2302,11 @@ run starts, so the owner hears it before any build work. It only reports: it ski
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
   and the failed Cargo test targets. The targets are read as in "A test outside the change fails". `failed` is
   `null` when a failed run named no target that the core can read. The full log is `base-tests.log` beside it.
+- The record also holds `packages`: the package of each failed target that Cargo named with `-p`. The notices name
+  such a target as Cargo does, `-p <package> --test <target>`, so the reader sees which crate failed.
+- The record also holds `needs_node`: the Node major version from a `needs Node <n> or newer` line in the log of a
+  failed run, or `null`. The notices then say that the cause can be the Node version on this machine and not the
+  code, and name the version.
 - `start` copies that record into the run folder when its tree is the tree of the run base. Any other record stays
   out of the run.
 - When the copied run did not pass, `start` adds a notice. It names the command, how long it took, and the failed
@@ -2304,8 +2314,9 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 - The `build` handover of "A test outside the change fails" reads the run folder's copy. It says which failed targets
   also failed in the base test run, and which did not. When the base test run named no target or stopped, it says
   that the core cannot tell. With no copy, it says that no base test run is recorded and names the doctor flag.
-- A record with a target name that is not letters, digits, `_` and `-`, or with an object id that is not hex, counts
-  as no record. The gate does not read the record, and no check reads it to pass or skip.
+- A record with a target or package name that is not letters, digits, `_` and `-`, or with an object id that is not
+  hex, counts as no record. A record without `packages` or `needs_node` reads as one with none. The gate does not
+  read the record, and no check reads it to pass or skip.
 
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
 `report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it` in
@@ -3135,6 +3146,11 @@ switch as its test.
   record stops with a failure.
 - With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
   variable.
+- With the value `workers`, the process reads its worker's value in its place (see "Mutation: parallel workers"). The
+  value is in the variable with the switch name and `_ON`. Without that variable, on Linux, the process reads the
+  same variable of its nearest parent process that has it, from `/proc`. So a program that a test starts with a
+  cleared environment reads the value of its test. A process that finds neither appends the mutant's number to the
+  file `stray`, beside `active`, and runs the original. A process that cannot append it stops with a failure.
 - With any other value, the switch is off and nothing is recorded.
 
 The template of the TypeScript pack reads the same file, with the same values:
@@ -3290,7 +3306,8 @@ mutant.
 The step summary names how many mutants each path decided, how many of them ran only single tests, the time of the
 stages and, when the switched build is not used, the reason from `note`.
 
-The mutants of a switched build run one after the other, never in worker copies.
+The mutants of a switched build never run in worker copies. Workers of the switched build share its copy and its
+build instead (see "Mutation: parallel workers").
 
 **A form with test files.** A runner that loads the source when a test runs needs no build. The TypeScript forms of
 Vitest and Jest name their test files with `files`, and these rules replace the build and the failed-test line:
@@ -3633,6 +3650,9 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   - `check` has `args` and `error`, and an optional `command`. `args` are the words that the core adds to the check
     command on the copy. That command is `command`, or else `syntaxCheck`. `error` is the text after
     `<file>:<line>:<column>` or `<file>(<line>,<column>)` in the output line of an error.
+  - `workers` is optional, for a form without `files`. It allows workers of the switched build. Its optional
+    `threads` names the variable that caps the test threads of each worker, in capital letters, digits and
+    underscores. See "Mutation: parallel workers".
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
@@ -3645,19 +3665,26 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 
 #### Mutation: parallel workers
 
-A worker is a copy of the tree in which the core runs mutants, so that several mutants run at the same time. Workers
-change only the speed of the step. A worker decides an outcome only when the sequential loop would decide the same.
+A worker runs mutants at the same time as other workers. A worker of the classic path has its own copy of the tree.
+Workers of the switched build share that build (see "Workers of the switched build" below). Workers change only the
+speed of the step. A worker decides an outcome only when the sequential loop would decide the same.
 
-Workers run only when all of these hold:
+The repository setting `mutation.workers` in `.adlc/config.json` at the run base gives the number of workers:
 
-- The repository setting `mutation.workers` in `.adlc/config.json` at the run base is an integer from 2 to 8. Absent
-  means 1, and 1 turns workers off. Any other value refuses the step, and the next action names the allowed values. A
-  change to the file during the run does not change the setting.
+- It is an integer from 2 to 8, or `auto`. Absent means 1, and 1 turns workers off.
+- Any other value refuses the step, and the next action names the allowed values.
+- A change to the file during the run does not change the setting.
+- `auto` is half of the cores that the core's process may use, from 1 to 8. The count follows the process's CPU
+  affinity and, on Linux, the CPU quota of its cgroup. The other half is headroom for the threads of each test run
+  and for the programs that tests start.
+- The core uses the smallest of the setting, the number of mutants that the workers may run and the number of cores.
+
+Workers in copies run only when all of these hold:
+
+- The setting gives at least 2 workers.
 - The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust pack does not.
 - The mutant is `pending` and has no recheck plan and no covering tests.
 - At least two such mutants are pending, the machine has at least two cores, and it supports symbolic links.
-
-The core uses the smallest of the setting, the number of such mutants and the number of cores.
 
 Each worker gets its own copy:
 
@@ -3715,6 +3742,34 @@ The core removes the copies after the workers stop, and at the start of each mut
 that `workers.json` records and each folder in the run's parent folder, and never follows a link. So a cut or killed
 call leaves a mutant in no file after the next call starts. A copy is never in the builder's tree.
 
+**Workers of the switched build.** The mutants of a ready switched build (see "Mutation: switched build") can run in
+workers too. These workers share the one copy and the one build, so nothing builds again. They run before the
+sequential loop, after the workers in copies.
+
+- They run when the setting gives at least 2 workers, the switch form of the mutant's full command has `workers`, and
+  at least two such mutants with a switch are pending. The Rust pack's form has `workers`. The TypeScript forms do
+  not.
+- Each worker's test runner gets the cores divided by the workers, at least 1, in the variable that `workers.threads`
+  names. The Rust pack names `RUST_TEST_THREADS`. So the workers times the threads is about the number of cores.
+- While the workers run, the active file holds `workers`. Each worker gives the commands that it runs among the
+  others its own value, in the variable with the switch name and `_ON`. The value is the active mutant, or empty for
+  the switch off. So no worker sees the switch of another worker.
+- A worker runs **alone** while no other worker runs a test. It then sets the active file as the sequential loop
+  does, without the cap on threads, and sets `workers` again after the run.
+- A worker decides a mutant by the verdict rules of the switched build. It keeps only a `killed` or `survived`
+  outcome. A mutant that would run the classic path, a cut run and an error leave the mutant `pending`. This
+  covers a run that does not finish within the limit, which the load of the other workers can cause. The sequential
+  loop then decides the mutant alone.
+- A `survived` outcome counts as it is. A `killed` outcome counts only when the worker runs the mutant again alone
+  and gets `killed` again. The mutant then records that second run. Otherwise it stays `pending`.
+- A run among the others counts only when the file `stray` did not grow while it ran. Otherwise a process did not
+  find its worker's value, so the worker runs that mutant again alone. Each later mutant of the call then runs
+  alone.
+- The core compares every file of the copy, with its bytes and mode, before and after the workers. A change means
+  that a test wrote into the shared copy and could have changed the verdict of another worker. Then the core keeps
+  none of the workers' outcomes, and the sequential loop runs those mutants again.
+- Each worker writes its test output to `output/mutation/worker-<n>/test.log` in the run folder.
+
 The tests in [`parallel_tests.rs`](../crates/adlc-packs/src/mutation/parallel_tests.rs) pin these rules:
 `workers_decide_the_same_verdicts_as_the_sequential_loop_and_never_write_the_builders_tree`,
 `a_cut_batch_leaves_no_mutated_file_and_the_next_call_finishes_with_the_same_verdicts`,
@@ -3728,6 +3783,15 @@ The tests in [`parallel_tests.rs`](../crates/adlc-packs/src/mutation/parallel_te
 `mutation_workers_come_from_the_config_at_the_run_base` in [`config.rs`](../crates/adlc-packs/tests/config.rs) and the
 `tool-before.mutant-worker-copy-*` vectors in
 [`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl) pin the setting and the guard.
+`mutation_workers_can_follow_the_cores` in [`config.rs`](../crates/adlc-packs/tests/config.rs) pins `auto`. The workers
+of the switched build are pinned by `switched_workers_decide_the_same_verdicts_as_one_worker`,
+`a_switched_kill_under_load_counts_only_when_it_fails_again_alone`,
+`a_process_without_its_workers_value_makes_each_mutant_run_alone`,
+`a_test_that_writes_into_the_shared_copy_discards_the_workers_verdicts` and
+`workers_share_the_cores_and_need_two_mutants` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and by
+`rust_workers_decide_the_same_verdicts_as_one_worker` in
+[`mutation_switched.rs`](../crates/adlc-packs/tests/mutation_switched.rs), with the real toolchain.
 
 #### Mutation: files that are not mutated
 
@@ -3869,6 +3933,8 @@ progress.
   with the switch off, so it can never kill.
 - **Thread names.** A test that starts a thread with the name of another test of its unit gives its reach to that
   test. Then the test that started the thread does not run for the mutant. That can add a survivor, never a kill.
+- **Workers without `/proc`.** Outside Linux, a program that a test starts with a cleared environment cannot find its
+  worker's value. It writes to `stray`, so each later mutant of the call runs alone. That costs time, not a verdict.
 - **Tests that cannot run alone.** A documentation test of the Rust pack cannot run alone by its name. So a mutant that
   only such a test kills runs the whole command on the copy and then the classic path.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then
@@ -4894,7 +4960,7 @@ project's test suite, so doctor says so before it starts:
 |---|---|
 | `` base-tests: running `<command>` once on HEAD (<commit>), as build runs it. It stops at the build step limit of <limit>. `` | Before the command starts. When an earlier base test run is recorded, the line adds `The last base test run here took <duration>.` |
 | `base-tests: ok (passed in <duration> on <commit>; …)` | The command passed. |
-| `` base-tests: failed in <duration> on <commit>: test targets `<a>`, `<b>` already fail before any change. … Fix: … `` | The command failed and named its failed test targets. The fix is to fix those tests on the base branch in a separate pull request, or to fix the machine or its setup. |
+| `` base-tests: failed in <duration> on <commit>: test targets `<a>`, `<b>` already fail before any change. … Fix: … `` | The command failed and named its failed test targets. A target that Cargo named with its package reads `` `-p <package> --test <target>` ``. The fix is to fix those tests on the base branch in a separate pull request, or to fix the machine or its setup. When the log says that a test needs Node `<n>` or newer, the line says that the cause can be the Node version on this machine, and the fix is to install Node `<n>` or newer. |
 | `base-tests: failed in <duration> on <commit> with exit code <n>, and the output named no failed test target that the core can read. Check: read the log <path>` | The command failed and named no target. |
 | `base-tests: stopped in <duration> on <commit>: … A build step has the same limit. …` | The command hit its time limit or ended by a signal. |
 | `base-tests: not run: <why>. Fix: <fix>, then run adlc-next doctor --run-base-tests again` | No test command is set, `HEAD` has no commit, the checkout has uncommitted changes to tracked files, or the command cannot start. |
@@ -16932,6 +16998,7 @@ The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_doe
   "attribute": "#[cfg(test)]",
   "excludeAttributes": ["#[path"],
   "innerAttributeItem": "inner_attribute_item",
+  "shebangItem": "shebang",
   "conditionAttributes": ["#![cfg"],
   "assertionNames": [
     "assert",
@@ -16949,7 +17016,9 @@ The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_doe
   "importItem": "use_declaration",
   "pathSeparator": "::",
   "macroImportItems": ["mod_item", "extern_crate_declaration"],
-  "macroImportAttributes": ["macro_use"]
+  "macroImportAttributes": ["macro_use"],
+  "moduleFiles": ["{name}.rs", "{name}/mod.rs"],
+  "modulePathAttribute": "path"
 }
 ```
 
@@ -17014,14 +17083,20 @@ The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin t
 `test_first_refuses_code_changes_outside_inline_test_modules`,
 `test_first_refuses_an_inline_module_file_that_cannot_be_parsed`,
 `a_new_item_around_a_frozen_inline_test_module_is_refused`,
-`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` and
-`a_new_macro_import_beside_a_frozen_inline_test_module_is_refused` in
-[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused`,
+`a_new_macro_import_beside_a_frozen_inline_test_module_is_refused` and
+`a_new_inner_macro_import_in_a_declared_module_file_is_refused` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs). The gate test
+`a_macro_import_in_a_declared_module_file_counts` is in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
 ##### What is around a test module
 
 Code outside a test module can stop the module from running, or can make its assertions check nothing. So the
-`testModules` digest covers three more things. A file that has neither keeps the digest of its spans alone.
+`testModules` digest covers four more things. A file that has none of them keeps the digest of its spans alone.
+
+An **inner attribute** is a node of the `innerAttributeItem` kind. A node of the optional `shebangItem` kind whose
+text, with its whitespace removed, starts with `#![` is an inner attribute too. In Rust, the grammar reads
+`#! [cfg(any())]` on the first line as a shebang, but the compiler reads an inner attribute.
 
 **The items around a span.** For each span, the core lists each node between the root of the file and the test
 module, outermost first. The four optional `testModules` fields below name the grammar nodes. Each line ends with a
@@ -17029,7 +17104,7 @@ newline:
 
 - For a node below the root: its node kind, a space and the text of its `name` field, if it has one.
 - For a node below the root: each `attributeItem` node right before it, in file order, with its whitespace removed.
-- For each node, the root included: each child of the `innerAttributeItem` kind whose text, with its whitespace
+- For each node, the root included: each child that is an inner attribute and whose text, with its whitespace
   removed, starts with an entry of `conditionAttributes`. In Rust, these are `#![cfg(…)]` and `#![cfg_attr(…)]`.
 
 When a span has such lines, the hash input after the bytes of the span is `around `, the byte length of the lines in
@@ -17058,23 +17133,64 @@ the name of an assertion. An attribute imports macros when its text, with its wh
   whitespace, a space, the node kind, a space and the text of the node's `name` field. In Rust, these are
   `#[macro_use] mod helpers;` and `#[macro_use] extern crate quiet;`. An attribute such as
   `#[cfg_attr(all(), macro_use)]` holds the entry too.
-- For each `innerAttributeItem` node: the attribute text without whitespace, a space, the kind of the node that holds
-  it, a space and the text of that node's `name` field, if it has one.
+- For each inner attribute: the attribute text without whitespace, a space, the kind of the node that holds it, a
+  space and the text of that node's `name` field, if it has one.
 
 When a file with a span has such lines, the hash input after the names is `macros `, the byte length of the lines in
 decimal, a `:` and then the lines. The lines are sorted, each one time, and each ends with a newline. So a new macro
 import refuses with `frozen-changed`, and one that the file had at the freeze stays allowed.
 
-The refusal names the items around each test module, the assertion names and the macro imports that the file has
-now. It tells the
-builder to undo each of these that is new since the freeze.
+**The module files.** A module declaration loads another file, and an inner attribute at the top of that file can
+bring its macros into the declaring file. In Rust, `mod helpers;` loads `helpers.rs`, and `#![macro_use]` there acts
+as `#[macro_use]` on the declaration. When `moduleFiles` is not empty, the core follows each module declaration of a
+file with a span:
+
+- A **module declaration** is an `item` node without a `body` field, inside or outside the spans. Its name is the
+  text of its `name` field, without an `r#` prefix.
+- The core cannot tell a crate root or a `mod.rs` file from another file. So it reads the module both in the folder
+  of the declaring file and in the folder with the declaring file's name, without its extension.
+- An `item` node with a body around the declaration adds a folder with its name. When an attribute of that item sets
+  `modulePathAttribute`, its value is another choice for that folder.
+- Each entry of `moduleFiles`, with `{name}` replaced by the module name, names a file in each of these folders.
+- When an attribute of the declaration sets `modulePathAttribute`, its value names the module file instead. The core
+  reads the value from the folder of the declaring file and from each folder that the items above add. An attribute sets the key when
+  its text, without whitespace, holds the key and a `=` after a `[`, `(` or `,`. In Rust, these are
+  `#[path = "…"]` and `#[cfg_attr(…, path = "…")]`.
+
+The core reads each module file from the same tree as the declaring file: the working tree, or the commit that a
+check reads. It reads at most 64 module files for one file. It adds a line for these cases:
+
+- An inner attribute at the top of the module file that holds an entry of `macroImportAttributes`: the module path,
+  `: ` and the attribute text without whitespace.
+- A module whose macros reach the declaring file: through such an inner attribute, or through such an attribute on
+  the declaration. The core adds the module path, `: defines ` and each assertion name that the module file defines
+  or imports. It adds the module path, `: ` and each macro import line of the module file. Then it follows the
+  module declarations of the module file in the same way.
+- A module file that cannot be read, such as a folder or a symbolic link, or that cannot be parsed. The check fails
+  closed.
+- A path value that is not a plain string, is absolute or leaves the repository.
+- A module file that the core reached before for the same file. So a cycle of module paths ends.
+- More than 64 module files.
+
+A missing module file adds no line. When a file with a span has such lines, the hash input after the macro import
+lines is `module-files `, the byte length of the lines in decimal, a `:` and then the lines. The lines are sorted,
+each one time, and each ends with a newline. So a new inner macro import in a module file refuses with
+`frozen-changed`, and so does a new assertion macro in a module whose macros reach the file. What the module files had
+at the freeze stays allowed. A macro in a module file without a macro import stays in that module, so it is allowed.
+
+The gate reads each commit after the freeze, not only the commits that change the file with the test module. A commit
+that changes only a module file can change the digest.
+
+The refusal names the items around each test module, the assertion names, the macro imports and the module file
+lines that the file has now. It tells the builder to undo each of these that is new since the freeze.
 
 Limits:
 
-- The core reads only the file with the test module. It does not see a condition on the `mod` line of that file in
-  another file, or an assertion name that another file defines and a glob import brings in. It also does not see an
-  inner `#![macro_use]` attribute at the top of another file that a plain `mod` line of this file declares.
-- The core does not expand macros. It does not see what an attribute macro on an item around the module does.
+- The core reads the file with the test module and the module files that it declares. It does not see a condition on
+  the `mod` line of that file in another file, a macro that a file above defines before that `mod` line, or an
+  assertion name that another file defines and a glob import brings in.
+- The core does not expand macros. It does not see what an attribute macro on an item around the module does, or
+  what a macro call outside the module, such as `include!`, writes.
 
 #### Scoped test commands
 

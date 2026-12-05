@@ -216,7 +216,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | Key | What it does |
 |---|---|
 | `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. |
-| `mutation.workers` | How many [worker copies](contract.md#mutation-parallel-workers) run mutants at the same time, from 1 to 8. The default is 1, which turns workers off. Only packs that allow workers use them, such as the TypeScript pack. The core uses at most one worker per core. |
+| `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
 | `review.rounds` | How many review rounds a run gets, from 1 to 5. The default is 2. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
