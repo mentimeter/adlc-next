@@ -1044,7 +1044,7 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
 /// The `post-tool-use` hook input for a completed `AskUserQuestion` call.
 fn completed_prompt(questions: &Value, answers: Value) -> Value {
     json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
-        "tool_input":{"questions":questions},
+        "permission_mode":"default","tool_input":{"questions":questions},
         "tool_response":{"questions":questions,"answers":answers}})
 }
 
@@ -1054,6 +1054,120 @@ fn hook_context(output: &str) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("{reply}"))
         .to_string()
+}
+
+/// The `stop` hook input of session `s-1` in permission mode `mode`.
+fn stop_input(mode: &str) -> Value {
+    json!({"session_id":"s-1","hook_event_name":"Stop","permission_mode":mode})
+}
+
+#[test]
+fn a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits() {
+    let (mut model, run) = form_model("ask-unattended", json!({"nativeQuestion":true}), None);
+    let reply = model.one(Call::send("next"));
+    let asked = reply["nativeQuestion"]["args"]["questions"].clone();
+    let picks = json!({"Which format?":"CSV","Add a header row?":"Yes"});
+    let owner_answers = |model: &Model| -> Vec<Value> {
+        run_state(model, &run)["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["question"] == "D1" || a["question"] == "D2")
+            .cloned()
+            .collect()
+    };
+
+    // The exact prompt, in a mode where it can return without a person, or with no
+    // mode at all, records no owner answer.
+    for mode in [json!("bypassPermissions"), json!("dontAsk"), Value::Null] {
+        let mut input = completed_prompt(&asked, picks.clone());
+        match &mode {
+            Value::Null => {
+                input.as_object_mut().unwrap().remove("permission_mode");
+            }
+            mode => input["permission_mode"] = mode.clone(),
+        }
+        let context = hook_context(&model.hook("post-tool-use", &input));
+        assert!(
+            context.contains("recorded nothing from this prompt"),
+            "{context}"
+        );
+        assert!(
+            context.contains("Do not ask through AskUserQuestion again"),
+            "{context}"
+        );
+        assert!(owner_answers(&model).is_empty(), "{mode}");
+    }
+    let logged = model.log(&run);
+    assert!(
+        logged
+            .iter()
+            .any(|entry| entry["request"]["source"] == "prompt"
+                && entry["request"]["mode"] == "bypassPermissions"
+                && entry["reply"]["refusal"]["code"] == "prompt-unattended"),
+        "{logged:?}"
+    );
+    // The questions stay open, and the packet sends the agent to chat.
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert_eq!(reply["nativeQuestion"]["questionIds"], json!(["D1", "D2"]));
+    assert_eq!(reply["nativeQuestion"]["unattended"], true, "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("Relay the open questions to the owner in chat"),
+        "{instruction}"
+    );
+    assert!(
+        !instruction.contains("Show the prompt again"),
+        "{instruction}"
+    );
+
+    // In such a mode, the turn ends without a re-ask, and the wait spends no tries.
+    let before = run_state(&model, &run);
+    for _ in 0..5 {
+        assert_eq!(model.hook("stop", &stop_input("bypassPermissions")), "");
+        assert_eq!(model.hook("stop", &json!({"session_id":"s-1"})), "");
+    }
+    let after = run_state(&model, &run);
+    assert_eq!(after["flail"], before["flail"], "{after}");
+    assert_eq!(after["nudges"], before["nudges"], "{after}");
+    assert_eq!(after["questions"], before["questions"], "{after}");
+    // A mode with a person still re-asks through the prompt at the turn end.
+    let blocked: Value = serde_json::from_str(&model.hook("stop", &stop_input("default"))).unwrap();
+    assert_eq!(blocked["decision"], "block", "{blocked}");
+    assert!(
+        blocked["reason"]
+            .as_str()
+            .unwrap()
+            .contains("D1, D2 is still open"),
+        "{blocked}"
+    );
+
+    // The agent cannot give its own answer the prompt's provenance.
+    assert_refusal(
+        &model.one(Call::send_with(
+            "answer",
+            json!({"question":"D1","text":"CSV","source":"prompt","tool":"AskUserQuestion"}),
+        )),
+        "bad-request",
+    );
+    assert!(owner_answers(&model).is_empty());
+
+    // The same prompt from a session where a person answers records the owner's answers,
+    // and the log names the prompt route and its mode.
+    let context = hook_context(&model.hook("post-tool-use", &completed_prompt(&asked, picks)));
+    assert!(context.contains("D1: CSV"), "{context}");
+    assert_eq!(owner_answers(&model).len(), 2);
+    let logged = model.log(&run);
+    assert!(
+        logged
+            .iter()
+            .any(|entry| entry["request"]["source"] == "prompt"
+                && entry["request"]["mode"] == "default"
+                && entry["request"]["question"] == "D1"
+                && entry["reply"]["ok"] == true),
+        "{logged:?}"
+    );
 }
 
 #[test]
@@ -4101,7 +4215,7 @@ fn pre_tool_use(call: &str, questions: &Value) -> Value {
 fn post_tool_use(call: &str, questions: &Value, answer: &str) -> Value {
     let text = questions[0]["question"].as_str().unwrap();
     json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
-        "tool_use_id":call,"tool_input":{"questions":questions},
+        "permission_mode":"default","tool_use_id":call,"tool_input":{"questions":questions},
         "tool_response":{"questions":questions,"answers":{text: answer}}})
 }
 
@@ -4111,6 +4225,62 @@ fn plan_approved(model: &Model, run: &str) -> Vec<Value> {
         .into_iter()
         .filter(|entry| entry["event"] == "plan-approved")
         .collect()
+}
+
+#[test]
+fn an_approval_prompt_that_no_person_may_have_answered_signs_nothing() {
+    let (mut model, run, reply) = prompt_approval_model(
+        "prompt-approval-unattended",
+        json!({"promptApproval":"allowed"}),
+    );
+    let questions = reply["nativeQuestion"]["args"]["questions"].clone();
+    let output = model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
+    assert!(hook_message(&output).contains("Plan sha256:"), "{output}");
+    let mut unattended = post_tool_use("call-1", &questions, "Approve plan");
+    unattended["permission_mode"] = json!("bypassPermissions");
+    let output = model.hook("post-tool-use", &unattended);
+    let context = hook_context(&output);
+    assert!(
+        context.contains("signed nothing from this prompt"),
+        "{context}"
+    );
+    assert!(context.contains("adlc-next approve"), "{context}");
+    assert!(
+        context.contains("Do not ask through the approval prompt again"),
+        "{context}"
+    );
+    assert!(hook_message(&output).contains("signed nothing"), "{output}");
+    // The next packet keeps the owner on the other approval routes.
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["nativeQuestion"]["unattended"], true, "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("Do not ask through the approval prompt again"),
+        "{instruction}"
+    );
+    let logged = model.log(&run);
+    assert!(
+        !logged.iter().any(|entry| entry["event"] == "plan-approved"),
+        "{logged:?}"
+    );
+    let state = run_state(&model, &run);
+    assert!(
+        state["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"].as_str().unwrap().starts_with("approval-")),
+        "{state}"
+    );
+    // The refusal did not spend the code: the same prompt, answered by a person, signs.
+    let context = hook_context(&model.hook(
+        "post-tool-use",
+        &post_tool_use("call-1", &questions, "Approve plan"),
+    ));
+    assert!(
+        context.contains("signed the owner's plan approval"),
+        "{context}"
+    );
 }
 
 #[test]

@@ -82,6 +82,9 @@ pub struct Code {
     /// Why the last prompt signed nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The last prompt signed nothing because no person may have answered it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 impl Code {
@@ -207,6 +210,7 @@ fn current_code(dir: &Path, id: &str, digest: &str, base: &str, now: u64) -> Opt
         return Some(code);
     }
     let random = crate::forward::random().ok()?;
+    let old = read(dir);
     let code = Code {
         code: random[..6].iter().map(|b| format!("{b:02x}")).collect(),
         question: id.to_string(),
@@ -216,7 +220,8 @@ fn current_code(dir: &Path, id: &str, digest: &str, base: &str, now: u64) -> Opt
         used: false,
         allowed: None,
         // A refusal of the last prompt stays readable for the next packet.
-        refused: read(dir).and_then(|old| old.refused),
+        refused: old.as_ref().and_then(|old| old.refused.clone()),
+        unattended: old.is_some_and(|old| old.unattended),
     };
     write(dir, &code).ok()?;
     Some(code)
@@ -248,6 +253,9 @@ pub fn packet(repo: &Repo, st: &RunState) -> Option<Value> {
     });
     if let Some(reason) = code.refused {
         field["refused"] = json!(reason);
+        if code.unattended {
+            field["unattended"] = json!(true);
+        }
     }
     Some(field)
 }
@@ -256,6 +264,9 @@ pub fn packet(repo: &Repo, st: &RunState) -> Option<Value> {
 pub fn instruction(field: &Value) -> String {
     let mut text = String::new();
     if let Some(reason) = field["refused"].as_str() {
+        if field["unattended"] == true {
+            return format!("The last approval prompt signed nothing: {reason} {UNATTENDED_NEXT}");
+        }
         text.push_str(&format!(
             "The last approval prompt signed nothing: {reason} "
         ));
@@ -315,6 +326,24 @@ fn check(
     covered: &Covered,
     id: &str,
 ) -> Result<(), String> {
+    bound(repo, st, session, completed, covered, id)?;
+    // Fail closed: a prompt that can return without a person never signs.
+    match crate::native_question::unattended_reason(completed) {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+/// The checks of [`check`] that bind the prompt to the open approval, without the
+/// check that a person could answer it.
+fn bound(
+    repo: &Repo,
+    st: &RunState,
+    session: &str,
+    completed: &Value,
+    covered: &Covered,
+    id: &str,
+) -> Result<(), String> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if !allowed_by_base(repo, st) {
         return Err("The trusted base does not allow plan approval through the prompt (humanGates.promptApproval).".into());
@@ -359,11 +388,17 @@ fn check(
 
 /// Keeps the reason for the next packet.
 fn remember_refusal(repo: &Repo, st: &RunState, reason: &str) {
+    remember(repo, st, reason, false);
+}
+
+/// Keeps the reason, and whether no person may have answered the prompt, for the next packet.
+fn remember(repo: &Repo, st: &RunState, reason: &str, unattended: bool) {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if let Ok(_lock) = state::lock(&dir)
         && let Some(mut code) = read(&dir)
     {
         code.refused = Some(reason.to_string());
+        code.unattended = unattended;
         let _ = write(&dir, &code);
     }
 }
@@ -393,6 +428,7 @@ impl crate::approve::Confirm for PromptConfirm<'_> {
             .ok_or_else(|| Refusal::new("prompt-approval", "The approval code is gone.", AGAIN))?;
         code.used = true;
         code.refused = None;
+        code.unattended = false;
         write(&dir, &code).map_err(|_| {
             Refusal::new(
                 "state-io",
@@ -422,6 +458,7 @@ fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> HookTex
             .ok_or_else(|| Refusal::new("prompt-approval", "The approval code is gone.", AGAIN))?;
         used.used = true;
         used.refused = None;
+        used.unattended = false;
         write(&dir, &used).map_err(|_| {
             Refusal::new(
                 "state-io",
@@ -480,6 +517,24 @@ fn refused(reason: &str) -> HookText {
     }
 }
 
+/// What the agent does after an approval prompt that no person may have answered.
+const UNATTENDED_NEXT: &str = "Do not ask through the approval prompt again in this session. Tell the owner that the plan waits for their approval with `adlc-next approve` in a terminal, `adlc-next approve --remote` or the approval page, and end your turn.";
+
+/// The texts for an approval prompt that no person may have answered, for `reason`.
+/// The agent does not ask through the prompt again: the owner approves another way.
+fn unattended(repo: &Repo, st: &RunState, reason: &str) -> HookText {
+    remember(repo, st, reason, true);
+    let reason: String = reason.chars().filter(|c| !c.is_control()).collect();
+    HookText {
+        agent: Some(format!(
+            "adlc-next signed nothing from this prompt: {reason} {UNATTENDED_NEXT}"
+        )),
+        person: Some(format!(
+            "adlc-next: this plan approval prompt signed nothing. {reason} Approve with `adlc-next approve` in a terminal, `adlc-next approve --remote` or the approval page."
+        )),
+    }
+}
+
 /// Handles one completed approval prompt of `session`: signs the plan approval for the
 /// person's `Approve plan`, or says why it signed nothing. Returns the text for the agent
 /// and, when the person's answer acted on nothing, the text for the person.
@@ -494,9 +549,13 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
             ),
         };
     };
-    if let Err(reason) = check(repo, st, session, completed, &covered, &id) {
+    // A forged or stale prompt keeps its own reason.
+    if let Err(reason) = bound(repo, st, session, completed, &covered, &id) {
         remember_refusal(repo, st, &reason);
         return refused(&reason);
+    }
+    if let Some(reason) = crate::native_question::unattended_reason(completed) {
+        return unattended(repo, st, &reason);
     }
     let text = completed["questions"][0]["question"]
         .as_str()
@@ -580,6 +639,7 @@ mod tests {
             used: false,
             allowed: None,
             refused: None,
+            unattended: false,
         };
         assert!(code.holds("approval-aaaaaaaaaaaa", "sha256:x", "b1", 1_000));
         assert!(code.holds(

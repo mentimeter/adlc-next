@@ -54,6 +54,14 @@ impl Engine {
         if let Some(reply) = self.adapter_handle(op, obj, &session) {
             return reply;
         }
+        // Only the core's own routes record an answer's `source`, such as `prompt` for the
+        // native question hook. An agent request with one would pass for that route in the log.
+        if op == "answer" && obj.contains_key("source") {
+            return Err(bad_request(
+                "An `answer` request cannot set `source`: only the core records where an answer came from.",
+                "Send the answer again without `source`.",
+            ));
+        }
         if !OPS.contains(&op) {
             return Err(Refusal::new(
                 "unknown-op",

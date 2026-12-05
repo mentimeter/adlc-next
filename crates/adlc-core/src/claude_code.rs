@@ -37,6 +37,18 @@ pub const PROJECT_ENV: &str = "ADLC_NEXT_PROJECT";
 pub const PROJECT_VERBS: &[&str] = &["start", "next", "done", "answer", "rebase"];
 /// The built-in Claude Code subagent type.
 pub const DEFAULT_AGENT: &str = "general-purpose";
+/// The Claude Code permission modes in which `AskUserQuestion` waits for a person.
+/// In any other mode, a missing or unknown one included, the prompt can return
+/// without a person, so the core records nothing from it (contract §8, "Owner
+/// questions under Claude Code").
+pub const ATTENDED_MODES: &[&str] = &["default", "acceptEdits", "plan", "auto"];
+
+/// Whether the hook input's permission mode shows that a person answers the prompt.
+pub fn attended(input: &Value) -> bool {
+    input["permission_mode"]
+        .as_str()
+        .is_some_and(|mode| ATTENDED_MODES.contains(&mode))
+}
 
 /// The capabilities that the command line reports at `start` under Claude Code.
 pub fn capabilities() -> Value {
@@ -1134,6 +1146,9 @@ fn post_tool_use(
         "questions": input["tool_input"]["questions"],
         "shown": input["tool_response"]["questions"],
         "answers": input["tool_response"]["answers"],
+        // Whether a person can have answered: the core records nothing otherwise.
+        "attended": attended(input),
+        "mode": input["permission_mode"],
     });
     let Some(text) = prompt_answers(session, &completed) else {
         return HookOutput::silent();
@@ -1162,7 +1177,13 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
         return HookOutput::silent();
     }
     // The harness lets the core answer while a `done` call holds the run (contract §8).
-    let mut request = json!({"op": "turn-ended", "session": session, "harness": HARNESS});
+    // Without a person to answer the prompt, the core does not ask through it again.
+    let mut request = json!({
+        "op": "turn-ended",
+        "session": session,
+        "harness": HARNESS,
+        "attended": attended(input),
+    });
     if input["stop_hook_active"].as_bool() == Some(true) {
         // The agent is already carrying an earlier block of this hook. The core caps repeats.
         request["stopHookActive"] = json!(true);
@@ -1942,7 +1963,7 @@ mod tests {
         );
         assert_eq!(
             sent,
-            [json!({"op":"turn-ended","session":"s-1","harness":"claude-code"})]
+            [json!({"op":"turn-ended","session":"s-1","harness":"claude-code","attended":false})]
         );
         assert_eq!(
             stdout(&output),
@@ -1950,13 +1971,13 @@ mod tests {
         );
         let (_, sent) = run(
             "stop",
-            json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":true}),
+            json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":true,"permission_mode":"default"}),
             json!({"ok":true,"nudge":"Call done."}),
         );
         assert_eq!(
             sent,
             [
-                json!({"op":"turn-ended","session":"s-1","harness":"claude-code","stopHookActive":true})
+                json!({"op":"turn-ended","session":"s-1","harness":"claude-code","attended":true,"stopHookActive":true})
             ]
         );
         let (output, _) = run(
@@ -1972,6 +1993,47 @@ mod tests {
         );
         assert!(sent.is_empty());
         assert_eq!(output, HookOutput::silent());
+    }
+
+    #[test]
+    fn only_a_mode_that_waits_for_a_person_marks_the_prompt_and_the_stop_attended() {
+        for mode in ATTENDED_MODES {
+            assert!(attended(&json!({"permission_mode": mode})), "{mode}");
+        }
+        // Fail closed: a mode without a person, an unknown or missing mode, or a non-text one.
+        for input in [
+            json!({"permission_mode":"bypassPermissions"}),
+            json!({"permission_mode":"dontAsk"}),
+            json!({"permission_mode":"Default"}),
+            json!({"permission_mode":""}),
+            json!({"permission_mode":true}),
+            json!({}),
+        ] {
+            assert!(!attended(&input), "{input}");
+        }
+        let (_, sent) = run(
+            "stop",
+            json!({"session_id":"s-1","hook_event_name":"Stop","permission_mode":"bypassPermissions"}),
+            json!({"ok":true,"nudge":null}),
+        );
+        assert_eq!(sent[0]["attended"], false);
+        let input = json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+            "permission_mode":"acceptEdits",
+            "tool_input":{"questions":[]},"tool_response":{"questions":[],"answers":{}}});
+        let mut seen = Vec::new();
+        hook_with_learnings(
+            "post-tool-use",
+            &input.to_string(),
+            &mut |_| panic!("no core op"),
+            &mut |_, completed| {
+                seen.push(completed.clone());
+                None
+            },
+            None,
+            &mut || None,
+        );
+        assert_eq!(seen[0]["attended"], true);
+        assert_eq!(seen[0]["mode"], "acceptEdits");
     }
 
     #[test]
@@ -1994,7 +2056,7 @@ mod tests {
             seen,
             [(
                 "s-1".to_string(),
-                json!({"tool":"AskUserQuestion","id":null,"questions":[],"shown":[],"answers":{}})
+                json!({"tool":"AskUserQuestion","id":null,"questions":[],"shown":[],"answers":{},"attended":false,"mode":null})
             )]
         );
         assert_eq!(

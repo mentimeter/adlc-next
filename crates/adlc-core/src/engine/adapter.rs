@@ -1422,8 +1422,11 @@ impl Engine {
             // A turn end leaves no native prompt open. While an owner question that the
             // prompt asks is open, give the prompt again, so the owner is asked on each
             // turn end. The nudge only re-asks; the owner answers in the prompt.
+            // When the harness says that no person answers its prompt, the prompt
+            // cannot record an answer, so the turn ends and the run waits for the owner.
             let step = state::step_id(dir, st.open).unwrap_or_default();
-            if let Some(nudge) = crate::native_question::reask_nudge(st, &step, dir) {
+            let attended = obj.get("attended").and_then(Value::as_bool) != Some(false);
+            if attended && let Some(nudge) = crate::native_question::reask_nudge(st, &step, dir) {
                 let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
                 stage_turn_reply(st, session, commit, &mut reply);
                 persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
