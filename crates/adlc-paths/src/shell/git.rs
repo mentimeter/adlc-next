@@ -482,6 +482,14 @@ pub(super) struct GitRestore {
     pub(super) targets: Vec<String>,
     pub(super) places: Vec<PathspecPlace>,
     pub(super) worktree: bool,
+    /// The revisions that the files may come from: `--source` of `git restore`, or the
+    /// tree-ish of `git checkout`. Empty when git restores from the index.
+    pub(super) sources: Vec<String>,
+    /// The first operand of `git checkout` without `--`. Git reads it as a tree-ish
+    /// when it names one, and as a pathspec otherwise.
+    pub(super) maybe_source: Option<String>,
+    /// The pathspecs for the Cargo config check: the targets, and `.` for a switch.
+    pub(super) pathspecs: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -570,7 +578,7 @@ pub(super) fn git_restore_value(
     name: &str,
     attached: Option<&str>,
     args: &mut std::slice::Iter<'_, Word>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let value = match attached {
         Some(value) => value,
         None => args
@@ -581,7 +589,7 @@ pub(super) fn git_restore_value(
     if value.is_empty() || value.starts_with('-') {
         return Err(format!("git {sub} {name} needs a plain nonempty value"));
     }
-    Ok(())
+    Ok(value.to_string())
 }
 
 /// Git pathspecs may restore links absent from disk, not just ordinary files.
@@ -600,7 +608,10 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
             options_end = true;
             if checkout {
                 // The last operand before -- is a ref, never a pathspec.
-                ref_before_end = restore.targets.pop().is_some();
+                if let Some(source) = restore.targets.pop() {
+                    restore.sources.push(source);
+                    ref_before_end = true;
+                }
             }
         } else if !options_end && text.starts_with("--") {
             let (name, attached) = text
@@ -619,7 +630,12 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
                 _ => {}
             }
             match kind {
-                GitRestoreOption::Value => git_restore_value(sub, name, attached, &mut args)?,
+                GitRestoreOption::Value => {
+                    let value = git_restore_value(sub, name, attached, &mut args)?;
+                    if !checkout && name == "source" {
+                        restore.sources.push(value);
+                    }
+                }
                 GitRestoreOption::Flag if attached.is_some() => {
                     return Err(format!("git {sub} --{name} takes no value"));
                 }
@@ -633,17 +649,30 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
                 if flag == 'U' || checkout && matches!(flag, 'b' | 'B') || !checkout && flag == 's'
                 {
                     let value = &text[1 + at + flag.len_utf8()..];
-                    git_restore_value(
+                    let value = git_restore_value(
                         sub,
                         &format!("-{flag}"),
                         (!value.is_empty()).then_some(value),
                         &mut args,
                     )?;
+                    if !checkout && flag == 's' {
+                        restore.sources.push(value);
+                    }
                     break;
                 }
             }
         } else {
             restore.targets.push(text.into());
+        }
+    }
+    // Without `--`, `git checkout` reads its first operand as a tree-ish when it names
+    // one. The first operand may then be a source too. A lone operand that names a
+    // revision switches the whole worktree to it.
+    restore.pathspecs = restore.targets.clone();
+    if checkout && !options_end && !restore.targets.is_empty() {
+        restore.maybe_source = Some(restore.targets[0].clone());
+        if restore.targets.len() == 1 {
+            restore.pathspecs.push(".".into());
         }
     }
     restore.worktree = if checkout {

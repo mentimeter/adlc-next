@@ -173,3 +173,164 @@ fn a_frozen_cargo_config_file_keeps_the_frozen_reason() {
         Decision::Deny { reason, .. } if reason.contains("frozen")
     ));
 }
+
+/// A git repository whose `HEAD~1` holds `src/.cargo/config.toml` and whose `HEAD`
+/// does not. `src/keep/.cargo/config.toml` is the same in both.
+fn history() -> (adlc_conformance::fixture::Scratch, String) {
+    let scratch = adlc_conformance::target_scratch!("cargo-config-restore");
+    let root = scratch.path.canonicalize().unwrap().join("repo");
+    for folder in ["src/.cargo", "src/keep/.cargo", "src/sub", "tests"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    for (file, text) in [
+        ("src/.cargo/config.toml", "[build]\n"),
+        ("src/keep/.cargo/config.toml", "[term]\n"),
+        ("src/a.rs", "a\n"),
+        ("src/sub/b.rs", "b\n"),
+        ("tests/t.rs", "t\n"),
+    ] {
+        std::fs::write(root.join(file), text).unwrap();
+    }
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "git {args:?}: {status:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["rm", "-rq", "src/.cargo"]);
+    git(&["commit", "-qm", "remove"]);
+    let root = root.to_str().unwrap().to_string();
+    (scratch, root)
+}
+
+fn in_repo(root: &str, step: &str, may_write: &[&str], frozen: &[&str]) -> StepContext {
+    StepContext {
+        root: root.into(),
+        ..context(step, may_write, frozen)
+    }
+}
+
+fn shell_at(root: &str, command: &str) -> Value {
+    json!({"command": command, "workdir": root})
+}
+
+#[test]
+fn a_restore_that_changes_a_cargo_config_file_is_refused() {
+    let (_scratch, root) = history();
+    let contexts = [
+        in_repo(&root, "build", &["**"], &["tests/**"]),
+        in_repo(&root, "build", &["src/**"], &["tests/**"]),
+        in_repo(&root, "test-first", &["src/**", "tests/**"], &[]),
+    ];
+    let mut wrong = Vec::new();
+    for ctx in &contexts {
+        for command in [
+            "git checkout HEAD~1 -- 'src/.carg*'",
+            "git checkout HEAD~1 -- 'src/[.]cargo/config.toml'",
+            "git checkout HEAD~1 -- 'src/*'",
+            "git restore --source=HEAD~1 -- 'src/*.toml'",
+            "git restore -s HEAD~1 -- 'src/?cargo'",
+            "git checkout HEAD~1 -- src/sub/../.cargo",
+            "git restore --source=nothing-here -- src/a.rs",
+        ] {
+            let decision = decide(ctx, "bash", &shell_at(&root, command));
+            if !matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file"))
+            {
+                wrong.push(format!(
+                    "{} {:?}: {command}: {decision:?}",
+                    ctx.step, ctx.may_write
+                ));
+            }
+        }
+    }
+    // A parent folder: only a step that may write the folder itself reaches this check.
+    let ctx = &contexts[0];
+    for command in [
+        "git checkout HEAD~1 -- src",
+        "git restore --source=HEAD~1 -- src/",
+        "git checkout HEAD~1 src",
+    ] {
+        let decision = decide(ctx, "bash", &shell_at(&root, command));
+        if !matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file"))
+        {
+            wrong.push(format!(
+                "{} {:?}: {command}: {decision:?}",
+                ctx.step, ctx.may_write
+            ));
+        }
+    }
+    // A branch switch writes the whole worktree.
+    let ctx = in_repo(
+        &root,
+        "build",
+        &["**"],
+        &["", ".git", ".git/adlc-next", ".git/adlc-next/**"],
+    );
+    for command in ["git checkout HEAD~1", "git checkout -b other HEAD~1"] {
+        let decision = decide(&ctx, "bash", &shell_at(&root, command));
+        if !matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file"))
+        {
+            wrong.push(format!("switch: {command}: {decision:?}"));
+        }
+    }
+    assert_eq!(
+        decide(&ctx, "bash", &shell_at(&root, "git checkout HEAD")),
+        Decision::Allow
+    );
+    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_restore_that_keeps_cargo_config_files_passes() {
+    let (_scratch, root) = history();
+    let mut wrong = Vec::new();
+    for ctx in [
+        in_repo(&root, "build", &["**"], &["tests/**"]),
+        in_repo(&root, "build", &["src/**"], &["tests/**"]),
+    ] {
+        for command in [
+            "git checkout HEAD~1 -- src/a.rs",
+            "git restore --source=HEAD~1 -- src/sub",
+            "git restore src/a.rs",
+            "git checkout -- src/a.rs",
+            "git checkout HEAD~1 -- src/keep",
+            "git restore --source=HEAD~1 -- 'src/sub/*.rs'",
+        ] {
+            let decision = decide(&ctx, "bash", &shell_at(&root, command));
+            if decision != Decision::Allow {
+                wrong.push(format!(
+                    "{} {:?}: {command}: {decision:?}",
+                    ctx.step, ctx.may_write
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "not allowed:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_broad_step_may_restore_a_cargo_config_file() {
+    let (_scratch, root) = history();
+    let ctx = in_repo(&root, "build", &["**"], &[]);
+    let decision = decide(&ctx, "bash", &shell_at(&root, "git checkout HEAD~1 -- src"));
+    assert_eq!(decision, Decision::Allow);
+}
+
+#[test]
+fn a_plain_cargo_alias_option_passes() {
+    for (ctx, _) in not_broad() {
+        let (tool, args) = shell("cargo --config net.offline=true test");
+        if decide(&ctx, tool, &args) != Decision::Allow {
+            continue;
+        }
+        let (tool, args) = shell("cargo --config 'alias.t=\"test\"' t");
+        assert_eq!(decide(&ctx, tool, &args), Decision::Allow, "{}", ctx.step);
+    }
+}

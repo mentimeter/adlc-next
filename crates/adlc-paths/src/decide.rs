@@ -566,6 +566,14 @@ fn decide_line(
     {
         return denial;
     }
+    // A checkout or restore may not change a Cargo config file in a step that is not
+    // broad. An earlier denial keeps its reason (contract section 8, "Cargo config
+    // folders in steps that are not broad").
+    if decision == Decision::Allow
+        && let Some(denial) = cargo_restore_line_denial(ctx, tool, args)
+    {
+        return denial;
+    }
     // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
     // that may write the whole worktree may do that. An earlier denial keeps its reason.
     if decision == Decision::Allow
@@ -2806,6 +2814,213 @@ fn cargo_config_denial(ctx: &StepContext, path: &str) -> Option<Decision> {
         ),
         "Leave `.cargo` folders unchanged in this step. If the change needs a Cargo config file, ask the person to make that change.".into(),
     ))
+}
+
+/// The denial for a shell line whose `git checkout` or `git restore` can change a Cargo
+/// config file in a step that is not broad, or `None`.
+fn cargo_restore_line_denial(ctx: &StepContext, tool: &str, args: &Value) -> Option<Decision> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        || (!is_narrow(&ctx.may_write) && ctx.frozen.is_empty())
+    {
+        return None;
+    }
+    let command = args.get("command").and_then(Value::as_str)?;
+    let line = shell::known_writes(
+        command,
+        args.get("workdir").and_then(Value::as_str),
+        &ctx.root,
+    )?;
+    line.commands
+        .iter()
+        .flat_map(|cmd| &cmd.restore_pathspecs)
+        .find_map(|pathspec| cargo_restore_denial(ctx, pathspec))
+}
+
+/// The denial for one `git checkout` or `git restore` pathspec that can change a Cargo
+/// config file, or `None`. Pathspec magic always counts. Otherwise the core lists the
+/// Cargo config entries below the pathspec, or below the literal folder in front of its
+/// first glob character, in each source. A source whose entries differ from `HEAD`
+/// counts, and so does a list that git cannot give (contract section 8, "Cargo config
+/// folders in steps that are not broad").
+fn cargo_restore_denial(ctx: &StepContext, pathspec: &shell::RestorePathspec) -> Option<Decision> {
+    let raw = &pathspec.place.raw;
+    let next = "Restore files by literal paths, and leave Cargo config files as they are in HEAD. If the work needs another Cargo config file, ask the person to make that change.";
+    let refuse = |what: String| {
+        Some(deny(
+            format!(
+                "{what}, so the checkout or restore can change a Cargo config file (`.cargo`). Step `{}` is not broad.",
+                ctx.step
+            ),
+            next.into(),
+        ))
+    };
+    if raw.starts_with(':') {
+        return refuse(format!("The pathspec `{raw}` has pathspec magic"));
+    }
+    let literal =
+        match raw.find(['*', '?', '[', '\\']) {
+            Some(glob) => {
+                if raw[glob..].split('/').any(|part| part == "..") {
+                    return refuse(format!(
+                        "The pathspec `{raw}` has a `..` part after a glob character"
+                    ));
+                }
+                raw[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
+                    if folder.is_empty() { "/" } else { folder }
+                })
+            }
+            None => raw.as_str(),
+        };
+    // The guard runs at the top of a git worktree, which holds a `.git` entry. A root
+    // that is not on disk, or one without `.git`, is not a worktree: there is nothing
+    // for git to restore from, and the vectors use such roots.
+    let root = std::path::Path::new(&ctx.root);
+    if !std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
+        || std::fs::symlink_metadata(root.join(".git")).is_err()
+    {
+        return None;
+    }
+    // Git finds the repository from the root upward. A list from a repository with
+    // another top folder says nothing about this worktree.
+    if !git_top_is(&ctx.root) {
+        return refuse(format!(
+            "Cannot list the Cargo config files of {}, because it is not the top folder of a git worktree",
+            ctx.root
+        ));
+    }
+    let paths = match resolve(&ctx.root, pathspec.place.cwd.as_deref(), literal) {
+        Ok(paths) => paths,
+        Err(error) => return Some(resolution_denial(ctx, error)),
+    };
+    let mut sources: Vec<(Option<&str>, bool)> = pathspec
+        .sources
+        .iter()
+        .map(|source| (Some(source.as_str()), true))
+        .collect();
+    if let Some(source) = &pathspec.maybe_source {
+        sources.push((Some(source), false));
+    }
+    if pathspec.sources.is_empty() {
+        // Without a named source, git restores from the index.
+        sources.push((None, true));
+    }
+    for path in paths.text.iter().chain(&paths.written) {
+        let Ok(head) = cargo_config_entries(&ctx.root, Some("HEAD"), path) else {
+            return refuse(format!(
+                "Cannot list the Cargo config files below {} in HEAD",
+                place(path)
+            ));
+        };
+        let head = head.unwrap_or_default();
+        for (source, required) in &sources {
+            let name = source.unwrap_or("the index");
+            let entries = match cargo_config_entries(&ctx.root, *source, path) {
+                Ok(Some(entries)) => entries,
+                Ok(None) if !required => continue,
+                Ok(None) | Err(()) => {
+                    return refuse(format!(
+                        "Cannot list the Cargo config files below {} in `{name}`",
+                        place(path)
+                    ));
+                }
+            };
+            if let Some(changed) = entries.symmetric_difference(&head).next() {
+                let changed = changed.rsplit('\t').next().unwrap_or(changed);
+                return refuse(format!(
+                    "`{changed}` below {} in `{name}` is not as in HEAD",
+                    place(path)
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Whether git reads `root` as the top folder of its worktree.
+fn git_top_is(root: &str) -> bool {
+    let Ok(output) = std::process::Command::new("git")
+        .args(["-C", root, "rev-parse", "--show-toplevel"])
+        .output()
+    else {
+        return false;
+    };
+    let Ok(top) = String::from_utf8(output.stdout) else {
+        return false;
+    };
+    output.status.success()
+        && match (
+            std::fs::canonicalize(top.trim_end_matches(['\n', '\r'])),
+            std::fs::canonicalize(root),
+        ) {
+            (Ok(top), Ok(root)) => top == root,
+            _ => false,
+        }
+}
+
+/// The Cargo config entries at and below `path`, as `mode object<TAB>path`, in the
+/// revision `source`, or in the index when `source` is `None`. `Ok(None)` when `source`
+/// names no tree. `Err` when git cannot list them.
+fn cargo_config_entries(
+    root: &str,
+    source: Option<&str>,
+    path: &str,
+) -> Result<Option<std::collections::BTreeSet<String>>, ()> {
+    let path = if path.is_empty() { "." } else { path };
+    let git = || {
+        let mut command = std::process::Command::new("git");
+        command.args(["-C", root, "--literal-pathspecs"]);
+        command
+    };
+    let output = match source {
+        None => git()
+            .args(["ls-files", "-z", "--cached", "--stage", "--", path])
+            .output(),
+        Some(source) => {
+            if source.starts_with('-') {
+                return Err(());
+            }
+            let tree = git()
+                .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+                .arg(format!("{source}^{{tree}}"))
+                .output()
+                .map_err(|_| ())?;
+            if !tree.status.success() {
+                return Ok(None);
+            }
+            let tree = String::from_utf8(tree.stdout).map_err(|_| ())?;
+            git()
+                .args([
+                    "ls-tree",
+                    "-r",
+                    "-z",
+                    "--full-tree",
+                    tree.trim(),
+                    "--",
+                    path,
+                ])
+                .output()
+        }
+    }
+    .map_err(|_| ())?;
+    if !output.status.success() {
+        return Err(());
+    }
+    let text = String::from_utf8(output.stdout).map_err(|_| ())?;
+    let mut entries = std::collections::BTreeSet::new();
+    for record in text.split('\0').filter(|record| !record.is_empty()) {
+        let (meta, name) = record.split_once('\t').ok_or(())?;
+        if !names_cargo_config_folder(name) {
+            continue;
+        }
+        // ls-files: mode object stage; ls-tree: mode type object.
+        let fields: Vec<&str> = meta.split(' ').collect();
+        let (mode, object) = match (source, fields.as_slice()) {
+            (None, [mode, object, _]) | (Some(_), [mode, _, object]) => (*mode, *object),
+            _ => return Err(()),
+        };
+        entries.insert(format!("{mode} {object}\t{name}"));
+    }
+    Ok(Some(entries))
 }
 
 fn writable_repair_path(paths: &crate::resolve::Paths, mode: TestConfigRepair) -> bool {

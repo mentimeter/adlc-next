@@ -335,6 +335,14 @@ fn cargo_config_options_for_a_tool_are_refused() {
                 "--config include",
             ),
             (
+                "cargo --config 'alias.t=[\"test\", \"--config\", \"src/c.toml\"]' t",
+                "--config alias.t",
+            ),
+            (
+                "cargo --config 'alias.t=\"test --config=src/c.toml\"' t",
+                "--config alias.t",
+            ),
+            (
                 "RUST_BACKTRACE=1 /usr/bin/cargo +stable --config build.rustc-wrapper=\"src/w\" test",
                 "--config build.rustc-wrapper",
             ),

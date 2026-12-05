@@ -57,6 +57,16 @@ pub struct Line {
     pub(crate) unread: bool,
 }
 
+/// One pathspec of `git checkout` or `git restore`.
+#[derive(Debug, Clone)]
+pub(crate) struct RestorePathspec {
+    pub(crate) place: Target,
+    /// The named revisions. Empty when git restores from the index.
+    pub(crate) sources: Vec<String>,
+    /// An operand that git reads as a revision only when it names one.
+    pub(crate) maybe_source: Option<String>,
+}
+
 /// Writes from one simple command, including its redirects.
 #[derive(Debug, Default)]
 pub struct CommandWrites {
@@ -71,6 +81,9 @@ pub struct CommandWrites {
     pub(crate) restored: Vec<Target>,
     /// Restore places that need permission for every descendant.
     pub(crate) restored_below: Vec<Target>,
+    /// The pathspecs of `git checkout` and `git restore`, as written, with the
+    /// revisions that the files may come from.
+    pub(crate) restore_pathspecs: Vec<RestorePathspec>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
     /// A protected-file scan cannot identify a different git worktree's root.
@@ -3263,6 +3276,9 @@ fn read_checked_inner(
         let mut recursive_transfer = None;
         let mut file_transfer = None;
         let mut restored = Vec::new();
+        let mut restore_pathspecs: Vec<String> = Vec::new();
+        let mut restore_sources: Vec<String> = Vec::new();
+        let mut restore_maybe_source: Option<String> = None;
         let mut removal = Removal::default();
         let mut git_writer = false;
         for (kind, file) in &cmd.redirects {
@@ -3454,6 +3470,9 @@ fn read_checked_inner(
                     && matches!(sub.text.as_str(), "restore" | "checkout")
                 {
                     let restore = git_restore(&sub.text, &words[2..])?;
+                    restore_pathspecs = restore.pathspecs;
+                    restore_sources = restore.sources;
+                    restore_maybe_source = restore.maybe_source;
                     restored = restore.places;
                     found.restores_worktree = restore.worktree;
                 }
@@ -3508,6 +3527,13 @@ fn read_checked_inner(
             found
                 .restored
                 .extend(restored.iter().map(|place| target(&place.raw, cwd)));
+            found
+                .restore_pathspecs
+                .extend(restore_pathspecs.iter().map(|raw| RestorePathspec {
+                    place: target(raw, cwd),
+                    sources: restore_sources.clone(),
+                    maybe_source: restore_maybe_source.clone(),
+                }));
             for place in &restored {
                 let real_root = root.is_some_and(|root| {
                     std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
@@ -4214,7 +4240,8 @@ pub fn start_up_assignment(command: &str) -> Option<(String, &'static str)> {
 
 /// Whether the text of a Cargo `--config` option can set a wrapper, runner or linker:
 /// a file, a key or value that names one, an `env` key, an `include` key that loads
-/// another config file, or a flags value with a Rust flag word.
+/// another config file, an alias that passes its own `--config`, or a flags value with a
+/// Rust flag word.
 fn cargo_config_sets_a_tool(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     let Some((key, value)) = lower.split_once('=') else {
@@ -4229,6 +4256,7 @@ fn cargo_config_sets_a_tool(text: &str) -> bool {
         .collect();
     key.split('.').next() == Some("env")
         || key.split('.').any(|part| part == "include")
+        || (key.split('.').next() == Some("alias") && value.contains("--config"))
         || ["wrapper", "runner", "link", "rustc", "rustdoc"]
             .iter()
             .any(|word| lower.contains(word))
