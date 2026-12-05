@@ -40,7 +40,13 @@ fn test_module_vectors() {
                         .map(|m| m.as_str().unwrap())
                         .collect();
                     let digest = found.as_ref().and_then(|m| m.digest(source.as_bytes()));
-                    texts == want && digest.as_deref() == Some(case.str("digest"))
+                    // Without module files, reading them keeps the digest of the file alone.
+                    let read = |_: &str| Ok(None);
+                    let with_files = test_modules::find_in(path, source.as_bytes(), &read)
+                        .and_then(|m| m.digest(source.as_bytes()));
+                    texts == want
+                        && digest.as_deref() == Some(case.str("digest"))
+                        && with_files == digest
                 }
                 _ => false,
             },
@@ -48,11 +54,30 @@ fn test_module_vectors() {
             // matches the file now, or it does not.
             "frozen" => {
                 let before = text(case.get("before"));
-                let digest = |source: &str| {
-                    test_modules::find(path, source.as_bytes())
+                // The other files of the tree. A path that maps to `null` cannot be read.
+                let tree = |key: &str| -> Vec<(String, Option<String>)> {
+                    case.value
+                        .get(key)
+                        .and_then(serde_json::Value::as_object)
+                        .into_iter()
+                        .flatten()
+                        .map(|(path, lines)| {
+                            (path.clone(), (!lines.is_null()).then(|| text(lines)))
+                        })
+                        .collect()
+                };
+                let digest = |source: &str, files: Vec<(String, Option<String>)>| {
+                    let read = move |wanted: &str| match files.iter().find(|(p, _)| p == wanted) {
+                        None => Ok(None),
+                        Some((_, None)) => Err("unreadable".to_string()),
+                        Some((_, Some(text))) => Ok(Some(text.clone().into_bytes())),
+                    };
+                    test_modules::find_in(path, source.as_bytes(), &read)
                         .and_then(|modules| modules.digest(source.as_bytes()))
                 };
-                let kept = digest(&before).is_some() && digest(&before) == digest(&source);
+                let frozen = digest(&before, tree("beforeFiles"));
+                let now = digest(&source, tree("files"));
+                let kept = frozen.is_some() && frozen == now;
                 kept == (case.str("frozen") == "kept")
             }
             "change" => {

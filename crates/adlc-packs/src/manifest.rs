@@ -272,6 +272,9 @@ pub struct TestModules {
     pub exclude_attributes: Vec<String>,
     /// The grammar node kind of an attribute inside an item, such as `inner_attribute_item`.
     pub inner_attribute_item: Option<String>,
+    /// The grammar node kind of a first line that starts with `#!`, such as `shebang`. Such a
+    /// node whose text, without whitespace, starts with `#![` counts as an inner attribute.
+    pub shebang_item: Option<String>,
     /// Prefixes of the inner attributes, without whitespace, that can switch off what they
     /// are in, such as `#![cfg`.
     pub condition_attributes: Vec<String>,
@@ -288,6 +291,12 @@ pub struct TestModules {
     /// Texts that mark an attribute, without whitespace, as one that imports macros, such as
     /// `macro_use`.
     pub macro_import_attributes: Vec<String>,
+    /// The files that a module declaration without a body loads, relative to the declaring
+    /// folder. `{name}` is the module name, such as `{name}.rs`. Empty when the core does not
+    /// follow module declarations.
+    pub module_files: Vec<String>,
+    /// The attribute key that names a module's file instead, such as `path`.
+    pub module_path_attribute: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -1011,6 +1020,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .map(strings)
                         .unwrap_or_default(),
                     inner_attribute_item: rule["innerAttributeItem"].as_str().map(String::from),
+                    shebang_item: rule["shebangItem"].as_str().map(String::from),
                     condition_attributes: rule
                         .get("conditionAttributes")
                         .map(strings)
@@ -1033,6 +1043,8 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .get("macroImportAttributes")
                         .map(strings)
                         .unwrap_or_default(),
+                    module_files: rule.get("moduleFiles").map(strings).unwrap_or_default(),
+                    module_path_attribute: rule["modulePathAttribute"].as_str().map(String::from),
                 })
             })
             .transpose()?,

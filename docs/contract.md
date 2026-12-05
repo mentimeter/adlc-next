@@ -16850,6 +16850,7 @@ The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_doe
   "attribute": "#[cfg(test)]",
   "excludeAttributes": ["#[path"],
   "innerAttributeItem": "inner_attribute_item",
+  "shebangItem": "shebang",
   "conditionAttributes": ["#![cfg"],
   "assertionNames": [
     "assert",
@@ -16867,7 +16868,9 @@ The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_doe
   "importItem": "use_declaration",
   "pathSeparator": "::",
   "macroImportItems": ["mod_item", "extern_crate_declaration"],
-  "macroImportAttributes": ["macro_use"]
+  "macroImportAttributes": ["macro_use"],
+  "moduleFiles": ["{name}.rs", "{name}/mod.rs"],
+  "modulePathAttribute": "path"
 }
 ```
 
@@ -16932,14 +16935,20 @@ The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin t
 `test_first_refuses_code_changes_outside_inline_test_modules`,
 `test_first_refuses_an_inline_module_file_that_cannot_be_parsed`,
 `a_new_item_around_a_frozen_inline_test_module_is_refused`,
-`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused` and
-`a_new_macro_import_beside_a_frozen_inline_test_module_is_refused` in
-[`steps.rs`](../crates/adlc-packs/tests/steps.rs).
+`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused`,
+`a_new_macro_import_beside_a_frozen_inline_test_module_is_refused` and
+`a_new_inner_macro_import_in_a_declared_module_file_is_refused` in
+[`steps.rs`](../crates/adlc-packs/tests/steps.rs). The gate test
+`a_macro_import_in_a_declared_module_file_counts` is in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
 ##### What is around a test module
 
 Code outside a test module can stop the module from running, or can make its assertions check nothing. So the
-`testModules` digest covers three more things. A file that has neither keeps the digest of its spans alone.
+`testModules` digest covers four more things. A file that has none of them keeps the digest of its spans alone.
+
+An **inner attribute** is a node of the `innerAttributeItem` kind. A node of the optional `shebangItem` kind whose
+text, with its whitespace removed, starts with `#![` is an inner attribute too. In Rust, the grammar reads
+`#! [cfg(any())]` on the first line as a shebang, but the compiler reads an inner attribute.
 
 **The items around a span.** For each span, the core lists each node between the root of the file and the test
 module, outermost first. The four optional `testModules` fields below name the grammar nodes. Each line ends with a
@@ -16947,7 +16956,7 @@ newline:
 
 - For a node below the root: its node kind, a space and the text of its `name` field, if it has one.
 - For a node below the root: each `attributeItem` node right before it, in file order, with its whitespace removed.
-- For each node, the root included: each child of the `innerAttributeItem` kind whose text, with its whitespace
+- For each node, the root included: each child that is an inner attribute and whose text, with its whitespace
   removed, starts with an entry of `conditionAttributes`. In Rust, these are `#![cfg(…)]` and `#![cfg_attr(…)]`.
 
 When a span has such lines, the hash input after the bytes of the span is `around `, the byte length of the lines in
@@ -16976,23 +16985,63 @@ the name of an assertion. An attribute imports macros when its text, with its wh
   whitespace, a space, the node kind, a space and the text of the node's `name` field. In Rust, these are
   `#[macro_use] mod helpers;` and `#[macro_use] extern crate quiet;`. An attribute such as
   `#[cfg_attr(all(), macro_use)]` holds the entry too.
-- For each `innerAttributeItem` node: the attribute text without whitespace, a space, the kind of the node that holds
-  it, a space and the text of that node's `name` field, if it has one.
+- For each inner attribute: the attribute text without whitespace, a space, the kind of the node that holds it, a
+  space and the text of that node's `name` field, if it has one.
 
 When a file with a span has such lines, the hash input after the names is `macros `, the byte length of the lines in
 decimal, a `:` and then the lines. The lines are sorted, each one time, and each ends with a newline. So a new macro
 import refuses with `frozen-changed`, and one that the file had at the freeze stays allowed.
 
-The refusal names the items around each test module, the assertion names and the macro imports that the file has
-now. It tells the
-builder to undo each of these that is new since the freeze.
+**The module files.** A module declaration loads another file, and an inner attribute at the top of that file can
+bring its macros into the declaring file. In Rust, `mod helpers;` loads `helpers.rs`, and `#![macro_use]` there acts
+as `#[macro_use]` on the declaration. When `moduleFiles` is not empty, the core follows each module declaration of a
+file with a span:
+
+- A **module declaration** is an `item` node without a `body` field, inside or outside the spans. Its name is the
+  text of its `name` field, without an `r#` prefix.
+- The core cannot tell a crate root or a `mod.rs` file from another file. So it reads the module both in the folder
+  of the declaring file and in the folder with the declaring file's name, without its extension.
+- An `item` node with a body around the declaration adds a folder with its name. When an attribute of that item sets
+  `modulePathAttribute`, its value is another choice for that folder.
+- Each entry of `moduleFiles`, with `{name}` replaced by the module name, names a file in each of these folders.
+- When an attribute of the declaration sets `modulePathAttribute`, its value names the module file instead. The core
+  reads the value from the folder of the declaring file and from each folder that the items above add. An attribute sets the key when
+  its text, without whitespace, holds the key and a `=` after a `[`, `(` or `,`. In Rust, these are
+  `#[path = "…"]` and `#[cfg_attr(…, path = "…")]`.
+
+The core reads each module file from the same tree as the declaring file: the working tree, or the commit that a
+check reads. It reads at most 64 module files for one file. It adds a line for these cases:
+
+- An inner attribute at the top of the module file that holds an entry of `macroImportAttributes`: the module path,
+  `: ` and the attribute text without whitespace.
+- A module whose macros reach the declaring file: through such an inner attribute, or through such an attribute on
+  the declaration. The core adds the module path, `: defines ` and each assertion name that the module file defines
+  or imports. It adds the module path, `: ` and each macro import line of the module file. Then it follows the
+  module declarations of the module file in the same way.
+- A module file that cannot be read, such as a folder or a symbolic link, or that cannot be parsed. The check fails
+  closed.
+- A path value that is not a plain string, is absolute or leaves the repository.
+- More than 64 module files.
+
+A missing module file adds no line. When a file with a span has such lines, the hash input after the macro import
+lines is `module-files `, the byte length of the lines in decimal, a `:` and then the lines. The lines are sorted,
+each one time, and each ends with a newline. So a new inner macro import in a module file refuses with
+`frozen-changed`, and so does a new assertion macro in a module whose macros reach the file. What the module files had
+at the freeze stays allowed. A macro in a module file without a macro import stays in that module, so it is allowed.
+
+The gate reads each commit after the freeze, not only the commits that change the file with the test module. A commit
+that changes only a module file can change the digest.
+
+The refusal names the items around each test module, the assertion names, the macro imports and the module file
+lines that the file has now. It tells the builder to undo each of these that is new since the freeze.
 
 Limits:
 
-- The core reads only the file with the test module. It does not see a condition on the `mod` line of that file in
-  another file, or an assertion name that another file defines and a glob import brings in. It also does not see an
-  inner `#![macro_use]` attribute at the top of another file that a plain `mod` line of this file declares.
-- The core does not expand macros. It does not see what an attribute macro on an item around the module does.
+- The core reads the file with the test module and the module files that it declares. It does not see a condition on
+  the `mod` line of that file in another file, a macro that a file above defines before that `mod` line, or an
+  assertion name that another file defines and a glob import brings in.
+- The core does not expand macros. It does not see what an attribute macro on an item around the module does, or
+  what a macro call outside the module, such as `include!`, writes.
 
 #### Scoped test commands
 
