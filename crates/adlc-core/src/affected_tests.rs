@@ -4,11 +4,12 @@
 //! spans: symbols, flags and file names. It searches the committed test files for each
 //! name as literal text. Each test file that holds a name is a hint, not proof: the
 //! planner lists it under `## Changed tests` with a reason, or says under `### Test plan`
-//! that it stays unchanged. The search is bounded, so its result is the same for the
-//! same commit and spec.
+//! that it stays unchanged. A name that the spec only names together with a test file,
+//! such as a test name, is searched in those test files only. The search is bounded, so
+//! its result is the same for the same commit and spec.
 
 use crate::refusal::Refusal;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The most names that one search looks for. Later names are left out.
@@ -89,6 +90,16 @@ pub(crate) struct Hints {
     pub common: Vec<String>,
 }
 
+/// A name to search for, and the test files that the spec names it in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Term {
+    /// The name, as literal text.
+    pub name: String,
+    /// The test files that every line which names it also names. Empty when one such line
+    /// names no test file: then every test file can hold it.
+    pub files: Vec<String>,
+}
+
 /// The names to search for, in the order the spec first names them.
 ///
 /// Each one comes from an inline code span of one token outside a fenced block, outside
@@ -103,27 +114,56 @@ pub(crate) struct Hints {
 /// letter case. A name of a core command, such as `stats`, is left out too: spec text that
 /// names a command refers to the command, not to code that tests use. A span under a
 /// [`STD_ROOTS`] path gives no name.
-pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<String>, bool) {
-    let mut terms: Vec<String> = Vec::new();
+///
+/// A line that names a test file binds each name on it to that file, as in
+/// ``Change `usage_errors_exit_2` in `tests/cli.rs`.``. A name that every line binds is
+/// searched only in the files that bind it. A name on a line without a test file is
+/// searched in every test file.
+pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<Term>, bool) {
+    // Each name, with its bound files, or `None` once a line names it without a test file.
+    let mut found: Vec<(String, Option<BTreeSet<String>>)> = Vec::new();
     let mut truncated = false;
     for line in span_lines(spec) {
         if is_check_line(line) || is_unchanged_line(line) {
             continue;
         }
-        for span in line.split('`').skip(1).step_by(2) {
-            let Some(term) = term(span, is_test) else {
+        let spans: Vec<&str> = line.split('`').skip(1).step_by(2).collect();
+        let line_files: BTreeSet<String> = spans
+            .iter()
+            .map(|span| span.trim())
+            .filter(|span| !span.is_empty() && is_test(span))
+            .map(str::to_string)
+            .collect();
+        for span in spans {
+            let Some(name) = term(span, is_test) else {
                 continue;
             };
-            if terms.contains(&term) {
-                continue;
+            let index = match found.iter().position(|(known, _)| *known == name) {
+                Some(index) => index,
+                None if found.len() == MAX_TERMS => {
+                    truncated = true;
+                    continue;
+                }
+                None => {
+                    found.push((name, Some(BTreeSet::new())));
+                    found.len() - 1
+                }
+            };
+            let entry = &mut found[index].1;
+            match (entry.as_mut(), line_files.is_empty()) {
+                (Some(_), true) => *entry = None,
+                (Some(files), false) => files.extend(line_files.iter().cloned()),
+                (None, _) => {}
             }
-            if terms.len() == MAX_TERMS {
-                truncated = true;
-                continue;
-            }
-            terms.push(term);
         }
     }
+    let terms = found
+        .into_iter()
+        .map(|(name, files)| Term {
+            name,
+            files: files.map(Vec::from_iter).unwrap_or_default(),
+        })
+        .collect();
     (terms, truncated)
 }
 
@@ -227,21 +267,25 @@ fn file_name(span: &str) -> bool {
 
 /// Search the test files committed at `HEAD` for each term, as literal text.
 ///
-/// Files under `.adlc/` are left out. A repository without a commit has no hints.
+/// A term bound to test files finds only those files. Files under `.adlc/` are left out.
+/// A repository without a commit has no hints.
 pub(crate) fn search(
     top: &Path,
-    terms: &[String],
+    terms: &[Term],
     is_test: &dyn Fn(&str) -> bool,
 ) -> Result<Hints, Refusal> {
     let mut hints = Hints::default();
     for term in terms {
-        let files = files_with(top, term, is_test)?;
+        let mut files = files_with(top, &term.name, is_test)?;
+        if !term.files.is_empty() {
+            files.retain(|file| term.files.contains(file));
+        }
         if files.len() > MAX_TERM_FILES {
-            hints.common.push(term.clone());
+            hints.common.push(term.name.clone());
             continue;
         }
         for file in files {
-            hints.files.entry(file).or_default().push(term.clone());
+            hints.files.entry(file).or_default().push(term.name.clone());
         }
     }
     Ok(hints)
@@ -403,7 +447,11 @@ mod tests {
     }
 
     fn names(spec: &str) -> Vec<String> {
-        terms(spec, &rust_test).0
+        terms(spec, &rust_test)
+            .0
+            .into_iter()
+            .map(|term| term.name)
+            .collect()
     }
 
     #[test]
@@ -495,6 +543,53 @@ mod tests {
         // A line that only mentions the word still gives its names.
         let spec = "Change `write_rows`. Unchanged: none.\nThe helper `load_rows` stays.";
         assert_eq!(names(spec), ["write_rows", "load_rows"]);
+    }
+
+    #[test]
+    fn a_line_with_a_test_file_binds_its_names_to_that_file() {
+        let spec = "Change `usage_errors_exit_2` in `tests/cli.rs`.\n## Changed tests\n- `tests/cli.rs`: `usage_errors_exit_2` and `exit_codes` expect 2.\nAlso `exit_codes` moves.\n";
+        let (terms, _) = terms(spec, &rust_test);
+        let bound = |name: &str| {
+            terms
+                .iter()
+                .find(|term| term.name == name)
+                .map(|term| term.files.clone())
+        };
+        assert_eq!(
+            bound("usage_errors_exit_2"),
+            Some(vec!["tests/cli.rs".into()])
+        );
+        // One line without a test file makes the name free again.
+        assert_eq!(bound("exit_codes"), Some(vec![]));
+    }
+
+    #[test]
+    fn a_bound_name_finds_only_its_own_test_file() {
+        use crate::testutil::{git, temp_repo};
+        let repo = temp_repo("bound-hint");
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        for file in ["cli", "provider"] {
+            std::fs::write(
+                repo.join(format!("tests/{file}.rs")),
+                "#[test]\nfn usage_errors_exit_2() {}\n",
+            )
+            .unwrap();
+        }
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "tests"]).unwrap();
+        let files = |spec: &str| {
+            let (terms, _) = terms(spec, &rust_test);
+            let hints = search(&repo, &terms, &rust_test).unwrap();
+            hints.files.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            files("Change `usage_errors_exit_2` in `tests/cli.rs`."),
+            ["tests/cli.rs"]
+        );
+        assert_eq!(
+            files("Change `usage_errors_exit_2`."),
+            ["tests/cli.rs", "tests/provider.rs"]
+        );
     }
 
     #[test]
