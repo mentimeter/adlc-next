@@ -130,15 +130,15 @@ fn windows_signature_verification_ignores_clone_program_and_revocations() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "GPG signing on Windows is tracked in #67")]
 fn git_gpg_signs_verifies_without_overriding_user_config() {
     if isolated("git_gpg_signs_verifies_without_overriding_user_config") {
         return;
     }
     let repo = Repo::new();
     let home = std::env::var_os("GNUPGHOME").expect("isolated keyring");
-    assert!(std::path::Path::new(&home).is_absolute());
-    assert!(std::path::Path::new(&home).is_dir());
+    let folder = std::env::var_os(KEYRING_FOLDER).expect("isolated keyring folder");
+    assert!(std::path::Path::new(&folder).is_absolute());
+    assert!(std::path::Path::new(&folder).is_dir());
     let mut command = Command::new("gpg");
     command
         .env("HOME", &repo.0)

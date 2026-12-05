@@ -14,8 +14,10 @@ use std::{
 
 #[cfg(unix)]
 type DirectoryIdentity = (u64, u64);
+/// Windows has no stable folder id in the standard library; links are refused instead.
 #[cfg(not(unix))]
-type DirectoryIdentity = ();
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct DirectoryIdentity;
 
 fn directory_identity(meta: &std::fs::Metadata) -> DirectoryIdentity {
     #[cfg(unix)]
@@ -26,6 +28,7 @@ fn directory_identity(meta: &std::fs::Metadata) -> DirectoryIdentity {
     #[cfg(not(unix))]
     {
         let _ = meta;
+        DirectoryIdentity
     }
 }
 

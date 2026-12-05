@@ -154,6 +154,7 @@ struct EvalKey {
 }
 /// The pid in an allowed-signers file name `adlc-eval-signers-<pid>-<nanos>-<count>`.
 /// None when the name does not match that pattern exactly.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn signers_file_pid(name: &str) -> Option<i32> {
     let mut parts = name.strip_prefix("adlc-eval-signers-")?.split('-');
     let (pid, nanos, count) = (parts.next()?, parts.next()?, parts.next()?);

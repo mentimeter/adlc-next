@@ -23,6 +23,7 @@ fn vector_repo(v: &Value) -> Option<Repo> {
     let mut repo = Repo::default();
     std::fs::remove_file(repo.top.join("REVIEW.md")).unwrap();
     write_all(&repo, &v["base"]);
+    #[cfg_attr(not(unix), allow(clippy::never_loop))]
     for (path, target) in v["baseSymlinks"].as_object().into_iter().flatten() {
         #[cfg(unix)]
         {

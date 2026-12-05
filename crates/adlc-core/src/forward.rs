@@ -11,17 +11,17 @@ pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_nex
 // per state). Hashing several outputs mixes values unpredictable without those
 // keys. The standard library does not promise this algorithm or a CSPRNG API.
 pub(crate) fn random() -> io::Result<[u8; 32]> {
-    let mut bytes = [0; 32];
     #[cfg(unix)]
     {
         use std::io::Read;
+        let mut bytes = [0; 32];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
     #[cfg(not(unix))]
     {
-        bytes = random_fallback();
+        Ok(random_fallback())
     }
-    Ok(bytes)
 }
 
 #[cfg(any(not(unix), test))]

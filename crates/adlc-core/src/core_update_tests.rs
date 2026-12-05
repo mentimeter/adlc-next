@@ -499,6 +499,7 @@ fn agent_shell_calls_cannot_update_the_core_without_a_run() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_on_path_to_the_executable_is_protected() {
     let f = fixture("core-update-links");

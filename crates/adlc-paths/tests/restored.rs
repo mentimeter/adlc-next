@@ -3,7 +3,9 @@
 use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
-use std::{fs, path::Path};
+use std::fs;
+#[cfg(unix)]
+use std::path::Path;
 
 fn context() -> (Scratch, StepContext) {
     let scratch = adlc_conformance::target_scratch!("restored");

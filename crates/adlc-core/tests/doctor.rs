@@ -1,3 +1,5 @@
+// Several helpers serve only the Unix tests in this file.
+#![cfg_attr(not(unix), allow(dead_code))]
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
 mod evidence_support;
 mod support;
@@ -962,6 +964,7 @@ fn doctor_pins_the_canonical_binary_when_path_selects_it_via_a_relative_entry() 
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path() {
     let root = scratch_repo("doctor-different-binary");
@@ -987,6 +990,7 @@ fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path(
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn doctor_pins_the_canonical_binary_before_reporting_it_missing_on_path() {
     let root = scratch_repo("doctor-binary-pin-no-path");

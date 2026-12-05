@@ -391,6 +391,7 @@ fn place(head: &str) -> Option<(&str, usize, usize)> {
 /// The files and lines of the errors in the output of the syntax check. A line counts when
 /// `marker` follows `<file>:<line>:<column>` or `<file>(<line>,<column>)`.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn error_lines(output: &str, marker: &str, copy: &Path) -> BTreeSet<(String, usize)> {
     error_places(output, marker, copy)
         .into_iter()
@@ -524,13 +525,14 @@ fn sync_copy(
                 continue;
             }
             let _ = fs::remove_file(&to);
-            changed = true;
             #[cfg(unix)]
-            std::os::unix::fs::symlink(&target, &to).map_err(|e| e.to_string())?;
+            {
+                changed = true;
+                std::os::unix::fs::symlink(&target, &to).map_err(|e| e.to_string())?;
+                continue;
+            }
             #[cfg(not(unix))]
             return Err(format!("`{path}` is a symbolic link"));
-            #[cfg(unix)]
-            continue;
         }
         let bytes = fs::read(&from).map_err(|e| format!("cannot read `{path}`: {e}"))?;
         changed |=

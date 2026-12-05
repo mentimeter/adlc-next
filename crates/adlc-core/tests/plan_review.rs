@@ -970,6 +970,7 @@ fn team_review_skip_does_not_cover_a_changed_plan() {
     assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
 }
 
+#[cfg(unix)]
 #[test]
 fn team_review_terminal_skip_is_kept_even_when_confirmation_is_cancelled() {
     let host = pull_server::Server::new();

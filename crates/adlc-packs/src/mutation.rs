@@ -641,6 +641,7 @@ impl CommandRunner<'_> {
     }
 }
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn baseline(
     top: &Path,
     command: &str,

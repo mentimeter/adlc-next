@@ -1,8 +1,7 @@
 //! Throwaway SSH signing for tests run by the isolated-child helper.
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+#[cfg(unix)]
+use std::path::PathBuf;
+use std::{path::Path, process::Command};
 
 /// The email of the synthetic signer.
 const SIGNER: &str = "a@example.org";

@@ -1168,6 +1168,7 @@ mod tests {
         let head = planted("head");
         std::fs::create_dir(head.join(".git")).unwrap();
         std::fs::write(head.join(".git/HEAD"), "").unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut forms = vec![empty, head];
         #[cfg(unix)]
         {
