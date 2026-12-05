@@ -839,6 +839,13 @@ fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
         io::Write,
         process::{Command, Stdio},
     };
+    // The driver loads the TypeScript adapter, which an older Node cannot read: it would fail
+    // as a reply that is not JSON, without the Node version.
+    if adlc_conformance::test_env::skip_without_node(
+        "adapter_driver_disables_repository_registration_without_the_rust_harness",
+    ) {
+        return;
+    }
     let path = support::scratch_repo("dashboard-driver-home");
     let home = path.join("personal");
     std::fs::create_dir(&home).unwrap();

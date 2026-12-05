@@ -402,6 +402,60 @@ pub fn skip_without_program(test: &str, program: &str, probe: &[&str], fix: &str
     true
 }
 
+/// The oldest Node major version that the tests which run `node` accept, as `engines` in
+/// `package.json` sets it.
+pub const NODE_MINIMUM_MAJOR: u64 = 24;
+
+/// Why the Node that printed `version` (the output of `node --version`) is too old for `test`, or
+/// `None` when it is new enough. A version that the check cannot read is too old, so the reason
+/// names it.
+pub fn node_version_problem(test: &str, version: &str) -> Option<String> {
+    let version = version.trim();
+    let major = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u64>().ok());
+    match major {
+        Some(major) if major >= NODE_MINIMUM_MAJOR => None,
+        Some(_) => Some(format!(
+            "{test} needs Node {NODE_MINIMUM_MAJOR} or newer, and `node` on PATH is {version}. Install Node {NODE_MINIMUM_MAJOR} or newer and put it first on PATH, then run the test again."
+        )),
+        None => Some(format!(
+            "{test} needs Node {NODE_MINIMUM_MAJOR} or newer, and `node --version` printed {version:?}, which is not a Node version. Install Node {NODE_MINIMUM_MAJOR} or newer and put it first on PATH, then run the test again."
+        )),
+    }
+}
+
+/// Whether `test`, which runs `node`, must skip. Returns `true` after [`skip`] printed why when
+/// `node` is not on PATH.
+///
+/// Panics when `node` is older than [`NODE_MINIMUM_MAJOR`], with a message that names the version
+/// it needs and the version it found. An older Node fails such a test in ways that do not name the
+/// version, such as a reply that is not JSON.
+pub fn skip_without_node(test: &str) -> bool {
+    let output = match Command::new("node").arg("--version").output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            skip(
+                test,
+                "the program `node`",
+                &format!("Install Node {NODE_MINIMUM_MAJOR} or newer."),
+            );
+            return true;
+        }
+        Err(error) => panic!(
+            "{test} cannot run `node --version`: {error}. Install Node {NODE_MINIMUM_MAJOR} or newer and put it first on PATH."
+        ),
+    };
+    let version = String::from_utf8_lossy(&output.stdout);
+    if let Some(problem) = node_version_problem(test, &version) {
+        panic!("{problem}");
+    }
+    false
+}
+
 /// Whether `ssh-keygen` can run on this computer.
 pub fn has_ssh_keygen() -> bool {
     match Command::new("ssh-keygen").arg("-?").output() {
