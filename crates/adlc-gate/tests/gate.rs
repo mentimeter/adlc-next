@@ -6879,32 +6879,46 @@ fn a_remote_approval_holds_only_with_statement_times_that_the_gate_can_place_con
 
 /// A full chain for a pull request that adds a REVIEW.md, a trust root: its plan
 /// approval records trust-root-change and it has a second opinion. `report` is the
-/// review eval report of the review statement, if any.
+/// review eval report of the review and second-opinion statements, if any: a run
+/// records an eval at each of them (§11.2).
 fn team_rules_chain(report: Option<serde_json::Value>) -> Report {
     team_rules_chain_then(report, None)
 }
 
 /// [`team_rules_chain`], then a commit of the file `later` (path, text) after the chain.
 fn team_rules_chain_then(report: Option<serde_json::Value>, later: Option<(&str, &str)>) -> Report {
+    team_rules_chain_with(report.clone(), report, later)
+}
+
+/// [`team_rules_chain_then`] with the review eval report `review` of the review
+/// statement and `second` of the second-opinion statement.
+fn team_rules_chain_with(
+    review: Option<serde_json::Value>,
+    second: Option<serde_json::Value>,
+    later: Option<(&str, &str)>,
+) -> Report {
     let mut f = Fixture::new(STANDARD);
     f.repo
         .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
     f.head = f.repo.commit("REVIEW.md", "Check auth on every handler.\n");
     let tree = subject(&f.repo.0, &f.head, Some(&f.base)).unwrap().git_tree;
-    let evidence = report.map(|mut report| {
-        if report["head"] == "TREE" {
-            report["head"] = json!(tree);
-        }
-        let mut evidence = put_evidence(
-            &f.repo.0,
-            ID,
-            EvidenceKind::TestOutput,
-            report.to_string().as_bytes(),
-        )
-        .unwrap();
-        evidence.name = "review-eval".into();
-        evidence
-    });
+    let evidence = |report: Option<serde_json::Value>| {
+        report.map(|mut report| {
+            if report["head"] == "TREE" {
+                report["head"] = json!(tree);
+            }
+            let mut evidence = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                report.to_string().as_bytes(),
+            )
+            .unwrap();
+            evidence.name = "review-eval".into();
+            evidence
+        })
+    };
+    let (review, second) = (evidence(review), evidence(second));
     let parse = |text| adlc_ticket::spec::parse(text).unwrap();
     let plan = head_covered(&f.repo.0, CHECKS_SPEC).hash();
     let checks = adlc_ticket::approval::checks_hash(&parse(CHECKS_SPEC));
@@ -6921,9 +6935,12 @@ fn team_rules_chain_then(report: Option<serde_json::Value>, later: Option<(&str,
                 .collect();
             st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
         }
-        if st.predicate.step == "review"
-            && let Some(evidence) = &evidence
-        {
+        let evidence = match st.predicate.step.as_str() {
+            "review" => &review,
+            "second-opinion" => &second,
+            _ => &None,
+        };
+        if let Some(evidence) = evidence {
             st.predicate.evidence.push(evidence.clone());
         }
     });
@@ -6944,7 +6961,7 @@ fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review() {
     assert!(
         missing
             .text
-            .contains("changes team rules, but no passing review or second-opinion statement records a passing review eval (the latest has no review-eval evidence)"),
+            .contains("changes team rules, but the latest passing second-opinion statement has no review-eval evidence"),
         "{}",
         missing.text
     );
@@ -6990,6 +7007,34 @@ fn a_review_eval_of_earlier_team_rules_does_not_count_contract() {
         "{}",
         changed.text
     );
+}
+
+/// Section 10: only the latest passing review or second-opinion statement counts. A
+/// passing eval on an earlier statement does not cover a later one without it.
+#[test]
+fn only_the_latest_review_eval_counts_contract() {
+    let earlier = team_rules_chain_with(Some(eval_report("pass")), None, None);
+    assert_eq!(earlier.verdict, Verdict::Fail, "{}", earlier.text);
+    assert!(
+        earlier
+            .text
+            .contains("the latest passing second-opinion statement has no review-eval evidence"),
+        "{}",
+        earlier.text
+    );
+    let blocked =
+        team_rules_chain_with(Some(eval_report("pass")), Some(eval_report("block")), None);
+    assert_eq!(blocked.verdict, Verdict::Fail, "{}", blocked.text);
+    assert!(
+        blocked.text.contains(
+            "the latest passing second-opinion statement records a review eval that did not pass"
+        ),
+        "{}",
+        blocked.text
+    );
+    // The latest eval decides, so an earlier blocked eval does not fail the check.
+    let later = team_rules_chain_with(Some(eval_report("block")), Some(eval_report("pass")), None);
+    assert_eq!(later.verdict, Verdict::Pass, "{}", later.text);
 }
 
 #[test]

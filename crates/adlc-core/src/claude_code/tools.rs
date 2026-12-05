@@ -1,0 +1,376 @@
+//! How the guard reads Claude Code tool calls: the tool name mapping, the agent verbs in
+//! a shell command, and the `adlc_next` MCP tool.
+
+use adlc_paths::shell::{AgentCommand, agent_command};
+use serde_json::Value;
+
+/// Whether a `Monitor` input is its shell form: a `command` string and no other source.
+/// That form runs the command in the same shell as `Bash`, so the guard reads it as `Bash`.
+/// Any other form keeps the name `Monitor`; the guard reads the WebSocket form as a read and
+/// every other form as a call it cannot read.
+pub(super) fn monitor_command(tool: &str, input: &Value) -> bool {
+    tool == "Monitor"
+        && input.as_object().is_some_and(|object| {
+            object.get("command").is_some_and(Value::is_string)
+                && object.iter().all(|(key, value)| match key.as_str() {
+                    "command" => true,
+                    "description" => value.is_string(),
+                    "timeout_ms" => value.is_number(),
+                    _ => false,
+                })
+        })
+}
+
+/// Maps a Claude Code tool call to the tool names and argument names that the guard reads.
+/// A tool without a mapping keeps its name and arguments, so the guard reads them by
+/// argument names.
+pub fn tool_call(tool: &str, input: &Value) -> (String, Value) {
+    if monitor_command(tool, input) {
+        return ("bash".to_string(), input.clone());
+    }
+    // A subagent in its own worktree or machine writes outside this worktree's guard.
+    if matches!(tool, "Task" | "Agent")
+        && input.as_object().is_some_and(|object| {
+            object
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case("isolation"))
+        })
+    {
+        return (tool.to_string(), input.clone());
+    }
+    let name = match tool {
+        "Read" => "read",
+        "Write" => "write",
+        "Edit" => "edit",
+        "MultiEdit" => "multiedit",
+        "NotebookEdit" => "edit",
+        "Bash" => "bash",
+        "Glob" => "glob",
+        "Grep" => "grep",
+        "LS" => "list",
+        "WebFetch" => "webfetch",
+        "WebSearch" => "websearch",
+        "TodoWrite" => "todowrite",
+        "Task" | "Agent" => "task",
+        "Skill" => "skill",
+        "AskUserQuestion" => "question",
+        _ => return (tool.to_string(), input.clone()),
+    };
+    let mut args = input.clone();
+    if let Some(object) = args.as_object_mut() {
+        for key in ["file_path", "notebook_path"] {
+            if let Some(path) = object.remove(key) {
+                if object.contains_key("filePath") {
+                    // Two path keys name the file twice; let the guard refuse the call.
+                    object.insert("path".into(), path);
+                } else {
+                    object.insert("filePath".into(), path);
+                }
+            }
+        }
+    }
+    (name.to_string(), args)
+}
+
+/// The agent verbs. They are the actions of the `adlc_next` MCP tool, and the verbs that the
+/// agent may run in the shell as its tool call. Owner actions, such as `approve`, `confirm`,
+/// `stop`, `grant` and `update`, are not among them.
+pub const AGENT_VERBS: &[&str] = adlc_paths::shell::AGENT_VERBS;
+
+/// The name of the MCP server that `adlc-next enable` adds to Claude Code.
+pub const MCP_SERVER: &str = "adlc-next";
+/// The one tool of the MCP server.
+pub const MCP_TOOL: &str = "adlc_next";
+/// The fields of the `adlc_next` MCP tool. Each is text.
+pub const MCP_FIELDS: &[&str] = &[
+    "session", "action", "run", "request", "step", "question", "text", "reply", "files",
+];
+
+/// The one action of the `adlc_next` MCP tool that takes `reply`: the owner's own words, as
+/// `answer --reply` takes them on the command line.
+pub const MCP_REPLY_ACTION: &str = "answer";
+
+/// The denial of `reply` on an action other than [`MCP_REPLY_ACTION`].
+pub fn mcp_reply_denial(verb: &str) -> (String, String) {
+    (
+        format!(
+            "The adlc_next action `{verb}` has no field `reply`. Only `{MCP_REPLY_ACTION}` takes the owner's words in `reply`."
+        ),
+        format!("Call adlc_next with action `{verb}` without `reply`."),
+    )
+}
+
+/// The `adlc_next` MCP tool's action that asks the owner for a re-freeze at `build`
+/// (contract §8, "Re-freeze through the prompt"). It is not a shell verb. It only asks:
+/// the core offers its prompt, and the hook acts on the person's pick.
+pub const MCP_REFREEZE: &str = "refreeze";
+
+/// Where the core's texts say `confirm` with kind `refreeze-tests`, the `adlc_next` tool
+/// asks with [`MCP_REFREEZE`].
+pub const REFREEZE_HINT: &str = "To ask the owner for a re-freeze at build (the `confirm` request of kind `refreeze-tests`), use the action refreeze: text holds the reason, files the frozen tests to change, one per line; leave files out to ask to accept the committed change.";
+
+/// The actions of the `adlc_next` MCP tool: the agent verbs and [`MCP_REFREEZE`].
+pub fn mcp_actions() -> Vec<&'static str> {
+    AGENT_VERBS
+        .iter()
+        .copied()
+        .chain(std::iter::once(MCP_REFREEZE))
+        .collect()
+}
+
+/// The name that Claude Code gives the `adlc_next` tool of the `adlc-next` MCP server.
+pub fn mcp_tool_name() -> String {
+    format!("mcp__{MCP_SERVER}__{MCP_TOOL}")
+}
+
+/// The agent verb of an `adlc_next` MCP tool input, or the reason and next action of a
+/// denial. MCP calls carry no session id, so the input names its session. It must be the
+/// calling session; a subagent names its child session `<session_id>:<agent_id>`.
+pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, String)> {
+    let fields = MCP_FIELDS.join(", ");
+    let Some(object) = input.as_object() else {
+        return Err((
+            "The adlc_next tool input is not a JSON object.".into(),
+            format!("Call adlc_next with the fields {fields}."),
+        ));
+    };
+    if let Some(key) = object
+        .keys()
+        .find(|key| !MCP_FIELDS.contains(&key.as_str()))
+    {
+        return Err((
+            format!("The adlc_next tool has no field `{key}`."),
+            format!("Call adlc_next with only the fields {fields}."),
+        ));
+    }
+    if let Some(key) = MCP_FIELDS
+        .iter()
+        .find(|key| object.get(**key).is_some_and(|value| !value.is_string()))
+    {
+        return Err((
+            format!("The adlc_next field `{key}` is not text."),
+            format!("Pass `{key}` as a string."),
+        ));
+    }
+    let action = object.get("action").and_then(Value::as_str).unwrap_or("");
+    let Some(verb) = mcp_actions().into_iter().find(|verb| *verb == action) else {
+        return Err((
+            format!(
+                "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
+            ),
+            format!(
+                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {REFREEZE_HINT}",
+                mcp_actions().join(", ")
+            ),
+        ));
+    };
+    if object.contains_key("files") && verb != MCP_REFREEZE {
+        return Err((
+            "Only the refreeze action takes `files`.".into(),
+            format!("Call adlc_next with action `{verb}` without `files`."),
+        ));
+    }
+    if object.contains_key("reply") && verb != MCP_REPLY_ACTION {
+        return Err(mcp_reply_denial(verb));
+    }
+    if object.get("session").and_then(Value::as_str) != Some(session) {
+        return Err((
+            format!("The adlc_next tool call must name its own session `{session}` in `session`."),
+            format!("Call adlc_next again with session `{session}` and action `{verb}`."),
+        ));
+    }
+    Ok(verb)
+}
+
+/// The agent verb of a shell command that is exactly
+/// `adlc-next [--session <session>] [--run <id>] <verb> …` with literal words.
+/// A `--session` value must name the calling Claude Code session. A subagent shares the
+/// shell environment of its parent, so its command must name its own child session.
+pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'static str> {
+    let AgentCommand { verb, sessions } = agent_command(command)?;
+    let named = sessions.iter().all(|value| value == session);
+    (named && (!subagent || !sessions.is_empty())).then_some(verb)
+}
+
+/// An agent verb that `command` may run through the `adlc-next` program, in any shell form.
+/// A word names the program when its last path part is `adlc-next`, with or without a
+/// Windows program extension. Quotes and `+` joins do not hide a word.
+///
+/// One case names no verb: every pipeline that holds a program word only names or
+/// searches a folder or file, with programs that neither run nor copy it (see
+/// [`inert_pipeline`]). Pipelines end at `;`, `&&`, `||` and line breaks. A line with a
+/// redirect, a background job, or a `$`, a backtick, a backslash, parentheses, braces or
+/// `#` outside single quotes can hide a command anywhere, so it never has this case.
+pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
+    if let Some(AgentCommand { verb, .. }) = agent_command(command) {
+        return Some(verb);
+    }
+    // A backslash before a line break joins the lines, also inside quoted code that a
+    // shell runs with `-c`.
+    let joined = command.replace("\\\n", "");
+    let text: String = joined
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '+' | '\\'))
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if !program_words(&text) {
+        return expanded_agent_verb(command);
+    }
+    if adlc_paths::shell::plain_pipelines(command).is_some_and(|pipelines| {
+        pipelines
+            .iter()
+            .filter(|pipeline| {
+                pipeline.iter().flat_map(|(words, _)| words).any(|word| {
+                    let word: String = word
+                        .replace("\\\n", "")
+                        .chars()
+                        .filter(|c| !matches!(c, '+' | '\\'))
+                        .collect();
+                    program_words(&word.to_ascii_lowercase())
+                })
+            })
+            .all(|pipeline| inert_pipeline(pipeline))
+    }) {
+        return None;
+    }
+    let words = text_words(&text);
+    AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| words.contains(verb))
+        .or_else(|| expanded_agent_verb(command))
+}
+
+/// Whether one part of a shell word, as [`adlc_paths::shell::code_parts`] splits it,
+/// names the `adlc-next` program or an agent verb, or could be formed into one by the
+/// rules of [`expanded_agent_verb`].
+pub(crate) fn names_verb_part(part: &str) -> bool {
+    let part = part.to_ascii_lowercase();
+    let name = part.rsplit(['/', '\\']).next().unwrap_or(&part);
+    let expanded = name.contains(['$', '*', '?', '[', '{']);
+    program_word(name)
+        || AGENT_VERBS.contains(&part.as_str())
+        || (expanded
+            && !adlc_paths::shell::could_form(name, "")
+            && PROGRAM_NAMES
+                .iter()
+                .any(|program| adlc_paths::shell::could_form(name, program)))
+        || (part.contains('$')
+            && AGENT_VERBS
+                .iter()
+                .any(|verb| adlc_paths::shell::could_form(&part, verb)))
+}
+
+/// The program names of [`program_word`], for [`expanded_agent_verb`].
+const PROGRAM_NAMES: &[&str] = &[
+    "adlc-next",
+    "adlc-next.exe",
+    "adlc-next.cmd",
+    "adlc-next.bat",
+    "adlc-next.com",
+    "adlc-next.ps1",
+];
+
+/// An agent verb of a line whose program name or verb the shell could form from an
+/// expansion, a glob or braces, such as `${x}-next start`, `adlc-$y done`, `adl?-next
+/// next` or `adlc-next st$x`. A word counts when its literal text fits the name
+/// ([`adlc_paths::shell::could_form`]). A word with no literal text, such as `$x`, counts
+/// only for the verb, and only a `$` expansion forms a verb. The line must have a program word, literal or formed, and a
+/// verb word, literal or formed. Words split at blanks and shell operators, with quotes
+/// and backslashes removed.
+fn expanded_agent_verb(command: &str) -> Option<&'static str> {
+    let parts: Vec<String> = adlc_paths::shell::code_parts(command)
+        .into_iter()
+        .map(|part| part.to_ascii_lowercase())
+        .collect();
+    let expanded = |part: &str| part.contains(['$', '*', '?', '[', '{']);
+    // Only the last path part names a program.
+    let name = |part: &str| part.rsplit('/').next().unwrap_or(part).to_string();
+    let formed_program = parts.iter().any(|part| {
+        let name = name(part);
+        expanded(&name)
+            && !adlc_paths::shell::could_form(&name, "")
+            && PROGRAM_NAMES
+                .iter()
+                .any(|program| adlc_paths::shell::could_form(&name, program))
+    });
+    let literal_program = parts.iter().any(|part| program_word(&name(part)));
+    let literal_verb = AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| parts.iter().any(|part| part == verb));
+    // A glob forms a verb only from a file name, so only a `$` expansion counts here.
+    let formed_verb = AGENT_VERBS.iter().copied().find(|verb| {
+        parts
+            .iter()
+            .any(|part| part.contains('$') && adlc_paths::shell::could_form(part, verb))
+    });
+    match (literal_program, formed_program, literal_verb, formed_verb) {
+        (_, true, Some(verb), _) | (_, true, None, Some(verb)) => Some(verb),
+        (true, false, None, Some(verb)) => Some(verb),
+        _ => None,
+    }
+}
+
+/// The words of lower-case `text` for [`names_agent_verb`], split at every character
+/// that is not a letter, a digit, `_`, `-` or `.`.
+fn text_words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.'))
+        .collect()
+}
+
+/// Whether a word of `text` names the `adlc-next` program.
+fn program_words(text: &str) -> bool {
+    text_words(text).iter().any(|word| program_word(word))
+}
+
+pub(crate) fn program_word(word: &str) -> bool {
+    matches!(
+        word.trim_end_matches('.'),
+        "adlc-next"
+            | "adlc-next.exe"
+            | "adlc-next.cmd"
+            | "adlc-next.bat"
+            | "adlc-next.com"
+            | "adlc-next.ps1"
+    )
+}
+
+/// A pipeline whose programs only look at a folder or a file by name or search text: it
+/// neither runs the program word nor copies its content. The first program is `cd`,
+/// `pushd`, `ls`, `wc`, `stat`, `pwd`, `test`, `[`, `grep`, `egrep` or `fgrep`. Each later
+/// program is `grep`, `egrep`, `fgrep`, `head`, `tail`, `wc` or `cut`, which only read their
+/// input. Any other program, such as `git` (its `-c` can define an alias that runs the
+/// word) or `xargs`, keeps the whole-line check.
+fn inert_pipeline(pipeline: &[adlc_paths::shell::PlainCommand]) -> bool {
+    // A redirect could write the folder or file name somewhere a later command reads.
+    if pipeline.iter().any(|(_, redirect)| *redirect) {
+        return false;
+    }
+    let program = |(words, _): &adlc_paths::shell::PlainCommand| {
+        words.first().map(String::as_str).map(str::to_string)
+    };
+    let Some((first, later)) = pipeline.split_first() else {
+        return true;
+    };
+    matches!(
+        program(first).as_deref(),
+        Some(
+            "cd" | "pushd"
+                | "ls"
+                | "wc"
+                | "stat"
+                | "pwd"
+                | "test"
+                | "["
+                | "grep"
+                | "egrep"
+                | "fgrep"
+        )
+    ) && later.iter().all(|command| {
+        matches!(
+            program(command).as_deref(),
+            Some("grep" | "egrep" | "fgrep" | "head" | "tail" | "wc" | "cut")
+        )
+    })
+}

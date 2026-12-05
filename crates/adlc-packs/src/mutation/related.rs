@@ -306,26 +306,33 @@ fn plan_file(
     words: &[Word],
     program: usize,
     script: Option<(&manifest::RelatedForm, &[String])>,
-) -> Option<Planned> {
-    let (start, rule, dir, mut trailing) = form(pack, &words[program..])?;
+) -> Result<Planned, Why> {
+    let (start, rule, dir, mut trailing) = form(pack, &words[program..]).ok_or(NO_FORM)?;
     if let Some((expected, options)) = script {
         if !std::ptr::eq(rule, expected) {
-            return None;
+            return Err(NO_FORM);
         }
         trailing.keep.extend(options.iter().cloned());
         trailing.all.extend(options.iter().cloned());
     }
-    let prefix = render_prefix(&words[..=program + start], program)?;
-    let literals = |words: &[String]| -> Option<Vec<String>> {
-        words.iter().map(|word| literal(word)).collect()
+    let prefix = render_prefix(&words[..=program + start], program).ok_or(UNSAFE_WORD)?;
+    let literals = |words: &[String]| -> Result<Vec<String>, Why> {
+        words
+            .iter()
+            .map(|word| literal(word).ok_or(UNSAFE_WORD))
+            .collect()
     };
     let keep = literals(&trailing.keep)?;
     let all = literals(&trailing.all)?;
     let (placeholder, value) = if let Some(package) = &rule.package {
-        ("{package}", package_name(top, file, package)?)
+        (
+            "{package}",
+            package_name(top, file, package)
+                .ok_or("the core cannot read the package name of the file")?,
+        )
     } else {
         let relative = if let Some(dir) = dir {
-            scoped_file(top, dir, file)?
+            scoped_file(top, dir, file).ok_or(OUTSIDE_FOLDER)?
         } else {
             file
         };
@@ -352,7 +359,8 @@ fn plan_file(
                 ignore: same.ignore_lines_ending_with.clone(),
             })
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect::<Option<Vec<_>>>()
+        .ok_or(UNSAFE_WORD)?;
     let dependents = rule
         .dependents
         .as_ref()
@@ -366,9 +374,10 @@ fn plan_file(
                 keep: keep.clone(),
             })
         })
-        .map_or(Some(None), |plan| plan.map(Some))?;
-    Some(Planned {
-        command: render(&rule.args, &keep)?,
+        .map_or(Some(None), |plan| plan.map(Some))
+        .ok_or(UNSAFE_WORD)?;
+    Ok(Planned {
+        command: render(&rule.args, &keep).ok_or(UNSAFE_WORD)?,
         require_test: rule.require_test,
         same_build,
         recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),
@@ -409,20 +418,25 @@ struct ScriptRun {
 /// rule is the one of runner results at `build`: the manager passes arguments through to
 /// the script, the text is the same at the run base and in the working tree, and it holds
 /// only plain words. The text must also set no variables.
-fn script_run(top: &Path, base: &str, selected: &str) -> Option<ScriptRun> {
-    let script = test_proof::script_of(selected)?;
-    let separator = script.pass_through()?;
-    let texts = static_commands::script_texts(top, base, &script.file, &script.name)?;
+fn script_run(top: &Path, base: &str, selected: &str) -> Result<ScriptRun, Why> {
+    let script = test_proof::script_of(selected).ok_or(NO_FORM)?;
+    let separator = script
+        .pass_through()
+        .ok_or("the package manager does not pass arguments through to the script")?;
+    let changed = "the package script is not the same at the run base and in the working tree";
+    let texts =
+        static_commands::script_texts(top, base, &script.file, &script.name).ok_or(changed)?;
     let text = match (texts.base, texts.working) {
         (Some(before), Some(after)) if texts.in_base && before == after => after,
-        _ => return None,
+        _ => return Err(changed),
     };
+    let plain = "the package script is not plain words";
     if !test_runner::plain_script(&text) {
-        return None;
+        return Err(plain);
     }
-    let words = words(&text).ok()?;
-    if words.first()?.assignment_ok {
-        return None;
+    let words = words(&text).map_err(|_| plain)?;
+    if words.first().is_none_or(|word| word.assignment_ok) {
+        return Err(plain);
     }
     let hooks = ["pre", "post"].iter().any(|when| {
         static_commands::script_texts(top, base, &script.file, &format!("{when}{}", script.name))
@@ -430,10 +444,11 @@ fn script_run(top: &Path, base: &str, selected: &str) -> Option<ScriptRun> {
     });
     let folder = script
         .file
-        .strip_suffix("package.json")?
+        .strip_suffix("package.json")
+        .ok_or(NO_FORM)?
         .trim_end_matches('/')
         .to_owned();
-    Some(ScriptRun {
+    Ok(ScriptRun {
         script,
         separator,
         words,
@@ -458,19 +473,25 @@ fn script_plan(
     selected: &str,
     words: &[Word],
     program: usize,
-) -> Option<Planned> {
-    let rule = pack.mutation.related.iter().find(|rule| {
-        let ends = rule.ends_with.len();
-        run.words.len() >= ends
-            && run.words[0].text == rule.ends_with[0]
-            && matches_words(&run.words[..ends], &rule.ends_with)
-    })?;
+) -> Result<Planned, Why> {
+    let no_runner = "the package script does not start with a runner that the pack knows";
+    let rule = pack
+        .mutation
+        .related
+        .iter()
+        .find(|rule| {
+            let ends = rule.ends_with.len();
+            run.words.len() >= ends
+                && run.words[0].text == rule.ends_with[0]
+                && matches_words(&run.words[..ends], &rule.ends_with)
+        })
+        .ok_or(no_runner)?;
     if rule.package.is_some()
         || !rule.same_build.is_empty()
         || rule.dependents.is_some()
         || rule.coverage.is_some()
     {
-        return None;
+        return Err(no_runner);
     }
     let (runner, options) = run.words.split_at(rule.ends_with.len());
     let options: Vec<String> = options.iter().map(|word| word.text.clone()).collect();
@@ -478,13 +499,13 @@ fn script_plan(
         .iter()
         .all(|word| rule.script_options.contains(word))
     {
-        return None;
+        return Err("the package script has an option that the pack does not allow");
     }
     if let Some(added) = rule.args.strip_prefix(&rule.ends_with[1..]) {
         let relative = if run.folder.is_empty() {
             file
         } else {
-            scoped_file(top, &run.folder, file)?
+            scoped_file(top, &run.folder, file).ok_or(OUTSIDE_FOLDER)?
         };
         let value = file_arg(relative);
         let mut command = selected.trim_end().to_owned();
@@ -501,9 +522,9 @@ fn script_plan(
             }))
         {
             command.push(' ');
-            command.push_str(&literal(word)?);
+            command.push_str(&literal(word).ok_or(UNSAFE_WORD)?);
         }
-        return Some(Planned {
+        return Ok(Planned {
             command,
             require_test: rule.require_test,
             same_build: Vec::new(),
@@ -514,14 +535,15 @@ fn script_plan(
             // Only a form that names its test files can switch here: the words of a test
             // file follow the script's own words, as the form's arguments do.
             switch: rule.switch.clone().filter(|form| form.files.is_some()),
-            prefix: render_prefix(words, program)?
+            prefix: render_prefix(words, program)
+                .ok_or(UNSAFE_WORD)?
                 .into_iter()
                 .chain(run.separator.iter().map(|word| (*word).to_owned()))
                 .collect(),
         });
     }
     if run.hooks {
-        return None;
+        return Err("the package script has a pre or post script, which `exec` leaves out");
     }
     let manager = &words[program].text;
     let exec: Vec<&str> = match (run.script.manager.as_str(), run.folder.as_str()) {
@@ -531,19 +553,26 @@ fn script_plan(
         ("pnpm", folder) => vec![manager, "--dir", folder, "exec"],
         ("yarn", "") => vec![manager, "exec", "--"],
         ("bun", "") if manager == "bun" => vec!["bunx", "--no-install"],
-        _ => return None,
+        _ => return Err("the package manager has no `exec` form that runs in the script's folder"),
     };
-    let mut direct = render_prefix(&words[..program], program)?;
+    let mut direct = render_prefix(&words[..program], program).ok_or(UNSAFE_WORD)?;
     for word in exec
         .into_iter()
         .chain(runner.iter().map(|word| word.text.as_str()))
     {
-        direct.push(literal(word)?);
+        direct.push(literal(word).ok_or(UNSAFE_WORD)?);
     }
-    let direct = adlc_ticket::program::words(&direct.join(" ")).ok()?;
-    plan_file(top, pack, file, &direct, program, Some((rule, &options)))
+    let direct = adlc_ticket::program::words(&direct.join(" ")).map_err(|_| UNSAFE_WORD)?;
+    plan_file(top, pack, file, &direct, program, Some((rule, &options))).map_err(|why| {
+        if why == NO_FORM {
+            "the pack does not allow the `exec` form of the package manager"
+        } else {
+            why
+        }
+    })
 }
 
+#[cfg(test)]
 pub(crate) fn planned(
     top: &Path,
     base: Option<&str>,
@@ -551,32 +580,89 @@ pub(crate) fn planned(
     selected: &str,
     mutants: &[Mutant],
 ) -> BTreeMap<String, Planned> {
-    let Ok(words) = words(selected) else {
-        return BTreeMap::new();
-    };
-    let Some(program) = words.iter().position(|word| !word.assignment_ok) else {
-        return BTreeMap::new();
-    };
-    // The script is the same for every file, so the core reads it once.
-    let mut script: Option<Option<ScriptRun>> = None;
-    mutants
+    plans(top, base, packs, selected, mutants).0
+}
+
+/// Why the mutants of a file run the selected command, in plain words.
+pub(crate) type Why = &'static str;
+
+const NO_FORM: Why = "the test command does not end in a runner form that the pack knows";
+const UNSAFE_WORD: Why = "a word of the test command cannot be passed on as one plain word";
+const OUTSIDE_FOLDER: Why = "the file is not inside the folder that the test command names";
+
+/// The related plan of each pending file, and why the first file without a plan has none.
+pub(crate) fn plans(
+    top: &Path,
+    base: Option<&str>,
+    packs: &[Pack],
+    selected: &str,
+    mutants: &[Mutant],
+) -> (BTreeMap<String, Planned>, Option<Why>) {
+    let files = mutants
         .iter()
         .filter(|m| m.outcome == "pending")
         .map(|m| m.file.as_str())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|file| {
-            let pack = packs.iter().find(|pack| pack.owns(file))?;
-            if let Some(plan) = plan_file(top, pack, file, &words, program, None) {
-                return Some((file.into(), plan));
+        .collect::<BTreeSet<_>>();
+    if files.is_empty() {
+        return (BTreeMap::new(), None);
+    }
+    let Ok(words) = words(selected) else {
+        return (BTreeMap::new(), Some(UNSAFE_WORD));
+    };
+    let Some(program) = words.iter().position(|word| !word.assignment_ok) else {
+        return (BTreeMap::new(), Some(NO_FORM));
+    };
+    // The script is the same for every file, so the core reads it once.
+    let mut script: Option<Result<ScriptRun, Why>> = None;
+    let mut why = None;
+    let mut plans = BTreeMap::new();
+    for file in files {
+        let Some(pack) = packs.iter().find(|pack| pack.owns(file)) else {
+            why.get_or_insert("no pack owns the file");
+            continue;
+        };
+        if pack.mutation.related.is_empty() {
+            why.get_or_insert("the pack names no related tests");
+            continue;
+        }
+        let direct = match plan_file(top, pack, file, &words, program, None) {
+            Ok(plan) => {
+                plans.insert(file.to_owned(), plan);
+                continue;
             }
-            let run = script
-                .get_or_insert_with(|| base.and_then(|base| script_run(top, base, selected)))
-                .as_ref()?;
-            script_plan(top, pack, file, run, selected, &words, program)
-                .map(|plan| (file.into(), plan))
-        })
-        .collect()
+            Err(why) => why,
+        };
+        let through_script = script
+            .get_or_insert_with(|| match base {
+                Some(base) => script_run(top, base, selected),
+                None if test_proof::script_of(selected).is_some() => {
+                    Err("the one-off reply has no run base to check the package script")
+                }
+                None => Err(NO_FORM),
+            })
+            .as_ref()
+            .map_err(|why| *why)
+            .and_then(|run| script_plan(top, pack, file, run, selected, &words, program));
+        match through_script {
+            Ok(plan) => {
+                plans.insert(file.to_owned(), plan);
+            }
+            // A direct form that matched says more than a command that runs no script.
+            Err(script) => {
+                why.get_or_insert(if direct == NO_FORM { script } else { direct });
+            }
+        }
+    }
+    (plans, why)
+}
+
+/// The line of the step summary that says why no file used a related command. Empty when
+/// one did.
+pub(crate) fn summary(result: &Value) -> String {
+    result["relatedUnavailable"]
+        .as_str()
+        .map(|why| format!("\nrelated unavailable: {why}"))
+        .unwrap_or_default()
 }
 
 pub(crate) struct Baselines<'a> {
@@ -750,10 +836,11 @@ pub(crate) fn prepare(
     prepare_plans(
         top, base, packs, selected, mutants, deadline, baselines, verify,
     )
-    .map(|prepared| prepared.related)
+    .map(|(prepared, _)| prepared.related)
 }
 
-/// As `prepare`, and also the plan of every candidate file.
+/// As `prepare`, and also the plan of every candidate file. When no pending file has a related
+/// command, it also says why (contract, "Mutation: related tests").
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_plans(
     top: &Path,
@@ -764,9 +851,9 @@ pub(crate) fn prepare_plans(
     deadline: Instant,
     baselines: Baselines<'_>,
     mut verify: impl FnMut() -> Result<(), PackError>,
-) -> Result<Prepared, PackError> {
+) -> Result<(Prepared, Option<Why>), PackError> {
     let mut outputs = BTreeMap::new();
-    let planned = planned(top, base, packs, selected, mutants);
+    let (planned, mut why) = plans(top, base, packs, selected, mutants);
     // A file keeps its coverage form also when its mutants run the selected command.
     let coverage = planned
         .iter()
@@ -780,7 +867,13 @@ pub(crate) fn prepare_plans(
     let candidates: BTreeMap<_, _> = planned
         .into_iter()
         .filter_map(|(file, plan)| {
-            with_dependents(top, &plan, deadline, &mut outputs).map(|plan| (file, plan))
+            let plan = with_dependents(top, &plan, deadline, &mut outputs);
+            if plan.is_none() {
+                why.get_or_insert(
+                    "the package listings name no smaller set of tests than the selected command",
+                );
+            }
+            plan.map(|plan| (file, plan))
         })
         .collect();
     // Commands that serve more than one file need the strongest requirement.
@@ -795,6 +888,7 @@ pub(crate) fn prepare_plans(
         if !baselines.records.contains_key(command) {
             let left = super::time_left(deadline);
             if left.is_zero() {
+                why.get_or_insert("no time was left for the related baseline");
                 break;
             }
             let started = Instant::now();
@@ -845,20 +939,29 @@ pub(crate) fn prepare_plans(
             }
             baselines.records.insert(command.clone(), record);
         }
-        if baselines
-            .records
-            .get(command)
-            .is_some_and(|record| passed(record, baselines.key, command))
-        {
-            related.insert(file.clone(), command.clone());
+        match baselines.records.get(command) {
+            Some(record) if passed(record, baselines.key, command) => {
+                related.insert(file.clone(), command.clone());
+            }
+            Some(record) if record["sameBuild"] == false => {
+                why.get_or_insert(
+                    "the related command builds other features than the selected command",
+                );
+            }
+            _ => {
+                why.get_or_insert("the related baseline did not pass or found no test");
+            }
         }
     }
-    Ok(Prepared {
+    // Only a run in which no file has a related command says why.
+    let why = if related.is_empty() { why } else { None };
+    let prepared = Prepared {
         related,
         plans: candidates,
         coverage,
         switch,
-    })
+    };
+    Ok((prepared, why))
 }
 
 /// The related command for each file whose baseline passed, and the plan of every candidate file.

@@ -4,7 +4,7 @@ use crate::{
     manifest,
     mutation::{
         builtin,
-        related::{Baselines, planned, prepare},
+        related::{Baselines, planned, plans, prepare_plans},
     },
 };
 use adlc_conformance::fixture::Scratch;
@@ -371,7 +371,7 @@ fn a_script_related_baseline_must_pass_and_find_a_test() {
     let mutants = mutants(&["src.ts"]);
     let run = |selected: &str| {
         let mut records = serde_json::Map::new();
-        let related = prepare(
+        let (prepared, why) = prepare_plans(
             top,
             Some(&base),
             manifest::builtin().unwrap(),
@@ -385,7 +385,7 @@ fn a_script_related_baseline_must_pass_and_find_a_test() {
             || Ok(()),
         )
         .unwrap();
-        (related.get("src.ts").cloned(), records)
+        (prepared.related.get("src.ts").cloned(), records, why)
     };
     for (selected, expected) in [
         (
@@ -397,19 +397,69 @@ fn a_script_related_baseline_must_pass_and_find_a_test() {
             "./npm run unit -- --findRelatedTests src.ts --bail",
         ),
     ] {
-        let (related, records) = run(selected);
+        let (related, records, why) = run(selected);
         assert_eq!(related.as_deref(), Some(expected), "{records:?}");
         assert_eq!(records[expected]["passed"], true, "{records:?}");
+        // A used related command needs no reason.
+        assert_eq!(why, None);
         // A failing or empty related baseline falls back to the selected command.
         for mode in ["fail", "empty"] {
             let selected = format!("MODE={mode} {selected}");
-            let (related, records) = run(&selected);
+            let (related, records, why) = run(&selected);
             assert_eq!(related, None, "{selected}: {records:?}");
+            assert_eq!(
+                why,
+                Some("the related baseline did not pass or found no test"),
+                "{selected}"
+            );
             assert_eq!(records.len(), 1, "{records:?}");
             assert!(
                 records.values().all(|record| record["passed"] == false),
                 "{records:?}"
             );
         }
+    }
+}
+
+/// The cases of `related-unavailable.jsonl`: whether a test command has a related plan for a
+/// file, and why not (contract, "Mutation: related tests").
+#[test]
+fn related_unavailable_vectors_hold() {
+    const FILE: &str = "mutator/related-unavailable.jsonl";
+    for case in adlc_conformance::vectors::load(FILE).unwrap() {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let mut files = Vec::new();
+        for (folder, scripts) in case.value["packages"].as_object().unwrap() {
+            let path = if folder.is_empty() {
+                "package.json".to_owned()
+            } else {
+                format!("{folder}/package.json")
+            };
+            files.push((path, package(scripts.clone())));
+        }
+        let file = case.str("file");
+        files.push((file.to_owned(), "export const answer = 42;\n".to_owned()));
+        let files = files
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect::<Vec<_>>();
+        let (scratch, base) = repo("related-unavailable", &files);
+        let (plans, why) = plans(
+            &scratch.path,
+            Some(&base),
+            manifest::builtin().unwrap(),
+            case.str("selected"),
+            &mutants(&[file]),
+        );
+        let expected = case.value["expect"].as_str();
+        assert_eq!(why, expected, "{}", case.at());
+        // A reason comes exactly when the file has no related plan.
+        assert_eq!(
+            plans.contains_key(file),
+            expected.is_none(),
+            "{}",
+            case.at()
+        );
     }
 }

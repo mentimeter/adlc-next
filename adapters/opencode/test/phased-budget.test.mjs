@@ -47,6 +47,6 @@ test("staged frames restart the timer and requests opt in", async t => {
 
 for (const mode of ["stage-after-publication", "stage-and-phase", "unknown-stage", "double-budget"]) {
   test(`${mode} stops the core`, async t => {
-    await assert.rejects(exercise(t, mode), /stopped or sent an invalid reply/);
+    await assert.rejects(exercise(t, mode), /sent a reply that is not JSON or breaks the protocol/);
   });
 }
