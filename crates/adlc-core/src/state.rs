@@ -70,6 +70,9 @@ pub enum AnswerBy {
     Express,
     /// The human gate policy decided (contract §12).
     Policy,
+    /// A relayed proxy answered a planner question in a dogfood run (contract §12,
+    /// "Proxy answers"). Never a person's answer.
+    Proxy,
 }
 
 impl AnswerBy {
@@ -80,6 +83,7 @@ impl AnswerBy {
             Self::Eval => "eval",
             Self::Express => "express",
             Self::Policy => "policy",
+            Self::Proxy => "proxy",
         }
     }
 }
@@ -331,6 +335,14 @@ pub struct RunState {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub refused_replies: Vec<RefusedReply>,
+    /// The source that each proxy answer names, by question id (contract §12, "Proxy
+    /// answers"). Older run files have none.
+    #[serde(
+        default,
+        rename = "proxySources",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub proxy_sources: BTreeMap<String, String>,
     /// When the owner or the policy stopped the run, in Unix milliseconds. Older runs have none.
     #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<u64>,
@@ -1290,6 +1302,7 @@ mod tests {
                 at: 0,
             }],
             refused_replies: Vec::new(),
+            proxy_sources: BTreeMap::new(),
             stopped_at: None,
             stopped_step: None,
             decision_record: None,

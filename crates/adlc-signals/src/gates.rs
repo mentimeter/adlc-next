@@ -156,6 +156,9 @@ pub struct HumanGates {
     /// frozen tests through the harness's native question prompt (contract §10, "Re-frozen
     /// tests").
     pub prompt_refreeze: Option<bool>,
+    /// `proxyAnswers: "allowed"` or `"off"`: whether a relayed proxy answer may settle a
+    /// planner question in this repository's dogfood runs (contract §12, "Proxy answers").
+    pub proxy_answers: Option<bool>,
 }
 
 /// What a run does when a human gate needs a person: wait for the person's answer, or
@@ -236,7 +239,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval and promptRefreeze",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze and proxyAnswers",
             )
         })?;
         let names = gate_names();
@@ -324,6 +327,13 @@ impl HumanGates {
                         _ => return Err(fix("promptRefreeze", "off or allowed")),
                     })
                 }
+                "proxyAnswers" => {
+                    gates.proxy_answers = Some(match value.as_str() {
+                        Some("off") => false,
+                        Some("allowed") => true,
+                        _ => return Err(fix("proxyAnswers", "off or allowed")),
+                    })
+                }
                 "grantKeys" => {
                     let invalid = || {
                         fix(
@@ -353,7 +363,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval and promptRefreeze."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze and proxyAnswers."
                         ),
                     });
                 }
@@ -582,6 +592,10 @@ pub struct Counts {
     /// keeps its bytes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub grant: u64,
+    /// Answers that a relayed proxy gave under `proxyAnswers`. Never a person's. Omitted
+    /// when zero, so a record without one keeps its bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub proxy: u64,
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -675,6 +689,13 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub prompt_refreeze_allowed: bool,
+    /// Whether a relayed proxy answer may settle a planner question. Like
+    /// `prompt_approval_allowed`: `allowed` in one file and `off` in neither.
+    #[serde(
+        rename = "proxyAnswersAllowed",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub proxy_answers_allowed: bool,
     /// The organisation policy file that the base's `.adlc/config.json` names, as
     /// written. A change to it keeps every decision after the plan with a person. Set by
     /// the reader of the base policy; `effective` leaves it empty.
@@ -795,6 +816,14 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 .into_iter()
                 .chain(organisation)
                 .any(|g| g.prompt_refreeze == Some(false)),
+        proxy_answers_allowed: repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.proxy_answers == Some(true))
+            && !repository
+                .into_iter()
+                .chain(organisation)
+                .any(|g| g.proxy_answers == Some(false)),
         policy_files: Vec::new(),
     }
 }
@@ -1018,6 +1047,9 @@ impl Effective {
         }
         if self.prompt_refreeze_allowed {
             lines.push("human-gates promptRefreeze: allowed".into());
+        }
+        if self.proxy_answers_allowed {
+            lines.push("human-gates proxyAnswers: allowed".into());
         }
         lines
     }

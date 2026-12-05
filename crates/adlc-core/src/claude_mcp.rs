@@ -43,6 +43,7 @@ pub fn tool() -> Value {
             "text": text("The answer text, for answer. For done at build: the builder's report that a frozen test is wrong, which asks the owner. For refreeze, the reason (unlock) or a short note (accept)."),
             "reply": text("Only for answer: the owner's own words, word for word. Never your own summary or paraphrase. Without text, the core uses reply as the answer text."),
             "files": text("For refreeze at build: the frozen test files to change, one path per line. Leave it out to ask the owner to accept the committed change."),
+            "proxy": text("Only for answer, and only where the run base sets humanGates.proxyAnswers to allowed: the name of the relayed proxy that gave this answer, never the owner. The core records it as a proxy answer, for an open planner question only."),
         },
         "required": ["session", "action"],
         "additionalProperties": false,
@@ -100,6 +101,14 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
             "Only the refreeze action takes `files`.".into(),
             format!("Call adlc_next with action `{verb}` without `files`."),
         ));
+    }
+    if request.contains_key(crate::proxy_answer::FIELD) {
+        if verb != MCP_REPLY_ACTION {
+            return Err(crate::proxy_answer::not_allowed(&format!(
+                "act for `{verb}`"
+            )));
+        }
+        request.insert("source".into(), json!(crate::proxy_answer::SOURCE));
     }
     if request.contains_key("reply") && verb != MCP_REPLY_ACTION {
         let (message, next) = crate::claude_code::mcp_reply_denial(verb);
@@ -853,6 +862,34 @@ mod tests {
             *sent.lock().unwrap(),
             vec![json!({"session":"s-1","op":"status"})]
         );
+    }
+
+    #[test]
+    fn answer_names_a_proxy_as_its_source_and_no_other_action_takes_one() {
+        let (reply, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"D1",
+            "text":"CSV","proxy":"advisor session"}));
+        assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(
+            sent,
+            vec![
+                json!({"session":"s-1","op":"answer","question":"D1","text":"CSV",
+                "source":"proxy","proxy":"advisor session"})
+            ]
+        );
+        for action in ["next", "done", "status", "start", "refreeze"] {
+            let (reply, sent) =
+                call_tool(json!({"session":"s-1","action":action,"proxy":"advisor session"}));
+            assert!(sent.is_empty(), "{action}");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("proxy-answer-not-allowed"),
+                "{action}: {text}"
+            );
+        }
+        // Without `proxy`, an answer carries no source.
+        let (_, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"D1",
+            "text":"CSV"}));
+        assert!(sent[0].get("source").is_none(), "{sent:?}");
     }
 
     #[test]

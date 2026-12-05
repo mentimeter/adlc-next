@@ -162,6 +162,7 @@ impl Engine {
                         if question.id.starts_with("approval-") {
                             question.text.push_str(&approval_notice);
                             question.text.push_str(&crate::away::notice(st));
+                            question.text.push_str(&crate::proxy_answer::notice(st));
                         }
                         if crate::test_command::is_legacy_handover(&question)
                             && !st.test_command_recovery
