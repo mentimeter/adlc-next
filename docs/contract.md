@@ -4485,7 +4485,7 @@ It refuses, and writes nothing, in these cases:
 | `eval-reopen` | The run is an eval run (§7.5). |
 | `no-pull-request` | The run has no valid `pull-request.json`. |
 | `reopen-minimal` | The run took the `minimal` path, so it has no `build` to reopen. |
-| `not-certified` | The statement chain does not end with a certificate. |
+| `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
 | `head-moved` | HEAD, the recorded head or the pull request's head is not the certified commit. |
@@ -4524,6 +4524,9 @@ round:
 - It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
 - The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
 - When the round record cannot be read, the request refuses `evidence`, and the run stays finished.
+- Another `reopen` does not complete the round. It refuses `not-certified` and names `next` as the next action.
+
+The [reopen recovery vectors](../conformance/vectors/feedback/reopen-recover.jsonl) pin this completion.
 
 The round's `build` packet:
 
@@ -15503,7 +15506,8 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 - The gate accepts `feedback-round` statements (§9.2). For each step, it checks the latest statement, so a feedback
   round's statements replace the earlier ones of the same step.
 - So the gate judges only the last certificate. An earlier certificate never covers the head of a later round: until
-  the round's own certificate exists, the check fails.
+  the round's own certificate exists, the check fails. The
+  [feedback round vectors](../conformance/vectors/gate/feedback-round.jsonl) pin this rule.
 - Not built yet: the gate accepts statements written by any tool version that the release channel has published.
 
 #### Output
@@ -15520,7 +15524,8 @@ When the team rule text differs between the base and head of the pull request, t
 
 - The gate checks only the latest passing statement of the two steps. A step counts only when its latest statement
   passes. An eval on an earlier statement does not count. The conformance check is
-  `only_the_latest_review_eval_counts_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+  `only_the_latest_review_eval_counts_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and the
+  [review eval vectors](../conformance/vectors/gate/review-eval.jsonl) pin the rule.
 - The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
   and its `outcome` is `pass` or `warn`.
 - The team rule text at the statement's commit must equal the text at the head. An eval of earlier rule text does not
