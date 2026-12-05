@@ -192,14 +192,9 @@ fn history() -> (adlc_conformance::fixture::Scratch, String) {
         std::fs::write(root.join(file), text).unwrap();
     }
     let git = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(status.status.success(), "git {args:?}: {status:?}");
+        if let Err(error) = adlc_conformance::test_env::git_in(&root, args) {
+            panic!("git {args:?}: {error}");
+        }
     };
     git(&["init", "-q"]);
     git(&["add", "-A"]);
