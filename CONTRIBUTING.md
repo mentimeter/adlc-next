@@ -100,9 +100,12 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   It calls `test_env::git()` directly in the test function only when it needs the raw command. The same script
   rejects a local git helper in unit-test code.
 - A test whose code under test runs git in the test process starts with `test_env::in_git_isolated_child()`.
-- Run the tests with `cargo nextest run`. Its setup script [test-git-env.sh](scripts/test-git-env.sh) gives every test
-  process a git environment with no global or system config, ignore or attributes file. Product code that a test calls
-  in its own process runs git with that environment.
+- Run the tests with `cargo nextest run`. It is the supported test runner. Its setup script
+  [test-git-env.sh](scripts/test-git-env.sh) gives every test process a git environment with no global or system
+  config, ignore or attributes file. Product code that a test calls in its own process runs git with that environment.
+- Plain `cargo test` does not run the setup script. Its test processes are not isolated, so a global ignore or
+  attributes file on your computer can change a test.
+- A test that needs a global git config sets its own `GIT_CONFIG_GLOBAL` on the command or child process.
 - The test shards run with the global git config of
   [hostile-git-config.sh](scripts/hostile-git-config.sh): a failing hooks path, signing on, an identity only from
   config, and a global ignore and attributes file, also in `~/.config/git`. A test that reads the global git setup
