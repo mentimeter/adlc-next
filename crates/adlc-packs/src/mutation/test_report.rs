@@ -1,4 +1,5 @@
 //! Conservative evidence from this command's output, never saved result files.
+use std::collections::BTreeSet;
 
 pub(super) fn reports_passing_test(output: &str) -> bool {
     output.lines().map(strip_csi).any(|line| {
@@ -443,6 +444,110 @@ pub(crate) fn executed_files(output: &str) -> Option<Vec<adlc_mutator::TestFile>
     (listed == total).then(|| passed.into_iter().collect())
 }
 
+/// The path of a Jest `PASS` or `FAIL` line, without the time of a slow file.
+fn jest_file(line: &str, status: &str) -> Option<String> {
+    let path = line
+        .strip_prefix(&format!("{status} "))
+        .or_else(|| line.strip_prefix(&format!(" {status} ")))?
+        .trim();
+    let path = path
+        .strip_suffix(" s)")
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .map_or(path, |(path, _)| path);
+    (!path.is_empty() && !path.contains(char::is_whitespace)).then(|| path.to_owned())
+}
+
+/// The test files that a complete, passing default Jest report lists. The summary must
+/// say `Test Suites: N passed, N total`, and the report must hold one `PASS` line for
+/// each of the N files. Anything else gives none.
+fn jest_executed_files(output: &str) -> Option<Vec<adlc_mutator::TestFile>> {
+    let lines = output.lines().map(strip_csi).collect::<Vec<_>>();
+    let mut summaries = lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("Test Suites: "));
+    let summary = summaries.next()?;
+    if summaries.next().is_some()
+        || !lines
+            .iter()
+            .any(|line| line.starts_with("Ran all test suites"))
+    {
+        return None;
+    }
+    let (passed, total) = summary.trim().split_once(" passed, ")?;
+    let total = total.strip_suffix(" total")?;
+    let count = passed.parse::<usize>().ok().filter(|n| *n > 0)?;
+    if total.parse::<usize>().ok()? != count {
+        return None;
+    }
+    let mut files = std::collections::BTreeSet::new();
+    for line in &lines {
+        if jest_file(line, "FAIL").is_some() {
+            return None;
+        }
+        if let Some(file) = jest_file(line, "PASS") {
+            files.insert(file);
+        }
+    }
+    (files.len() == count).then(|| {
+        files
+            .into_iter()
+            .map(|file| adlc_mutator::TestFile {
+                file,
+                project: None,
+            })
+            .collect()
+    })
+}
+
+/// The test files that a verified default Jest failed-test report names in its `FAIL`
+/// lines.
+fn jest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
+    let lines = output.lines().collect::<Vec<_>>();
+    if !jest_failed(&lines) {
+        return None;
+    }
+    let files = lines
+        .iter()
+        .map(|line| strip_csi(line))
+        .filter_map(|line| jest_file(&line, "FAIL"))
+        .map(|file| adlc_mutator::TestFile {
+            file,
+            project: None,
+        })
+        .collect::<BTreeSet<_>>();
+    (!files.is_empty()).then_some(files)
+}
+
+/// The test files that a verified vitest failed-test report names in its `FAIL` headers.
+/// A header without a plain file label gives none.
+fn vitest_failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
+    let lines = output.lines().collect::<Vec<_>>();
+    if !vitest_failed(&lines) {
+        return None;
+    }
+    lines
+        .iter()
+        .map(|line| strip_csi(line))
+        .filter_map(|line| {
+            let header = line.trim().strip_prefix("FAIL  ")?;
+            let (label, _) = header.split_once(" > ")?;
+            Some(test_file(label))
+        })
+        .collect::<Option<BTreeSet<_>>>()
+        .filter(|files| !files.is_empty())
+}
+
+/// The test files with passing tests that a complete, passing report of Vitest or Jest
+/// lists.
+pub(crate) fn passed_files(output: &str) -> Option<Vec<adlc_mutator::TestFile>> {
+    executed_files(output).or_else(|| jest_executed_files(output))
+}
+
+/// The test files that a verified failed-test report of Vitest or Jest names as failed.
+pub(crate) fn failed_files(output: &str) -> Option<BTreeSet<adlc_mutator::TestFile>> {
+    vitest_failed_files(output).or_else(|| jest_failed_files(output))
+}
+
 pub(crate) fn strip_csi(line: &str) -> String {
     let mut chars = line.chars().peekable();
     let mut plain = String::with_capacity(line.len());
@@ -463,7 +568,7 @@ pub(crate) fn strip_csi(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{executed_files, killing_file, reports_failed_test};
+    use super::{executed_files, failed_files, killing_file, passed_files, reports_failed_test};
     use adlc_mutator::TestFile;
 
     fn file(file: &str, project: Option<&str>) -> TestFile {
@@ -669,5 +774,54 @@ mod tests {
         }
         let grouped = "RUN  v3.2.4\nFailed Tests 2\nFAIL  example.test.ts > first\nFAIL  example.test.ts > second\nAssertionError: unequal\nTest Files  1 failed (1)\nTests  2 failed (2)";
         assert!(reports_failed_test(grouped));
+    }
+
+    #[test]
+    fn failed_and_passed_files_read_whole_vitest_and_jest_reports() {
+        let two = include_str!("../../tests/fixtures/vitest-3.2.7-two-files.txt");
+        assert!(reports_failed_test(two));
+        assert_eq!(killing_file(two), None);
+        assert_eq!(
+            failed_files(two),
+            Some(
+                [
+                    file("tests/discount.test.ts", None),
+                    file("tests/line.test.ts", None)
+                ]
+                .into()
+            )
+        );
+        let jest = include_str!("../../tests/fixtures/jest-29.7-two-files.txt");
+        assert!(reports_failed_test(jest));
+        assert_eq!(
+            failed_files(jest),
+            Some(
+                [
+                    file("tests/discount.test.ts", None),
+                    file("tests/line.test.ts", None)
+                ]
+                .into()
+            )
+        );
+        let pass = include_str!("../../tests/fixtures/jest-29.7-pass.txt");
+        let files = passed_files(pass).unwrap();
+        assert_eq!(files.len(), 8);
+        assert!(files.contains(&file("tests/cart.test.ts", None)));
+        assert_eq!(failed_files(pass), None);
+        // A vitest report reads as before.
+        let vitest = include_str!("../../tests/fixtures/vitest-3.2.4-related-pass.txt");
+        assert_eq!(passed_files(vitest), executed_files(vitest));
+        // A failed run, a cut report or a report with a second summary lists no passed file.
+        assert_eq!(passed_files(jest), None);
+        assert_eq!(passed_files(two), None);
+        let cut = pass
+            .lines()
+            .take_while(|line| !line.starts_with("Ran all"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(passed_files(&cut), None);
+        assert_eq!(passed_files(&format!("{pass}\n{pass}")), None);
+        let short = pass.replacen("PASS tests/cart.test.ts", "", 1);
+        assert_eq!(passed_files(&short), None);
     }
 }

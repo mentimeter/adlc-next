@@ -1,0 +1,14 @@
+PASS tests/validate.test.ts
+PASS tests/discount.test.ts
+PASS tests/tax.test.ts
+PASS tests/shipping.test.ts
+PASS tests/round.test.ts
+PASS tests/line.test.ts
+PASS tests/format.test.ts
+PASS tests/cart.test.ts
+
+Test Suites: 8 passed, 8 total
+Tests:       23 passed, 23 total
+Snapshots:   0 total
+Time:        0.861 s, estimated 1 s
+Ran all test suites.

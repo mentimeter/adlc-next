@@ -125,8 +125,15 @@ pub struct Switch {
     /// Words added to the pack's `syntaxCheck`, so each error is one line that starts with
     /// its file and line.
     pub check_args: Vec<String>,
-    /// The text that follows `<file>:<line>:<column>` in the line of an error.
+    /// The text that follows `<file>:<line>:<column>`, or `<file>(<line>,<column>)`, in the
+    /// line of an error.
     pub check_error: String,
+    /// The command that checks the switched copy in place of the pack's `syntaxCheck`.
+    pub check_command: Option<String>,
+    /// Words that run the named test files in place of the form's `args`. `{files}` stands
+    /// for the files, one word each. With them, each test file is a unit, the runner's report
+    /// names the units, and the check runs before the tests.
+    pub files: Option<Vec<String>>,
 }
 /// How the core measures which test units run each line, so a mutant can first run only the
 /// units that cover its line (contract, "Mutation: covering tests").
@@ -670,7 +677,11 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                                 (text("name"), text("value"))
                             })
                             .collect(),
-                        list: word_list(&format!("{field}/list"), &switch["list"])?,
+                        list: switch
+                            .get("list")
+                            .map(|list| word_list(&format!("{field}/list"), list))
+                            .transpose()?
+                            .unwrap_or_default(),
                         units: switch["units"]
                             .as_array()
                             .into_iter()
@@ -693,8 +704,27 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                             &switch["check"]["args"],
                         )?,
                         check_error: switch["check"]["error"].as_str().unwrap_or("").to_owned(),
+                        check_command: switch["check"]["command"].as_str().map(str::to_owned),
+                        files: switch
+                            .get("files")
+                            .map(|files| word_list(&format!("{field}/files"), files))
+                            .transpose()?,
                     };
-                    if package.is_none()
+                    let files_ok = found.files.as_ref().is_none_or(|words| {
+                        words.iter().filter(|word| *word == "{files}").count() == 1
+                            && words
+                                .iter()
+                                .all(|word| !word.contains('{') || word == "{files}")
+                    });
+                    // A form without `files` builds and lists its units with its own words.
+                    let units_ok = found.files.is_some()
+                        || !(found.env.is_empty() || found.list.is_empty() || found.units.is_empty());
+                    if (package.is_none() && found.files.is_none())
+                        || !files_ok
+                        || !units_ok
+                        || found.check_command.as_deref().is_some_and(|command| {
+                            command.trim().is_empty() || command.contains(['\0', '\r', '\n', '{'])
+                        })
                         || found.env.iter().any(|(_, value)| {
                             value.contains(['\0', '\r', '\n'])
                                 || value.replace("{dir}", "").contains(['{', '}'])
@@ -712,7 +742,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         || found.check_error.contains(['\0', '\r', '\n'])
                     {
                         return Err(error(format!(
-                            "/mutation/{field}: only a form with package has switch. env values may contain {{dir}}. A units entry may contain {{name}} once, as its own word. check needs args and a one-line error text. No other word has a placeholder."
+                            "/mutation/{field}: only a form with package or files has switch. env values may contain {{dir}}. A units entry may contain {{name}} once, as its own word, and files contains {{files}} once, as its own word. A form without files needs env, list and units. check needs args and a one-line error text, and its command is one line. No other word has a placeholder."
                         )));
                     }
                     Ok(found)

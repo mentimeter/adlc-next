@@ -247,6 +247,9 @@ pub(crate) struct Planned {
     pub coverage: Option<manifest::Coverage>,
     /// How to build the mutants behind switches, when the form says how.
     pub switch: Option<manifest::Switch>,
+    /// The rendered words before the form's arguments. A switch form with `files` puts its
+    /// words after them.
+    pub prefix: Vec<String>,
 }
 
 /// The commands that list the tested packages and the dependents of one package, and the
@@ -373,6 +376,7 @@ fn plan_file(
         keep,
         coverage: rule.coverage.clone(),
         switch: rule.switch.clone(),
+        prefix,
     })
 }
 
@@ -507,8 +511,13 @@ fn script_plan(
             dependents: None,
             keep: Vec::new(),
             coverage: None,
-            // A script plan has no switch form: its mutants run the classic way.
-            switch: None,
+            // Only a form that names its test files can switch here: the words of a test
+            // file follow the script's own words, as the form's arguments do.
+            switch: rule.switch.clone().filter(|form| form.files.is_some()),
+            prefix: render_prefix(words, program)?
+                .into_iter()
+                .chain(run.separator.iter().map(|word| (*word).to_owned()))
+                .collect(),
         });
     }
     if run.hooks {

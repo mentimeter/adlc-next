@@ -2848,3 +2848,6 @@ mod switched_tests;
 
 #[cfg(all(test, unix))]
 mod parallel_tests;
+
+#[cfg(test)]
+mod switched_files_tests;

@@ -102,6 +102,8 @@ impl Switched {
                 rest: vec![],
                 check_args: vec!["--short".into()],
                 check_error: ": error".into(),
+                check_command: None,
+                files: None,
             }),
             ends_with: vec!["helper".into(), "run".into()],
             args: vec!["run".into(), "--scoped".into(), "{package}".into()],

@@ -181,7 +181,7 @@
               "switch": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["env", "list", "units", "check"],
+                "required": ["check"],
                 "properties": {
                   "env": {
                     "type": "array",
@@ -211,11 +211,13 @@
                     }
                   },
                   "rest": { "$ref": "#/$defs/words" },
+                  "files": { "$ref": "#/$defs/words" },
                   "check": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["args", "error"],
                     "properties": {
+                      "command": { "type": "string", "minLength": 1 },
                       "args": { "$ref": "#/$defs/words" },
                       "error": { "type": "string", "minLength": 1 }
                     }

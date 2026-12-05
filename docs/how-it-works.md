@@ -199,8 +199,9 @@ The core runs every check itself and reads the exit code. The agent cannot repor
   A good test fails for each one. A surviving change means a test is too weak.
   The mutator uses [tree-sitter](https://tree-sitter.github.io) grammars, compiled to WebAssembly.
   They run sandboxed and give the same result on every platform.
-  For Rust, the core builds all the changes once into a private copy of the source, each behind a switch.
-  Then a change costs one test run, not a rebuild. See [the contract](contract.md#mutation-switched-build).
+  For Rust and TypeScript, the core writes all the changes once into a private copy of the source, each behind a
+  switch. Then a change costs one test run of the tests that reach it, not a rebuild. See
+  [the contract](contract.md#mutation-switched-build).
 - **Review.** AI reviewers, each with one focus. A verifier filters their findings, and a fixer fixes the
   confirmed ones. By default, fixes are reviewed once, then the run moves on.
 
