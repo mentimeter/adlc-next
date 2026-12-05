@@ -911,12 +911,11 @@ impl Engine {
             let route_notice =
                 crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
             // A base key that this core does not know: the core is older than the repository.
-            let core_notice = crate::stale_core::start_notice(
-                repo,
-                &st,
-                no_approve_action(&st)
-                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok()),
-            );
+            let claude_code = no_approve_action(&st)
+                || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok());
+            let core_notice = crate::stale_core::start_notice(repo, &st, claude_code);
+            // A core built from another commit than the run's base.
+            let build_notice = crate::stale_core::build_base_notice(repo, &st, claude_code);
             for notice in [
                 base_notice,
                 base_tests_notice,
@@ -924,6 +923,7 @@ impl Engine {
                 grant_notice,
                 route_notice,
                 core_notice,
+                build_notice,
             ]
             .into_iter()
             .flatten()

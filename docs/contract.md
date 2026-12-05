@@ -2673,6 +2673,25 @@ says to call done. The next call reuses the saved baseline and gives mutants nea
 not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
 
+#### Mutation: survivors as they are found
+
+A mutant that survives in a call is printed on stderr as soon as `result.json` holds its outcome. The agent can then
+start on its tests while the other mutants run. stdout keeps only the JSON verdict.
+
+`Mutant survived at <file>:<line>: <id> (<original> → <replacement>)`
+
+- The text after the second colon is the same entry that the refusal with the cause `mutants-survived` lists.
+- A mutant that a parallel worker decides is printed when the call keeps that outcome.
+- A cut mutant stays `pending` and is not printed.
+- A carried or cached survivor is not printed again. The refusal at the end of the step lists every survivor without a
+  valid explanation, carried and cached ones included.
+- A call that the budget cuts has already printed the survivors that it found before the cut.
+
+The pinning tests are `each_survivor_is_reported_when_it_is_decided_before_the_pass_ends` and
+`a_cut_mutant_is_not_reported` in [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs), and
+`survivors_are_printed_as_found_and_match_the_refusal` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
+
 #### Mutation: the per-mutant limit and the cache
 
 The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. The test command and any classification check share
@@ -3026,6 +3045,38 @@ This can add survivors. A kill needs a related command that passed on the unmuta
 Each attempted mutant records `tests` (`related`, `selected`, `recheck` or `covering`) and the command that decided
 its outcome.
 
+When no file of the call has a related command, `result.json` saves why under `relatedUnavailable`. The step summary
+then ends with one line, `related unavailable: <reason>`. When a file has a related command, the summary has no such
+line. A call with no pending mutant keeps the saved reason. The reason is the first one that the core finds, in file
+order:
+
+| Reason | When |
+|---|---|
+| `no pack owns the file` | No pack of the run owns the file. |
+| `the pack names no related tests` | The pack of the file has no related form. |
+| `the test command does not end in a runner form that the pack knows` | No form matches the selected command, or a word around the runner is not one that the form allows. |
+| `a word of the test command cannot be passed on as one plain word` | A word of the related command would need quotes. |
+| `the file is not inside the folder that the test command names` | The folder checks fail. |
+| `the core cannot read the package name of the file` | The Rust pack finds no single plain package name. |
+| `the package manager does not pass arguments through to the script` | The selected command has words after the script name, or the manager cannot take them. |
+| `the package script is not the same at the run base and in the working tree` | The script changed, or one side lacks it. |
+| `the package script is not plain words` | The script's text fails the plain-words rule. |
+| `the package script does not start with a runner that the pack knows` | No form of the pack starts the script's text. |
+| `the package script has an option that the pack does not allow` | A word after the runner is not in `scriptOptions`. |
+| ``the package script has a pre or post script, which `exec` leaves out`` | The run through `exec` would leave out a hook. |
+| ``the package manager has no `exec` form that runs in the script's folder`` | For example `yarn --cwd <dir> test` or `npm --prefix <dir> test`. |
+| ``the pack does not allow the `exec` form of the package manager`` | The `exec` words are not one of the pack's `mutation.relatedPrefixes`. |
+| `the one-off reply has no run base to check the package script` | The one-off mutation reply runs a script. |
+| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, or the related command would run every tested package. |
+| `the related command builds other features than the selected command` | A same-build check fails. |
+| `the related baseline did not pass or found no test` | The related baseline fails or finds no test. |
+| `no time was left for the related baseline` | The deadline came before the related baseline. |
+
+The cases of the planning reasons are in
+[`related-unavailable.jsonl`](../conformance/vectors/mutator/related-unavailable.jsonl), checked by
+`related_unavailable_vectors_hold` in
+[`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
+
 The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs), with
 `rust_related_scoped_command_runs_only_the_mutated_crate`,
 `rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
@@ -3078,8 +3129,10 @@ switch as its test.
   mutant's number, the name of the thread and the path of the program, with a tab between them. A thread without a
   name, or with a tab or a line end in its name, writes an empty name. The Rust test runner names the thread of each
   test after the test. The record is the file that the variable of the switch names: the number of a test unit, or `0`
-  for the `rest` run and the whole command. Without that variable, the record is the file `none`. The environment adds only this to the
-  switch. A process that cannot write its record stops with a failure.
+  for the `rest` run and the whole command. Without that variable, the switch reads the number of a test unit from
+  the file `unit` beside `active`, at the same first reach, and writes an empty thread name. When that file names no
+  unit, the record is the file `none`. The environment adds only this to the switch. A process that cannot write its
+  record stops with a failure.
 - With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
   variable.
 - With any other value, the switch is off and nothing is recorded.
@@ -3091,7 +3144,7 @@ The template of the TypeScript pack reads the same file, with the same values:
 - It reads the file and appends its records with `node:fs`, which it gets from `process.getBuiltinModule`. Without
   `node:fs`, the switch throws an error, so the run fails.
 - It reads the variable from `process.env`. A record line holds only the mutant's number, because every test process
-  is the same program.
+  is the same program. It does not read the file `unit`, so without the variable its record is `none`.
 - A process that cannot write its record stops with `process.abort()`.
 
 **The switch name.** The name of the variable and of the folder that holds `active` is `ADLC_SWITCH_` and 16 random
@@ -3160,9 +3213,20 @@ The reach record of a mutant is **complete** when all of these hold:
 
 - Every unit of the full command ran alone and passed, and each of its records could be read whole.
 - The file `none` does not hold the mutant. A process wrote there because it did not have the variable of its test
-  unit, such as a program that a test starts with a cleared environment.
+  unit and reached the switch while no unit ran alone, such as a program that a unit left running.
 - In the `rest` run, or in the baseline of the whole command, no program reached the mutant that no unit run shows
   for that mutant. Such a program belongs to a test that is no unit, such as a documentation test.
+
+**The unit file.** The reach map runs one unit at a time, never two at once.
+
+- Before a unit runs alone, the core writes the number of that unit to the file `unit`. When the run ends, the core
+  empties the file. In the build, the `rest` run and the baseline, the file is empty.
+- So a program that a test starts with a cleared environment writes to the record of its own unit. Its units then
+  decide the mutant, as for any other process of the unit.
+- A program that outlives its unit and reaches a switch later writes to the record of a later unit, or to `none`. A
+  later unit then also runs for that mutant, and `none` makes the record incomplete. Neither lets a mutant survive
+  without a run of the tests that reached it.
+- Such a line has no thread name, so it names no test (see the test map).
 
 **The test map.** The test map says which single tests reached each mutant in the runs of the units. A line of a
 unit's record **names a test** when its thread name is the name of a test that passed in that unit's run. A passed-test
@@ -3171,7 +3235,7 @@ the name of the first thread of any program.
 
 - A mutant is in `tests`, with the names of its tests, when every line of every unit's record for it names a test.
 - Any other line puts the mutant in `unattributed`. Such a line comes from a thread that a test starts, from a program
-  that a test starts with the variable of its unit, or from a record without thread names. The units of such a mutant
+  that a test starts, with or without the variable of its unit, or from a record without thread names. The units of such a mutant
   still run, when its reach record is complete.
 - `select` holds the pack's `stopAt.alone` words, which run named tests alone. It is `null` when those words have no
   `{test}`.
@@ -3257,7 +3321,7 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
   `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
   `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
-  `rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides`,
+  `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
   `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
@@ -3276,7 +3340,11 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `a_test_whose_name_starts_another_name_runs_alone_by_its_exact_name`,
   `a_test_that_starts_a_child_or_a_thread_keeps_its_reach_and_its_units_run`,
   `a_test_that_panics_in_setup_keeps_its_reach`, `an_incomplete_record_runs_the_whole_command_and_no_single_test`,
-  `a_run_of_single_tests_without_their_result_lines_proves_nothing` and `the_test_map_is_a_stage_of_its_own` in
+  `a_run_of_single_tests_without_their_result_lines_proves_nothing`, `the_test_map_is_a_stage_of_its_own`,
+  `a_program_with_a_cleared_environment_writes_to_the_unit_that_runs_alone`,
+  `a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit`,
+  `a_program_that_writes_after_the_units_ran_makes_the_record_incomplete` and
+  `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
   [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
@@ -5115,6 +5183,23 @@ A `config` refusal whose message names an unknown key changes by the order:
 - Only an order of older says that the core is older. An unknown order keeps the original message, because the key
   can be a typo.
 - The harness only picks the route text. Nothing here installs a core or widens what the agent may run.
+
+#### A core built from another commit than the run's base
+
+A run checks its change with the running core. When the adlc-next source tree runs on itself, the core can come from
+another commit than the run's base. `start` then says so.
+
+- `start` compares the core's build commit with the run's base. When they differ, it adds a notice to its reply's
+  `notice`. The run still starts.
+- The notice says "This core's build commit <short commit> <order> the run's base <short base>, so the run checks its
+  change with a core built from another commit. The run still starts." `<order>` is `is behind`, `is ahead of` or
+  `has diverged from`.
+- The notice then names the supported way to a core for the base: "For a core built from the run's base, update the
+  core from main just before start, which bases the run on the newest main." The update routes follow, as in "A core
+  older than the repository".
+- A core without a build commit, a build commit that the checkout does not hold, and an eval run get no notice.
+- A run never rebuilds or replaces its own core. Updating the core stays reserved for the owner (§8, "Updating the
+  core"). The guard's denial of an agent's core update names the same way to a core for the run's base.
 
 #### Report a problem: `adlc-next report`
 
@@ -8524,6 +8609,9 @@ When a repair is needed, `start` refuses:
 - an unsafe Git filter;
 - an ignore rule that the root file cannot fix.
 
+On a branch with no commit, `start` never makes the repair commit. It refuses `run-documents-ignored`, also when the
+rule is in the owner's global ignore file. The refusal names the rule and the lines to commit in `.gitignore`.
+
 Other repair rules:
 
 - The repair may reveal changes that were ignored before. The clean-tree check still refuses them. The repair commit
@@ -9842,6 +9930,18 @@ The core answers in order. So no other request runs a timer until the late reply
 
 When the core stops, the outage rule applies, as for any failed core. The error then says to call `status` before
 retrying `start` or `answer`, and `next` before retrying `done`, `approve` or `confirm`.
+
+The error starts with the cause of the stop. Each cause has its own text:
+
+| Cause | The error starts with |
+|---|---|
+| No reply came within the wait after a missed limit | `adlc-next did not answer after its time limit, so the plugin stopped it.` |
+| The core exited or closed its output | `adlc-next exited with code <code>.`, `adlc-next exited by signal <signal>.`, or `adlc-next exited or closed its output.` when the adapter cannot read the code |
+| A line is not JSON, names another request, or is an invalid limit line | `adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.` |
+
+- When the core closes its output before it exits, the adapter waits up to 1 s for the exit code.
+- A missed limit that keeps the core is not a stop. Its rejection says that the core is still running, as the list at the
+  start of this section says.
 
 A late reply still settles the adapter's own records, though the request was already rejected:
 
@@ -11866,6 +11966,10 @@ real place on disk must also be inside the folder. These writes keep the denial 
 - a link or hard link made in the folder, and a removal or move of a path in it;
 - any write during the test config repair, as for `harnessOwned`.
 
+A shell line whose writes the guard cannot find stays denied when it saves its output in the scratchpad, such as
+`adlc-next next > <scratchpad>/next.txt`. The next action of that denial names the scratchpad folder and the file tools.
+The agent runs the command without saving its output, then writes the output to the scratchpad with a file tool.
+
 The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
@@ -12366,6 +12470,10 @@ Rules for the denials:
   `adlc-next update` in their own terminal for a local session, and the `adlc-next update --remote` command from
   `updateElsewhere` for a release build in a run. Otherwise, the owner starts a new session in an environment that
   builds from main. `adlc-next update` without a terminal gives the same next action when it runs under Claude Code.
+- Under every harness, the next action also says how to get a core for a run's base: "For a core built from a run's
+  base, the owner builds from main just before `start`, which bases the run on the newest main." It adds that `start`
+  reports a core whose build commit differs from the run's base, and that a run never rebuilds or replaces its own
+  core.
 - Claude Code's question prompt does not offer a core update. A process that the guard does not see could forge
   its hooks (§8, "Plan approval through the prompt"), and an install runs code on the machine.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."
@@ -15410,6 +15518,9 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 When the team rule text differs between the base and head of the pull request, the gate needs a passing `review` or
 `second-opinion` statement whose `review-eval` evidence passed (§11.2, "Review eval in a run").
 
+- The gate checks only the latest passing statement of the two steps. A step counts only when its latest statement
+  passes. An eval on an earlier statement does not count. The conformance check is
+  `only_the_latest_review_eval_counts_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 - The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
   and its `outcome` is `pass` or `warn`.
 - The team rule text at the statement's commit must equal the text at the head. An eval of earlier rule text does not

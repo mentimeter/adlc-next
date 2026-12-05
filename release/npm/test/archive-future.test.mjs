@@ -147,7 +147,8 @@ for (const [kind, guard, replacement] of [
 
 test('future release stages only the public archive artifact', () => {
   const workflow = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-  const release = workflow.split('\n  release:\n')[1].split('\n  npm-publish:\n')[0];
+  const release = workflow.split('\n  release:\n')[1].split('\n      - name: Publish platform packages, then the launcher\n')[0];
+  assert.ok(release.includes('\n      - name: Stage the verified archives\n'));
   assert.match(release, /name: archives/);
   assert.doesNotMatch(release, /name: binaries|SHA256SUMS\.archives/);
   assert.match(release, /sha256sum -c --strict SHA256SUMS/);

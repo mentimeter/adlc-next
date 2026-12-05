@@ -11,7 +11,7 @@ pub mod substitute;
 mod switched;
 pub use switched::{Site, SwitchVars, Switched};
 pub mod wasm;
-pub use run::{Leftover, Pending, expected, pending, recover, run, save};
+pub use run::{Leftover, Pending, expected, pending, recover, run, run_reporting, save};
 
 #[derive(Debug, Clone)]
 pub struct MutatorError {
