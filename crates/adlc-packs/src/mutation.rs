@@ -124,6 +124,7 @@ pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
 }
 pub(crate) mod related;
 pub(crate) mod switched;
+pub(crate) mod switched_workers;
 pub(crate) mod test_report;
 pub use switched::verdict_reply as switch_verdict_reply;
 
@@ -1018,6 +1019,36 @@ pub fn mutate_reply(input: &Value) -> Value {
                 );
             }
         }
+        // The one-off reply runs the workers of the switched build only when the caller
+        // asks for them, with a count or `auto`.
+        let mut by_workers = 0;
+        if let Some(build) = &build {
+            let workers = match &input["workers"] {
+                Value::Null => 1,
+                value => config::mutation_workers_from(
+                    &json!({"mutation":{"workers":value}}).to_string(),
+                )?,
+            };
+            if workers > 1 {
+                let state = one_off_switched(top)?;
+                by_workers = switched_workers::run(
+                    &switched_workers::Batch {
+                        top,
+                        state: &state,
+                        logs: &state.join("logs"),
+                        command,
+                        related: &prepared.related,
+                        packs,
+                        deadline,
+                        timeout: timeout(baseline),
+                        workers,
+                        cores: config::cores(),
+                    },
+                    build,
+                    &mut generated.mutants,
+                )?;
+            }
+        }
         let mut runner = CommandRunner {
             top,
             command,
@@ -1051,7 +1082,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             let _ = fs::remove_dir_all(one_off_switched(top)?);
         }
         Ok(
-            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record}),
+            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record,"byWorkers":by_workers}),
         )
     })
 }
@@ -2581,7 +2612,8 @@ fn mutation_check(
             .filter(|m| m.command.is_some())
             .count();
         let workers = parallel::workers_at_base(ctx.top, &base)?;
-        // The mutants of a switched build run one after the other, never in worker copies.
+        // The mutants of a switched build never run in worker copies. Workers of the
+        // switched build share its copy instead.
         let sequential = rechecks
             .keys()
             .chain(subsets.keys())
@@ -2612,6 +2644,26 @@ fn mutation_check(
         } else {
             0
         };
+        let decided = decided
+            + match &build {
+                Some(build) if workers > 1 => switched_workers::run(
+                    &switched_workers::Batch {
+                        top: ctx.top,
+                        state: &state,
+                        logs: &ctx.run_dir.join("output/mutation"),
+                        command: &command,
+                        related: &prepared.related,
+                        packs,
+                        deadline: ctx.deadline,
+                        timeout: timeout(baseline),
+                        workers,
+                        cores: config::cores(),
+                    },
+                    build,
+                    &mut generated.mutants,
+                )?,
+                _ => 0,
+            };
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,

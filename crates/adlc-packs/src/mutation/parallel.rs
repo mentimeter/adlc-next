@@ -439,7 +439,7 @@ fn worker(
 
 /// Saves the mutants into the call's `result.json`, as the sequential loop does after
 /// each mutant.
-fn save(state: &Path, mutants: &[Mutant]) -> Result<(), MutatorError> {
+pub(crate) fn save(state: &Path, mutants: &[Mutant]) -> Result<(), MutatorError> {
     let error = |e: String| MutatorError::new(format!("Cannot save the mutation result: {e}."));
     let mut result = match fs::read(state.join("result.json")) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e| error(e.to_string()))?,
@@ -609,7 +609,7 @@ fn link(_: &Path, _: &Path) -> std::io::Result<()> {
 /// One entry of a worker copy: a folder, a link with its target, or a file with the
 /// digest of its bytes and whether it may run.
 #[derive(Debug, PartialEq, Eq)]
-enum Entry {
+pub(crate) enum Entry {
     Dir,
     Link(PathBuf),
     File(Vec<u8>, bool),
@@ -617,7 +617,10 @@ enum Entry {
 
 /// Every entry of a worker copy, without following links. The contents of the worker's
 /// own cache folders do not count.
-fn snapshot(tree: &Path, modules: &[SharedFolder]) -> std::io::Result<BTreeMap<PathBuf, Entry>> {
+pub(crate) fn snapshot(
+    tree: &Path,
+    modules: &[SharedFolder],
+) -> std::io::Result<BTreeMap<PathBuf, Entry>> {
     fn walk(
         dir: &Path,
         caches: &BTreeSet<PathBuf>,

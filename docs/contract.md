@@ -3082,6 +3082,11 @@ switch as its test.
   switch. A process that cannot write its record stops with a failure.
 - With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
   variable.
+- With the value `workers`, the process reads its worker's value in its place (see "Mutation: parallel workers"). The
+  value is in the variable with the switch name and `_ON`. Without that variable, on Linux, the process reads the
+  same variable of its nearest parent process that has it, from `/proc`. So a program that a test starts with a
+  cleared environment reads the value of its test. A process that finds neither appends the mutant's number to the
+  file `stray`, beside `active`, and runs the original. A process that cannot append it stops with a failure.
 - With any other value, the switch is off and nothing is recorded.
 
 The template of the TypeScript pack reads the same file, with the same values:
@@ -3226,7 +3231,8 @@ mutant.
 The step summary names how many mutants each path decided, how many of them ran only single tests, the time of the
 stages and, when the switched build is not used, the reason from `note`.
 
-The mutants of a switched build run one after the other, never in worker copies.
+The mutants of a switched build never run in worker copies. Workers of the switched build share its copy and its
+build instead (see "Mutation: parallel workers").
 
 **A form with test files.** A runner that loads the source when a test runs needs no build. The TypeScript forms of
 Vitest and Jest name their test files with `files`, and these rules replace the build and the failed-test line:
@@ -3565,6 +3571,9 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   - `check` has `args` and `error`, and an optional `command`. `args` are the words that the core adds to the check
     command on the copy. That command is `command`, or else `syntaxCheck`. `error` is the text after
     `<file>:<line>:<column>` or `<file>(<line>,<column>)` in the output line of an error.
+  - `workers` is optional, for a form without `files`. It allows workers of the switched build. Its optional
+    `threads` names the variable that caps the test threads of each worker, in capital letters, digits and
+    underscores. See "Mutation: parallel workers".
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
@@ -3577,19 +3586,26 @@ The manifest loader refuses unknown or malformed keys. The mutation code holds n
 
 #### Mutation: parallel workers
 
-A worker is a copy of the tree in which the core runs mutants, so that several mutants run at the same time. Workers
-change only the speed of the step. A worker decides an outcome only when the sequential loop would decide the same.
+A worker runs mutants at the same time as other workers. A worker of the classic path has its own copy of the tree.
+Workers of the switched build share that build (see "Workers of the switched build" below). Workers change only the
+speed of the step. A worker decides an outcome only when the sequential loop would decide the same.
 
-Workers run only when all of these hold:
+The repository setting `mutation.workers` in `.adlc/config.json` at the run base gives the number of workers:
 
-- The repository setting `mutation.workers` in `.adlc/config.json` at the run base is an integer from 2 to 8. Absent
-  means 1, and 1 turns workers off. Any other value refuses the step, and the next action names the allowed values. A
-  change to the file during the run does not change the setting.
+- It is an integer from 2 to 8, or `auto`. Absent means 1, and 1 turns workers off.
+- Any other value refuses the step, and the next action names the allowed values.
+- A change to the file during the run does not change the setting.
+- `auto` is half of the cores that the core's process may use, from 1 to 8. The count follows the process's CPU
+  affinity and, on Linux, the CPU quota of its cgroup. The other half is headroom for the threads of each test run
+  and for the programs that tests start.
+- The core uses the smallest of the setting, the number of mutants that the workers may run and the number of cores.
+
+Workers in copies run only when all of these hold:
+
+- The setting gives at least 2 workers.
 - The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust pack does not.
 - The mutant is `pending` and has no recheck plan and no covering tests.
 - At least two such mutants are pending, the machine has at least two cores, and it supports symbolic links.
-
-The core uses the smallest of the setting, the number of such mutants and the number of cores.
 
 Each worker gets its own copy:
 
@@ -3647,6 +3663,34 @@ The core removes the copies after the workers stop, and at the start of each mut
 that `workers.json` records and each folder in the run's parent folder, and never follows a link. So a cut or killed
 call leaves a mutant in no file after the next call starts. A copy is never in the builder's tree.
 
+**Workers of the switched build.** The mutants of a ready switched build (see "Mutation: switched build") can run in
+workers too. These workers share the one copy and the one build, so nothing builds again. They run before the
+sequential loop, after the workers in copies.
+
+- They run when the setting gives at least 2 workers, the switch form of the mutant's full command has `workers`, and
+  at least two such mutants with a switch are pending. The Rust pack's form has `workers`. The TypeScript forms do
+  not.
+- Each worker's test runner gets the cores divided by the workers, at least 1, in the variable that `workers.threads`
+  names. The Rust pack names `RUST_TEST_THREADS`. So the workers times the threads is about the number of cores.
+- While the workers run, the active file holds `workers`. Each worker gives the commands that it runs among the
+  others its own value, in the variable with the switch name and `_ON`. The value is the active mutant, or empty for
+  the switch off. So no worker sees the switch of another worker.
+- A worker runs **alone** while no other worker runs a test. It then sets the active file as the sequential loop
+  does, without the cap on threads, and sets `workers` again after the run.
+- A worker decides a mutant by the verdict rules of the switched build. It keeps only a `killed` or `survived`
+  outcome. A mutant that would run the classic path, a cut run and an error leave the mutant `pending`. This
+  covers a run that does not finish within the limit, which the load of the other workers can cause. The sequential
+  loop then decides the mutant alone.
+- A `survived` outcome counts as it is. A `killed` outcome counts only when the worker runs the mutant again alone
+  and gets `killed` again. The mutant then records that second run. Otherwise it stays `pending`.
+- A run among the others counts only when the file `stray` did not grow while it ran. Otherwise a process did not
+  find its worker's value, so the worker runs that mutant again alone. Each later mutant of the call then runs
+  alone.
+- The core compares every file of the copy, with its bytes and mode, before and after the workers. A change means
+  that a test wrote into the shared copy and could have changed the verdict of another worker. Then the core keeps
+  none of the workers' outcomes, and the sequential loop runs those mutants again.
+- Each worker writes its test output to `output/mutation/worker-<n>/test.log` in the run folder.
+
 The tests in [`parallel_tests.rs`](../crates/adlc-packs/src/mutation/parallel_tests.rs) pin these rules:
 `workers_decide_the_same_verdicts_as_the_sequential_loop_and_never_write_the_builders_tree`,
 `a_cut_batch_leaves_no_mutated_file_and_the_next_call_finishes_with_the_same_verdicts`,
@@ -3660,6 +3704,15 @@ The tests in [`parallel_tests.rs`](../crates/adlc-packs/src/mutation/parallel_te
 `mutation_workers_come_from_the_config_at_the_run_base` in [`config.rs`](../crates/adlc-packs/tests/config.rs) and the
 `tool-before.mutant-worker-copy-*` vectors in
 [`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl) pin the setting and the guard.
+`mutation_workers_can_follow_the_cores` in [`config.rs`](../crates/adlc-packs/tests/config.rs) pins `auto`. The workers
+of the switched build are pinned by `switched_workers_decide_the_same_verdicts_as_one_worker`,
+`a_switched_kill_under_load_counts_only_when_it_fails_again_alone`,
+`a_process_without_its_workers_value_makes_each_mutant_run_alone`,
+`a_test_that_writes_into_the_shared_copy_discards_the_workers_verdicts` and
+`workers_share_the_cores_and_need_two_mutants` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and by
+`rust_workers_decide_the_same_verdicts_as_one_worker` in
+[`mutation_switched.rs`](../crates/adlc-packs/tests/mutation_switched.rs), with the real toolchain.
 
 #### Mutation: files that are not mutated
 
@@ -3801,6 +3854,8 @@ progress.
   with the switch off, so it can never kill.
 - **Thread names.** A test that starts a thread with the name of another test of its unit gives its reach to that
   test. Then the test that started the thread does not run for the mutant. That can add a survivor, never a kill.
+- **Workers without `/proc`.** Outside Linux, a program that a test starts with a cleared environment cannot find its
+  worker's value. It writes to `stray`, so each later mutant of the call runs alone. That costs time, not a verdict.
 - **Tests that cannot run alone.** A documentation test of the Rust pack cannot run alone by its name. So a mutant that
   only such a test kills runs the whole command on the copy and then the classic path.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then

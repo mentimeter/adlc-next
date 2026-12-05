@@ -81,7 +81,8 @@
             { "kind": "bin", "select": ["--bin", "{name}"] }
           ],
           "rest": ["--doc"],
-          "check": { "args": ["--message-format=short"], "error": ": error" }
+          "check": { "args": ["--message-format=short"], "error": ": error" },
+          "workers": { "threads": "RUST_TEST_THREADS" }
         },
         "sameBuild": [
           {

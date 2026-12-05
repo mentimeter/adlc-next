@@ -212,6 +212,13 @@
                   },
                   "rest": { "$ref": "#/$defs/words" },
                   "files": { "$ref": "#/$defs/words" },
+                  "workers": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "threads": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }
+                    }
+                  },
                   "check": {
                     "type": "object",
                     "additionalProperties": false,

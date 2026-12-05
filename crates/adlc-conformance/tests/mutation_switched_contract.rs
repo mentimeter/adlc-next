@@ -42,7 +42,8 @@ fn switched_contract_matches_the_rust_pack() {
                 {"kind":"bin","select":["--bin","{name}"]}
             ],
             "rest": ["--doc"],
-            "check": {"args":["--message-format=short"],"error":": error"}
+            "check": {"args":["--message-format=short"],"error":": error"},
+            "workers": {"threads":"RUST_TEST_THREADS"}
         })
     );
     // A kill needs the line of a failed test, and a broken copy needs the syntax check.
@@ -77,6 +78,16 @@ fn switched_contract_matches_the_rust_pack() {
             "{template}"
         );
         assert!(template.contains("::std::process::abort()"), "{template}");
+        // While workers run, a process reads its worker's value: from its own variable, or
+        // from the nearest parent that has it. A process that finds neither says so.
+        assert!(
+            template.contains("if active.trim() == \"workers\"")
+                && template.contains("::std::env::var(\"{name}_ON\")")
+                && template.contains("format!(\"/proc/{}/environ\", pid)")
+                && template.contains("strip_prefix(b\"{name}_ON=\")")
+                && template.contains("open(\"{dir}/stray\")"),
+            "{template}"
+        );
         assert!(!template.contains('\n'));
         for placeholder in ["{id}", "{mutated}", "{original}"] {
             assert!(template.contains(placeholder), "{template}");
@@ -89,6 +100,7 @@ fn switched_contract_matches_the_rust_pack() {
         "`files` is optional. It holds the words that run the named test files in place of the form's `args`. It contains `{files}` once, as its own word.",
         "`check` has `args` and `error`, and an optional `command`.",
         "`rest` is optional.",
+        "`workers` is optional, for a form without `files`.",
         "The rules file may hold `switch`, a set of named **switch templates**",
         "its query then also captures `@wrap`",
         "It holds `{id}`, and `{mutated}` and `{original}` once each.",
@@ -213,7 +225,10 @@ fn switched_contract_states_each_verdict_rule() {
         "**Anything else** runs the classic path.",
         "the core takes no sample of the mutants.",
         "Each attempted mutant of a file with a switch form records `path`, the path that decided it",
-        "The mutants of a switched build run one after the other, never in worker copies.",
+        "The mutants of a switched build never run in worker copies. Workers of the switched build share its copy and its build instead",
+        "With the value `workers`, the process reads its worker's value in its place",
+        "So a program that a test starts with a cleared environment reads the value of its test.",
+        "A process that finds neither appends the mutant's number to the file `stray`, beside `active`, and runs the original.",
         "Each thread that reaches it appends one line to a reach record, once: the mutant's number, the name of the thread and the path of the program, with a tab between them.",
         "A line of a unit's record **names a test** when its thread name is the name of a test that passed in that unit's run.",
         "The name `main` never names a test, because it is the name of the first thread of any program.",
@@ -236,6 +251,7 @@ fn switched_contract_states_each_verdict_rule() {
         "**Tests that need another test.**",
         "**Thread names.**",
         "**Files outside Git.**",
+        "**Workers without `/proc`.**",
     ] {
         assert!(limits.contains(limit), "contract must state: {limit}");
     }
