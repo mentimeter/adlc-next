@@ -9882,6 +9882,18 @@ The core answers in order. So no other request runs a timer until the late reply
 When the core stops, the outage rule applies, as for any failed core. The error then says to call `status` before
 retrying `start` or `answer`, and `next` before retrying `done`, `approve` or `confirm`.
 
+The error starts with the cause of the stop. Each cause has its own text:
+
+| Cause | The error starts with |
+|---|---|
+| No reply came within the wait after a missed limit | `adlc-next did not answer after its time limit, so the plugin stopped it.` |
+| The core exited or closed its output | `adlc-next exited with code <code>.`, `adlc-next exited by signal <signal>.`, or `adlc-next exited or closed its output.` when the adapter cannot read the code |
+| A line is not JSON, names another request, or is an invalid limit line | `adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.` |
+
+- When the core closes its output before it exits, the adapter waits up to 1 s for the exit code.
+- A missed limit that keeps the core is not a stop. Its rejection says that the core is still running, as the list at the
+  start of this section says.
+
 A late reply still settles the adapter's own records, though the request was already rejected:
 
 - A late `start` reply settles the saved request text by the rules of "The `command` reply" (§8).
