@@ -2942,6 +2942,116 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     assert_eq!(built["step"], "build", "{built}");
 }
 
+#[test]
+fn build_refuses_until_the_builder_records_each_premortem_item() {
+    if signing_fixture::isolated("build_refuses_until_the_builder_records_each_premortem_item") {
+        return;
+    }
+    let mut r = Run::with_judge(
+        "premortem-cover",
+        json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
+            {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
+        ]}),
+    );
+    r.table = "builtin";
+    r.key.clear();
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        r#"{"test":{"command":"node --test test/retry.test.mjs"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        r.repo.join("retry.mjs"),
+        "export const showRetry = () => false;\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Show a retry while offline"]);
+    let run = started["run"].as_str().unwrap().to_string();
+    let repo = adlc_core::git::discover(&r.repo).unwrap();
+    let dir = adlc_core::state::run_dir(&repo.common_dir, &run);
+    let mut state = adlc_core::state::load(&repo.common_dir, &run).unwrap();
+    state.capabilities.insert("subagents".into(), true);
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    support::planning::write_plan(&r.repo, &run);
+    let mut planned = r.call(&["done"]);
+    if planned["step"] == "questions" {
+        planned = r.call(&["done"]);
+    }
+    if planned["step"] == "plan-approval" {
+        support::signing::approve_signal_plan(&r.repo, &run);
+        planned = r.call(&["done"]);
+    }
+    assert_eq!(planned["dispatch"]["role"], "premortem", "{planned}");
+    // The harness subagent raises two items.
+    std::fs::write(
+        r.repo.join(format!(".adlc/changes/{run}/premortem.json")),
+        json!({"items":[
+            {"kind":"ambiguity","text":"The spec does not say when the retry hides."},
+            {"kind":"failure-cause","text":"A closed connection could show the retry."}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    r.commit_all();
+    let test_first = r.call(&["done"]);
+    assert_eq!(test_first["step"], "test-first", "{test_first}");
+    std::fs::create_dir(r.repo.join("test")).unwrap();
+    std::fs::write(
+        r.repo.join("test/retry.test.mjs"),
+        "import assert from 'node:assert/strict';\nimport test from 'node:test';\nimport { showRetry } from '../retry.mjs';\ntest('shows a retry while offline', () => assert.equal(showRetry('offline'), true));\n",
+    )
+    .unwrap();
+    r.commit_all();
+    let build = r.call(&["done"]);
+    assert_eq!(build["step"], "build", "{build}");
+    let brief = build["dispatch"]["brief"].as_str().unwrap_or_default();
+    assert!(brief.contains("premortem-cover.json"), "{build}");
+
+    // Without the record, build refuses before its checks run.
+    let path = format!(".adlc/changes/{run}/premortem-cover.json");
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "premortem-cover", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&path),
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(adlc_core::premortem_step::COVER_SCHEMA),
+        "{refused}"
+    );
+    // A record that leaves out an item refuses too.
+    let covered = json!({"item":1,"status":"covered","by":"test/retry.test.mjs: shows a retry while offline"});
+    std::fs::write(
+        r.repo.join(&path),
+        json!({"schema":"adlc.premortem-cover/1","items":[covered]}).to_string(),
+    )
+    .unwrap();
+    r.commit_all();
+    let refused = r.call(&["done"]);
+    assert_eq!(refused["refusal"]["code"], "premortem-cover", "{refused}");
+    assert!(!dir.join("premortem-cover.json").exists());
+    // A record for each item passes this check, and the core keeps a copy for stats.
+    let record = json!({"schema":"adlc.premortem-cover/1","items":[covered,
+        {"item":2,"status":"dismissed","reason":"The listener is removed on close."}]});
+    std::fs::write(r.repo.join(&path), record.to_string()).unwrap();
+    r.commit_all();
+    let after = r.call(&["done"]);
+    assert_ne!(after["refusal"]["code"], "premortem-cover", "{after}");
+    let kept: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("premortem-cover.json")).unwrap()).unwrap();
+    assert_eq!(kept, record);
+    assert_eq!(adlc_core::premortem_step::acted_on(&dir), Ok(1));
+}
+
 /// Plan and approve a builtin run, and return the reply of the `done` that passes the
 /// planning steps. `subagents` sets the harness capability; `keyed` keeps the gateway key.
 fn past_planning(label: &str, keyed: bool, subagents: bool) -> (Run, String, Value) {

@@ -449,6 +449,12 @@ fn stats_vectors_pass() {
             .iter()
             .enumerate()
             .map(|(index, lines)| adlc_core::stats::RunSpend {
+                // Without covers, a run has no item. A null cover has no valid record.
+                cover: match v.get("covers").map(|covers| &covers[index]) {
+                    None => adlc_core::stats::Cover::Covered(0),
+                    Some(Value::Null) => adlc_core::stats::Cover::Unrecorded,
+                    Some(n) => adlc_core::stats::Cover::Covered(n.as_u64().unwrap()),
+                },
                 run: format!("runs/r{}", index + 1),
                 file: format!("r{}/spend.jsonl", index + 1).into(),
                 text: lines
@@ -471,16 +477,55 @@ fn stats_vectors_pass() {
                 refusal.message
             );
         } else {
+            let result = result.unwrap_or_else(|r| panic!("{}: {}", case.at(), r.message));
+            let want = v["expect"]["rows"].as_array().unwrap();
+            assert_eq!(result.len(), want.len(), "{}", case.at());
             let rows: Vec<Value> = result
-                .unwrap_or_else(|r| panic!("{}: {}", case.at(), r.message))
                 .iter()
-                .map(|row| {
-                    json!({"check": row.check, "runs": row.runs, "calls": row.calls,
+                .zip(want)
+                .map(|(row, want)| {
+                    let mut got = json!({"check": row.check, "runs": row.runs, "calls": row.calls,
                         "costUsd": row.cost_usd, "costComplete": row.cost_complete,
-                        "items": row.items, "unusable": row.unusable})
+                        "items": row.items, "unusable": row.unusable});
+                    // The acted-on fields are checked where the vector states them.
+                    if want.get("actedOn").is_some() {
+                        got["actedOn"] = json!(row.acted_on);
+                        got["unrecorded"] = json!(row.unrecorded);
+                    }
+                    got
                 })
                 .collect();
             assert_eq!(json!(rows), v["expect"]["rows"], "{}", case.at());
+        }
+    }
+}
+
+#[test]
+fn premortem_cover_vectors_pass() {
+    let cases = vectors::load("run-state/premortem-cover.jsonl").unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let v = &case.value;
+        let count = v["items"].as_u64().unwrap() as usize;
+        let result = adlc_core::premortem_step::covered(&v["record"], count);
+        match (v["expect"].get("covered"), v["expect"].get("error")) {
+            (Some(covered), None) => {
+                assert_eq!(
+                    json!(result.clone().ok()),
+                    *covered,
+                    "{}: {result:?}",
+                    case.at()
+                );
+            }
+            (None, Some(error)) => {
+                let message = result.expect_err(&case.at());
+                assert!(
+                    message.contains(error.as_str().unwrap()),
+                    "{}: {message}",
+                    case.at()
+                );
+            }
+            _ => panic!("{}: expect holds covered or error", case.at()),
         }
     }
 }
@@ -603,11 +648,97 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     assert_eq!(
         reply["checks"],
         json!([{"check":"premortem","runs":2,"calls":3,"costUsd":1.0,"costComplete":true,
-            "items":3,"unusable":1,"actedOn":null}])
+            "items":3,"unusable":1,"actedOn":null,"unrecorded":2}])
     );
     assert_eq!(reply["findings"]["runs"]["scanned"], 0);
     // Read-only: no file under the git folder changed.
     assert_eq!(tree(&dir.join(".git")), before);
+}
+
+#[test]
+fn stats_counts_covered_items_and_fails_closed_without_a_record() {
+    let dir = support::scratch_repo("stats-acted-on");
+    let dir = &dir.path;
+    let base = dir.join(".git/adlc-next");
+    let items = |n: usize| {
+        let items: Vec<Value> = (0..n)
+            .map(|i| json!({"kind":"ambiguity","text":format!("Synthetic item {i}.")}))
+            .collect();
+        json!({"schema":"adlc.premortem/1","source":"provider","items":items}).to_string()
+    };
+    let record = json!({"schema":"adlc.premortem-cover/1","items":[
+        {"item":1,"status":"covered","by":"tests/list.rs: quiet_prints_ids"},
+        {"item":2,"status":"dismissed","reason":"The spec already settles it."}
+    ]})
+    .to_string();
+    // T-1 has two items and a record that covers one. T-2 raised no item, so needs no record.
+    for (folder, count, cover) in [("runs/T-1", 2, Some(&record)), ("archive/T-2", 0, None)] {
+        let run = base.join(folder);
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(
+            run.join("spend.jsonl"),
+            spend_line(Some(("premortem", Some(count as u64))), 0.25),
+        )
+        .unwrap();
+        std::fs::write(run.join("premortem.json"), items(count)).unwrap();
+        if let Some(cover) = cover {
+            std::fs::write(run.join("premortem-cover.json"), cover).unwrap();
+        }
+    }
+    let (code, out, err) = stats(dir, &["--json"]);
+    assert_eq!(code, 0, "{err}");
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["checks"][0]["actedOn"], 1, "{reply}");
+    assert_eq!(reply["checks"][0]["unrecorded"], 0, "{reply}");
+    let (_, out, _) = stats(dir, &[]);
+    assert_eq!(
+        out.lines()
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["premortem", "2", "2", "0.5000", "2", "1"]
+    );
+    assert!(!out.contains("acted_on: -"), "{out}");
+
+    // T-3 has an item and no record: the row shows no count and says why.
+    let run = base.join("runs/T-3");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::write(
+        run.join("spend.jsonl"),
+        spend_line(Some(("premortem", Some(1))), 0.25),
+    )
+    .unwrap();
+    std::fs::write(run.join("premortem.json"), items(1)).unwrap();
+    let (_, out, _) = stats(dir, &["--json"]);
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["checks"][0]["actedOn"], Value::Null, "{reply}");
+    assert_eq!(reply["checks"][0]["unrecorded"], 1, "{reply}");
+    let (_, out, _) = stats(dir, &[]);
+    assert!(
+        out.contains("acted_on: - for premortem: 1 runs have items without a valid cover record."),
+        "{out}"
+    );
+
+    // A record that does not match the items is not valid either.
+    std::fs::write(run.join("premortem-cover.json"), &record).unwrap();
+    let (_, out, _) = stats(dir, &["--json"]);
+    let reply: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(reply["checks"][0]["unrecorded"], 1, "{reply}");
+    // A link in place of the record is not followed.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(run.join("premortem-cover.json")).unwrap();
+        std::fs::write(run.join("premortem.json"), items(2)).unwrap();
+        std::os::unix::fs::symlink(
+            base.join("runs/T-1/premortem-cover.json"),
+            run.join("premortem-cover.json"),
+        )
+        .unwrap();
+        let (_, out, _) = stats(dir, &["--json"]);
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(reply["checks"][0]["unrecorded"], 1, "{reply}");
+    }
 }
 
 #[test]

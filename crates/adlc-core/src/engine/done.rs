@@ -312,6 +312,22 @@ impl Engine {
                 refusal.next,
             ));
         }
+        // The builder's cover record is required before build's checks run (contract 6,
+        // "`premortem`"). A missing or invalid record fails closed.
+        if open.id == "build"
+            && self.table.signal_driven()
+            && let Err(refusal) =
+                crate::premortem_step::require_cover(ctx.top, ctx.state_dir, ctx.run)
+        {
+            return Err(self.flail(
+                st,
+                repo,
+                open.id,
+                refusal.code,
+                refusal.message,
+                refusal.next,
+            ));
+        }
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);
