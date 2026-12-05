@@ -15413,6 +15413,9 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 When the team rule text differs between the base and head of the pull request, the gate needs a passing `review` or
 `second-opinion` statement whose `review-eval` evidence passed (§11.2, "Review eval in a run").
 
+- The gate checks only the latest passing statement of the two steps. A step counts only when its latest statement
+  passes. An eval on an earlier statement does not count. The conformance check is
+  `only_the_latest_review_eval_counts_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
 - The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
   and its `outcome` is `pass` or `warn`.
 - The team rule text at the statement's commit must equal the text at the head. An eval of earlier rule text does not
