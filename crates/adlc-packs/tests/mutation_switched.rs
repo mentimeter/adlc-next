@@ -21,11 +21,30 @@ const RELATED: &str = "cargo test -p base";
 /// | `spawned` | a thread that a test of `tests/spawn.rs` starts |
 /// | `guarded` | `tests/setup.rs`, in a test that must panic and does so in its setup |
 /// | `exact` | `adds` in `tests/exact.rs`, which checks nothing. `adds_more` beside it is slow |
-fn workspace(
-    name: &str,
-    source: &str,
-    tests: &[(&str, &str)],
-) -> adlc_conformance::fixture::Scratch {
+/// A scratch workspace. The folder that a one-off reply keeps beside it goes with it.
+struct Workspace(adlc_conformance::fixture::Scratch);
+
+impl std::ops::Deref for Workspace {
+    type Target = adlc_conformance::fixture::Scratch;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(beside(&self.0.path));
+    }
+}
+
+/// The switched folder of a one-off reply: beside the repository, never in it.
+fn beside(top: &Path) -> std::path::PathBuf {
+    let mut beside = top.as_os_str().to_owned();
+    beside.push(".adlc-switched");
+    beside.into()
+}
+
+fn workspace(name: &str, source: &str, tests: &[(&str, &str)]) -> Workspace {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = adlc_conformance::fixture::Scratch::new(&root.join("target/tmp"), name).unwrap();
     let top = &scratch.path;
@@ -54,7 +73,7 @@ fn workspace(
     // The copy holds what Git lists, so the workspace is a repository of its own.
     fs::write(top.join(".gitignore"), "/target\n").unwrap();
     adlc_conformance::test_env::init_repo(top);
-    scratch
+    Workspace(scratch)
 }
 
 const SOURCE: &str = "pub fn fee(weight: u32) -> u32 {
@@ -501,10 +520,66 @@ fn rust_switched_path_never_writes_the_source() {
     assert!(mutants.iter().any(|mutant| mutant["outcome"] == "survived"));
     assert_eq!(fs::read_to_string(&file).unwrap(), source);
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), written);
-    // The one-off reply leaves no switched folder behind.
-    let mut beside = scratch.path.clone().into_os_string();
-    beside.push(".adlc-switched");
-    assert!(!Path::new(&beside).exists());
+    // The one-off reply keeps its switched folder beside the repository, never in it.
+    assert!(beside(&scratch.path).join("switched.json").is_file());
+    assert!(
+        beside(&scratch.path)
+            .join("switched/src/base/src/lib.rs")
+            .is_file()
+    );
+    assert!(!scratch.path.join("switched.json").exists());
+    assert!(!scratch.path.join("switched").exists());
+}
+
+#[test]
+fn rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict() {
+    let scratch = workspace("switched-cargo-reuse", SOURCE, &[("fees.rs", FEES)]);
+    let first = mutate(&scratch.path);
+    assert_eq!(first["switched"]["status"], "ready", "{first}");
+    let second = mutate(&scratch.path);
+    // The same build: its name and every saved stage. No stage runs again.
+    assert_eq!(second["switched"], first["switched"]);
+    let switched_ms = |result: &Value| result["stages"]["switchedMs"].as_u64().unwrap();
+    assert!(
+        switched_ms(&second) * 4 < switched_ms(&first),
+        "{} then {}",
+        switched_ms(&first),
+        switched_ms(&second)
+    );
+    // Every verdict is the same.
+    let verdicts = |result: &Value| {
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mutant| {
+                let mut mutant = mutant.clone();
+                let fields = mutant.as_object_mut().unwrap();
+                fields.remove("ms");
+                fields.remove("timeoutMs");
+                mutant
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(verdicts(&second), verdicts(&first));
+    // A new test builds the reach map again, and the new test kills a survivor.
+    let survived = |result: &Value| {
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|mutant| mutant["outcome"] == "survived")
+            .count()
+    };
+    fs::write(
+        scratch.path.join("base/tests/unused.rs"),
+        "#[test]\nfn unused() {\n    assert_eq!(base::unused(1), 2);\n}\n",
+    )
+    .unwrap();
+    let third = mutate(&scratch.path);
+    assert_eq!(third["switched"]["status"], "ready", "{third}");
+    assert_ne!(third["switched"]["name"], first["switched"]["name"]);
+    assert!(survived(&third) < survived(&first), "{third}");
 }
 
 /// `inside` passes only when the nearest folder with `.git` above the package is the root of

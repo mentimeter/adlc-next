@@ -218,16 +218,27 @@ impl World {
     }
 
     fn prepare(&self, key: &str, record: &mut Value, budget: Duration) -> Stages {
+        self.prepare_with(key, record, budget, SELECTED, &prepared())
+    }
+
+    fn prepare_with(
+        &self,
+        key: &str,
+        record: &mut Value,
+        budget: Duration,
+        selected: &str,
+        prepared: &related::Prepared,
+    ) -> Stages {
         prepare(
             &Prepare {
                 top: &self.top,
                 state: &self.state,
                 key,
                 deadline: Instant::now() + budget,
-                selected: SELECTED,
+                selected,
                 packs: std::slice::from_ref(&self.pack),
             },
-            &prepared(),
+            prepared,
             &self.mutants,
             record,
             &mut render,
@@ -1751,4 +1762,216 @@ fn the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit() {
     // After the map, the file names no unit, so a later process writes to `none`.
     let unit = world.state.join("switched").join(&name).join("unit");
     assert_eq!(fs::read_to_string(unit).unwrap(), "");
+}
+
+/// The calls of a build of [`KEY`] from the start: the build, each unit alone and the rest.
+const BUILD_CALLS: [&str; 4] = [
+    "|none|0|test list --kept",
+    "0|1|1|test --unit one --kept",
+    "0|2|1|test --unit two --kept",
+    "0|0|1|test --rest --kept",
+];
+
+/// Prepares [`KEY`] from `record` and checks that every stage ran again under a new name.
+fn built_again(world: &World, mut record: Value, why: &str) -> Value {
+    let name = record["name"].as_str().map(str::to_owned);
+    let before = world.calls().len();
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done,
+        "{why}"
+    );
+    assert_eq!(record["status"], "ready", "{why}: {record}");
+    assert_eq!(world.calls()[before..], BUILD_CALLS, "{why}");
+    assert_ne!(record["name"].as_str().map(str::to_owned), name, "{why}");
+    record
+}
+
+#[test]
+fn a_later_call_with_the_same_inputs_reuses_the_reach_map() {
+    let world = World::new("switched-reuse");
+    let record = world.ready();
+    assert!(
+        record["inputs"]
+            .as_str()
+            .is_some_and(|inputs| inputs.len() == 64)
+    );
+    let built = world.calls().len();
+    // A test run left a file in the copy and the switch on.
+    let copy = world.state.join("switched/src");
+    fs::write(copy.join("left-by-a-test"), "").unwrap();
+    let active = world
+        .state
+        .join("switched")
+        .join(name_of(&record))
+        .join("active");
+    fs::write(&active, "3").unwrap();
+    // A later call reads the saved record and runs no stage again.
+    let mut saved = load_record(&world.state, KEY);
+    assert_eq!(
+        world.prepare(KEY, &mut saved, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(saved, record);
+    assert_eq!(world.calls().len(), built);
+    // The copy is as the stages measured it, with the switch off.
+    assert!(!copy.join("left-by-a-test").exists());
+    assert_eq!(fs::read_to_string(&active).unwrap(), "");
+}
+
+#[test]
+fn verdicts_are_the_same_with_and_without_the_saved_reach_map() {
+    let all = (1..=11).collect::<Vec<_>>();
+    let limit = Duration::from_secs(60);
+    // The times differ from run to run. Everything else is the verdict.
+    let strip = |mut mutants: Vec<Value>| {
+        for mutant in &mut mutants {
+            let mutant = mutant.as_object_mut().unwrap();
+            mutant.remove("ms");
+            mutant.remove("timeoutMs");
+        }
+        mutants
+    };
+    // Without: the stages run in this call.
+    let fresh = World::new("switched-verdicts-fresh");
+    let record = fresh.ready();
+    let without = strip(fresh.run(&record, &all, limit, limit));
+    // With: a later call reuses the saved stages.
+    let cached = World::new("switched-verdicts-cached");
+    cached.ready();
+    let built = cached.calls().len();
+    let mut saved = load_record(&cached.state, KEY);
+    assert_eq!(cached.prepare(KEY, &mut saved, limit), Stages::Done);
+    assert_eq!(cached.calls().len(), built);
+    let with = strip(cached.run(&saved, &all, limit, limit));
+    assert_eq!(with, without);
+    // The change holds both kills and survivors.
+    assert!(with.iter().any(|mutant| mutant["outcome"] == "killed"));
+    assert!(with.iter().any(|mutant| mutant["outcome"] == "survived"));
+}
+
+#[test]
+fn any_change_to_an_input_of_the_reach_map_builds_it_again() {
+    // A new test source.
+    let world = World::new("switched-input-new-test");
+    world.ready();
+    fs::write(world.top.join("added_test.rs"), "// a test\n").unwrap();
+    built_again(&world, load_record(&world.state, KEY), "a new test source");
+    // A changed test source.
+    let world = World::new("switched-input-test");
+    world.ready();
+    let runner = world.top.join("runner");
+    let text = fs::read_to_string(&runner).unwrap();
+    script(
+        &runner,
+        &format!("{}\n# changed", text.trim_start_matches("#!/bin/sh\n")),
+    );
+    built_again(
+        &world,
+        load_record(&world.state, KEY),
+        "a changed test source",
+    );
+    // A test source that loses its executable bit.
+    let world = World::new("switched-input-mode");
+    world.ready();
+    fs::set_permissions(world.top.join("check"), fs::Permissions::from_mode(0o644)).unwrap();
+    let mut record = load_record(&world.state, KEY);
+    let before = world.calls().len();
+    world.prepare(KEY, &mut record, Duration::from_secs(60));
+    assert_ne!(world.calls().len(), before, "a changed executable bit");
+    // A changed mutated file.
+    let world = World::new("switched-input-source");
+    world.ready();
+    fs::write(world.top.join("source.rs"), "fn main() {}\n").unwrap();
+    built_again(
+        &world,
+        load_record(&world.state, KEY),
+        "a changed mutated file",
+    );
+    // Another selected test command.
+    let world = World::new("switched-input-command");
+    world.ready();
+    let mut record = load_record(&world.state, KEY);
+    let before = world.calls().len();
+    world.prepare_with(
+        KEY,
+        &mut record,
+        Duration::from_secs(60),
+        "./runner test --other",
+        &prepared(),
+    );
+    assert_eq!(world.calls()[before..], BUILD_CALLS, "another test command");
+    // Another switch form, here other words that list the units.
+    let world = World::new("switched-input-form");
+    world.ready();
+    let mut other = prepared();
+    for form in other.switch.values_mut() {
+        form.rest = words("--rest --all");
+    }
+    for plan in other.plans.values_mut() {
+        plan.switch.as_mut().unwrap().rest = words("--rest --all");
+    }
+    let mut record = load_record(&world.state, KEY);
+    let before = world.calls().len();
+    world.prepare_with(KEY, &mut record, Duration::from_secs(60), SELECTED, &other);
+    assert_eq!(
+        world.calls()[before..],
+        [
+            "|none|0|test list --kept",
+            "0|1|1|test --unit one --kept",
+            "0|2|1|test --unit two --kept",
+            "0|0|1|test --rest --all --kept",
+        ],
+        "another switch form"
+    );
+    // Other mutants behind the switches.
+    let mut world = World::new("switched-input-mutants");
+    world.ready();
+    world.mutants.pop();
+    built_again(&world, load_record(&world.state, KEY), "other mutants");
+}
+
+#[test]
+fn a_saved_record_that_cannot_be_read_or_checked_is_built_again() {
+    let edit = |name: &str, change: &dyn Fn(&World, &mut Value)| {
+        let world = World::new(name);
+        let mut record = world.ready();
+        change(&world, &mut record);
+        built_again(&world, record, name);
+    };
+    // A record that cannot be read is no record.
+    let world = World::new("switched-record-broken");
+    world.ready();
+    fs::write(world.state.join("switched.json"), "{not json").unwrap();
+    assert_eq!(load_record(&world.state, KEY), Value::Null);
+    built_again(&world, Value::Null, "a broken record");
+    // A record of other inputs, or of a core that saved none.
+    edit("switched-record-inputs", &|_, record| {
+        record["inputs"] = json!("0".repeat(64));
+    });
+    edit("switched-record-old", &|_, record| {
+        record.as_object_mut().unwrap().remove("inputs");
+    });
+    // A record whose switch numbers are not those of the switched text.
+    edit("switched-record-numbers", &|_, record| {
+        record["numbers"] = json!({});
+    });
+    // A copy whose file of the tree or whose switched file was written after the stages.
+    edit("switched-record-copy", &|world, _| {
+        fs::write(
+            world.state.join("switched/src/runner"),
+            "#!/bin/sh\nexit 0\n",
+        )
+        .unwrap();
+    });
+    edit("switched-record-switched", &|world, _| {
+        fs::write(world.state.join("switched/src/source.rs"), "// other\n").unwrap();
+    });
+    edit("switched-record-removed", &|world, _| {
+        fs::remove_file(world.state.join("switched/src/check")).unwrap();
+    });
+    // A record whose switch folder is gone.
+    edit("switched-record-folder", &|world, record| {
+        fs::remove_dir_all(world.state.join("switched").join(name_of(record))).unwrap();
+    });
 }

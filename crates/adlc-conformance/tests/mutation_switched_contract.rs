@@ -236,6 +236,13 @@ fn switched_contract_states_each_verdict_rule() {
         "Before a unit runs alone, the core writes the number of that unit to the file `unit`. When the run ends, the core empties the file. In the build, the `rest` run and the baseline, the file is empty.",
         "Neither lets a mutant survive without a run of the tests that reached it.",
         "It does not read the file `unit`, so without the variable its record is `none`.",
+        "A later call reuses the saved stages only when nothing that they read has changed. Otherwise every stage runs again.",
+        "The record holds `inputs`: the SHA-256 digest of the core's version, the selected test command, each full command with its kept words and its switch form, the switched text of each mutated file, and each file that the copy holds, with its bytes, its link target and its executable bit.",
+        "The test units are no input of their own. The build lists them from the copy and the full command, and both are in the digest.",
+        "A record that cannot be read, a record without `inputs` and a record with other `inputs` are not reused: the stages start again, with a new name.",
+        "Each file of the builder's tree and each switched text must still be in the copy with the same bytes, and the switch folder of the name must still be there. Otherwise the record is not reused.",
+        "A saved name that is no switch name is never used.",
+        "It keeps the folder after the reply, so a later one-off reply reuses the stages by the same rule. The folder is never in the repository.",
     ] {
         assert!(section.contains(rule), "contract must state: {rule}");
     }
@@ -248,6 +255,7 @@ fn switched_contract_states_each_verdict_rule() {
         "**Tests that need another test.**",
         "**Thread names.**",
         "**Files outside Git.**",
+        "**The toolchain and reuse.**",
     ] {
         assert!(limits.contains(limit), "contract must state: {limit}");
     }
@@ -291,6 +299,7 @@ fn switched_contract_names_its_checks() {
                 "rust_test_that_panics_in_setup_keeps_its_reach",
                 "rust_test_whose_name_starts_another_name_runs_alone",
                 "rust_switched_path_never_writes_the_source",
+                "rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict",
             ][..],
         ),
         (
@@ -324,6 +333,10 @@ fn switched_contract_names_its_checks() {
                 "a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit",
                 "a_program_that_writes_after_the_units_ran_makes_the_record_incomplete",
                 "the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit",
+                "a_later_call_with_the_same_inputs_reuses_the_reach_map",
+                "verdicts_are_the_same_with_and_without_the_saved_reach_map",
+                "any_change_to_an_input_of_the_reach_map_builds_it_again",
+                "a_saved_record_that_cannot_be_read_or_checked_is_built_again",
             ][..],
         ),
         (

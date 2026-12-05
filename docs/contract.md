@@ -3172,6 +3172,25 @@ before the stages. So a `done` call that the step budget cuts in a stage does no
 - A new cache key gets a new name and a new copy, and keeps the build folder. So a call after new tests builds only
   what changed. The core removes the `switched` folder when the mutation step passes.
 
+**Reuse.** A later call reuses the saved stages only when nothing that they read has changed. Otherwise every stage
+runs again.
+
+- The record holds `inputs`: the SHA-256 digest of the core's version, the selected test command, each full command
+  with its kept words and its switch form, the switched text of each mutated file, and each file that the copy holds,
+  with its bytes, its link target and its executable bit. Those files hold the test sources. The switched text in the
+  digest has a fixed switch name and folder, so a new name does not change the digest.
+- The test units are no input of their own. The build lists them from the copy and the full command, and both are in
+  the digest.
+- A record is reused only for the same cache key and the same `inputs`. A record that cannot be read, a record without
+  `inputs` and a record with other `inputs` are not reused: the stages start again, with a new name.
+- Before a record is reused, the core checks the copy. Each file of the builder's tree and each switched text must
+  still be in the copy with the same bytes, and the switch folder of the name must still be there. Otherwise the
+  record is not reused. A file that a test run added to the copy is removed, and the switch is set off.
+- A saved name that is no switch name is never used. Then the switched build is not used.
+- The one-off mutation reply keeps its mutation state of the switched build in a folder beside the repository: the
+  repository's folder name with `.adlc-switched` added. It keeps the folder after the reply, so a later one-off reply
+  reuses the stages by the same rule. The folder is never in the repository.
+
 **A mutant that does not compile behind a switch.** When the build fails, the core runs the check command on the copy,
 with the form's `check.args`. The check command is the form's `check.command`, or else the pack's `syntaxCheck`. Each
 output line with `check.error` after `<file>:<line>:<column>` or `<file>(<line>,<column>)` is an error. The core drops
@@ -3324,7 +3343,8 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
-  `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
+  `rust_test_whose_name_starts_another_name_runs_alone`, `rust_switched_path_never_writes_the_source` and
+  `rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/mutation_switched.rs). They use the real toolchain.
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
@@ -3343,8 +3363,12 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `a_run_of_single_tests_without_their_result_lines_proves_nothing`, `the_test_map_is_a_stage_of_its_own`,
   `a_program_with_a_cleared_environment_writes_to_the_unit_that_runs_alone`,
   `a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit`,
-  `a_program_that_writes_after_the_units_ran_makes_the_record_incomplete` and
-  `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit` in
+  `a_program_that_writes_after_the_units_ran_makes_the_record_incomplete`,
+  `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit`,
+  `a_later_call_with_the_same_inputs_reuses_the_reach_map`,
+  `verdicts_are_the_same_with_and_without_the_saved_reach_map`,
+  `any_change_to_an_input_of_the_reach_map_builds_it_again` and
+  `a_saved_record_that_cannot_be_read_or_checked_is_built_again` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
   [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
@@ -3873,6 +3897,9 @@ progress.
   only such a test kills runs the whole command on the copy and then the classic path.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then
   every mutant runs the classic path.
+- **The toolchain and reuse.** The `inputs` of a switched build do not hold the toolchain or files outside the copy. A
+  new toolchain between two calls rebuilds the copy through the build tool, but the saved reach map stays. The reach
+  map says which tests run a line. A new compiler does not change that, unless the code takes another path with it.
 - **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
   That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's
