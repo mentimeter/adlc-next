@@ -296,6 +296,19 @@ pub const VERBS: &[Verb] = &[
                           in a person's terminal",
     },
     Verb {
+        name: "countersign",
+        aliases: &[],
+        flags: &[
+            flag("--remote"),
+            valued("--run", Values::Free),
+            valued("--key", Values::Free),
+        ],
+        args: &[],
+        help: "  countersign --remote --run ID [--key PATH]
+                          countersign the certificate of a finished run for the gate, in a
+                          person's terminal",
+    },
+    Verb {
         name: "report",
         aliases: &[],
         flags: &[valued("--run", Values::Runs)],

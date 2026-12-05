@@ -705,7 +705,7 @@ impl Fixture {
                 append_policy(&self.repo.0, ID, st, signer, Approver::Model)
             } else if *step == "plan-approval" && approver == "prompt" {
                 append_person_from(&self.repo.0, ID, st, signer, ApprovalSource::Prompt)
-            } else if *step == "plan-approval" && approver == "remote" {
+            } else if *step == "plan-approval" && matches!(approver, "remote" | "remote-all") {
                 append_person_from(&self.repo.0, ID, st, signer, ApprovalSource::Remote)
             } else if *step == "plan-approval" {
                 append_person(&self.repo.0, ID, st, signer)
@@ -715,8 +715,9 @@ impl Fixture {
             } else if *step == WAIVER_STEP {
                 append_waiver(&self.repo.0, ID, st, signer)
             } else if *step == FEEDBACK_ROUND_STEP {
-                // `remote-reopen` writes each feedback round from a remote decision.
-                let source = if approver == "remote-reopen" {
+                // `remote-reopen` writes each feedback round from a remote decision, and
+                // `remote-all` writes the plan approval and each round from one.
+                let source = if matches!(approver, "remote-reopen" | "remote-all") {
                     ApprovalSource::Remote
                 } else {
                     ApprovalSource::Terminal
@@ -8706,4 +8707,334 @@ fn a_delegate_decision_never_counts_as_a_remote_plan_approval_contract() {
         "{}",
         report.text
     );
+}
+
+/// Signs `bytes` with `key` in the SSH `namespace` and returns the signature text.
+fn ssh_sign(key: &std::path::Path, namespace: &str, bytes: &[u8]) -> String {
+    let path = key.with_file_name("countersign.json");
+    std::fs::write(&path, bytes).unwrap();
+    let _ = std::fs::remove_file(key.with_file_name("countersign.json.sig"));
+    assert!(
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", namespace, "-f"])
+            .arg(key)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::read_to_string(key.with_file_name("countersign.json.sig")).unwrap()
+}
+
+/// A remote reopen of `run` at `commit` for `round` on `items`, signed with `key`, that
+/// holds from `issued` until before `expires`.
+fn reopen_record_at(
+    key: &std::path::Path,
+    run: &str,
+    commit: &str,
+    round: u64,
+    items: &[&str],
+    issued: &str,
+    expires: &str,
+) -> serde_json::Value {
+    let decision = format!(
+        "{}\n",
+        json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,"action":"reopen",
+            "question":format!("reopen-{}", &commit[..12]),"commit":commit,"round":round,"items":items,
+            "nonce":"00112233445566778899aabbccddeeff","issued":issued,"expires":expires})
+    );
+    let signature = ssh_sign(key, REMOTE_NAMESPACE, decision.as_bytes());
+    json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
+        "decision":decision,"signature":signature})
+}
+
+/// Runs the gate for one `gate/countersign.jsonl` vector (contract §10, "Owner
+/// countersignature"). `owner` is the key in the base's `humanGates.grantKeys`, and
+/// `other` is a key outside it.
+fn countersign_report(
+    case: &vectors::Case,
+    owner: &std::path::Path,
+    owner_public: &str,
+    other: &std::path::Path,
+) -> Report {
+    let value = &case.value;
+    let mut gates = json!({"level":"strict","grantKeys":[owner_public]});
+    if let Some(extra) = value.get("baseConfig").and_then(|v| v.as_object()) {
+        for (name, setting) in extra {
+            gates[name] = setting.clone();
+        }
+    }
+    let mut config =
+        json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates});
+    let policy = value.get("policy");
+    if policy.is_some() {
+        config["policy"] = json!(ORG_POLICY);
+    }
+    let mut f = Fixture::new(&config.to_string());
+    if let Some(policy) = policy {
+        // The organisation policy is part of the trusted base.
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        std::fs::create_dir_all(f.repo.0.join("policy")).unwrap();
+        let base = f.repo.commit(ORG_POLICY, &policy.to_string());
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.base = base;
+    }
+    f.comments.now = Some(REMOTE_GATE_CLOCK.into());
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let plan = head_covered(&f.repo.0, spec).hash();
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
+    let approval = value
+        .get("approval")
+        .and_then(|v| v.as_str())
+        .unwrap_or("remote");
+    let round = value
+        .get("round")
+        .and_then(|v| v.as_str())
+        .unwrap_or("none");
+    let mut remote = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        remote_record(owner, ID, &plan, &checks)
+            .to_string()
+            .as_bytes(),
+    )
+    .unwrap();
+    remote.name = REMOTE_DECISION_EVIDENCE.into();
+    let items = ["review-comment-61"];
+    let certified = f.head.clone();
+    let mut record = json!({"schema":"adlc.feedback-round/1","run":ID,"round":1,
+        "pullRequest":{"number":7,"url":"https://github.com/acme/app/pull/7","headSha":certified},
+        "base":certified,"untrusted":true,
+        "items":items.iter().map(|id| json!({"id":id,"untrusted":true})).collect::<Vec<_>>()});
+    if round == "remote" {
+        record["remote"] = reopen_record_at(
+            owner,
+            ID,
+            &certified,
+            1,
+            &items,
+            "2026-12-10T00:00:00Z",
+            "2026-12-12T00:00:00Z",
+        );
+    }
+    let mut round_record = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .unwrap();
+    round_record.name = FEEDBACK_ROUND_EVIDENCE.into();
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    if round != "none" {
+        steps.push(FEEDBACK_ROUND_STEP);
+        steps.extend_from_slice(&STEPS[1..]);
+    }
+    let approver = match (approval, round) {
+        ("remote", "remote") => "remote-all",
+        ("remote", _) => "remote",
+        (_, "remote") => "remote-reopen",
+        _ => "person",
+    };
+    reuse_object_reads(|| {
+        f.chain_steps_by(&steps, true, approver, |_, st| {
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.time = "2026-12-10T00:00:00Z".into();
+                st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+                st.predicate
+                    .evidence
+                    .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+                if approval == "remote" {
+                    st.predicate.evidence.push(remote.clone());
+                }
+            } else {
+                st.predicate.time = AFTER_REMOTE_APPROVAL.into();
+            }
+            if st.predicate.step == FEEDBACK_ROUND_STEP {
+                st.predicate.evidence = vec![round_record.clone()];
+            }
+        })
+    });
+    // The closing statement at the chain's tip, its parent and the certificate before the
+    // feedback round, if any.
+    let tip = git(&f.repo.0, &["rev-parse", &format!("refs/adlc/cert/{ID}")]);
+    let chain = read_chain(&f.repo.0, ID).unwrap();
+    let certificates: Vec<&String> = chain
+        .iter()
+        .filter(|(_, bytes)| {
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["predicate"]["step"]
+                == "certificate"
+        })
+        .map(|(sha, _)| sha)
+        .collect();
+    let pick = |name: &str| match name {
+        "tip" => tip.clone(),
+        "parent" => git(&f.repo.0, &["rev-parse", &format!("{tip}^")]),
+        "previous-certificate" => certificates[certificates.len() - 2].clone(),
+        other => panic!("{}: commit {other}", case.at()),
+    };
+    if let Some(countersign) = value.get("countersign") {
+        let field = |name: &str, default: &'static str| {
+            countersign
+                .get(name)
+                .and_then(|v| v.as_str())
+                .unwrap_or(default)
+                .to_string()
+        };
+        let commit = pick(&field("commit", "tip"));
+        let action = field("action", "countersign");
+        let run = if field("run", "this") == "other" {
+            OTHER_RUN
+        } else {
+            ID
+        };
+        let mut body = json!({"schema":"adlc.remote/1","repository":field("repository", "acme/app"),
+            "run":run,"action":action});
+        if action == "countersign" {
+            body["question"] = json!(format!("countersign-{}", &commit[..12]));
+            body["commit"] = json!(commit);
+        } else {
+            body["question"] = json!(action);
+        }
+        body["nonce"] = json!("ffeeddccbbaa99887766554433221100");
+        body["issued"] = json!(field("issued", "2026-12-11T12:00:00Z"));
+        body["expires"] = json!(field("expires", "2026-12-13T00:00:00Z"));
+        if countersign.get("invalid") == Some(&json!(true)) {
+            body["extra"] = json!(1);
+        }
+        let decision = format!("{body}\n");
+        let key = if field("key", "owner") == "other" {
+            other
+        } else {
+            owner
+        };
+        let namespace = if field("namespace", "remote") == "grant" {
+            GRANT_NAMESPACE
+        } else {
+            REMOTE_NAMESPACE
+        };
+        let signature = ssh_sign(key, namespace, decision.as_bytes());
+        let blob = |bytes: &[u8]| {
+            let path = f.repo.0.join("countersign-blob");
+            std::fs::write(&path, bytes).unwrap();
+            git(
+                &f.repo.0,
+                &["hash-object", "-w", "--", path.to_str().unwrap()],
+            )
+        };
+        let mut listing = format!(
+            "100644 blob {}\tdecision.json\n100644 blob {}\tdecision.json.sig\n",
+            blob(decision.as_bytes()),
+            blob(signature.as_bytes())
+        );
+        let shape = field("shape", "valid");
+        if shape == "extra-file" {
+            listing.push_str(&format!("100644 blob {}\tnote.txt\n", blob(b"note\n")));
+        }
+        let tree = {
+            let path = f.repo.0.join("countersign-tree");
+            std::fs::write(&path, &listing).unwrap();
+            let out = std::process::Command::new("git")
+                .current_dir(&f.repo.0)
+                .args(["mktree"])
+                .stdin(std::fs::File::open(&path).unwrap())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        let mut args = vec!["commit-tree", tree.as_str(), "-m", "Owner countersignature"];
+        if shape == "parent" {
+            args.extend(["-p", tip.as_str()]);
+        }
+        let written = git(&f.repo.0, &args);
+        let at = pick(&field("ref", "tip"));
+        let canonical = format!("refs/adlc/countersign/{ID}/{at}");
+        let mirror = format!("refs/heads/adlc/countersign/{ID}/{at}");
+        match field("publication", "canonical").as_str() {
+            "canonical" => {
+                git(&f.repo.0, &["update-ref", &canonical, &written]);
+            }
+            "mirror" => {
+                git(&f.repo.0, &["update-ref", &mirror, &written]);
+            }
+            _ => {
+                git(&f.repo.0, &["update-ref", &canonical, &written]);
+                git(&f.repo.0, &["update-ref", &mirror, &tip]);
+            }
+        }
+    }
+    let mode = match value.get("mode").and_then(|v| v.as_str()) {
+        Some("warn") => Mode::Warn,
+        _ => Mode::Enforce,
+    };
+    f.run(mode, &RepoHost, &Secret::new(String::new()))
+}
+
+/// Section 10, "Owner countersignature": the vectors pin the opt-in, a countersignature
+/// that holds, and each refusal.
+#[test]
+fn owner_countersignature_vectors_pass_contract() {
+    let Some((_folder, owner, owner_public)) = grant_key() else {
+        return;
+    };
+    let Some((_other_folder, other, _)) = grant_key() else {
+        return;
+    };
+    gate_vectors(
+        "gate/countersign.jsonl",
+        include_str!("../../../conformance/vectors/gate/countersign.jsonl"),
+        |case| countersign_report(case, &owner, &owner_public, &other),
+    );
+}
+
+/// Section 10, "Owner countersignature": the status comment names the decision of a
+/// countersignature that holds, and nothing names one without the setting.
+#[test]
+fn a_holding_countersignature_is_named_in_the_status_comment_contract() {
+    let Some((_folder, owner, owner_public)) = grant_key() else {
+        return;
+    };
+    let Some((_other_folder, other, _)) = grant_key() else {
+        return;
+    };
+    let case = |line: &str| {
+        vectors::parse("gate/countersign.jsonl", line)
+            .unwrap()
+            .remove(0)
+    };
+    let held = countersign_report(
+        &case(
+            r#"{"id":"countersign.comment","section":"10","issue":1270,"baseConfig":{"ownerCountersign":"required"},"countersign":{},"expect":{"verdict":"pass"}}"#,
+        ),
+        &owner,
+        &owner_public,
+        &other,
+    );
+    assert_eq!(held.verdict, Verdict::Pass, "{}", held.text);
+    assert!(
+        held.text
+            .contains("Countersigned by the owner: remote decision `remote-"),
+        "{}",
+        held.text
+    );
+    let off = countersign_report(
+        &case(
+            r#"{"id":"countersign.comment-off","section":"10","issue":1270,"countersign":{},"expect":{"verdict":"pass"}}"#,
+        ),
+        &owner,
+        &owner_public,
+        &other,
+    );
+    assert_eq!(off.verdict, Verdict::Pass, "{}", off.text);
+    assert!(!off.text.contains("Countersigned"), "{}", off.text);
 }

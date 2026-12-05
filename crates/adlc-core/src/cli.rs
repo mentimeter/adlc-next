@@ -464,6 +464,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
         "approve" | "stop" | "archive" | "reopen" | "answer" | "update" | "delegate"
+        | "countersign"
             if rest.iter().any(|arg| arg == "--remote") =>
         {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
@@ -476,6 +477,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "delegate" => {
             return Err(usage(
                 "delegate works only with --remote, in the owner's own clone: adlc-next delegate --remote --run ID [--key PATH].",
+            ));
+        }
+        "countersign" => {
+            return Err(usage(
+                "countersign works only with --remote, in the owner's own clone: adlc-next countersign --remote --run ID [--key PATH].",
             ));
         }
         "dashboard" | "dash" => {
@@ -1101,6 +1107,7 @@ fn remote_decision(
             "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."
         }
         "delegate" => "Use delegate --remote --run ID [--key PATH].",
+        "countersign" => "Use countersign --remote --run ID [--key PATH].",
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -1171,6 +1178,7 @@ fn remote_decision(
         "answer" => Action::Answer,
         "update" => Action::UpdateCore,
         "delegate" => Action::Delegate,
+        "countersign" => Action::Countersign,
         _ => Action::Archive,
     };
     let reply = if eval {
