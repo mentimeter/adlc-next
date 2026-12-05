@@ -75,7 +75,8 @@
   },
   "humanGates": {
     "promptApproval": "allowed",
-    "promptRefreeze": "allowed"
+    "promptRefreeze": "allowed",
+    "proxyAnswers": "allowed"
   },
   "models": {
     "strengths": {
