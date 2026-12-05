@@ -31,8 +31,8 @@ retries = 0
 # Report every failure in one run.
 fail-fast = false
 # Mark a test slow after one minute and kill it after five minutes. A hang then fails with
-# the test's name instead of reaching the job's time limit. The two full Windows
-# no-group baselines peaked at 157.491 seconds; the isolated child limit is 240 seconds.
+# the test's name instead of reaching the job's time limit. Every test stays under
+# 120 seconds on Windows, the slowest system; the isolated child limit is 180 seconds.
 slow-timeout = { period = "60s", terminate-after = 5 }
 failure-output = "immediate-final"
 # List the slow tests again at the end, so the log shows where the time goes.
