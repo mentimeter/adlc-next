@@ -2424,9 +2424,21 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     .unwrap();
     let revised = r.call(&["done"]);
     assert_eq!(revised["ok"], true, "{revised}");
+    // The new planner question is asked before a new approval request.
+    assert_eq!(revised["questions"][0]["id"], "D1", "{revised}");
+    assert_eq!(r.call(&["answer", "D1", "Isolate requests."])["ok"], true);
+    ticket = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for decision in ticket["decisions"].as_array_mut().unwrap() {
+        if decision["id"] == "D1" {
+            decision["noChange"] = json!(true);
+        }
+    }
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let request = r.call(&["done"]);
+    assert_eq!(request["ok"], true, "{request}");
     r.call(&[
         "answer",
-        revised["questions"][0]["id"].as_str().unwrap(),
+        request["questions"][0]["id"].as_str().unwrap(),
         "approve",
     ]);
     let passed = r.call(&["done"]);
