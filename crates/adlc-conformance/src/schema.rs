@@ -2519,6 +2519,10 @@ pub const SPECS: &[Spec] = &[
             opt("modules", Ty::StrList),
             opt("digest", Ty::NonEmptyStr),
             opt("frozen", Ty::OneOf(&["kept", "changed"])),
+            // Other files of the tree at the freeze and now, by path, as lists of lines.
+            // `null` is a file that cannot be read.
+            opt("beforeFiles", Ty::Obj),
+            opt("files", Ty::Obj),
             opt(
                 "change",
                 Ty::OneOf(&["tests", "code", "unchanged", "none", "unparsed"]),
@@ -2541,6 +2545,21 @@ pub const SPECS: &[Spec] = &[
             }
             if has("before") && expect != "change" && expect != "frozen" {
                 return Err("before belongs to expect `change` and `frozen` only".into());
+            }
+            if (has("beforeFiles") || has("files")) && expect != "frozen" {
+                return Err("beforeFiles and files belong to expect `frozen` only".into());
+            }
+            for key in ["beforeFiles", "files"] {
+                for (path, lines) in v.get(key).and_then(Value::as_object).into_iter().flatten() {
+                    // `null` is a file that cannot be read.
+                    let lines = lines.is_null()
+                        || lines
+                            .as_array()
+                            .is_some_and(|lines| lines.iter().all(Value::is_string));
+                    if path.is_empty() || !lines {
+                        return Err(format!("{key} maps each path to a list of lines or null"));
+                    }
+                }
             }
             Ok(())
         },

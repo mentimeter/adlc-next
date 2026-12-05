@@ -1757,6 +1757,47 @@ fn a_new_macro_import_beside_a_frozen_inline_test_module_is_refused() {
 }
 
 #[test]
+fn a_new_inner_macro_import_in_a_declared_module_file_is_refused() {
+    let (s, text) = inline_module_scenario("inline-module-inner-macro-use");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    // A plain declaration, and a module file whose macros stay in it, stay allowed.
+    let quiet = "macro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n";
+    std::fs::write(s.top.join("src/lib.rs"), format!("mod quiet;\n{text}")).unwrap();
+    std::fs::write(s.top.join("src/quiet.rs"), quiet).unwrap();
+    steps::verify_frozen(&s.ctx()).unwrap();
+    // An inner attribute at the top of the module file brings its macros into `src/lib.rs`.
+    // The file with the test module does not change.
+    for inner in [
+        "#![macro_use]\n",
+        "#![cfg_attr(all(), macro_use)]\n",
+        "#! [ macro_use ]\n",
+    ] {
+        std::fs::write(s.top.join("src/quiet.rs"), format!("{inner}{quiet}")).unwrap();
+        let error = steps::verify_frozen(&s.ctx()).unwrap_err();
+        assert_eq!(error.cause, Some("frozen-changed"), "{inner}: {error:?}");
+        assert!(
+            error.message.contains(
+                "The module files that the file declares can bring macros into it: `src/quiet.rs: "
+            ),
+            "{inner}: {}",
+            error.message
+        );
+    }
+    // A module file that the core cannot read fails closed.
+    std::fs::remove_file(s.top.join("src/quiet.rs")).unwrap();
+    std::fs::create_dir(s.top.join("src/quiet.rs")).unwrap();
+    let error = steps::verify_frozen(&s.ctx()).unwrap_err();
+    assert_eq!(error.cause, Some("frozen-changed"), "{error:?}");
+    assert!(
+        error
+            .message
+            .contains("`src/quiet.rs: the module file cannot be read`"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn test_first_refuses_code_changes_outside_inline_test_modules() {
     let (s, text) = inline_module_scenario("inline-module-code");
     std::fs::write(
