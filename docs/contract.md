@@ -6345,6 +6345,14 @@ An approval that the owner types before the approval request is shown approves n
 `Approve` in chat while `plan` or `questions` is open. No approval question exists yet for it to bind, so the
 `plan-approval` instruction tells the agent to show the request and ask again.
 
+A re-plan after the owner chooses `change` can add a planner question to `questions.json`:
+
+- The core asks each planner question without an answer before it shows a new approval request.
+- It records the answer in `ticket.json` as at the `questions` step. The planner links the answer before the core
+  shows a new approval request.
+- Without an open change request, the core refuses a planner question without an answer at `plan-approval`. The
+  planner removes it, or the owner first chooses `change`.
+
 #### Plan approval in the terminal
 
 `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the owner to type `approve`.

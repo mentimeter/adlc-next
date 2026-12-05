@@ -325,7 +325,7 @@ pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, run its command from the repository root, then call done again. For the whole run folder, that command is `git add -- .adlc/changes/{run} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet asks a planner question instead, relay it and submit the owner's answer with answer, as at the questions step. The planner then links the answer before a new approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -566,6 +566,25 @@ fn check_with_ticket_write(
     } else {
         String::new()
     } + &why_notice(ctx);
+    // Only a re-plan after the owner's change request may add a planner question at plan
+    // approval: outside it, the planner cannot link the answer.
+    if is_approval
+        && let Ok(Progress::Ask(questions)) = &checked
+        && let Some(question) = questions
+            .iter()
+            .find(|q| crate::answer_choice::is_planner_question(&q.id))
+        && approval_planner(ctx).is_none()
+    {
+        let id = &question.id;
+        return Outcome::NotReady {
+            message: format!(
+                "questions.json: Question {id} has no answer, and no change request is open at plan approval."
+            ),
+            next: format!(
+                "Remove {id} from questions.json, then call done. To ask it, the owner first chooses change at the approval request."
+            ),
+        };
+    }
     match checked {
         Ok(Progress::Pass) if link_questions.is_empty() => Outcome::Pass,
         Ok(Progress::Pass) => Outcome::Ask {

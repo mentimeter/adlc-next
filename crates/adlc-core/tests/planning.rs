@@ -5480,3 +5480,134 @@ fn a_proxy_answer_rewritten_to_another_author_in_the_ticket_is_refused_at_done()
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
 }
+
+const REPLAN_QUESTIONS: &str = r#"[{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]"#;
+const ADDED_QUESTION: &str = r#"{"id":"D2","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}"#;
+
+fn with_added_question() -> String {
+    let mut value: Value = serde_json::from_str(REPLAN_QUESTIONS).unwrap();
+    value
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::from_str(ADDED_QUESTION).unwrap());
+    value.to_string()
+}
+
+/// Opens plan approval with D1 answered, asks for a change, and has the planner add D2.
+fn replan_with_a_new_question(label: &str) -> (Model, String, Value) {
+    let (mut model, run) = start(label);
+    valid_files(&mut model, &run);
+    write(&mut model, &run, "questions.json", REPLAN_QUESTIONS);
+    assert_eq!(model.one(Call::send("done"))["step"], "questions");
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    );
+    let followup = reply["questions"][0]["id"].as_str().unwrap().to_string();
+    let reply = answer(&mut model, &followup, "Ask about a header row.");
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    write(&mut model, &run, "questions.json", &with_added_question());
+    write(
+        &mut model,
+        &run,
+        "spec.md",
+        &SPEC.replace("Rows are exported.", "Rows are saved."),
+    );
+    let reply = model.one(Call::send("done"));
+    (model, run, reply)
+}
+
+#[test]
+fn a_question_added_in_a_replan_is_asked_before_a_new_approval_request() {
+    let (mut model, run, reply) = replan_with_a_new_question("replan-new-question");
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    let asked: Vec<_> = reply["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["id"].clone())
+        .collect();
+    assert_eq!(asked, vec![json!("D2")], "{reply}");
+    assert_eq!(reply["questions"][0]["text"], "Add a header row?");
+    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    // The answer is recorded in the ticket as at the questions step.
+    let reply = answer(&mut model, "D2", "Yes");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let decision = ticket(&model, &run)["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == "D2")
+        .cloned()
+        .unwrap();
+    assert_eq!(decision["question"], "Add a header row?");
+    assert_eq!(decision["answer"], "Yes");
+    assert_eq!(decision["by"], "owner");
+    // Until the planner links the answer, there is no new approval request.
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"].as_str().unwrap().contains("D2"),
+        "{reply}"
+    );
+    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        if decision["id"] == "D2" {
+            decision["noChange"] = json!(true);
+        }
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let id = reply["questions"][0]["id"].as_str().unwrap();
+    assert!(id.starts_with("approval-"), "{reply}");
+    assert!(
+        reply["questions"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Decision D2"),
+        "{reply}"
+    );
+}
+
+#[test]
+fn a_question_added_at_plan_approval_without_a_change_request_is_refused() {
+    let (mut model, run) = start("approval-new-question-no-change");
+    valid_files(&mut model, &run);
+    write(&mut model, &run, "questions.json", REPLAN_QUESTIONS);
+    assert_eq!(model.one(Call::send("done"))["step"], "questions");
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+    let mut value = ticket(&model, &run);
+    value["decisions"][0]["noChange"] = json!(true);
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    write(&mut model, &run, "questions.json", &with_added_question());
+    let reply = model.one(Call::send("done"));
+    assert_refusal(&reply, "not-ready");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("Question D2 has no answer"), "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("Remove D2 from questions.json"), "{reply}");
+    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    // Without the question, the approval request comes back.
+    write(&mut model, &run, "questions.json", REPLAN_QUESTIONS);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert!(
+        reply["questions"][0]["id"]
+            .as_str()
+            .unwrap()
+            .starts_with("approval-"),
+        "{reply}"
+    );
+}
