@@ -5480,3 +5480,202 @@ fn a_proxy_answer_rewritten_to_another_author_in_the_ticket_is_refused_at_done()
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
 }
+
+const SHOWN_QUESTIONS: &str = r#"[{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},{"id":"D2","text":"Which separator?","options":["Comma","Tab"],"recommended":"Comma","reason":"Matches the format."}]"#;
+
+/// Asks D1 and D2 with options, answers both and links the answers. The next `done` opens plan approval.
+fn answered_shown_questions(label: &str) -> (Model, String) {
+    let (mut model, run) = start(label);
+    valid_files(&mut model, &run);
+    write(&mut model, &run, "questions.json", SHOWN_QUESTIONS);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "questions", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+    assert_eq!(answer(&mut model, "D2", "Comma")["ok"], true);
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    (model, run)
+}
+
+fn edited_questions(edit: impl FnOnce(&mut Value)) -> String {
+    let mut value: Value = serde_json::from_str(SHOWN_QUESTIONS).unwrap();
+    edit(&mut value);
+    value.to_string()
+}
+
+fn assert_changed_question(reply: &Value, id: &str, file: &str) {
+    assert_refusal(reply, "not-ready");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(&format!("Decision {id}:")), "{reply}");
+    assert!(message.contains(file), "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("Restore the text and options"), "{reply}");
+    assert!(next.contains("new question with a new id"), "{reply}");
+}
+
+#[test]
+fn unchanged_answered_questions_reach_plan_approval() {
+    let (mut model, run) = answered_shown_questions("shown-questions-unchanged");
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let decisions = ticket(&model, &run)["decisions"].clone();
+    assert_eq!(decisions[0]["question"], "Which format?");
+    assert_eq!(decisions[1]["question"], "Which separator?");
+}
+
+#[test]
+fn an_edited_answered_question_is_refused_at_done() {
+    type Edit = fn(&mut Value);
+    let cases: [(&str, &str, &str, Edit); 6] = [
+        ("reworded", "D1", "questions.json", |q| {
+            q[0]["text"] = json!("Which format should we drop?");
+        }),
+        ("changed-option", "D1", "questions.json", |q| {
+            q[0]["options"] = json!(["CSV", "JSON"]);
+        }),
+        ("reordered-options", "D1", "questions.json", |q| {
+            q[0]["options"] = json!(["TSV", "CSV"]);
+        }),
+        ("added-option", "D2", "questions.json", |q| {
+            q[1]["options"] = json!(["Comma", "Tab", "Pipe"]);
+        }),
+        ("swapped-ids", "D1", "questions.json", |q| {
+            q[0]["id"] = json!("D2");
+            q[1]["id"] = json!("D1");
+            let (first, second) = (q[0].clone(), q[1].clone());
+            q[0] = second;
+            q[1] = first;
+        }),
+        ("swapped-texts", "D1", "questions.json", |q| {
+            let text = q[0]["text"].clone();
+            q[0]["text"] = q[1]["text"].clone();
+            q[1]["text"] = text;
+        }),
+    ];
+    for (label, id, file, edit) in cases {
+        let (mut model, run) = answered_shown_questions(&format!("shown-questions-{label}"));
+        write(&mut model, &run, "questions.json", &edited_questions(edit));
+        let reply = model.one(Call::send("done"));
+        assert_changed_question(&reply, id, file);
+        assert_eq!(
+            model.one(Call::send("next"))["step"],
+            "questions",
+            "{label}"
+        );
+        // Restoring the shown question lets the run go on.
+        write(&mut model, &run, "questions.json", SHOWN_QUESTIONS);
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+    }
+}
+
+#[test]
+fn an_edited_ticket_question_is_refused_at_done() {
+    type Edit = fn(&mut Value);
+    let cases: [(&str, &str, Edit); 2] = [
+        ("reworded", "D1", |t| {
+            t["decisions"][0]["question"] = json!("Which format should we drop?");
+        }),
+        ("swapped", "D1", |t| {
+            let text = t["decisions"][0]["question"].clone();
+            t["decisions"][0]["question"] = t["decisions"][1]["question"].clone();
+            t["decisions"][1]["question"] = text;
+        }),
+    ];
+    for (label, id, edit) in cases {
+        let (mut model, run) = answered_shown_questions(&format!("shown-ticket-{label}"));
+        let shown = ticket(&model, &run);
+        let mut value = shown.clone();
+        edit(&mut value);
+        save_ticket(&mut model, &run, &value);
+        let reply = model.one(Call::send("done"));
+        assert_changed_question(&reply, id, "ticket.json");
+        assert_eq!(
+            model.one(Call::send("next"))["step"],
+            "questions",
+            "{label}"
+        );
+        save_ticket(&mut model, &run, &shown);
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+    }
+}
+
+#[test]
+fn a_question_edited_at_plan_approval_is_refused_and_cannot_be_approved() {
+    for file in ["questions.json", "ticket.json"] {
+        let (mut model, run) = answered_shown_questions(&format!("shown-approval-{file}"));
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["step"], "plan-approval", "{reply}");
+        if file == "questions.json" {
+            let edited = edited_questions(|q| q[0]["text"] = json!("Which format should we drop?"));
+            write(&mut model, &run, file, &edited);
+        } else {
+            let mut value = ticket(&model, &run);
+            value["decisions"][0]["question"] = json!("Which format should we drop?");
+            save_ticket(&mut model, &run, &value);
+        }
+        struct Yes;
+        impl adlc_core::approve::Confirm for Yes {
+            fn confirm(&mut self, _: &str, _: &str) -> bool {
+                true
+            }
+        }
+        let result = adlc_core::approve::approve(
+            &adlc_core::git::discover(&model.repo).unwrap(),
+            &run,
+            &mut Yes,
+        );
+        let refusal = result.expect_err(file);
+        assert!(refusal.message.contains("Decision D1:"), "{refusal:?}");
+        assert!(refusal.message.contains(file), "{refusal:?}");
+        assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+        let reply = model.one(Call::send("done"));
+        if file == "questions.json" {
+            assert_changed_question(&reply, "D1", file);
+        } else {
+            // Outside a planner dispatch, the ticket seal refuses the edit first.
+            assert_refusal(&reply, "not-ready");
+        }
+        assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    }
+}
+
+#[test]
+fn a_replan_after_a_refused_approval_keeps_answered_questions_bound() {
+    let (mut model, run) = answered_shown_questions("shown-questions-replan");
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    // The owner refuses the plan and asks for a change, so the planner plans again.
+    let reply = answer(
+        &mut model,
+        reply["questions"][0]["id"].as_str().unwrap(),
+        "change",
+    );
+    let followup = reply["questions"][0]["id"].as_str().unwrap().to_string();
+    let reply = answer(&mut model, &followup, "Save the rows instead.");
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
+    let replanned = SPEC.replace("Rows are exported.", "Rows are saved.");
+    write(&mut model, &run, "spec.md", &replanned);
+    // The re-plan rewords or reorders the answered D1: refused, with no approval.
+    type Edit = fn(&mut Value);
+    let edits: [Edit; 2] = [
+        |q| q[0]["text"] = json!("Which format should we drop?"),
+        |q| q[0]["options"] = json!(["TSV", "CSV"]),
+    ];
+    for edit in edits {
+        write(&mut model, &run, "questions.json", &edited_questions(edit));
+        assert_changed_question(&model.one(Call::send("done")), "D1", "questions.json");
+        assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    }
+    // With D1 as shown, the re-plan gets a new approval request.
+    write(&mut model, &run, "questions.json", SHOWN_QUESTIONS);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let id = reply["questions"][0]["id"].as_str().unwrap();
+    assert!(id.starts_with("approval-"), "{reply}");
+}
