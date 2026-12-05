@@ -2255,8 +2255,14 @@ pub const SPECS: &[Spec] = &[
             req("time", Ty::Str),
             // The checker's own clock.
             req("now", Ty::Str),
-            // The holding delegation whose key signed the statement. Absent: there is none.
+            // The run's delegation. Absent: there is none.
             opt("delegation", Ty::Obj),
+            // Whether the delegated key signed the statement. Absent: it did.
+            opt("keySigned", Ty::Bool),
+            // The trusted base's config and organisation policy, as JSON objects. A file
+            // that sets `signing.delegatedSigners` to `off` turns the delegation off.
+            opt("baseConfig", Ty::Obj),
+            opt("policy", Ty::Obj),
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
             opt("allowPolicyWaiver", Ty::Bool),

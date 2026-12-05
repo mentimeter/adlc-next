@@ -207,11 +207,25 @@ fn signing_reply(input: &Value) -> Value {
             },
         ))
     })();
-    // A `signing/delegated-signer.jsonl` vector: `delegation` is the holding delegation
-    // whose key verifies the statement's signature.
+    // A `signing/delegated-signer.jsonl` vector: `delegation` is the delegation of the
+    // run. `keySigned: false` says that its key did not sign the statement. `baseConfig`
+    // and `policy` are the trusted base's files; one that sets `signing.delegatedSigners`
+    // to `off` turns the delegation off.
+    let delegated = |input: &Value| {
+        let files: Vec<Option<bool>> = ["baseConfig", "policy"]
+            .iter()
+            .filter_map(|name| input.get(*name))
+            .map(|file| {
+                adlc_evidence::signing_settings(&file.to_string())
+                    .ok()
+                    .and_then(|settings| settings.delegated_signers)
+            })
+            .collect();
+        adlc_evidence::delegated_signers_allowed(&files)
+            && input["keySigned"].as_bool().unwrap_or(true)
+    };
     let result = result.map(|outcome| match input.get("delegation") {
-        None => outcome,
-        Some(delegation) => {
+        Some(delegation) if delegated(input) => {
             let delegation = delegation.as_object().map(|d| adlc_evidence::Delegation {
                 id: "remote-000000000000".into(),
                 key: d
@@ -238,6 +252,7 @@ fn signing_reply(input: &Value) -> Value {
             )
             .0
         }
+        _ => outcome,
     });
     let mut reply = match result {
         Ok(outcome) => serde_json::to_value(outcome).expect("serializable outcome"),
