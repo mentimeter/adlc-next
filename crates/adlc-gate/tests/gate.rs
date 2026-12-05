@@ -4834,6 +4834,88 @@ fn grant_report_timed(
     host: &dyn HostVerifier,
     time: &dyn Fn(&str) -> Option<&'static str>,
 ) -> Report {
+    grant_chain_report(
+        approver,
+        public,
+        run_grant,
+        record,
+        mode,
+        host,
+        time,
+        Closing::ByHand,
+    )
+}
+
+/// Who writes the closing statement of a fixture chain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// The test builds it, with each closing-evidence entry it is given.
+    ByHand,
+    /// [`close_run_with_evidence`] writes it, as the core does at the end of a normal run.
+    /// The close keeps only the closing-evidence names that a normal run may hold.
+    ByCore,
+}
+
+/// Writes the closing statement of the fixture's chain with [`close_run_with_evidence`],
+/// as the core does at the end of a normal run, and passes it every entry of `evidence`.
+/// `resign` gives the closing commit a synthetic signature, as `chain_steps_by` does.
+fn close_like_the_core(
+    f: &Fixture,
+    signals: &[&str],
+    signer: &Signer,
+    evidence: &[EvidenceRef],
+    resign: bool,
+) {
+    // The close finds the run base as the core does: from origin's default branch.
+    git(
+        &f.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &f.base],
+    );
+    let signals: Vec<String> = signals.iter().map(|id| (*id).to_string()).collect();
+    let report = close_run_with_evidence(
+        &CloseRun {
+            repo: &f.repo.0,
+            ticket: ID,
+            branch: None,
+            signals: &signals,
+            signer,
+            namespace: Namespace::Adlc,
+        },
+        evidence,
+    );
+    assert_eq!(report.event, "certificate", "{}", report.message);
+    assert_eq!(report.subject.as_deref(), Some(f.head.as_str()));
+    if resign {
+        support::Resigner::new(&f.repo.0)
+            .sign(&report.commit.unwrap(), &format!("refs/adlc/cert/{ID}"));
+    }
+}
+
+/// The names of the closing statement's evidence in the fixture's chain.
+fn closing_names(f: &Fixture) -> Vec<String> {
+    let (_, bytes) = read_chain(&f.repo.0, ID).unwrap().pop().unwrap();
+    let st: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(st["predicate"]["step"], "certificate", "{st}");
+    st["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// Like [`grant_report_timed`], where `closing` says who writes the closing statement.
+#[allow(clippy::too_many_arguments)]
+fn grant_chain_report(
+    approver: &str,
+    public: &str,
+    run_grant: Option<&serde_json::Value>,
+    record: serde_json::Value,
+    mode: Mode,
+    host: &dyn HostVerifier,
+    time: &dyn Fn(&str) -> Option<&'static str>,
+    closing: Closing,
+) -> Report {
     let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"planApproval.unclear-request":"grant"},"grantKeys":[public]}}).to_string();
     let mut f = Fixture::new(&config);
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
@@ -4856,9 +4938,13 @@ fn grant_report_timed(
     }
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
+    if closing == Closing::ByCore {
+        steps.retain(|step| *step != "certificate");
+    }
+    let signals = ["behavior-change", "unclear-request"];
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |_, st| {
-            st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+            st.predicate.signals = signals.iter().map(|id| (*id).to_string()).collect();
             if let Some(time) = time(&st.predicate.step) {
                 st.predicate.time = time.into();
             }
@@ -4874,6 +4960,15 @@ fn grant_report_timed(
             }
         })
     });
+    if closing == Closing::ByCore {
+        close_like_the_core(&f, &signals, &Signer::Unsigned, &evidence, true);
+        let names = closing_names(&f);
+        assert_eq!(
+            names.iter().any(|name| name == "run-grant"),
+            run_grant.is_some(),
+            "{names:?}"
+        );
+    }
     f.run(mode, host, &Secret::new(String::new()))
 }
 
@@ -5111,6 +5206,50 @@ fn a_grant_gate_without_a_valid_grant_fails_in_every_mode() {
                 report.text.contains("a person must"),
                 "{needle}: {}",
                 report.text
+            );
+        }
+    }
+}
+
+/// The core's close keeps the `run-grant` evidence of a normal run, so a plan approval
+/// that the human gate policy settled under a grant passes the gate. The same run without
+/// its grant evidence fails closed.
+#[test]
+fn a_granted_run_closed_by_the_core_passes_and_fails_closed_without_its_grant() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let grant = run_grant(&key, &grant_file(&["planApproval.unclear-request"]));
+    let id = grant["id"].as_str().unwrap().to_string();
+    let report = |grant: Option<&serde_json::Value>, mode| {
+        let named = grant.map(|grant| grant["id"].as_str().unwrap().to_string());
+        grant_chain_report(
+            "policy",
+            &public,
+            grant,
+            granted_record(named.as_deref()),
+            mode,
+            &RepoHost,
+            &|_| None,
+            Closing::ByCore,
+        )
+    };
+    let granted = report(Some(&grant), Mode::Enforce);
+    assert_eq!(granted.verdict, Verdict::Pass, "{}", granted.text);
+    let line =
+        format!("Human gates: 1 decided by a person, 0 by the policy, 1 under grant `{id}`.\n");
+    assert!(granted.text.contains(&line), "{line}: {}", granted.text);
+    for mode in [Mode::Warn, Mode::Enforce] {
+        let ungranted = report(None, mode);
+        assert_eq!(ungranted.verdict, Verdict::Fail, "{}", ungranted.text);
+        for needle in [
+            "the base policy needs a person for `planApproval.unclear-request`",
+            "a person must",
+        ] {
+            assert!(
+                ungranted.text.contains(needle),
+                "{needle}: {}",
+                ungranted.text
             );
         }
     }
@@ -7909,11 +8048,14 @@ fn delegated_run_report(
         records,
         times,
         None,
+        Closing::ByHand,
     )
 }
 
 /// Like [`delegated_run_report`], with `policy` as the organisation policy file of the
-/// trusted base.
+/// trusted base. `closing` says who writes the closing statement; the close by the core
+/// writes it at the time of the test's clock, not at `times.later`.
+#[allow(clippy::too_many_arguments)]
 fn delegated_run_report_with(
     approver: &str,
     owner_public: &str,
@@ -7922,6 +8064,7 @@ fn delegated_run_report_with(
     records: &[serde_json::Value],
     times: &RunTimes<'_>,
     policy_file: Option<&serde_json::Value>,
+    closing_by: Closing,
 ) -> Report {
     let mut base = json!({"signing":{"mode":"git","emailDomain":"example.org"},
         "gate":{"allowExpress":true},"humanGates":{"level":"standard","grantKeys":[owner_public]}});
@@ -7985,13 +8128,21 @@ fn delegated_run_report_with(
     }
     let mut steps = vec!["plan-approval"];
     steps.extend_from_slice(STEPS);
+    if closing_by == Closing::ByCore {
+        steps.retain(|step| *step != "certificate");
+    }
     let run_signer = Signer::RunKey {
         key: run_key.to_path_buf(),
+    };
+    let signals: &[&str] = if policy {
+        &["behavior-change", "unclear-request"]
+    } else {
+        &["behavior-change"]
     };
     reuse_object_reads(|| {
         f.chain_steps_with(&steps, false, approver, &run_signer, |_, st| {
             if policy {
-                st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+                st.predicate.signals = signals.iter().map(|id| (*id).to_string()).collect();
             }
             if st.predicate.step == "plan-approval" {
                 st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
@@ -8008,6 +8159,15 @@ fn delegated_run_report_with(
             }
         })
     });
+    if closing_by == Closing::ByCore {
+        close_like_the_core(&f, signals, &run_signer, &closing, false);
+        let names = closing_names(&f);
+        assert_eq!(
+            names.iter().any(|name| name == SIGNER_DELEGATIONS_EVIDENCE),
+            !records.is_empty(),
+            "{names:?}"
+        );
+    }
     with_host_times(None, Some(times.now), || {
         f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
     })
@@ -8090,6 +8250,90 @@ fn an_express_or_policy_chain_under_the_owners_delegate_decision_certifies_contr
                 report.text
             );
         }
+    }
+}
+
+/// The core's close keeps the `signer-delegations` evidence of a normal run, so an
+/// express or policy chain that the run key signed under the owner's delegate decision
+/// certifies. The same run without its delegation evidence stays evidence-only.
+#[test]
+fn a_delegated_run_closed_by_the_core_certifies_and_stays_evidence_only_without_its_delegation() {
+    let Some((_of, owner_key, owner_public, _rf, run_key, run_public)) = owner_and_run_keys()
+    else {
+        return;
+    };
+    // The close writes the closing statement at the test's clock, so every time of the
+    // run is near that clock.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let hour = 60 * 60;
+    // A delegation lasts at most seven days from its issue time.
+    let (issued, until) = (
+        timestamp_at(now - 3 * hour),
+        timestamp_at(now - 3 * hour + 7 * 24 * hour),
+    );
+    let (approval, later, gate) = (
+        timestamp_at(now - 2 * hour),
+        timestamp_at(now - hour),
+        timestamp_at(now + hour),
+    );
+    let times = RunTimes {
+        approval: &approval,
+        later: &later,
+        now: &gate,
+    };
+    let record = delegate_record(&owner_key, "acme/app", ID, &run_public, (&issued, &until));
+    let id = record["id"].as_str().unwrap().to_string();
+    for approver in ["express", "policy"] {
+        let report = |records: &[serde_json::Value]| {
+            delegated_run_report_with(
+                approver,
+                &owner_public,
+                &run_key,
+                json!({}),
+                records,
+                &times,
+                None,
+                Closing::ByCore,
+            )
+        };
+        let delegated = report(std::slice::from_ref(&record));
+        assert_eq!(
+            delegated.verdict,
+            Verdict::Pass,
+            "{approver}: {}",
+            delegated.text
+        );
+        let line = format!(
+            "Signed by a delegated run signer: {} statements under the owner's remote decision `{id}`.",
+            STEPS.len() + 1
+        );
+        assert!(
+            delegated.text.contains(&line),
+            "{approver}: {}",
+            delegated.text
+        );
+        let undelegated = report(&[]);
+        assert_eq!(
+            undelegated.verdict,
+            Verdict::Fail,
+            "{approver}: {}",
+            undelegated.text
+        );
+        assert!(
+            undelegated.text.contains("Signatures: evidence-only."),
+            "{approver}: {}",
+            undelegated.text
+        );
+        assert!(
+            !undelegated
+                .text
+                .contains("Signed by a delegated run signer"),
+            "{approver}: {}",
+            undelegated.text
+        );
     }
 }
 
@@ -8405,6 +8649,7 @@ fn the_organisation_policy_turns_a_delegate_decision_off_contract() {
             std::slice::from_ref(&record),
             &WITHIN,
             Some(&policy),
+            Closing::ByHand,
         )
     };
     // `off` in the organisation policy wins over `allowed` in the repository config.
