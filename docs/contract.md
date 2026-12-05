@@ -16016,7 +16016,7 @@ Otherwise the statement keeps the outcome that rules 1 to 4 give.
 
 The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.jsonl) pin these rules. They also pin
 a statement that another key than the delegated one signed, and the opt-in in the trusted base config and in the
-organisation policy. The
+organisation policy. A file whose signing settings do not parse is a config error, never a file that is silent. The
 [gate tests](../crates/adlc-gate/tests/gate.rs)
 `a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract` and
 `a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract` cover a certified chain and the chains
