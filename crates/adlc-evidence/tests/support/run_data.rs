@@ -152,57 +152,74 @@ pub fn fixture(v: &Value) -> (Repo, String, String, Vec<u8>) {
     (repo, base, before, path)
 }
 
+/// Checks every vector. Each vector has its own repository, so a few threads share the
+/// vectors: the time is almost all git starts, which cost the most on Windows.
 pub fn check(mode: &str) {
-    for v in vectors() {
-        eprintln!("patch-id vector: {} ({mode})", v["id"]);
-        let (repo, base, before, path) = fixture(&v);
-        let run = v["run"].as_str().unwrap();
-        let rule_path = if v["nonUtf8"] == true {
-            path.clone()
-        } else {
-            v["path"].as_str().unwrap().as_bytes().to_vec()
-        };
-        let mut paths = vec![rule_path.clone()];
-        paths.extend(
-            v["otherPaths"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| p.as_str().unwrap().as_bytes().to_vec()),
-        );
-        assert_eq!(
-            run_data::exempt(
-                run,
-                &rule_path,
-                v["oldMode"].as_str().unwrap().as_bytes(),
-                v["newMode"].as_str().unwrap().as_bytes(),
-                &paths
-            ),
-            v["exempt"].as_bool().unwrap(),
-            "{} rule",
-            v["id"]
-        );
-        let id = |head: &str| {
-            let diff = run_data::change_diff(&repo.0, head, Change { base: &base, run }).unwrap();
-            git_bytes(&repo.0, &["patch-id", mode], &diff)
-        };
-        // patch-id also prints its input commit id, which is all zeroes for a diff.
-        let unchanged = id(&before) == id("HEAD");
-        let expected = v["exempt"] == true
-            && v["otherPaths"].as_array().unwrap().is_empty()
-            && v["headGitlink"].is_null();
-        assert_eq!(unchanged, expected, "{} {mode}", v["id"]);
-        // The subject patch id uses the same exclusions, whichever raw mode runs.
-        let digest = |head: &str| {
-            adlc_evidence::subject(&repo.0, head, Some(Change { base: &base, run }))
-                .unwrap()
-                .patch_id
-        };
-        assert_eq!(
-            digest(&before) == digest("HEAD"),
-            expected,
-            "{} subject",
-            v["id"]
-        );
-    }
+    let vectors: Vec<Value> = vectors().collect();
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(v) =
+                    vectors.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    check_one(v, mode);
+                }
+            });
+        }
+    });
+}
+
+fn check_one(v: &Value, mode: &str) {
+    eprintln!("patch-id vector: {} ({mode})", v["id"]);
+    let (repo, base, before, path) = fixture(v);
+    let run = v["run"].as_str().unwrap();
+    let rule_path = if v["nonUtf8"] == true {
+        path.clone()
+    } else {
+        v["path"].as_str().unwrap().as_bytes().to_vec()
+    };
+    let mut paths = vec![rule_path.clone()];
+    paths.extend(
+        v["otherPaths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap().as_bytes().to_vec()),
+    );
+    assert_eq!(
+        run_data::exempt(
+            run,
+            &rule_path,
+            v["oldMode"].as_str().unwrap().as_bytes(),
+            v["newMode"].as_str().unwrap().as_bytes(),
+            &paths
+        ),
+        v["exempt"].as_bool().unwrap(),
+        "{} rule",
+        v["id"]
+    );
+    let id = |head: &str| {
+        let diff = run_data::change_diff(&repo.0, head, Change { base: &base, run }).unwrap();
+        git_bytes(&repo.0, &["patch-id", mode], &diff)
+    };
+    // patch-id also prints its input commit id, which is all zeroes for a diff.
+    let unchanged = id(&before) == id("HEAD");
+    let expected = v["exempt"] == true
+        && v["otherPaths"].as_array().unwrap().is_empty()
+        && v["headGitlink"].is_null();
+    assert_eq!(unchanged, expected, "{} {mode}", v["id"]);
+    // The subject patch id uses the same exclusions, whichever raw mode runs.
+    let digest = |head: &str| {
+        adlc_evidence::subject(&repo.0, head, Some(Change { base: &base, run }))
+            .unwrap()
+            .patch_id
+    };
+    assert_eq!(
+        digest(&before) == digest("HEAD"),
+        expected,
+        "{} subject",
+        v["id"]
+    );
 }
