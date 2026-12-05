@@ -9002,7 +9002,8 @@ outside eval mode. It has three forms: the answer prompt, the approval prompt an
 - a handover (`handover-<step>`) at any step, except `handover-review` and `handover-second-opinion`.
 
 It holds `tool`, `args`, `questionIds`, `answeredBy: "hook"`, `chat`, and `refused` when the hook
-last recorded nothing (§8, "Native owner questions").
+last recorded nothing (§8, "Native owner questions"). It also holds `unattended: true` when the hook recorded nothing
+because no person may have answered the prompt.
 
 `tool` names the harness tool, and `args` follows that tool's input shape. The one shape today is the shape of Claude
 Code's `AskUserQuestion`, so `tool` is `AskUserQuestion`. `args` is
@@ -9032,11 +9033,15 @@ The instruction tells the agent to:
   the next turn end asks again;
 - relay the owner's words with `answer` only when the owner replies in chat instead.
 
-When `refused` is present, the instruction starts with it and asks the agent to show the prompt again.
+When `refused` is present, the instruction starts with it and asks the agent to show the prompt again. With
+`unattended: true`, the instruction instead tells the agent not to ask through the tool again in the session, to relay
+the open questions in chat, word for word, and to end the turn. The agent relays the owner's own words with `answer`.
 
 **The approval prompt** is present in `plan-approval` instead of the approval notice when the trusted base allows plan
 approval through the prompt (§8, "Plan approval through the prompt"). It has `answeredBy: "hook"`, `approval: true`,
-`questionIds` with the approval question id, and `refused` when the last approval prompt signed nothing. The
+`questionIds` with the approval question id, and `refused` when the last approval prompt signed nothing. It also
+holds `unattended: true` when that prompt signed nothing because no person may have answered it. The instruction then
+tells the agent not to ask through the prompt again in the session, and names the other approval routes. Otherwise the
 instruction asks the agent to show the approval request in chat, then to call the tool with `args` exactly, and never
 to answer it or call `approve` for it. It also asks the agent to tell the owner that the approval moves the run forward and that,
 where the run's signer is outside `signing.emailDomain`, as in a cloud container, the gate records it as evidence-only,
@@ -10804,7 +10809,8 @@ lists an idle event but never emits it.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
 - While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
-  `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions").
+  `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions"). A request with
+  `attended: false` gets no such nudge: the harness says that no person answers its prompt.
 - A refused `done` that counts as a flail (§7.2) starts a new count.
 - A refusal that does not count as a flail keeps the count. An example is a first planning `uncommitted-changes`
   refusal.
@@ -10943,6 +10949,8 @@ The hook gives the core the **completed prompt**, with these fields only:
 | `questions` | The entries that the agent asked. |
 | `shown` | The entries that the tool reports it showed. |
 | `answers` | The person's answers, keyed by question text, from the tool's result. Never from the agent's input. |
+| `attended` | `true` only when the harness shows that the prompt waited for a person. Set by the hook, never by the agent. |
+| `mode` | The harness's own name for that state, for the log. Under Claude Code, the permission mode. |
 
 The core binds the answers only when all of these hold:
 
@@ -10951,6 +10959,7 @@ The core binds the answers only when all of these hold:
 - `shown` equals `questions`.
 - Each entry is the core's exact entry (§7.2) for a different open question of the answer prompt: the same `question`,
   `header`, `options` with labels and descriptions, and `multiSelect: false`.
+- `attended` is `true`. Any other value, a missing one included, fails closed.
 
 For each entry, the core then does this:
 
@@ -10959,7 +10968,9 @@ For each entry, the core then does this:
 - An option label picks that option. Any other text is the person's typed answer. It goes to the core word for word.
 - The core records the answer through the checks of the `answer` op, by `owner`, under the run lock. Under the lock,
   it checks again that the session holds the run, and that the question is open and has the same entry.
-- The log request has `op: answer`, `source: prompt`, `session`, `tool`, `question` and `text`.
+- The log request has `op: answer`, `source: prompt`, `session`, `tool`, `mode`, `question` and `text`.
+- Only the core sets `source` on an `answer`. An `answer` request with a `source` field refuses `bad-request`, so an
+  agent's relayed answer never reads as a prompt answer in the log.
 - A refused answer, such as a handover answer that is not an option, records nothing for that question.
 
 When nothing binds, or the core refuses an answer:
@@ -10969,6 +10980,18 @@ When nothing binds, or the core refuses an answer:
 - While a question of the answer prompt is open, the core keeps the reason in `ask-refusal.json` in the run's state
   folder. The packet shows it as `nativeQuestion.refused`. A recorded prompt answer removes the file.
 - The run log gets a `prompt-mismatch` refusal.
+
+When the prompt matches but `attended` is not `true`, no person may have answered it. The harness can return such a
+prompt at once with a picked option. So the core fails closed:
+
+- It records nothing, and the questions stay open. The core checks the binding first, so a forged prompt keeps its own
+  reason.
+- The run log gets a `prompt-unattended` refusal. `ask-refusal.json` marks the reason `unattended`, and the packet
+  shows `nativeQuestion.unattended: true`.
+- The hook's text and the next instruction tell the agent not to ask through the tool again in the session. The agent
+  relays the questions in chat and ends its turn. The owner's own words then go to the core with `answer`.
+- The adapter's `turn-ended` request carries `attended: false` in the same state. The core then sends no re-ask
+  nudge, so the turn ends and the run waits for the owner. The wait spends no try and no nudge.
 - A session without an open run gets no text.
 
 A prompt that returns without an answer does not show that the person saw the question. The harness can close a
@@ -10977,7 +11000,8 @@ prompt with no answer: denied, dismissed, cancelled or interrupted by a restart.
 - The answer prompt's instruction tells the agent to call the tool again once with the same `args` (§7.2).
 - A completed prompt with no answer records nothing, and the hook's text asks the agent to show the prompt again.
 - At each `turn-ended` of the holder while the run waits for the owner and the packet would carry the answer prompt,
-  the reply's nudge says which questions are still open and gives the prompt's `args` again. A turn end leaves no
+  the reply's nudge says which questions are still open and gives the prompt's `args` again. A request with
+  `attended: false` gets no such nudge. A turn end leaves no
   prompt open, so the owner is asked on each turn end. The nudge does not use the three-nudge budget. The cap on
   repeated stop-hook blocks still applies.
 - None of these answers, approves or fills in an answer. Only the person's answer in the prompt, or their words
@@ -11054,6 +11078,9 @@ permission check still applies.
 lock:
 
 - The trusted base still allows prompt approvals, and the session holds the run.
+- `attended` is `true` (see "Native owner questions"). Otherwise the core signs nothing and keeps the code. The texts
+  tell the agent not to ask through the prompt again in the session, and name `adlc-next approve`, `approve --remote`
+  and the approval page. The core checks this after the binding, so a forged prompt keeps its own reason.
 - The tool's result holds the questions that the agent asked. This only repeats the input. The answers that Claude
   Code's prompt fills are what shows that the prompt ran.
 - The code is unused, and is for the open approval question, the current plan digest and the current run base.
@@ -11108,8 +11135,10 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
   Whether the Claude app shows them in a cloud session is not verified. If a client does not show them, only the
   chat shows the plan, and the agent writes the chat. The short digest in the approve option is then the only text
   from the core. The agent can also print text in chat that looks like the hook's message.
-- Claude Code's hook input carries the permission mode. The core does not refuse an approval by mode, because a cloud
-  session often runs in an automatic mode while a person still answers the prompt.
+- Claude Code's hook input carries the permission mode. The core signs only in a mode where the prompt waits for a
+  person (see "Owner questions under Claude Code"). `auto` is not one of them: a session in `auto` can run with nobody
+  there, and its prompt can then return a pick at once. A cloud owner in `auto` approves with `approve --remote` or
+  the approval page, or relays their words in chat.
 
 The planning [tests](../crates/adlc-core/tests/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
@@ -11174,8 +11203,10 @@ characters from it.
 
 **After the call.** The core acts only when all the checks of the approval prompt hold, with the pending request in
 place of the open approval: the base still allows it, the session holds the run, the code is unused, current and less
-than 30 minutes old, the pending request still matches the code, the questions are exactly the core's prompt, and
-`allowed` holds the same call, session and questions. Before it acts, it rechecks this under the run lock and marks
+than 30 minutes old, the pending request still matches the code, the questions are exactly the core's prompt,
+`allowed` holds the same call, session and questions, and `attended` is `true`. A prompt without `attended: true`
+changes nothing and keeps the code, and the text tells the agent not to request the re-freeze through the prompt
+again in the session. Before it acts, it rechecks this under the run lock and marks
 the code used.
 
 - `Re-freeze` confirms the stage through the page's own path: the same session, snapshot and change digest checks.
@@ -11486,12 +11517,20 @@ Claude Code implements "Native owner questions" with its `AskUserQuestion` tool 
 | `tool_input.answers` | Claude Code's permission prompt, with the person's answers. The guard denies a call whose input has `answers`. The prompt also replaces the field when the person submits. |
 | `tool_response` | The tool. It returns `questions` and the `answers` of the permission prompt. |
 
-- The hook gives the core `tool: "AskUserQuestion"`, `questions` from `tool_input`, and `shown` and `answers` from
-  `tool_response`. It forwards nothing else.
+- The hook gives the core `tool: "AskUserQuestion"`, `questions` from `tool_input`, `shown` and `answers` from
+  `tool_response`, `mode` from `permission_mode`, and `attended`. It forwards nothing else.
+- `attended` is `true` only when `permission_mode` is `default`, `acceptEdits` or `plan` (`ATTENDED_MODES` in
+  [claude_code.rs](../crates/adlc-core/src/claude_code.rs)). In these modes the prompt waits for a person. Any other
+  mode gives `false`: `auto`, `bypassPermissions` and `dontAsk` can run with nobody there, and the prompt can then
+  return a pick at once. A missing or unknown mode also gives `false`.
+- With `attended: false`, the owner answers in chat, and the agent relays their own words with `answer`. This is the
+  route for a cloud session in `auto` mode.
+- The `stop` hook's `turn-ended` request carries `attended` by the same rule.
 - The hook session is `session_id`. A subagent's call names its child session, which never holds the run.
 - Claude Code reads a missing `multiSelect` as `false`, and so does the core.
 - A permission handler without a prompt, such as an SDK host's `canUseTool` or a permission prompt tool, can answer
-  in place of a person, and can pass on the agent's input unchanged. Its answer counts as the person's. The owner
+  in place of a person, and can pass on the agent's input unchanged. In a mode that `ATTENDED_MODES` lists, its answer
+  counts as the person's. The owner
   configures that handler, and the guard denies agent writes to Claude Code's settings files.
 - Claude Code's question prompt has an auto-resolve timer. When a permission result sets it, the prompt submits each
   question's first option after a countdown through the same path as a person's pick. The core records that as the
@@ -11546,7 +11585,10 @@ These rules read the command, not the files it runs. Known limits:
 - For owner questions, the route adds no authority beyond the agent's relayed `answer`. For plan approval through the
   prompt, see that section's known limits.
 
-The `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
+The planning [tests](../crates/adlc-core/tests/planning.rs)
+`a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits` and
+`an_approval_prompt_that_no_person_may_have_answered_signs_nothing` cover the permission mode rules. The
+`claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.hook-*` and `tool-before.*-variable-program` [vectors](../conformance/vectors/path-rules/tool-before.jsonl)
 pin these rules.
 

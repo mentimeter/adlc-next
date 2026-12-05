@@ -430,6 +430,9 @@ fn post_tool_use(
         "questions": input["tool_input"]["questions"],
         "shown": input["tool_response"]["questions"],
         "answers": input["tool_response"]["answers"],
+        // Whether a person can have answered: the core records nothing otherwise.
+        "attended": attended(input),
+        "mode": input["permission_mode"],
     });
     let Some(text) = prompt_answers(session, &completed) else {
         return HookOutput::silent();
@@ -458,7 +461,13 @@ fn stop(input: &Value, session: String, handle: &mut dyn FnMut(&Value) -> Value)
         return HookOutput::silent();
     }
     // The harness lets the core answer while a `done` call holds the run (contract §8).
-    let mut request = json!({"op": "turn-ended", "session": session, "harness": HARNESS});
+    // Without a person to answer the prompt, the core does not ask through it again.
+    let mut request = json!({
+        "op": "turn-ended",
+        "session": session,
+        "harness": HARNESS,
+        "attended": attended(input),
+    });
     if input["stop_hook_active"].as_bool() == Some(true) {
         // The agent is already carrying an earlier block of this hook. The core caps repeats.
         request["stopHookActive"] = json!(true);

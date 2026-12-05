@@ -1706,12 +1706,17 @@ fn ask_pre(call: &str, questions: &Value) -> Value {
 
 /// The text that the PostToolUse hook gives the agent for the person's `answer`.
 fn ask_post(run: &Run, call: &str, questions: &Value, answer: &str) -> String {
+    ask_post_in(run, call, questions, answer, "default")
+}
+
+/// As [`ask_post`], from a session in Claude Code permission mode `mode`.
+fn ask_post_in(run: &Run, call: &str, questions: &Value, answer: &str, mode: &str) -> String {
     let text = questions[0]["question"].as_str().unwrap();
     let reply = claude_hook(
         run,
         "post-tool-use",
         json!({"session_id":RUN_SESSION,"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
-            "tool_use_id":call,"tool_input":{"questions":questions},
+            "permission_mode":mode,"tool_use_id":call,"tool_input":{"questions":questions},
             "tool_response":{"questions":questions,"answers":{text: answer}}}),
     );
     reply["hookSpecificOutput"]["additionalContext"]
@@ -1915,6 +1920,22 @@ fn refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_
     let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
     let questions = unlock["nativeQuestion"]["args"]["questions"].clone();
     claude_hook(&run, "pre-tool-use", ask_pre("call-2", &questions));
+    // A prompt that no person may have answered changes nothing and keeps the code.
+    let unattended = ask_post_in(
+        &run,
+        "call-2",
+        &questions,
+        "Stop the run",
+        "bypassPermissions",
+    );
+    assert!(
+        unattended.contains("changed nothing from this prompt")
+            && unattended.contains("Do not request the re-freeze through the prompt again"),
+        "{unattended}"
+    );
+    let st: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
+    assert_eq!(st["status"], "open", "{st}");
     let stopped = ask_post(&run, "call-2", &questions, "Stop the run");
     assert!(stopped.contains("stopped the run"), "{stopped}");
     let st: Value =
