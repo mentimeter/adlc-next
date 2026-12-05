@@ -2871,13 +2871,16 @@ fn cargo_restore_denial(ctx: &StepContext, pathspec: &shell::RestorePathspec) ->
             }
             None => raw.as_str(),
         };
-    // The guard runs at the top of a git worktree, which holds a `.git` entry. A root
-    // that is not on disk, or one without `.git`, is not a worktree: there is nothing
-    // for git to restore from, and the vectors use such roots.
+    // The guard runs at the top of a git worktree. Its `.git` is a file (a linked
+    // worktree) or a folder that holds `HEAD`, as git requires. Another root is not a
+    // worktree: there is nothing for git to restore from, and the vectors and tests use
+    // such roots.
     let root = std::path::Path::new(&ctx.root);
-    if !std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
-        || std::fs::symlink_metadata(root.join(".git")).is_err()
-    {
+    let worktree = std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
+        && std::fs::symlink_metadata(root.join(".git")).is_ok_and(|metadata| {
+            metadata.is_file() || (metadata.is_dir() && root.join(".git/HEAD").exists())
+        });
+    if !worktree {
         return None;
     }
     // Git finds the repository from the root upward. A list from a repository with

@@ -13839,8 +13839,9 @@ rules, so an earlier denial keeps its reason.
   with a `.cargo` segment is a Cargo config entry. A source whose Cargo config entries, with their modes and objects,
   differ from those of `HEAD` counts.
 - The call counts when git cannot give a list: a named source that names no tree, an unreadable `.git`, or a top
-  folder of the git worktree other than the root. A root without a `.git` entry is not a git worktree, and the check
-  does not run there.
+  folder of the git worktree other than the root.
+- The check runs only at a git worktree: a root whose `.git` is a file, or a folder that holds `HEAD`. Git does not
+  read another root as a repository.
 
 **Command-line config.** A Cargo `--config` alias whose value holds `--config` counts as a `--config` option (see
 "Start-up variables in steps that are not broad").
