@@ -336,8 +336,18 @@ pub(crate) fn pickup_with(
             return false;
         }
     };
+    // A signer delegation shares the run's decision refs. The core records it for the
+    // closing statement (contract §9.3, "Delegated run signers").
+    if listed
+        .iter()
+        .any(|item| adlc_evidence::valid_delegation_name(&item.name))
+        && crate::run_signer::signer(repo, &st.run).is_some()
+    {
+        crate::run_signer::pickup(repo, st);
+    }
     let mut unseen: Vec<_> = listed
         .into_iter()
+        .filter(|decision| !adlc_evidence::valid_delegation_name(&decision.name))
         .filter(|decision| !seen.has_ref(decision))
         .collect();
     // Newest first by name; a name sorts by its time. Both namespaces may list one name.
@@ -1260,6 +1270,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         issued: String::new(),
         expires: String::new(),
     };
+    let mut delegate = None;
     let text = match request.action {
         Action::Approve => {
             let branch = request.branch.ok_or_else(|| {
@@ -1350,17 +1361,12 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             decision.checks = Some(checks);
             decision.signals = Some(signals);
             // The run's signer key, when origin's default branch allows delegated signers
-            // and the run published one. The expiry is set when the owner signs.
-            let delegates = adlc_gate::policy::BasePolicy::read(top, default_tip, None)
-                .is_ok_and(|policy| policy.delegated_signers);
+            // and the run published one. The owner signs its delegation with the approval
+            // (contract §9.3, "Delegated run signers").
             let mut shown = shown;
-            if delegates
-                && let Some(key) = adlc_evidence::fetch_origin_signer(top, run).map_err(evidence)?
-            {
-                shown.push_str(&format!(
-                    "\n\nRun signer key: {key}\nThis approval also delegates the run's signer. The gate lets this key certify statements of this run for seven days. The key is on the agent's machine: it proves no person, and whoever holds it can sign statements of this run. A person's decision under this key counts only with your signed remote decision."
-                ));
-                decision.signer = Some(key);
+            if let Some(key) = offered_signer(top, default_tip, run)? {
+                shown.push_str(&delegation_text(&key));
+                delegate = Some(key);
             }
             escaped(&shown)
         }
@@ -1513,11 +1519,11 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         LIFETIME_SECONDS
     };
     decision.expires = adlc_evidence::timestamp_at(now + lifetime);
-    if decision.signer.is_some() {
-        decision.signer_expires = Some(adlc_evidence::timestamp_at(
-            now + remote::MAX_LIFETIME_SECONDS,
-        ));
-    }
+    // The delegation is signed before anything is pushed, so a failed signature pushes
+    // neither file.
+    let delegation = delegate
+        .map(|signer| signed_delegation(top, &key, &repository, run, &signer, now))
+        .transpose()?;
     let random = crate::forward::random().map_err(|_| {
         usage(
             "Cannot read random bytes for the decision's nonce.",
@@ -1548,6 +1554,12 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         "expires": decision.expires,
         "next": format!("Tell the agent to call adlc_next with action next for run {run}. Its core reads this decision from origin."),
     });
+    if let Some(signed) = delegation {
+        let pushed = push_delegation(top, run, &signed)?;
+        reply["delegation"] = json!(signed.id);
+        reply["delegationRef"] = json!(pushed);
+        reply["delegationExpires"] = json!(signed.expires);
+    }
     let listed = match &origin_default {
         Ok((default, tip)) => public_key(&key)
             .map(|public| listed_at(top, tip, &public).map(|listed| (listed, default.as_str()))),
@@ -1558,6 +1570,173 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         Some(Ok((false, default))) => {
             reply["notice"] = json!(format!(
                 "This key is not in humanGates.grantKeys on origin's {default}, so the run will refuse the decision. Add its public key there, or sign with a listed key."
+            ));
+        }
+        Some(Err(reason)) => reply["notice"] = json!(reason),
+        None => {
+            reply["notice"] = json!(
+                "Cannot read the key's public half, so this command did not check that the run base lists it."
+            );
+        }
+    }
+    Ok(reply)
+}
+
+/// The run's signer key on origin, when `default_tip`'s config allows delegated run
+/// signers and the run published one. A signer ref that is not valid refuses.
+fn offered_signer(top: &Path, default_tip: &str, run: &str) -> Result<Option<String>, Refusal> {
+    let allows = adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+        .is_ok_and(|policy| policy.delegated_signers);
+    if !allows {
+        return Ok(None);
+    }
+    adlc_evidence::fetch_origin_signer(top, run).map_err(|error| usage(error.message, error.next))
+}
+
+/// What the owner reads about a delegation before signing it.
+fn delegation_text(key: &str) -> String {
+    format!(
+        "\n\nRun signer key: {key}\nYou also sign a delegation of this key (adlc.signer/1). The gate lets the key certify statements of this run, in this repository, for seven days from now. The key is on the agent's machine: it proves no person, and whoever holds it can sign statements of this run until the delegation expires. A person's decision under this key counts only with your signed remote decision."
+    )
+}
+
+/// A signed delegation, ready to write and push.
+struct SignedDelegation {
+    id: String,
+    bytes: Vec<u8>,
+    signature: Vec<u8>,
+    issued: String,
+    expires: String,
+}
+
+/// Signs a delegation of `signer` for `run` in `repository`, from `now` for seven days,
+/// with the owner key at `key`.
+fn signed_delegation(
+    top: &Path,
+    key: &Path,
+    repository: &str,
+    run: &str,
+    signer: &str,
+    now: u64,
+) -> Result<SignedDelegation, Refusal> {
+    let delegation = adlc_signals::delegation::Delegation {
+        repository: repository.into(),
+        run: run.into(),
+        key: signer.into(),
+        issued: adlc_evidence::timestamp_at(now),
+        expires: adlc_evidence::timestamp_at(now + adlc_signals::delegation::MAX_LIFETIME_SECONDS),
+    };
+    let bytes = delegation.to_bytes();
+    let signature = adlc_evidence::sign_signer_delegation(top, key, &bytes)
+        .map_err(|error| usage(error.message, error.next))?;
+    Ok(SignedDelegation {
+        id: adlc_signals::delegation::id(&bytes),
+        bytes,
+        signature,
+        issued: delegation.issued,
+        expires: delegation.expires,
+    })
+}
+
+/// Writes the delegation commit and pushes it to origin. Returns the ref on origin.
+fn push_delegation(top: &Path, run: &str, signed: &SignedDelegation) -> Result<String, Refusal> {
+    let evidence = |error: adlc_evidence::Error| usage(error.message, error.next);
+    let stamp: String = signed
+        .issued
+        .chars()
+        .filter(|c| *c != '-' && *c != ':')
+        .collect();
+    let reference =
+        adlc_evidence::delegation_ref(run, &format!("{stamp}-{}", signed.id)).map_err(evidence)?;
+    adlc_evidence::write_delegation(top, &reference, &signed.bytes, &signed.signature)
+        .map_err(evidence)?;
+    adlc_evidence::push_remote_decision(top, &reference).map_err(evidence)
+}
+
+/// `adlc-next delegate --remote --run ID [--key PATH]`: signs a delegation of the run's
+/// signer key, for a run without a person's plan approval, such as an express or policy
+/// run (contract §7.1, "Act on a run from another machine").
+pub fn delegate(
+    cwd: &Path,
+    run: &str,
+    key: Option<&Path>,
+    ask: &mut dyn Ask,
+) -> Result<Value, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let top = &repo.top;
+    if !crate::ids::is_ticket_id(run) {
+        return Err(usage(
+            "The run id is not a run id.",
+            "Pass the run id that the agent's packet or adlc-next runs shows, with --run.",
+        ));
+    }
+    let repository = crate::grant::repository(&repo).ok_or_else(|| {
+        usage(
+            "origin does not name one GitHub repository, so a delegation cannot bind to it.",
+            "Run this in a clone whose origin is the run's GitHub repository.",
+        )
+    })?;
+    let key = signing_key(top, key).ok_or_else(|| {
+        usage(
+            "No SSH key to sign with.",
+            "Pass --key <path to your SSH key>, whose public key is in humanGates.grantKeys on the default branch.",
+        )
+    })?;
+    let evidence = |error: adlc_evidence::Error| usage(error.message, error.next);
+    let default = adlc_evidence::origin_default_branch(top)
+        .map_err(evidence)?
+        .ok_or_else(|| {
+            usage(
+                "Cannot read origin's default branch.",
+                "Check the connection to origin, then retry.",
+            )
+        })?;
+    let default_tip = adlc_evidence::fetch_origin_branch(top, &default).map_err(evidence)?;
+    if !adlc_gate::policy::BasePolicy::read(top, &default_tip, None)
+        .is_ok_and(|policy| policy.delegated_signers)
+    {
+        return Err(usage(
+            format!(
+                "origin's {default} turns delegated run signers off (signing.delegatedSigners)."
+            ),
+            "Approve the run's plan with adlc-next approve --remote, or allow delegated run signers on the default branch.",
+        ));
+    }
+    let signer = adlc_evidence::fetch_origin_signer(top, run)
+        .map_err(evidence)?
+        .ok_or_else(|| {
+            usage(
+                format!("origin holds no signer key for run {run}."),
+                "Ask the agent to start the run again in this repository, so that its core publishes the run's signer key.",
+            )
+        })?;
+    let text = escaped(&format!(
+        "Run: {run}\nRepository: {repository}\nAction: delegate the run's signer key, for a run without a person's plan approval, such as an express or policy run.{}\nThis delegation approves no plan and opens no human gate. The gate still checks the run's express or policy approval against the base.",
+        delegation_text(&signer)
+    ));
+    if !ask.ask(&text, "delegate") {
+        return Err(usage(
+            "Nothing was signed.",
+            "Run the command again and type delegate to sign.",
+        ));
+    }
+    let signed = signed_delegation(top, &key, &repository, run, &signer, now_seconds())?;
+    let pushed = push_delegation(top, run, &signed)?;
+    let mut reply = json!({
+        "ok": true,
+        "delegation": signed.id,
+        "action": "delegate",
+        "run": run,
+        "ref": pushed,
+        "signer": signer,
+        "expires": signed.expires,
+        "next": format!("Tell the agent to go on with run {run}. Its core reads this delegation from origin before the certificate. Statements that the run wrote before now stay evidence-only."),
+    });
+    match public_key(&key).map(|public| listed_at(top, &default_tip, &public)) {
+        Some(Ok(true)) => {}
+        Some(Ok(false)) => {
+            reply["notice"] = json!(format!(
+                "This key is not in humanGates.grantKeys on origin's {default}, so the gate will refuse the delegation. Add its public key there, or sign with a listed key."
             ));
         }
         Some(Err(reason)) => reply["notice"] = json!(reason),

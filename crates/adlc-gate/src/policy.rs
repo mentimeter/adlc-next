@@ -18,8 +18,8 @@ pub struct BasePolicy {
     pub bot_accounts: Vec<String>,
     pub mode: Mode,
     pub signing: Settings,
-    /// Whether the trusted base allows delegated run signers: one file sets
-    /// `signing.delegatedSigners` to `allowed`, and no file sets `off` (contract §12).
+    /// Whether the trusted base allows delegated run signers: neither the base config nor
+    /// the organisation policy sets `signing.delegatedSigners` to `off` (contract §12).
     pub delegated_signers: bool,
     pub rules: RepoRules,
     /// The effective `humanGates` table of the base config and its policy file, when
@@ -208,7 +208,8 @@ impl BasePolicy {
             allow_express: express,
             bot_accounts: bots,
             mode: selected,
-            delegated_signers: delegated.contains(&Some(true)) && !delegated.contains(&Some(false)),
+            // Allowed unless the base config or the organisation policy turns it off.
+            delegated_signers: !delegated.contains(&Some(false)),
             signing,
             human_gates: (repository_gates.is_some() || organisation_gates.is_some()).then(|| {
                 let mut table = effective(repository_gates.as_ref(), organisation_gates.as_ref());

@@ -183,7 +183,10 @@ fn close(
         .iter()
         .filter(|entry| {
             entry.name != "usage"
-                && (keep_other || entry.name == "gate-record" || entry.name == FINDINGS)
+                && (keep_other
+                    || entry.name == "gate-record"
+                    || entry.name == FINDINGS
+                    || entry.name == crate::SIGNER_DELEGATIONS)
         })
         .chain(evidence.iter().filter(|entry| entry.name == "usage"))
         .cloned()
@@ -314,6 +317,45 @@ mod tests {
             st.predicate.evidence[0].digest,
             crate::sha::digest(br#"{"pack":"synthetic"}"#)
         );
+    }
+
+    #[test]
+    fn closing_statement_keeps_the_signer_delegations_and_drops_unknown_entries() {
+        let repo = Repo::new();
+        let ticket = "T-00000000000000000000000003";
+        let req = CloseRun {
+            repo: &repo.0,
+            ticket,
+            branch: None,
+            signals: &["behavior-change".to_owned()],
+            signer: &crate::Signer::Unsigned,
+            namespace: crate::Namespace::Adlc,
+        };
+        let head = git(&repo.0, &["rev-parse", "HEAD"]);
+        let digest = crate::sha::digest(b"{}");
+        let evidence = [
+            crate::EvidenceRef {
+                name: crate::SIGNER_DELEGATIONS.into(),
+                digest: digest.clone(),
+            },
+            crate::EvidenceRef {
+                name: "synthetic-other".into(),
+                digest: digest.clone(),
+            },
+        ];
+        let commit = close(&req, &head, &evidence, &[], None).unwrap();
+        let st = statement::decode(
+            &commit,
+            git(&repo.0, &["show", &format!("{commit}:statement.json")]).as_bytes(),
+        )
+        .unwrap();
+        let names: Vec<&str> = st
+            .predicate
+            .evidence
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, [crate::SIGNER_DELEGATIONS]);
     }
 
     #[test]

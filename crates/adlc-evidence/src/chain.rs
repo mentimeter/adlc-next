@@ -154,14 +154,16 @@ pub fn check_chain_entries_allowed(
     entries: &[(String, Vec<u8>)],
     allowed: crate::Allowed,
 ) -> Result<ChainReport, Error> {
-    check_chain_entries_delegated(repo, ticket, verify, entries, allowed, &[], "")
+    check_chain_entries_delegated(repo, ticket, verify, entries, allowed, &[], &[], "")
 }
 
 /// Checks like [`check_chain_entries_allowed`]. Each of `delegations` is a delegation of a
 /// run signer that the caller found to hold (contract §10, "Delegated run signers"). A
 /// statement that the host and the domain do not certify is certified when its signature
-/// verifies with a delegated key and [`crate::judge_delegated`] accepts it. `now` is the
-/// caller's own clock, a UTC time `YYYY-MM-DDTHH:MM:SSZ`.
+/// verifies with a delegated key and [`crate::judge_delegated`] accepts it.
+/// `remote_held` lists the statement commits whose own remote decision holds against the
+/// trusted base. `now` is the caller's own clock, a UTC time `YYYY-MM-DDTHH:MM:SSZ`.
+#[allow(clippy::too_many_arguments)]
 pub fn check_chain_entries_delegated(
     repo: &Path,
     ticket: &str,
@@ -169,6 +171,7 @@ pub fn check_chain_entries_delegated(
     entries: &[(String, Vec<u8>)],
     allowed: crate::Allowed,
     delegations: &[crate::Delegation],
+    remote_held: &[String],
     now: &str,
 ) -> Result<ChainReport, Error> {
     check_entries(repo, ticket, verify, entries)?;
@@ -195,9 +198,9 @@ pub fn check_chain_entries_delegated(
             }
             let outcome =
                 crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed);
-            // Every holding delegation whose key verifies the signature. A run that a newer
-            // remote plan approval delegated again holds the same key more than once, and
-            // only the newer one may still be before its expiry.
+            // Every holding delegation whose key verifies the signature. A run that the
+            // owner delegated again holds the same key more than once, and only the newer
+            // one may still be before its expiry.
             let verifying: Vec<&crate::Delegation> = if crate::delegable(&outcome) {
                 delegations
                     .iter()
@@ -211,23 +214,17 @@ pub fn check_chain_entries_delegated(
             } else {
                 sign::approval_source(repo, commit)?
             };
-            let signed_by = crate::judging_delegation(
-                &verifying,
-                &st.predicate.step,
-                &actor,
+            let judged = crate::Delegated {
+                step: &st.predicate.step,
+                actor: &actor,
                 source,
-                &st.predicate.time,
+                remote_holds: remote_held.contains(commit),
+                time: &st.predicate.time,
                 now,
-            );
-            let (outcome, by) = crate::delegated_outcome(
-                outcome,
-                signed_by,
-                &st.predicate.step,
-                &actor,
-                source,
-                &st.predicate.time,
-                now,
-            );
+            };
+            let signed_by = crate::judging_delegation(&verifying, judged);
+            let (outcome, by) =
+                crate::delegated_outcome(outcome, signed_by, !delegations.is_empty(), judged);
             delegated = by;
             outcome
         } else {

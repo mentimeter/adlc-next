@@ -2207,8 +2207,12 @@ pub const SPECS: &[Spec] = &[
             req("time", Ty::Str),
             // The checker's own clock.
             req("now", Ty::Str),
-            // The holding delegation whose key signed the statement. Absent: there is none.
+            // The run's holding delegation. Absent: there is none.
             opt("delegation", Ty::Obj),
+            // Whether the delegated key signed the statement. Absent: it did.
+            opt("keySigned", Ty::Bool),
+            // Whether the statement's own remote decision holds. Absent: it does not.
+            opt("remoteHolds", Ty::Bool),
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
             opt("allowPolicyWaiver", Ty::Bool),
@@ -2222,7 +2226,11 @@ pub const SPECS: &[Spec] = &[
             if v.get("delegation").is_some() {
                 check_fields(
                     &v["delegation"],
-                    &[req("key", Ty::NonEmptyStr), req("expires", Ty::NonEmptyStr)],
+                    &[
+                        req("key", Ty::NonEmptyStr),
+                        req("issued", Ty::NonEmptyStr),
+                        req("expires", Ty::NonEmptyStr),
+                    ],
                     "delegation",
                 )?;
             }
@@ -2237,6 +2245,38 @@ pub const SPECS: &[Spec] = &[
                 "verification",
             )
         },
+    },
+    Spec {
+        file: "signing/signer-delegation.jsonl",
+        id_prefix: "signing.signer-delegation.",
+        fields: &[
+            // The delegation file as text, exactly as signed.
+            req("file", Ty::Str),
+            // The signature check: a listed key in the signer namespace, a listed key in
+            // another namespace, or no listed key.
+            req(
+                "signature",
+                Ty::OneOf(&["listed", "other-namespace", "unlisted"]),
+            ),
+            // Whether the trusted base allows delegated run signers.
+            req("allowed", Ty::Bool),
+            // The repository of the pull request. Absent: unknown.
+            opt("repository", Ty::NonEmptyStr),
+            req("run", Ty::NonEmptyStr),
+            req(
+                "expect",
+                Ty::OneOf(&[
+                    "holds",
+                    "signer-off",
+                    "signer-invalid",
+                    "signer-key",
+                    "signer-namespace",
+                    "signer-repository",
+                    "signer-run",
+                ]),
+            ),
+        ],
+        check: |_| Ok(()),
     },
     Spec {
         file: "signing/identity.jsonl",

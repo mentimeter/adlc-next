@@ -72,9 +72,10 @@ pub(crate) struct Checked {
     /// The change touches a trust root, and the base's `trustRoot` gate and the run's
     /// valid grant let the policy decide after the plan. Only when it did decide.
     pub trust_root_opened: bool,
-    /// Each delegation of a run signer that certified a statement: the id of its remote
-    /// decision and the number of statements (contract §10, "Delegated run signers").
-    pub delegated: Vec<(String, usize)>,
+    /// Each delegation of a run signer that certified a statement: its id, the fingerprint
+    /// of the owner key that signed it and the number of statements (contract §10,
+    /// "Delegated run signers").
+    pub delegated: Vec<(String, String, usize)>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -296,6 +297,7 @@ pub(crate) fn check(
     );
     // A remote approval counts only when its owner's signed decision holds against the
     // trusted base (contract §10, "Remote approvals").
+    let mut remote_held = Vec::new();
     let mut delegations = Vec::new();
     if !eval {
         // A prompt approval counts only where the trusted base allows it (contract §10,
@@ -308,7 +310,7 @@ pub(crate) fn check(
             &report_name,
             &mut violations,
         );
-        delegations = remote_approvals(
+        remote_held = remote_approvals(
             reader,
             top,
             id,
@@ -320,7 +322,7 @@ pub(crate) fn check(
             &report_name,
             &mut violations,
         );
-        remote_reopens(
+        remote_held.extend(remote_reopens(
             reader,
             top,
             id,
@@ -329,6 +331,16 @@ pub(crate) fn check(
             policy,
             host,
             clock,
+            &report_name,
+            &mut violations,
+        ));
+        delegations = signer_delegations(
+            reader,
+            top,
+            id,
+            &statements,
+            policy,
+            host,
             &report_name,
             &mut violations,
         );
@@ -355,11 +367,6 @@ pub(crate) fn check(
                         == Some(adlc_signals::gates::Settles::Grant)
                 })
         });
-    // A delegated run signer certifies only where the trusted base allows it (contract
-    // §10, "Delegated run signers").
-    if !policy.delegated_signers {
-        delegations.clear();
-    }
     let report = adlc_evidence::check_chain_entries_delegated(
         top,
         id,
@@ -371,18 +378,26 @@ pub(crate) fn check(
             policy_waiver: allow_policy_waiver,
         },
         &delegations,
+        &remote_held,
         clock.now(),
     )?;
-    let mut delegated: Vec<(String, usize)> = Vec::new();
+    let mut delegated: Vec<(String, String, usize)> = Vec::new();
     for id in report
         .signatures
         .commits
         .iter()
         .filter_map(|entry| entry.delegation.as_ref())
     {
-        match delegated.iter_mut().find(|(seen, _)| seen == id) {
-            Some((_, count)) => *count += 1,
-            None => delegated.push((id.clone(), 1)),
+        match delegated.iter_mut().find(|(seen, _, _)| seen == id) {
+            Some((_, _, count)) => *count += 1,
+            None => {
+                let owner = delegations
+                    .iter()
+                    .find(|d| &d.id == id)
+                    .map(|d| d.owner.clone())
+                    .unwrap_or_default();
+                delegated.push((id.clone(), owner, 1));
+            }
         }
     }
     if report.signatures.commits.iter().any(|entry| {
@@ -1077,10 +1092,10 @@ fn remote_approvals(
     clock: &crate::times::Clock<'_>,
     report_name: &dyn Fn(&str) -> String,
     violations: &mut Vec<String>,
-) -> Vec<adlc_evidence::Delegation> {
+) -> Vec<String> {
     use adlc_signals::remote::{self, Action, Expected, RECORD_SCHEMA, Record};
     let mut used: Vec<String> = Vec::new();
-    let mut delegations = Vec::new();
+    let mut held = Vec::new();
     let required = policy
         .human_gates
         .as_ref()
@@ -1194,21 +1209,91 @@ fn remote_approvals(
             record.signature.as_bytes(),
             &expected,
         ) {
-            // The owner's signature covers the key and its expiry, with the repository,
-            // the run and the plan.
-            Ok(decision) => {
-                if let (Some(key), Some(expires)) = (decision.signer, decision.signer_expires) {
-                    delegations.push(adlc_evidence::Delegation {
-                        id: record.id,
-                        key,
-                        expires,
-                    });
-                }
-            }
+            // A `signer` in the decision, from an older core, delegates nothing: only a
+            // signer delegation file does (contract §10, "Delegated run signers").
+            Ok(_) => held.push(sha.clone()),
             Err((_, reason)) => violations.push(fail(&reason)),
         }
     }
-    delegations
+    held
+}
+
+/// Reads the signer delegations that the run's closing statements record, and checks
+/// each against the trusted base (contract §10, "Delegated run signers"). Returns the
+/// delegations that hold. A delegation that is present but does not hold is a
+/// violation. Where the trusted base turns delegated run signers off, the gate ignores
+/// every delegation and the chain is judged as without one.
+#[allow(clippy::too_many_arguments)]
+fn signer_delegations(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) -> Vec<adlc_evidence::Delegation> {
+    use adlc_signals::delegation::{self, EVIDENCE, Expected, MAX_RECORDS, RECORD_SCHEMA, Record};
+    let mut held: Vec<adlc_evidence::Delegation> = Vec::new();
+    if !policy.delegated_signers {
+        return held;
+    }
+    let repository = host.repository();
+    for statement in statements {
+        if !adlc_evidence::closing(&statement.predicate.step)
+            || !statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|e| e.name == EVIDENCE)
+        {
+            continue;
+        }
+        let record = evidence_blob(reader, top, run, statement, EVIDENCE)
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+            .filter(|record| {
+                record.schema == RECORD_SCHEMA
+                    && !record.delegations.is_empty()
+                    && record.delegations.len() <= MAX_RECORDS
+            });
+        let Some(record) = record else {
+            violations.push(format!(
+                "Cannot read the {EVIDENCE} evidence of the closing statement; publish the run's evidence ref. No statement certifies under a delegated run signer until it holds."
+            ));
+            continue;
+        };
+        for signed in &record.delegations {
+            if held.iter().any(|d| d.id == signed.id) {
+                continue;
+            }
+            let keys = policy
+                .human_gates
+                .as_ref()
+                .map(|table| table.grant_key_values.clone())
+                .unwrap_or_default();
+            let expected = Expected {
+                allowed: true,
+                repository: repository.as_deref(),
+                run,
+            };
+            match delegation::check_signed(top, &keys, signed, &expected) {
+                Ok(found) => held.push(adlc_evidence::Delegation {
+                    id: found.id,
+                    key: found.delegation.key,
+                    issued: found.delegation.issued,
+                    expires: found.delegation.expires,
+                    owner: found.owner,
+                }),
+                Err((why, reason)) => violations.push(format!(
+                    "The signer delegation {} does not hold ({}): {reason} No statement certifies under it. Sign a new delegation with adlc-next delegate --remote.",
+                    report_name(&signed.id),
+                    why.as_str()
+                )),
+            }
+        }
+    }
+    held
 }
 
 /// Checks each feedback round that came from a remote decision: its source and the
@@ -1229,9 +1314,10 @@ fn remote_reopens(
     clock: &crate::times::Clock<'_>,
     report_name: &dyn Fn(&str) -> String,
     violations: &mut Vec<String>,
-) {
+) -> Vec<String> {
     use adlc_signals::remote::{self, Action, Decision, Expected, RECORD_SCHEMA, Record};
     let mut used: Vec<String> = Vec::new();
+    let mut held: Vec<String> = Vec::new();
     let mut round = 0u64;
     for (at, (statement, (sha, _))) in statements.iter().zip(entries).enumerate() {
         if statement.predicate.step != adlc_evidence::FEEDBACK_ROUND_STEP {
@@ -1365,8 +1451,11 @@ fn remote_reopens(
             violations.push(fail(
                 "its round record does not hold exactly the round and items that the owner signed.",
             ));
+            continue;
         }
+        held.push(sha.clone());
     }
+    held
 }
 
 /// Checks a terminal grant's commit: it holds the grant file, carries `Adlc-Actor:

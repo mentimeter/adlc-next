@@ -277,11 +277,12 @@ fn verify_scoped(
     if trust_root_opened {
         text.push_str("This change touches a trust root. The base's `trustRoot` human gate and the run's grant let the policy decide after the plan.\n");
     }
-    for (id, count) in &delegated {
+    for (id, owner, count) in &delegated {
         text.push_str(&format!(
-            "Signed by a delegated run signer: {count} statement{} under the owner's remote decision {}. The key proves no person.\n",
+            "Signed by a delegated run signer: {count} statement{} under the delegation {} that the owner key {} signed. The key proves no person.\n",
             if *count == 1 { "" } else { "s" },
-            report::name(id)
+            report::name(id),
+            report::name(owner)
         ));
     }
     if express_approved {

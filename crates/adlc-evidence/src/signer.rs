@@ -1,8 +1,9 @@
 //! Delegated run signers (contract §9.3, "Delegated run signers"). A run on a machine
-//! without a signer of the allowed domain signs its statements with a run key. The owner's
-//! remote plan approval names that key. The gate then lets the key certify statements of
-//! that one run, for a limited time. The key is never a person: a person's statement
-//! certifies under it only when it came from a remote decision.
+//! without a signer of the allowed domain signs its statements with a run key. An owner
+//! key signs a delegation file that binds that key to one run of one repository, for a
+//! limited time. The gate then lets the key certify statements of that run. The key is
+//! never a person: a person's statement certifies under it only when it came from a
+//! remote decision that holds.
 use crate::{ApprovalSource, Error};
 use std::path::Path;
 use std::time::Duration;
@@ -10,22 +11,44 @@ use std::time::Duration;
 /// The file that holds the public key in a signer commit.
 pub const SIGNER_FILE: &str = "signer.pub";
 
+/// The name of the closing statement's evidence entry that records the run's signer
+/// delegations (contract §9.2).
+pub const SIGNER_DELEGATIONS: &str = "signer-delegations";
+
 /// The most bytes of the public key file.
 const MAX_FILE: usize = 1024;
 
 /// How long each network git call may take.
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// One delegation that the gate found to hold: the owner's remote plan approval `id`
-/// lets `key` sign statements of the run before `expires`.
+/// One delegation that the checker found to hold: an owner key signed that `key` may
+/// sign statements of the run from `issued` until before `expires`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delegation {
-    /// The id of the remote decision that carries the delegation.
+    /// The id of the delegation file: `signer-` and 12 hex digits.
     pub id: String,
     /// The delegated public key: `ssh-ed25519` and its base64 text.
     pub key: String,
-    /// A UTC time `YYYY-MM-DDTHH:MM:SSZ`.
+    /// UTC times `YYYY-MM-DDTHH:MM:SSZ`.
+    pub issued: String,
     pub expires: String,
+    /// The SHA-256 fingerprint of the owner key that signed the delegation.
+    pub owner: String,
+}
+
+/// What the checker knows about one statement that a delegated key signed.
+#[derive(Debug, Clone, Copy)]
+pub struct Delegated<'a> {
+    pub step: &'a str,
+    pub actor: &'a str,
+    pub source: Option<ApprovalSource>,
+    /// Whether the statement's own remote decision holds against the trusted base. Only
+    /// a remote plan approval or a remote feedback round has one.
+    pub remote_holds: bool,
+    /// The statement's `time`, which the run writes.
+    pub time: &'a str,
+    /// The checker's own clock.
+    pub now: &'a str,
 }
 
 /// Whether `time` has the shape `YYYY-MM-DDTHH:MM:SSZ`. Two such times compare as text.
@@ -39,39 +62,40 @@ fn utc_shape(time: &str) -> bool {
 }
 
 /// Judges one statement whose signature verifies with the delegated key of `delegation`.
-/// Returns the reason when the delegation does not certify the statement.
+/// Returns the reason when the delegation does not certify the statement. The rules
+/// apply in this order:
 ///
-/// - A statement with the actor `person` certifies only when it is a plan approval or a
-///   feedback round whose source is `remote`. The gate checks the remote decision of
-///   each of these. So a person's waiver never certifies under a delegated key.
-/// - A plan approval certifies only from a person's remote decision. The holder of the
-///   key could otherwise sign an express or policy approval of another plan.
-/// - The checker's own clock `now` must be before the delegation's expiry. The run writes
-///   the statement's time, so that time alone cannot end a delegation.
-/// - The statement's time must be before the expiry too.
-pub fn judge_delegated(
-    delegation: &Delegation,
-    step: &str,
-    actor: &str,
-    source: Option<ApprovalSource>,
-    time: &str,
-    now: &str,
-) -> Result<(), &'static str> {
-    let remote_decision = source == Some(ApprovalSource::Remote)
-        && matches!(step, "plan-approval" | crate::FEEDBACK_ROUND_STEP);
-    if actor == "person" && !remote_decision {
-        return Err("delegated-signer-person");
+/// 1. A waiver never certifies under a delegated key, whoever wrote it.
+/// 2. A statement with the actor `person` certifies only when it is a plan approval or a
+///    feedback round whose source is `remote`, and only when its remote decision holds.
+/// 3. The statement's time must be from `issued` until before `expires`, and the
+///    checker's own clock must be before `expires`. The run writes the statement's time,
+///    so that time alone can never keep a delegation alive.
+///
+/// Any other statement certifies, including an express or policy approval: the
+/// checker's own rules for those approvals apply before this one.
+pub fn judge_delegated(delegation: &Delegation, st: Delegated<'_>) -> Result<(), &'static str> {
+    if st.step == crate::WAIVER_STEP {
+        return Err("delegated-signer-waiver");
     }
-    if step == "plan-approval" && actor != "person" {
-        return Err("delegated-signer-approval");
+    if st.actor == "person" {
+        let remote = st.source == Some(ApprovalSource::Remote)
+            && matches!(st.step, "plan-approval" | crate::FEEDBACK_ROUND_STEP);
+        if !remote {
+            return Err("delegated-signer-person");
+        }
+        if !st.remote_holds {
+            return Err("delegated-signer-remote");
+        }
     }
-    let expires = delegation.expires.as_str();
-    if !utc_shape(time)
-        || !utc_shape(now)
-        || !utc_shape(expires)
-        || time >= expires
-        || now >= expires
-    {
+    let (issued, expires) = (delegation.issued.as_str(), delegation.expires.as_str());
+    if !utc_shape(st.time) || !utc_shape(st.now) || !utc_shape(issued) || !utc_shape(expires) {
+        return Err("delegated-signer-expired");
+    }
+    if st.time < issued {
+        return Err("delegated-signer-not-yet");
+    }
+    if st.time >= expires || st.now >= expires {
         return Err("delegated-signer-expired");
     }
     Ok(())
@@ -90,21 +114,31 @@ pub fn delegable(outcome: &crate::Outcome) -> bool {
 
 /// The outcome of a statement after the delegations. `outcome` is the judgement by the
 /// host and the domain. `signed_by` is the holding delegation whose key verifies the
-/// statement's signature, when there is one. `now` is the checker's own clock. Returns the outcome and, when the
-/// delegation certified the statement, the delegation's id.
+/// statement's signature, when there is one. `delegated` says whether the run holds any
+/// delegation at all: then a delegable statement that no delegated key signed is
+/// `delegated-signer-key`. Returns the outcome and, when a delegation certified the
+/// statement, its id.
 pub fn delegated_outcome(
     outcome: crate::Outcome,
     signed_by: Option<&Delegation>,
-    step: &str,
-    actor: &str,
-    source: Option<ApprovalSource>,
-    time: &str,
-    now: &str,
+    delegated: bool,
+    st: Delegated<'_>,
 ) -> (crate::Outcome, Option<String>) {
-    let Some(delegation) = signed_by.filter(|_| delegable(&outcome)) else {
+    if !delegable(&outcome) {
+        return (outcome, None);
+    }
+    let Some(delegation) = signed_by else {
+        if delegated {
+            return (
+                crate::Outcome::EvidenceOnly {
+                    reason: "delegated-signer-key".into(),
+                },
+                None,
+            );
+        }
         return (outcome, None);
     };
-    match judge_delegated(delegation, step, actor, source, time, now) {
+    match judge_delegated(delegation, st) {
         Ok(()) => (crate::Outcome::Certified, Some(delegation.id.clone())),
         Err(reason) => (
             crate::Outcome::EvidenceOnly {
@@ -116,21 +150,17 @@ pub fn delegated_outcome(
 }
 
 /// Chooses the delegation that judges a statement, from the holding delegations whose key
-/// verifies its signature. A run can hold more than one delegation of the same key: a
-/// newer remote plan approval delegates it again. Returns the first one that
+/// verifies its signature. A run can hold more than one delegation of the same key: the
+/// owner delegates it again for a later window. Returns the first one that
 /// [`judge_delegated`] accepts. When none does, returns the first one, so that its refusal
 /// names the reason. Returns `None` only when `verifying` is empty.
 pub fn judging_delegation<'a>(
     verifying: &[&'a Delegation],
-    step: &str,
-    actor: &str,
-    source: Option<ApprovalSource>,
-    time: &str,
-    now: &str,
+    st: Delegated<'_>,
 ) -> Option<&'a Delegation> {
     verifying
         .iter()
-        .find(|d| judge_delegated(d, step, actor, source, time, now).is_ok())
+        .find(|d| judge_delegated(d, st).is_ok())
         .or_else(|| verifying.first())
         .copied()
 }
@@ -376,121 +406,175 @@ pub fn fetch_origin_signer(repo: &Path, run: &str) -> Result<Option<String>, Err
 mod tests {
     use super::*;
 
-    /// The checker's clock in these tests, before the expiry.
+    /// The checker's clock in these tests, inside the window.
     const NOW: &str = "2026-12-03T00:00:00Z";
 
     fn delegation() -> Delegation {
         Delegation {
-            id: "remote-0123456789ab".into(),
+            id: "signer-0123456789ab".into(),
             key: format!("ssh-ed25519 {}", "A".repeat(68)),
+            issued: "2026-12-01T10:00:00Z".into(),
             expires: "2026-12-08T10:00:00Z".into(),
+            owner: "SHA256:synthetic".into(),
+        }
+    }
+
+    fn st<'a>(step: &'a str, actor: &'a str, source: Option<ApprovalSource>) -> Delegated<'a> {
+        Delegated {
+            step,
+            actor,
+            source,
+            remote_holds: true,
+            time: "2026-12-02T10:00:00Z",
+            now: NOW,
         }
     }
 
     #[test]
-    fn a_delegated_key_certifies_the_run_and_never_a_person_without_a_remote_decision() {
+    fn a_delegated_key_certifies_the_run_express_and_policy_but_never_a_waiver() {
         let d = delegation();
-        let at = "2026-12-02T10:00:00Z";
         for actor in ["run", "express", "policy"] {
-            assert_eq!(judge_delegated(&d, "build", actor, None, at, NOW), Ok(()));
-        }
-        for actor in ["express", "policy"] {
+            assert_eq!(judge_delegated(&d, st("build", actor, None)), Ok(()));
             assert_eq!(
-                judge_delegated(&d, "plan-approval", actor, None, at, NOW),
-                Err("delegated-signer-approval")
-            );
-        }
-        assert_eq!(
-            judge_delegated(&d, crate::WAIVER_STEP, "policy", None, at, NOW),
-            Ok(())
-        );
-        for step in ["plan-approval", crate::FEEDBACK_ROUND_STEP] {
-            assert_eq!(
-                judge_delegated(&d, step, "person", Some(ApprovalSource::Remote), at, NOW),
+                judge_delegated(&d, st("plan-approval", actor, None)),
                 Ok(())
             );
         }
-        assert_eq!(
-            judge_delegated(
-                &d,
-                crate::WAIVER_STEP,
-                "person",
-                Some(ApprovalSource::Remote),
-                at,
-                NOW
-            ),
-            Err("delegated-signer-person")
-        );
-        for source in [
-            None,
-            Some(ApprovalSource::Terminal),
-            Some(ApprovalSource::Chat),
-            Some(ApprovalSource::Prompt),
-        ] {
+        for actor in ["policy", "person", "run"] {
             assert_eq!(
-                judge_delegated(&d, "plan-approval", "person", source, at, NOW),
-                Err("delegated-signer-person")
+                judge_delegated(
+                    &d,
+                    st(crate::WAIVER_STEP, actor, Some(ApprovalSource::Terminal))
+                ),
+                Err("delegated-signer-waiver")
             );
         }
     }
 
     #[test]
-    fn a_delegated_key_certifies_only_before_its_expiry() {
+    fn a_person_certifies_under_a_delegated_key_only_from_a_remote_decision_that_holds() {
         let d = delegation();
+        for step in ["plan-approval", crate::FEEDBACK_ROUND_STEP] {
+            assert_eq!(
+                judge_delegated(&d, st(step, "person", Some(ApprovalSource::Remote))),
+                Ok(())
+            );
+            let mut refused = st(step, "person", Some(ApprovalSource::Remote));
+            refused.remote_holds = false;
+            assert_eq!(judge_delegated(&d, refused), Err("delegated-signer-remote"));
+            for source in [
+                None,
+                Some(ApprovalSource::Terminal),
+                Some(ApprovalSource::Chat),
+                Some(ApprovalSource::Prompt),
+            ] {
+                assert_eq!(
+                    judge_delegated(&d, st(step, "person", source)),
+                    Err("delegated-signer-person")
+                );
+            }
+        }
         assert_eq!(
-            judge_delegated(&d, "build", "run", None, "2026-12-08T09:59:59Z", NOW),
-            Ok(())
+            judge_delegated(&d, st("build", "person", Some(ApprovalSource::Remote))),
+            Err("delegated-signer-person")
+        );
+    }
+
+    #[test]
+    fn a_delegated_key_certifies_only_inside_its_window() {
+        let d = delegation();
+        let at = |time: &'static str, now: &'static str| Delegated {
+            time,
+            now,
+            ..st("build", "run", None)
+        };
+        assert_eq!(judge_delegated(&d, at("2026-12-01T10:00:00Z", NOW)), Ok(()));
+        assert_eq!(judge_delegated(&d, at("2026-12-08T09:59:59Z", NOW)), Ok(()));
+        assert_eq!(
+            judge_delegated(&d, at("2026-12-01T09:59:59Z", NOW)),
+            Err("delegated-signer-not-yet")
         );
         // A statement with an earlier time does not certify once the checker's clock is at
         // the expiry: the run writes that time.
         for now in ["2026-12-08T10:00:00Z", "2026-12-20T00:00:00Z", "later", ""] {
             assert_eq!(
-                judge_delegated(&d, "build", "run", None, "2026-12-02T10:00:00Z", now),
+                judge_delegated(&d, at("2026-12-02T10:00:00Z", now)),
                 Err("delegated-signer-expired")
             );
         }
         for time in ["2026-12-08T10:00:00Z", "2026-12-09T00:00:00Z", "soon", ""] {
             assert_eq!(
-                judge_delegated(&d, "build", "run", None, time, NOW),
+                judge_delegated(&d, at(time, NOW)),
                 Err("delegated-signer-expired")
             );
         }
     }
 
     #[test]
+    fn a_statement_that_no_delegated_key_signed_names_the_key() {
+        let outcome = || crate::Outcome::EvidenceOnly {
+            reason: "identity-not-allowed".into(),
+        };
+        let (judged, by) = delegated_outcome(outcome(), None, true, st("build", "run", None));
+        assert_eq!(
+            judged,
+            crate::Outcome::EvidenceOnly {
+                reason: "delegated-signer-key".into()
+            }
+        );
+        assert_eq!(by, None);
+        // Without any delegation, the outcome stays.
+        let (judged, _) = delegated_outcome(outcome(), None, false, st("build", "run", None));
+        assert_eq!(judged, outcome());
+        // A certified or unsigned statement never changes.
+        let (judged, _) = delegated_outcome(
+            crate::Outcome::Unsigned,
+            Some(&delegation()),
+            true,
+            st("build", "run", None),
+        );
+        assert_eq!(judged, crate::Outcome::Unsigned);
+    }
+
+    #[test]
     fn a_newer_delegation_of_the_same_key_judges_after_the_older_one_expires() {
         let old = Delegation {
-            id: "remote-000000000001".into(),
+            id: "signer-000000000001".into(),
             expires: "2026-12-04T00:00:00Z".into(),
             ..delegation()
         };
         let new = Delegation {
-            id: "remote-000000000002".into(),
+            id: "signer-000000000002".into(),
             ..delegation()
         };
-        let at = "2026-12-02T10:00:00Z";
-        let pick = |verifying: &[&Delegation], now: &str| {
-            judging_delegation(verifying, "build", "run", None, at, now).map(|d| d.id.clone())
+        let pick = |verifying: &[&Delegation], now: &'static str| {
+            judging_delegation(
+                verifying,
+                Delegated {
+                    now,
+                    ..st("build", "run", None)
+                },
+            )
+            .map(|d| d.id.clone())
         };
-        // Before both expiries, the first one judges.
         assert_eq!(pick(&[&old, &new], NOW), Some(old.id.clone()));
-        // From the older expiry on, the newer one still holds, in either order.
         let later = "2026-12-05T00:00:00Z";
         assert_eq!(pick(&[&old, &new], later), Some(new.id.clone()));
         assert_eq!(pick(&[&new, &old], later), Some(new.id.clone()));
         // When none holds, the first one judges, so the statement stays evidence only.
         let expired = "2026-12-08T10:00:00Z";
         assert_eq!(pick(&[&old, &new], expired), Some(old.id.clone()));
+        let at = Delegated {
+            now: expired,
+            ..st("build", "run", None)
+        };
         let (outcome, by) = delegated_outcome(
             crate::Outcome::EvidenceOnly {
                 reason: "identity-not-allowed".into(),
             },
-            judging_delegation(&[&old, &new], "build", "run", None, at, expired),
-            "build",
-            "run",
-            None,
+            judging_delegation(&[&old, &new], at),
+            true,
             at,
-            expired,
         );
         assert_eq!(
             outcome,
@@ -499,12 +583,6 @@ mod tests {
             }
         );
         assert_eq!(by, None);
-        // A refusal that no delegation can lift keeps its reason.
-        assert_eq!(
-            judging_delegation(&[&old, &new], "plan-approval", "run", None, at, NOW)
-                .map(|d| d.id.clone()),
-            Some(old.id.clone())
-        );
         assert_eq!(pick(&[], NOW), None);
     }
 

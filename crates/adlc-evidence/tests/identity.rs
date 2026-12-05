@@ -108,7 +108,7 @@ fn signing_vectors_match_identity_judgments() {
 
 #[test]
 fn delegated_signer_vectors_match_the_judgment() {
-    use adlc_evidence::{ApprovalSource, Delegation, delegated_outcome};
+    use adlc_evidence::{ApprovalSource, Delegated, Delegation, delegated_outcome};
     let text = include_str!("../../../conformance/vectors/signing/delegated-signer.jsonl");
     for line in text.lines() {
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -129,18 +129,28 @@ fn delegated_signer_vectors_match_the_judgment() {
             },
         );
         let delegation = v["delegation"].as_object().map(|d| Delegation {
-            id: "remote-000000000000".into(),
+            id: "signer-000000000000".into(),
             key: d["key"].as_str().unwrap().into(),
+            issued: d["issued"].as_str().unwrap().into(),
             expires: d["expires"].as_str().unwrap().into(),
+            owner: "SHA256:synthetic".into(),
         });
+        // `keySigned: false`: the run holds the delegation, but its key did not sign.
+        let signed_by = delegation
+            .as_ref()
+            .filter(|_| v["keySigned"].as_bool().unwrap_or(true));
         let (outcome, by) = delegated_outcome(
             outcome,
-            delegation.as_ref(),
-            step,
-            actor,
-            v["source"].as_str().and_then(ApprovalSource::parse),
-            v["time"].as_str().unwrap(),
-            v["now"].as_str().unwrap(),
+            signed_by,
+            delegation.is_some(),
+            Delegated {
+                step,
+                actor,
+                source: v["source"].as_str().and_then(ApprovalSource::parse),
+                remote_holds: v["remoteHolds"].as_bool().unwrap_or(false),
+                time: v["time"].as_str().unwrap(),
+                now: v["now"].as_str().unwrap(),
+            },
         );
         let reply = serde_json::to_value(&outcome).unwrap();
         assert_eq!(reply["outcome"], v["expect"], "{}", v["id"]);

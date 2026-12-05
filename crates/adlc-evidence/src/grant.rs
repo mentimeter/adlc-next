@@ -12,6 +12,16 @@ pub const GRANT_NAMESPACE: &str = "adlc-next-grant";
 /// A grant signature never verifies as a decision, and a decision never as a grant.
 pub const REMOTE_NAMESPACE: &str = "adlc-next-remote";
 
+/// The SSH signature namespace of a signer delegation (contract §9.3, "Delegated run
+/// signers"). A grant or a remote decision never verifies as a delegation, and a
+/// delegation never as either of them.
+pub const SIGNER_NAMESPACE: &str = "adlc-next-signer";
+
+/// The namespaces that a listed key may have used for another file. A delegation
+/// signature that verifies in one of them, but not in [`SIGNER_NAMESPACE`], is refused
+/// as a wrong namespace, not as an unknown key.
+const OTHER_NAMESPACES: [&str; 4] = [GRANT_NAMESPACE, REMOTE_NAMESPACE, "git", "file"];
+
 /// The principal that the allowed-signers file gives every grant key.
 const PRINCIPAL: &str = "adlc-next-grant";
 
@@ -111,6 +121,109 @@ pub fn verify_remote_signature(
     })
 }
 
+/// The outcome of the signature check of a signer delegation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignerSignature {
+    /// The signature verifies, for the signer namespace, with the listed key at this index.
+    Listed(usize),
+    /// A listed key made the signature, but for another namespace.
+    OtherNamespace,
+    /// No listed key made the signature, or the signature is not valid.
+    Unlisted,
+    /// The list holds no usable key.
+    NoKey,
+}
+
+/// Checks the SSH signature of a signer delegation against each of `keys` in turn, so
+/// the caller learns which owner key signed. `repo` is only where the trusted `ssh-keygen`
+/// lookup starts. An error means the check could not run.
+pub fn check_signer_signature(
+    repo: &Path,
+    keys: &[String],
+    delegation: &[u8],
+    signature: &[u8],
+) -> Result<SignerSignature, Error> {
+    if !keys.iter().any(|key| key_fields(key).is_some()) {
+        return Ok(SignerSignature::NoKey);
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if key_fields(key).is_none() {
+            continue;
+        }
+        match verify_ssh_signature(
+            repo,
+            std::slice::from_ref(key),
+            SIGNER_NAMESPACE,
+            delegation,
+            signature,
+        ) {
+            Ok(()) => return Ok(SignerSignature::Listed(index)),
+            Err(SshFailure::Bad | SshFailure::NoKey) => {}
+            Err(SshFailure::Other(error)) => return Err(error),
+        }
+    }
+    for namespace in OTHER_NAMESPACES {
+        match verify_ssh_signature(repo, keys, namespace, delegation, signature) {
+            Ok(()) => return Ok(SignerSignature::OtherNamespace),
+            Err(SshFailure::Bad | SshFailure::NoKey) => {}
+            Err(SshFailure::Other(error)) => return Err(error),
+        }
+    }
+    Ok(SignerSignature::Unlisted)
+}
+
+/// The SHA-256 fingerprint of an SSH public key line, as `ssh-keygen -l` prints it:
+/// `SHA256:` and the unpadded base64 of the digest of the key blob. `None` for a line
+/// that is not `<type> <base64>`.
+pub fn ssh_fingerprint(key: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let fields = key_fields(key)?;
+    let (_, data) = fields.split_once(' ')?;
+    let blob = base64_decode(data)?;
+    Some(format!(
+        "SHA256:{}",
+        base64_encode_unpadded(&Sha256::digest(&blob))
+    ))
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Standard base64 with optional `=` padding. `None` for any other character.
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let body = text.trim_end_matches('=');
+    if text.len() - body.len() > 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0;
+    for byte in body.bytes() {
+        let value = BASE64.iter().position(|b| *b == byte)? as u32;
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn base64_encode_unpadded(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..=chunk.len() {
+            out.push(char::from(BASE64[((n >> (18 - 6 * i)) & 63) as usize]));
+        }
+    }
+    out
+}
+
 enum SshFailure {
     NoKey,
     Bad,
@@ -175,6 +288,21 @@ fn verify_ssh_signature(
 /// key may be a private key, or a public key whose private half an SSH agent holds.
 /// Returns the armored signature. ssh-keygen may ask the person for a passphrase.
 pub fn sign_remote_decision(repo: &Path, key: &Path, decision: &[u8]) -> Result<Vec<u8>, Error> {
+    sign_file(repo, key, REMOTE_NAMESPACE, decision)
+}
+
+/// Signs a signer delegation with the SSH key at `key`, for the signer namespace. As for
+/// [`sign_remote_decision`], ssh-keygen may ask the person for a passphrase.
+pub fn sign_signer_delegation(
+    repo: &Path,
+    key: &Path,
+    delegation: &[u8],
+) -> Result<Vec<u8>, Error> {
+    sign_file(repo, key, SIGNER_NAMESPACE, delegation)
+}
+
+/// Signs `decision` with the key at `key` for `namespace`.
+fn sign_file(repo: &Path, key: &Path, namespace: &str, decision: &[u8]) -> Result<Vec<u8>, Error> {
     let scratch = Scratch::new()?;
     let file = scratch.0.join("decision.json");
     std::fs::write(&file, decision).map_err(|_| {
@@ -196,7 +324,7 @@ pub fn sign_remote_decision(repo: &Path, key: &Path, decision: &[u8]) -> Result<
         })?;
     let program = crate::program::trusted_program("ssh-keygen", repo)?;
     let status = std::process::Command::new(&program.executable)
-        .args(["-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
+        .args(["-Y", "sign", "-n", namespace, "-f"])
         .arg(&key)
         .arg(&file)
         .stdout(std::process::Stdio::null())
@@ -356,7 +484,45 @@ fn hex_bytes(hex: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::key_fields;
+    use super::{base64_decode, base64_encode_unpadded, key_fields, ssh_fingerprint};
+
+    #[test]
+    fn base64_round_trips_and_refuses_other_characters() {
+        for bytes in [&b""[..], b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar"] {
+            let text = base64_encode_unpadded(bytes);
+            assert_eq!(base64_decode(&text).as_deref(), Some(bytes), "{text}");
+        }
+        assert_eq!(base64_encode_unpadded(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64_encode_unpadded(b"fo"), "Zm8");
+        assert_eq!(base64_decode("Zm8=").as_deref(), Some(&b"fo"[..]));
+        assert_eq!(base64_decode("Zm8==="), None);
+        assert_eq!(base64_decode("Zm-8"), None);
+    }
+
+    #[test]
+    fn a_fingerprint_matches_ssh_keygen() {
+        let scratch = super::Scratch::new().unwrap();
+        let key = scratch.0.join("key");
+        let Some(made) = adlc_conformance::test_env::ssh_keygen(
+            "a_fingerprint_matches_ssh_keygen",
+            std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+                .arg(&key),
+        ) else {
+            return;
+        };
+        assert!(made.status.success(), "{made:?}");
+        let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+        let listed = std::process::Command::new("ssh-keygen")
+            .args(["-l", "-E", "sha256", "-f"])
+            .arg(key.with_extension("pub"))
+            .output()
+            .unwrap();
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        let expected = listed.split_whitespace().nth(1).unwrap();
+        assert_eq!(ssh_fingerprint(public.trim()).as_deref(), Some(expected));
+        assert_eq!(ssh_fingerprint("ssh-ed25519"), None);
+    }
 
     #[test]
     fn a_listed_key_keeps_its_type_and_data_and_drops_the_comment() {

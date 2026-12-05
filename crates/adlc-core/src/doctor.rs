@@ -610,6 +610,7 @@ pub fn signing_email_line(
         .domain
         .filter(|_| matches!(settings.signer, adlc_evidence::Signer::Git))?;
     let domain = domain.as_str();
+    let delegated_off = settings.delegated_signers == Some(false);
     let email = email.map(str::trim).filter(|email| !email.is_empty());
     let (what, ok) = match email {
         None => ("git user.email is not set".to_owned(), false),
@@ -620,8 +621,13 @@ pub fn signing_email_line(
     };
     (!ok).then(|| {
         if cloud {
+            let route = if delegated_off {
+                "This repository sets signing.delegatedSigners to off, so the run's other statements stay evidence-only"
+            } else {
+                "That approval also signs a delegation of the run's signer key, which lets the key certify the run's statements. For an express or policy run, run adlc-next delegate --remote --run <id> on your own machine before the plan is approved"
+            };
             format!(
-                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. Where the default branch allows signing.delegatedSigners, that approval also lets the run's signer key certify the run's statements"
+                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. {route}"
             )
         } else {
             format!(
