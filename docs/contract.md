@@ -12691,11 +12691,17 @@ accepts these forms:
 - a subshell `( LIST )` whose commands the proof accepts, such as `(ls src; cat Cargo.toml) | head`.
 - a wait loop `while LIST; do LIST; done` or `until LIST; do LIST; done`. The proof must accept the condition and the
   body, and the condition holds at least one command. So `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
+  After `done`, only a redirect that writes no file may follow, such as `2>/dev/null` or `2>&1`.
+- `!` before a pipeline, such as `while ! test -s out.log; do sleep 1; done`. It only inverts the exit status.
+- a `jq` read form ("Read forms") whose file operands may be globs, such as `jq -r .status output/*.json`. The text
+  before the first `*`, `?`, `[`, `{` or `}` of each glob holds a `/` and does not start with `-`. So every name that
+  the glob becomes is a file, not an option.
 
 A proven line writes nothing, so in these steps it passes from any working folder. An example is `which cargo` or
 `n=$(jq length result.json)` with the shell in the run folder under `.git`. A write from that folder keeps the path
 rules. `Monitor` with a `command` is read as `Bash` ("The Claude Code adapter"), so a wait loop there passes too. The
-`tool-before.*-in-run-folder-*`, `tool-before.mutation-*-loop-*` and `claude-code-tools.monitor-wait-loop-*` vectors pin
+`tool-before.*-in-run-folder-*`, `tool-before.mutation-*-loop-*`, `tool-before.mutation-*-not-*` and
+`claude-code-tools.monitor-wait-loop-*` vectors pin
 these forms.
 
 These stay refused:
@@ -12707,7 +12713,11 @@ These stay refused:
   continuation between the two `(`;
 - a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists");
 - a wait loop with a write in it or after `done`, such as `while true; do date > now.txt; sleep 5; done`,
-  `until … done > copy.log` or a condition `test -s "$(touch out.log)"`;
+  `until … done 2>err.log`, `until … done > copy.log` or a condition `test -s "$(touch out.log)"`;
+- `!` before a command that the proof refuses, such as `while ! touch out.log; do sleep 1; done`, and `!` after a
+  `|`;
+- a `jq` glob without a literal folder, or with a folder that starts with `-`, such as `jq . *.json` or
+  `jq . -*/a.json`;
 - `sleep` with an expansion, a quoted word or another form, such as `sleep $n`, `sleep '5'` or `sleep inf`.
 
 The planning steps and the other steps do not accept these forms. A line that assigns a variable, also inside a
@@ -12733,7 +12743,7 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
 | `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
 | `awk` | `awk [OPTIONS] [--] PROGRAM FILE…`, with a proven program. The options may be `-F SEP`, `-FSEP`, `-v NAME=VALUE` and `-vNAME=VALUE`. No file may start with `-`, except a bare `-`. |
-| `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. |
+| `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-C`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. `jq --version` alone is a read form too. |
 | `git` | `git --version`, with `--version` as the last word. It reads no repository. |
 | `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. |
 
@@ -12781,9 +12791,11 @@ steps: command position and wrapped copies". The `tool-before.timeout-*` vectors
 #### Inline interpreter writes
 
 The guard does not read inline interpreter code for the files it writes, such as `python3 -c '…'` or `node -e '…'`.
-So such a command has unknown writes. Where a step denies unknown writes, the reason says "the core does not read
-inline `<interpreter>` code". The next action names write, edit or apply_patch for that path instead of inline code.
-Shell code in `bash -c` is read as shell, and keeps its own rules. The `tool-before.inline-*` vectors pin this rule.
+So such a command has unknown writes, in every step and with every option, `-I` included. Where a step denies unknown
+writes, the reason says "the core does not read inline `<interpreter>` code". The next action names write, edit or
+apply_patch for that path instead of inline code. For Python, it also names the fixed read forms `jq` and
+`python3 -I -m json.tool` ("Read forms"). Shell code in `bash -c` is read as shell, and keeps its own rules. The
+`tool-before.inline-*` and `tool-before.*-inline-python-*` vectors pin this rule.
 
 #### File tools for a refused shell write
 
@@ -12820,7 +12832,8 @@ Each part must also be one of these:
 - in `test-first`, `build`, `static-checks` and `mutation`, a read of "Read-only forms in build steps" without an
   assignment, or `cargo fmt --check` in the form that section names. It writes nothing, not even through a
   redirect;
-- as the last part, under Claude Code, an agent verb ("Agent verbs in a command list").
+- as the last part, under Claude Code, an agent verb ("Agent verbs in a command list"). Only parts that read no state
+  of the run may follow the verb, such as `date`.
 
 A first part `cd <folder>` passes when `<folder>` is the repository root, written as one literal absolute path, and
 every separator of the line is `&&`. The later parts are then judged at the root. If the `cd` fails, no later part
@@ -12871,7 +12884,8 @@ Under Claude Code, the adapter sends a shell call that is exactly one agent verb
 
 - the agent verb command piped into `head` or `tail`, such as `adlc-next done | head`;
 - the agent verb command piped into `jq` or `grep` as an output filter, such as `adlc-next next | jq .step`;
-- that command as the last part of a command list, such as `date && adlc-next done | head`.
+- that command as the last part of a command list, such as `date && adlc-next done | head`. Parts that read no
+  state may follow it, such as `adlc-next status; date`.
 
 An output filter reads only the verb's output and no file:
 
@@ -12894,7 +12908,10 @@ The forms qualify only when:
   `adlc-next done 2>&1 | head -80`. A copy writes no file. `2>err.txt`, `>&out.txt` and a copy on a filter do not
   qualify;
 - in a list, the verb comes last, and only once. A verb changes the run's step, which the decision on a later part
-  reads.
+  may read. The exception is a part that reads no file, no folder and no state of the run: `date` in its read form
+  without `-r`, `-rFILE`, `--reference` or `--reference=`, `echo` with literal words, and `pwd` or `true` alone, each with no
+  assignment and no redirect. Only such parts may follow the verb. So `adlc-next done; cat out.log`,
+  `adlc-next done; date > now.txt` and `adlc-next status; adlc-next done` do not qualify.
 
 The other parts keep the rules of "Command lists". A subagent keeps the verb check of "The Claude Code adapter", so
 it still names its own child session. The `tool-before.*-agent-verb-*` vectors pin these rules.
