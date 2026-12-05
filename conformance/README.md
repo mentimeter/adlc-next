@@ -167,6 +167,8 @@ hold the expected reply fields.
   - An input is the vector without `section`, `issue`, `note` and its expected answer.
   - For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of the test repository.
   - `mutate` also gets `"pack": "rust"` or `"pack": "typescript"`.
+  - The `mutate` reply has `stages`: the wall time of each stage of the call, in milliseconds.
+    [`StageTimes`](../crates/adlc-packs/src/mutation.rs) names the stages.
 - **`adlc-next serve`** ([contract 7.3](../docs/contract.md#73-modes-of-the-binary)). It runs in a new Git repository
   with no run. The runner sends one request and reads one reply at a time. Requests are
   `{ "id", "session", "op", … }`.
