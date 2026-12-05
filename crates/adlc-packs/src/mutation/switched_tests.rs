@@ -1,7 +1,7 @@
 //! The stages and the verdict rules of the switched build, with scripts in place of a
 //! build tool (contract, "Mutation: switched build").
 use super::{incremental::Rechecks, switched::*, *};
-use adlc_mutator::{Site, SwitchVars};
+use adlc_mutator::{Reach, Site, SwitchVars};
 use std::os::unix::fs::PermissionsExt;
 
 const RELATED: &str = "./runner test --kept";
@@ -34,6 +34,15 @@ fn script(path: &Path, body: &str) {
 /// | `gamma` | `two` | 4, 6, 7, 8 | 6 |
 ///
 /// Mutant 7 prints the failed line of a test that the baseline does not name. Mutant 8 hangs.
+///
+/// With the control file `by-test`, each record line names its test, as the Rust switch does.
+/// Words after `--exact` run only the tests with those exact names. Other words after `--`
+/// run each test whose name holds one of them, as a test runner's filter does.
+/// `prefix` adds `alpha_two` to `one`: it reaches nothing, and fails with mutant 5, which
+/// `alpha` reaches. `child` makes `one` start a program that reaches 4 under the thread name
+/// `main`, and `thread` makes `gamma` reach 6 from a thread without a name. `should-panic`
+/// makes `beta` a test that must panic, which reaches 11 too. `quiet-alpha` makes `alpha`
+/// print no result line when it runs by an exact name with a switch on.
 const RUNNER: &str = r#"control="CONTROL"
 dir=$(sed -n '1s/^\/\/ dir=\([^ ]*\) name=.*/\1/p' source.rs)
 name=$(sed -n '1s/^\/\/ dir=[^ ]* name=\(.*\)$/\1/p' source.rs)
@@ -56,18 +65,34 @@ case " $* " in *" --unit "*) one=0; two=0; whole=0 ;; esac
 case " $* " in *" --rest "*) one=0; two=0; whole=0; rest=1 ;; esac
 case " $* " in *" --unit one "*) one=1 ;; esac
 case " $* " in *" --unit two "*) two=1 ;; esac
-exact=""
-case " $* " in *" --exact "*) exact="${*##*--exact }" ;; esac
+exact=""; filter=""
+case " $* " in
+  *" --exact "*) exact="${*##*--exact }" ;;
+  *" -- "*) filter="${*##*-- }" ;;
+esac
 failed=0
 t() {
   tname=$1; on=$2; bad=$3; shift 3
   if [ "$on" != 1 ]; then return 0; fi
-  if [ -n "$exact" ] && [ "$exact" != "$tname" ]; then return 0; fi
-  if [ "$active" = 0 ]; then
-    for n in "$@"; do printf '%s /bin/%s\n' "$n" "$tname" >> "$dir/reach/$unit"; done
+  if [ -n "$exact" ]; then
+    case " $exact " in *" $tname "*) ;; *) return 0 ;; esac
   fi
-  if [ "$bad" = 1 ]; then printf 'test %s ... FAILED\n' "$tname"; failed=1
-  else printf 'test %s ... ok\n' "$tname"; fi
+  if [ -n "$filter" ]; then
+    hit=0
+    for word in $filter; do case "$tname" in *"$word"*) hit=1 ;; esac; done
+    if [ "$hit" = 0 ]; then return 0; fi
+  fi
+  if [ "$active" = 0 ]; then
+    for n in "$@"; do
+      if [ -f "$control/by-test" ]; then printf '%s\t%s\t/bin/%s\n' "$n" "$tname" "$tname"
+      else printf '%s /bin/%s\n' "$n" "$tname"; fi >> "$dir/reach/$unit"
+    done
+  fi
+  label=$tname
+  if [ "$tname" = beta ] && [ -f "$control/should-panic" ]; then label="beta - should panic"; fi
+  if [ "$tname" = alpha ] && [ -n "$exact" ] && [ -n "$active" ] && [ "$active" != 0 ] && [ -f "$control/quiet-alpha" ]; then return 0; fi
+  if [ "$bad" = 1 ]; then printf 'test %s ... FAILED\n' "$label"; failed=1
+  else printf 'test %s ... ok\n' "$label"; fi
 }
 alpha=0; beta=0; gamma=0
 if [ "$active" = 1 ]; then alpha=1; fi
@@ -75,9 +100,16 @@ if [ "$active" = 3 ] && [ -z "$exact" ]; then alpha=1; fi
 if [ "$active" = 4 ]; then beta=1; fi
 if [ "$active" = 6 ]; then gamma=1; fi
 if [ "$exact" = gamma ] && [ -n "$dir" ] && [ -z "$active" ] && [ -f "$control/gamma-needs-others" ]; then gamma=1; fi
-t alpha $one $alpha 1 3 6
-t beta $one $beta 4
+alpha_two=0
+if [ "$active" = 5 ]; then alpha_two=1; fi
+if [ -f "$control/prefix" ]; then t alpha $one $alpha 1 3 5 6; else t alpha $one $alpha 1 3 6; fi
+if [ -f "$control/prefix" ]; then t alpha_two $one $alpha_two; fi
+if [ -f "$control/should-panic" ]; then t beta $one $beta 4 11; else t beta $one $beta 4; fi
 t gamma $two $gamma 4 6 7 8
+if [ "$active" = 0 ] && [ -n "$dir" ]; then
+  if [ "$one" = 1 ] && [ -f "$control/child" ]; then printf '4\tmain\t/bin/child\n' >> "$dir/reach/$unit"; fi
+  if [ "$two" = 1 ] && [ -f "$control/thread" ]; then printf '6\t\t/bin/two\n' >> "$dir/reach/$unit"; fi
+fi
 if [ "$whole" = 1 ] || [ "$rest" = 1 ]; then others=1; else others=0; fi
 if [ "$others" = 1 ] && [ -z "$exact" ] && [ -f "$control/doc" ]; then
   if [ "$active" = 0 ]; then printf '10 /tmp/doc-program\n' >> "$dir/reach/$unit"; fi
@@ -1187,4 +1219,353 @@ fn error_lines_name_the_file_and_line_before_the_marker() {
             ("src/e.rs".to_owned(), 4),
         ]
     );
+}
+
+/// The plan of mutant `number` of `world`.
+fn plan_of(world: &World, record: &Value, number: usize) -> Plan {
+    plans(&prepared(), SELECTED, &world.mutants, KEY, record)[&world.mutants[number - 1].id].clone()
+}
+
+#[test]
+fn each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run() {
+    let world = World::new("switched-by-test");
+    world.set("by-test");
+    let record = world.ready();
+    // The test map is read from the records of the unit runs. It runs nothing more.
+    assert_eq!(world.calls().len(), 4);
+    assert_eq!(
+        record["commands"][RELATED]["testMap"],
+        json!({
+            "complete": true,
+            "select": ["--", "--exact", "{test}"],
+            "tests": {
+                "1": ["alpha"], "3": ["alpha"], "4": ["beta", "gamma"],
+                "6": ["alpha", "gamma"], "7": ["gamma"], "8": ["gamma"],
+            },
+            "unattributed": [],
+        })
+    );
+    // Each mutant runs only the tests that reach it, by their exact names, in the units
+    // that hold them. A test runs alone after the command of those units.
+    let plan = plan_of(&world, &record, 4);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 2,
+            tests: Some(2),
+            complete: true,
+            command: Some(
+                "./runner test --unit one --unit two --kept -- --exact beta gamma".into()
+            ),
+        }
+    );
+    assert_eq!(plan.tests, ["beta", "gamma"]);
+    assert_eq!(plan.alone, "./runner test --unit one --unit two --kept");
+    assert_eq!(plan.full, RELATED);
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[1, 3, 4, 6],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    let facts = ran
+        .iter()
+        .map(|mutant| {
+            (
+                mutant["outcome"].as_str().unwrap(),
+                mutant["path"].as_str().unwrap(),
+                mutant["reach"]["tests"].as_u64(),
+                mutant["stoppedAt"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        facts,
+        [
+            ("killed", "switch", Some(1), Some("test alpha ... FAILED")),
+            // `alpha` alone passes with mutant 3, so the single test lets it survive.
+            ("survived", "switch", Some(1), None),
+            ("killed", "switch", Some(2), Some("test beta ... FAILED")),
+            ("killed", "switch", Some(2), Some("test gamma ... FAILED")),
+        ]
+    );
+    assert!(
+        ran.iter()
+            .all(|mutant| mutant["command"] == RELATED && mutant["tests"] == "related")
+    );
+    // The kill rule is the same: the failed test alone with the switch on, then off.
+    assert_eq!(
+        world.calls()[before..],
+        [
+            "1|none|0|test --unit one --kept -- --exact alpha",
+            "1|none|0|test --unit one --kept -- --exact alpha",
+            "|none|0|test --unit one --kept -- --exact alpha",
+            "3|none|0|test --unit one --kept -- --exact alpha",
+            "4|none|0|test --unit one --unit two --kept -- --exact beta gamma",
+            "4|none|0|test --unit one --unit two --kept -- --exact beta",
+            "|none|0|test --unit one --unit two --kept -- --exact beta",
+            "6|none|0|test --unit one --unit two --kept -- --exact alpha gamma",
+            "6|none|0|test --unit one --unit two --kept -- --exact gamma",
+            "|none|0|test --unit one --unit two --kept -- --exact gamma",
+        ]
+    );
+    let text = super::switched::summary(&json!({"switched": record, "mutants": ran}));
+    assert!(
+        text.contains("4 of them ran only the single tests that reach the mutant."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_test_whose_name_starts_another_name_runs_alone_by_its_exact_name() {
+    // `alpha` reaches mutant 5. `alpha_two` does not reach it, and fails with it.
+    let world = World::new("switched-by-test-prefix");
+    world.set("by-test");
+    world.set("prefix");
+    let record = world.ready();
+    assert_eq!(
+        record["commands"][RELATED]["testMap"]["tests"]["5"],
+        json!(["alpha"])
+    );
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[5],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "survived");
+    assert_eq!(ran[0]["path"], "switch");
+    assert_eq!(
+        ran[0]["reach"],
+        json!({"units":1,"tests":1,"complete":true,
+            "command":"./runner test --unit one --kept -- --exact alpha"})
+    );
+    assert_eq!(
+        world.calls()[before..],
+        ["5|none|0|test --unit one --kept -- --exact alpha"]
+    );
+    // A filter that is not exact would also run `alpha_two`, a test that does not reach
+    // the mutant, and the run would end another way.
+    let mut world = World::new("switched-by-test-filter");
+    world.set("by-test");
+    world.set("prefix");
+    world.pack.mutation.stop_at.as_mut().unwrap().alone = words("-- {test}");
+    let record = world.ready();
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[5],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(
+        world.calls()[before],
+        "5|none|0|test --unit one --kept -- alpha"
+    );
+    assert_eq!(ran[0]["stoppedAt"], "test alpha_two ... FAILED");
+}
+
+#[test]
+fn a_test_that_starts_a_child_or_a_thread_keeps_its_reach_and_its_units_run() {
+    // A program that `one` starts reaches mutant 4, and a thread of `gamma` reaches 6.
+    // Neither has the name of a test, so no single test stands for that reach.
+    let world = World::new("switched-by-test-child");
+    world.set("by-test");
+    world.set("child");
+    world.set("thread");
+    let record = world.ready();
+    let map = &record["commands"][RELATED]["testMap"];
+    assert_eq!(map["unattributed"], json!([4, 6]));
+    assert!(map["tests"].get("4").is_none() && map["tests"].get("6").is_none());
+    // The record of the units is still complete, so the units that reach them run.
+    let units = "./runner test --unit one --unit two --kept";
+    for number in [4, 6] {
+        let plan = plan_of(&world, &record, number);
+        assert_eq!(
+            plan.reach,
+            Reach {
+                units: 2,
+                tests: None,
+                complete: true,
+                command: Some(units.into()),
+            }
+        );
+        assert!(plan.tests.is_empty());
+    }
+    assert_eq!(plan_of(&world, &record, 1).reach.tests, Some(1));
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[4],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "killed");
+    assert_eq!(ran[0]["path"], "switch");
+    assert_eq!(
+        ran[0]["reach"],
+        json!({"units":2,"complete":true,"command":units})
+    );
+    assert_eq!(world.calls()[before], format!("4|none|0|{}", &units[9..]));
+}
+
+#[test]
+fn a_test_that_panics_in_setup_keeps_its_reach() {
+    // `beta` must panic, so its passed line adds ` - should panic` after its name. It
+    // reaches mutants 4 and 11 before it panics.
+    let world = World::new("switched-by-test-panic");
+    world.set("by-test");
+    world.set("should-panic");
+    let record = world.ready();
+    assert!(
+        record["commands"][RELATED]["baseline"]["passedTests"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("beta - should panic"))
+    );
+    let map = &record["commands"][RELATED]["testMap"];
+    assert_eq!(map["tests"]["11"], json!(["beta"]));
+    assert_eq!(map["tests"]["4"], json!(["beta", "gamma"]));
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[11],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    // The run printed the passed line of `beta`, so the single test proves the survivor.
+    assert_eq!(ran[0]["outcome"], "survived");
+    assert_eq!(ran[0]["path"], "switch");
+    assert_eq!(ran[0]["reach"]["tests"], 1);
+    assert_eq!(
+        world.calls()[before..],
+        ["11|none|0|test --unit one --kept -- --exact beta"]
+    );
+}
+
+#[test]
+fn an_incomplete_record_runs_the_whole_command_and_no_single_test() {
+    // A process without the variable of its unit reports mutant 9.
+    let world = World::new("switched-by-test-orphan");
+    world.set("by-test");
+    world.set("orphan");
+    let record = world.ready();
+    let plan = plan_of(&world, &record, 9);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 0,
+            tests: None,
+            complete: false,
+            command: None,
+        }
+    );
+    assert_eq!(plan.alone, RELATED);
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[9],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["path"], "switch-whole");
+    assert_eq!(world.calls()[before..], ["9|none|0|test --kept"]);
+    // A unit that fails alone makes the test map incomplete, so no mutant runs single
+    // tests. The whole command decides each one.
+    let world = World::new("switched-by-test-unit-fails");
+    world.set("by-test");
+    world.set("unit-two-fails");
+    let record = world.ready();
+    assert_eq!(record["commands"][RELATED]["testMap"]["complete"], false);
+    let planned = plans(&prepared(), SELECTED, &world.mutants, KEY, &record);
+    assert!(planned.values().all(|plan| plan.reach.command.is_none()
+        && plan.reach.tests.is_none()
+        && plan.tests.is_empty()));
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[1],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "killed");
+    assert_eq!(ran[0]["path"], "switch-whole");
+    assert_eq!(
+        world.calls()[before..],
+        [
+            "1|none|0|test --kept",
+            "1|none|0|test --kept -- --exact alpha",
+            "|none|0|test --kept -- --exact alpha",
+        ]
+    );
+}
+
+#[test]
+fn a_run_of_single_tests_without_their_result_lines_proves_nothing() {
+    // With mutant 3, `alpha` prints no result when it runs by its exact name. The run exits
+    // with success, but it does not show that `alpha` passed.
+    let world = World::new("switched-by-test-quiet");
+    world.set("by-test");
+    world.set("quiet-alpha");
+    let record = world.ready();
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[3],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["path"], "classic");
+    assert_eq!(
+        world.calls()[before..],
+        [
+            "3|none|0|test --unit one --kept -- --exact alpha",
+            "||0|test --kept"
+        ]
+    );
+}
+
+#[test]
+fn the_test_map_is_a_stage_of_its_own() {
+    let world = World::new("switched-by-test-stage");
+    world.set("by-test");
+    let record = world.ready();
+    // A call that stopped after the baseline builds the test map without a run.
+    let mut resumed = record.clone();
+    resumed["status"] = json!("building");
+    resumed["commands"][RELATED]
+        .as_object_mut()
+        .unwrap()
+        .remove("testMap");
+    let before = world.calls().len();
+    assert_eq!(
+        world.prepare(KEY, &mut resumed, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(world.calls().len(), before);
+    assert_eq!(load_record(&world.state, KEY), resumed);
+    // Only the time of the stages grew.
+    resumed["ms"] = record["ms"].clone();
+    assert_eq!(resumed, record);
+    // A command line of single tests that is too long runs the units instead.
+    let mut long = record.clone();
+    long["commands"][RELATED]["testMap"]["tests"]["1"] = json!(
+        (0..MAX_TESTS_COMMAND / 8)
+            .map(|index| format!("t{index:08}"))
+            .collect::<Vec<_>>()
+    );
+    let plan = plan_of(&world, &long, 1);
+    assert_eq!(
+        (plan.reach.command.as_deref(), plan.reach.tests),
+        (Some("./runner test --unit one --kept"), None)
+    );
+    assert!(plan.tests.is_empty());
+    // A name that only a part of a word matches, or the first thread of a program, names
+    // no test.
+    let passed = ["alpha - should panic".to_owned(), "beta".to_owned()].into();
+    assert!(names_test("alpha", &passed) && names_test("beta", &passed));
+    assert!(!names_test("alp", &passed) && !names_test("bet", &passed));
+    assert!(!names_test("", &passed) && !names_test("main", &["main".to_owned()].into()));
 }

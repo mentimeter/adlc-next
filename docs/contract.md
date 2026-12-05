@@ -3074,8 +3074,10 @@ fixed in the switched source at build time. So a program that a test starts with
 switch as its test.
 
 - Each switch reads the file once in a process, at the first time that the process reaches it.
-- With the value `0`, the switch is off and the process appends one line to a reach record: the mutant's number and the
-  path of the program. The record is the file that the variable of the switch names: the number of a test unit, or `0`
+- With the value `0`, the switch is off. Each thread that reaches it appends one line to a reach record, once: the
+  mutant's number, the name of the thread and the path of the program, with a tab between them. A thread without a
+  name, or with a tab or a line end in its name, writes an empty name. The Rust test runner names the thread of each
+  test after the test. The record is the file that the variable of the switch names: the number of a test unit, or `0`
   for the `rest` run and the whole command. Without that variable, the record is the file `none`. The environment adds only this to the
   switch. A process that cannot write its record stops with a failure.
 - With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
@@ -3107,6 +3109,7 @@ before the stages. So a `done` call that the step budget cuts in a stage does no
 | Build | The full command with the form's `list` words | `units`, for each full command |
 | Reach map | Each test unit alone, with the switch off and its own record, up to the first unit that fails. Then, when every unit passed, the full command with the form's `rest` words, with the record `0` | `reach`, one unit at a time |
 | Baseline | The full command with the record `0`, only when a part of the reach map did not pass | `baseline`, with `passedTests` and `reached` |
+| Test map | Nothing. The core reads the records of the units again, line by line | `testMap` |
 
 - Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
   build never replaces the build of the builder's tree.
@@ -3161,6 +3164,20 @@ The reach record of a mutant is **complete** when all of these hold:
 - In the `rest` run, or in the baseline of the whole command, no program reached the mutant that no unit run shows
   for that mutant. Such a program belongs to a test that is no unit, such as a documentation test.
 
+**The test map.** The test map says which single tests reached each mutant in the runs of the units. A line of a
+unit's record **names a test** when its thread name is the name of a test that passed in that unit's run. A passed-test
+line may add words after the name, such as ` - should panic` in Rust. The name `main` never names a test, because it is
+the name of the first thread of any program.
+
+- A mutant is in `tests`, with the names of its tests, when every line of every unit's record for it names a test.
+- Any other line puts the mutant in `unattributed`. Such a line comes from a thread that a test starts, from a program
+  that a test starts with the variable of its unit, or from a record without thread names. The units of such a mutant
+  still run, when its reach record is complete.
+- `select` holds the pack's `stopAt.alone` words, which run named tests alone. It is `null` when those words have no
+  `{test}`.
+- `complete` is false when a unit did not pass alone or its record cannot be read whole. Then no mutant runs single
+  tests.
+
 **The verdict.** These rules decide a mutant on the switched build. Nothing else does:
 
 - **Killed.** A test that passed in the switched baseline fails with the switch on. Then that test, run alone with the
@@ -3169,6 +3186,12 @@ The reach record of a mutant is **complete** when all of these hold:
 - **Survived.** The record is complete and every unit that reaches the mutant passed with the switch on. One command
   runs these units: the full command with the words of each unit, as a covering command. A mutant that no unit reaches
   has no such test, so it is `survived` without a run.
+- **Single tests.** When the test map names every test that reached the mutant, the command of its units runs only
+  those tests. The core adds the `select` words to that command, with one word for each test in place of `{test}`.
+  The Rust pack's words are `-- --exact` and the names, so a test whose name starts another name runs alone. This run
+  proves a survivor only when it shows the passed-test line of each of those tests. Otherwise the classic path
+  decides. A command longer than 32 KiB runs the units instead. A test that a kill needs runs alone after the command
+  of the units, as before.
 - **An incomplete record.** The whole full command runs on the copy with the switch on, and decides by the same two
   rules.
 - **Anything else** runs the classic path. This covers a failure without the failed-test line of a baseline test, a
@@ -3183,7 +3206,7 @@ Each attempted mutant of a file with a switch form records `path`, the path that
 
 | `path` | Meaning |
 |---|---|
-| `switch` | The units that reach the mutant, on the switched build. |
+| `switch` | The tests, or the units, that reach the mutant, on the switched build. |
 | `switch-whole` | The whole full command, on the switched build. |
 | `classic` | The mutant in the source and the full command, as without a switched build. |
 
@@ -3192,15 +3215,16 @@ A mutant with a switch in a ready build also records `reach`:
 | Field | Meaning |
 |---|---|
 | `units` | How many units reached the mutant in the reach map |
+| `tests` | How many single tests reached the mutant, when its command runs only them. Absent otherwise. |
 | `complete` | Whether the mutant's reach record is complete |
-| `command` | The command of the units that reach the mutant. Absent with an incomplete record, and when no unit reaches the mutant. |
+| `command` | The command of the tests, or else of the units, that reach the mutant. Absent with an incomplete record, and when no unit reaches the mutant. |
 
 The mutant's own `command` and `tests` stay those of its full command, whatever the path. A saved outcome with the path
 `switch` or `switch-whole` is reused only with its own evidence under the same key: a ready build that holds the
 mutant.
 
-The step summary names how many mutants each path decided, the time of the stages and, when the switched build is
-not used, the reason from `note`.
+The step summary names how many mutants each path decided, how many of them ran only single tests, the time of the
+stages and, when the switched build is not used, the reason from `note`.
 
 The mutants of a switched build run one after the other, never in worker copies.
 
@@ -3234,7 +3258,9 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
   `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
   `rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides`,
-  `rust_tests_that_need_a_git_clone_pass_on_the_copy` and `rust_switched_path_never_writes_the_source` in
+  `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
+  `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
+  `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/mutation_switched.rs). They use the real toolchain.
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
@@ -3244,8 +3270,13 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
   `only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill`,
   `a_mutant_that_no_unit_reaches_survives_without_a_run`, `a_run_that_proves_nothing_goes_the_classic_way`,
-  `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs` and
-  `a_saved_outcome_of_the_switched_build_needs_that_build` in
+  `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs`,
+  `a_saved_outcome_of_the_switched_build_needs_that_build`,
+  `each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run`,
+  `a_test_whose_name_starts_another_name_runs_alone_by_its_exact_name`,
+  `a_test_that_starts_a_child_or_a_thread_keeps_its_reach_and_its_units_run`,
+  `a_test_that_panics_in_setup_keeps_its_reach`, `an_incomplete_record_runs_the_whole_command_and_no_single_test`,
+  `a_run_of_single_tests_without_their_result_lines_proves_nothing` and `the_test_map_is_a_stage_of_its_own` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
   [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
@@ -3764,6 +3795,12 @@ progress.
   kill on the switched build also needs a test that passes alone with the switch off.
 - **Switched build and the reach map.** The reach map comes from one baseline. A test that reaches a mutant only in
   some runs can be missing from the map. That can add a survivor, never a kill.
+- **Tests that need another test.** A mutant that runs single tests runs them without the other tests of their
+  program. A test that fails only when another test ran first in the same program can then pass, and the mutant
+  survives. The run of the whole unit could have killed it. A test that passes only with another test fails alone
+  with the switch off, so it can never kill.
+- **Thread names.** A test that starts a thread with the name of another test of its unit gives its reach to that
+  test. Then the test that started the thread does not run for the mutant. That can add a survivor, never a kill.
 - **Tests that cannot run alone.** A documentation test of the Rust pack cannot run alone by its name. So a mutant that
   only such a test kills runs the whole command on the copy and then the classic path.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then

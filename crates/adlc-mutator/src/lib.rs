@@ -220,7 +220,7 @@ pub struct Subset {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum DecidedBy {
-    /// The test programs that reach the mutant, in the switched build.
+    /// The tests that reach the mutant, in the switched build.
     Switch,
     /// The whole test command, in the switched build.
     SwitchWhole,
@@ -232,10 +232,15 @@ pub enum DecidedBy {
 pub struct Reach {
     /// How many test programs reached the mutant in the baseline.
     pub units: usize,
+    /// How many single tests reached the mutant, when the record names each of them. Then
+    /// `command` runs only those tests. Absent when a process reached the mutant outside a
+    /// test that the record names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<usize>,
     /// False when a process could have reached the mutant without a record of its test program.
     pub complete: bool,
-    /// The command that runs only the test programs that reach the mutant. Absent when the
-    /// record is not complete, or when no program reaches the mutant.
+    /// The command that runs only the tests, or else the test programs, that reach the
+    /// mutant. Absent when the record is not complete, or when no program reaches the mutant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
 }
