@@ -14,6 +14,8 @@ use std::{
 };
 
 mod group;
+#[cfg(windows)]
+mod job;
 pub use group::{
     GROUPS_DIR, TOKEN_ENV as GROUP_TOKEN_ENV, end_recorded as end_recorded_groups, process_lives,
     process_start, recording_in as recording_groups_in, stale_recorded as stale_recorded_groups,
@@ -531,6 +533,38 @@ fn gate() -> Result<(), PackError> {
 mod gate_tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_holds_the_output_is_counted_and_stopped() {
+        let top = adlc_conformance::fixture::Scratch::temp("held-output");
+        let limits = Limits {
+            timeout: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        // `start /b` leaves `ping` running with the command's output after `cmd` exits.
+        let started = Instant::now();
+        let error = run(&top, "cmd /d /c start /b ping -n 30 127.0.0.1", &limits).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("holding its output (1 of its processes still ran)"),
+            "{error:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_command_that_ends_with_its_descendants_is_not_refused() {
+        let top = adlc_conformance::fixture::Scratch::temp("ended-output");
+        let ran = run(&top, "cmd /d /c ping -n 2 127.0.0.1", &Limits::default()).unwrap();
+        assert_eq!(ran.exit, Exit::Code(0));
+    }
+
     #[test]
     fn closed_commands_do_not_start_and_report_the_try() {
         let top = adlc_conformance::fixture::Scratch::temp("gate-marker");
@@ -656,6 +690,9 @@ fn execute(
         }
     })?;
     *did_start = true;
+    // Best effort: without a job, an output that stays open is refused as before.
+    #[cfg(windows)]
+    let job = job::Job::hold(&child).ok();
     struct Record<'a> {
         limits: &'a Limits,
         started: Instant,
@@ -749,11 +786,39 @@ fn execute(
         .watched
         .stopped
         .is_some();
+    // On Windows the job tells whether a process still holds the output. With none
+    // left, the output closes once the machine runs the readers, so wait for them
+    // until the command's own time limit.
+    #[cfg(windows)]
+    let holders = job.as_ref().map(|job| {
+        let deadline = timer + limits.timeout;
+        loop {
+            let active = job.active_processes();
+            if (stdout.is_finished() && stderr.is_finished())
+                || !matches!(active, Ok(0))
+                || Instant::now() >= deadline
+            {
+                break active;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
     if !(stdout.is_finished() && stderr.is_finished()) {
         let _ = kill(&mut child);
+        #[cfg(windows)]
+        if let Some(job) = &job {
+            let _ = job.terminate();
+        }
         if exit != Exit::TimedOut && !stopped {
+            #[cfg(windows)]
+            let still = match holders {
+                Some(Ok(count)) => format!(" ({count} of its processes still ran)"),
+                _ => String::new(),
+            };
+            #[cfg(not(windows))]
+            let still = "";
             return Err(error(format!(
-                "`{command}` exited but left a process holding its output; it was stopped."
+                "`{command}` exited but left a process holding its output{still}; it was stopped."
             )));
         }
     }
