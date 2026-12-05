@@ -2793,9 +2793,9 @@ fn repair_path(
 
 /// The next action for a write outside the repository. Agents often reach for a scratch folder
 /// such as the system temp folder, so the action names where notes may go instead.
-/// The part of the next action for refused inline Python that names the form the guard reads
-/// (contract section 8, "Inline Python reads").
-const INLINE_PYTHON_NEXT: &str = " To read files, or to write a file named as one string literal, run `python3 -I -c '…'` and use only the modules json, re, sys, math, collections and itertools, with no eval, exec or getattr.";
+/// The part of the next action for refused inline Python that names the fixed read forms
+/// (contract section 8, "Inline interpreter writes").
+const INLINE_PYTHON_NEXT: &str = " To read JSON, use `jq` or `python3 -I -m json.tool <file>`; the guard does not read inline Python code.";
 
 /// When the harness names a usable scratchpad, the action names it first.
 fn outside_next(ctx: &StepContext) -> String {

@@ -12634,7 +12634,7 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | `awk` | `awk [OPTIONS] [--] PROGRAM FILE…`, with a proven program. The options may be `-F SEP`, `-FSEP`, `-v NAME=VALUE` and `-vNAME=VALUE`. No file may start with `-`, except a bare `-`. |
 | `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-C`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. `jq --version` alone is a read form too. |
 | `git` | `git --version`, with `--version` as the last word. It reads no repository. |
-| `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. Also `python3 -I [-B] -c CODE [ARG…]` when "Inline Python reads" proves `CODE` and it opens no file for writing. |
+| `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. |
 
 - Every argument must be literal.
 - `date -s`, `date --set` and a bare `date` operand set the clock. They are not read forms.
@@ -12677,38 +12677,14 @@ Every other `timeout` command keeps the rule for unknown commands. A shell built
 shell under `timeout`, so `timeout 5 cd src` is not a move. A wrapped `cp`, `mv` or link keeps the denial of "Broad
 steps: command position and wrapped copies". The `tool-before.timeout-*` vectors pin these rules.
 
-#### Inline Python reads
-
-The guard reads inline Python code in one form: `python3 -I [-B] -c CODE [ARG…]` or `python -I [-B] -c CODE [ARG…]`,
-with literal words. `-I` keeps the working folder and the `PYTHON*` variables out of the import path. The proof in
-[python.rs](../crates/adlc-paths/src/shell/python.rs) accepts `CODE` only when all of these hold:
-
-- the text is ASCII, so no name can stand for another name;
-- no name holds `__`, and the code does not use `eval`, `exec`, `compile`, `getattr`, `setattr`, `delattr`,
-  `globals`, `locals`, `vars`, `breakpoint` or `help`;
-- it imports only `json`, `re`, `sys`, `math`, `collections` and `itertools`, and from them only names from the
-  attribute list in [python.rs](../crates/adlc-paths/src/shell/python.rs);
-- every attribute after a `.` in code is on that list. The list names no attribute that leads to a module, a
-  namespace, a frame or a program. An f-string field is code, so the same checks apply to it;
-- each `open` is a call with a path, at most one more positional argument, the mode, and only `mode`, `encoding`,
-  `errors` and `newline` as keywords. The mode and the keyword values are plain string literals;
-- a mode with `w`, `a`, `x` or `+` writes. Then the path is one plain string literal, without `\`, `{`, `}`, `$`
-  or a leading `~`.
-
-Such a command writes only the files that its `open` calls write. The guard judges those files with the normal path
-rules, as for `cmd > file`. So a write to the harness's scratchpad passes, and a write to a file outside `mayWrite`, to
-a frozen file or under `.git` keeps its denial. Code with no write is a read form ("Read forms"), so it passes from the
-run folder in the build steps and as a read part of a command list.
-
-Any other inline Python keeps the rule of "Inline interpreter writes". Its next action names this form. The
-`tool-before.*-inline-python-*` vectors pin this rule.
-
 #### Inline interpreter writes
 
 The guard does not read inline interpreter code for the files it writes, such as `python3 -c '…'` or `node -e '…'`.
-The exception is the form of "Inline Python reads". So such a command has unknown writes. Where a step denies unknown
+So such a command has unknown writes, in every step and with every option, `-I` included. Where a step denies unknown
 writes, the reason says "the core does not read inline `<interpreter>` code". The next action names write, edit or
-apply_patch for that path instead of inline code. For Python, it also names `python3 -I -c` and its limits. Shell code in `bash -c` is read as shell, and keeps its own rules. The `tool-before.inline-*` vectors pin this rule.
+apply_patch for that path instead of inline code. For Python, it also names the fixed read forms `jq` and
+`python3 -I -m json.tool` ("Read forms"). Shell code in `bash -c` is read as shell, and keeps its own rules. The
+`tool-before.inline-*` and `tool-before.*-inline-python-*` vectors pin this rule.
 
 #### File tools for a refused shell write
 
@@ -12822,7 +12798,7 @@ The forms qualify only when:
   qualify;
 - in a list, the verb comes last, and only once. A verb changes the run's step, which the decision on a later part
   may read. The exception is a part that reads no file, no folder and no state of the run: `date` in its read form
-  without `-r`, `--reference` or `--reference=`, `echo` with literal words, and `pwd` or `true` alone, each with no
+  without `-r`, `-rFILE`, `--reference` or `--reference=`, `echo` with literal words, and `pwd` or `true` alone, each with no
   assignment and no redirect. Only such parts may follow the verb. So `adlc-next done; cat out.log`,
   `adlc-next done; date > now.txt` and `adlc-next status; adlc-next done` do not qualify.
 

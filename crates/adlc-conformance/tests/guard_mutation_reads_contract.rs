@@ -1,6 +1,6 @@
 //! Contract §8 states the read forms that the mutation step needs: wait loops with `!` and a
-//! discard after `done`, `jq` file globs from the run folder, inline Python that the guard can
-//! read, and reads that may follow an agent verb in a command list. Vectors pin each allowed
+//! discard after `done`, `jq` file globs from the run folder, reads that may follow an agent
+//! verb in a command list, and inline Python that stays refused. Vectors pin each allowed
 //! form and the nearby forms that stay denied.
 
 use adlc_conformance::vectors;
@@ -45,41 +45,20 @@ fn contract_states_the_wait_loop_and_glob_forms_in_build_steps() {
 }
 
 #[test]
-fn contract_states_inline_python_reads() {
+fn contract_keeps_inline_python_refused() {
     let contract = contract();
-    let heading = "Inline Python reads";
-    assert_says(
-        &section(&contract, heading),
-        heading,
-        &[
-            "`python3 -I [-B] -c CODE [ARG…]`",
-            "`-I` keeps the working folder and the `PYTHON*` variables out of the import path.",
-            "the text is ASCII, so no name can stand for another name;",
-            "no name holds `__`, and the code does not use `eval`, `exec`, `compile`, `getattr`, `setattr`, `delattr`, `globals`, `locals`, `vars`, `breakpoint` or `help`;",
-            "it imports only `json`, `re`, `sys`, `math`, `collections` and `itertools`",
-            "An f-string field is code, so the same checks apply to it;",
-            "a mode with `w`, `a`, `x` or `+` writes. Then the path is one plain string literal",
-            "The guard judges those files with the normal path rules, as for `cmd > file`.",
-            "a write to a file outside `mayWrite`, to a frozen file or under `.git` keeps its denial.",
-        ],
-    );
     let heading = "Inline interpreter writes";
     assert_says(
         &section(&contract, heading),
         heading,
         &[
-            "The exception is the form of \"Inline Python reads\".",
-            "For Python, it also names `python3 -I -c` and its limits.",
+            "So such a command has unknown writes, in every step and with every option, `-I` included.",
+            "For Python, it also names the fixed read forms `jq` and `python3 -I -m json.tool` (\"Read forms\").",
         ],
     );
-    let heading = "Read forms";
-    assert_says(
-        &section(&contract, heading),
-        heading,
-        &[
-            "Also `python3 -I [-B] -c CODE [ARG…]` when \"Inline Python reads\" proves `CODE` and it opens no file for writing.",
-            "`jq --version` alone is a read form too.",
-        ],
+    assert!(
+        !contract.contains("#### Inline Python reads"),
+        "§8 has no read form for inline Python code"
     );
 }
 
@@ -92,7 +71,7 @@ fn contract_states_the_reads_that_may_follow_an_agent_verb() {
         heading,
         &[
             "Parts that read no state may follow it, such as `adlc-next status; date`.",
-            "The exception is a part that reads no file, no folder and no state of the run: `date` in its read form without `-r`, `--reference` or `--reference=`, `echo` with literal words, and `pwd` or `true` alone, each with no assignment and no redirect.",
+            "The exception is a part that reads no file, no folder and no state of the run: `date` in its read form without `-r`, `-rFILE`, `--reference` or `--reference=`, `echo` with literal words, and `pwd` or `true` alone, each with no assignment and no redirect.",
             "So `adlc-next done; cat out.log`, `adlc-next done; date > now.txt` and `adlc-next status; adlc-next done` do not qualify.",
         ],
     );
@@ -128,11 +107,6 @@ fn vectors_pin_each_form_and_the_forms_that_stay_denied() {
         "tool-before.mutation-jq-version-in-run-folder-allowed",
         "tool-before.mutation-jq-color-in-run-folder-allowed",
         "tool-before.build-jq-file-glob-in-run-folder-opencode-allowed",
-        "tool-before.mutation-inline-python-read-allowed",
-        "tool-before.mutation-inline-python-read-in-run-folder-allowed",
-        "tool-before.mutation-inline-python-read-list-allowed",
-        "tool-before.mutation-inline-python-scratchpad-write-allowed",
-        "tool-before.mutation-inline-python-redirect-scratchpad-allowed",
         "tool-before.mutation-agent-verb-then-date-allowed",
         "tool-before.mutation-agent-verb-done-then-date-allowed",
         "tool-before.questions-agent-verb-done-and-date-allowed",
@@ -152,6 +126,11 @@ fn vectors_pin_each_form_and_the_forms_that_stay_denied() {
         "tool-before.mutation-jq-glob-in-place-in-run-folder-denied",
         "tool-before.mutation-jq-expanded-glob-in-run-folder-denied",
         "tool-before.mutation-jq-glob-redirect-in-run-folder-denied",
+        "tool-before.mutation-inline-python-isolated-read-denied",
+        "tool-before.mutation-inline-python-class-pattern-module-denied",
+        "tool-before.mutation-inline-python-class-pattern-raw-io-denied",
+        "tool-before.mutation-inline-python-scratchpad-write-denied",
+        "tool-before.mutation-agent-verb-then-date-joined-reference-denied",
         "tool-before.mutation-inline-python-source-write-denied",
         "tool-before.mutation-inline-python-frozen-write-denied",
         "tool-before.mutation-inline-python-built-path-write-denied",

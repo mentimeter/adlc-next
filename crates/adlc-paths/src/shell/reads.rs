@@ -18,9 +18,7 @@ pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
         "sed" => sed_prints(args),
         "awk" => awk_reads(args),
         "jq" => jq_reads(args),
-        "python3" | "python" => {
-            json_tool(args) == Some(JsonTool::Isolated) || inline_python_reads(args)
-        }
+        "python3" | "python" => json_tool(args) == Some(JsonTool::Isolated),
         _ => READ_ONLY.contains(&program),
     }
 }
