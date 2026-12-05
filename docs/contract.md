@@ -11489,6 +11489,9 @@ A subagent shares the shell environment of its parent, and `ADLC_NEXT_SESSION` n
 - a command with a word that the shell could expand to the program name or to an agent verb, such as `${x}-next`,
   `adlc-$y`, `adl?-next`, `{adlc,x}-next` or `st$x`. The literal text of the word must fit the name. A word with no
   literal text, such as `$x`, counts for the verb but not for the program name. Only a `$` expansion forms a verb.
+  One expansion forms no word: a command substitution that starts the value of an assignment in the first word of
+  the line, such as `s=$(date +%s); adlc-next doctor`. The shell puts its output in the variable and does not split
+  it into words. The words inside the substitution and a later expansion, such as `$s`, still count.
 
 The check skips a line in one case: each command segment that holds the program word only looks at it by name.
 Searching text for the word counts as looking at it by name.
