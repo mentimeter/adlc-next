@@ -62,3 +62,32 @@ fn the_contract_states_the_worktree_hand_off_and_its_limits() {
         "§8 must keep `request` with the question"
     );
 }
+
+#[test]
+fn the_contract_keeps_global_attributes_out_of_core_checkout_writes() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let hand_off = section(&contract, "#### New work in a worktree", "#### Settings");
+    for text in [
+        "Worktree writes run the person's git, so the repository's own checkout hooks run.",
+        "Worktree writes read no global or system git attributes file.",
+        "So a person's `eol` or `binary` attribute cannot make a worktree file differ from its blob on one computer only.",
+        "The `.gitattributes` files of the repository and the clone's `info/attributes` file still apply, to the writes and to the trusted reader alike.",
+        "`the_repository_eol_rule_still_applies_whatever_the_global_attributes`",
+        "`carrying_copies_the_same_files_whatever_the_global_attributes`",
+    ] {
+        assert!(hand_off.contains(text), "§7.1 must say {text}");
+    }
+    let rebase = section(
+        &contract,
+        "#### Move a run onto a newer base: `rebase`",
+        "#### `confirm`",
+    );
+    for text in [
+        "It runs `git reset --keep <new tip>` on the run's branch.",
+        "The reset reads no global or system git attributes file, as worktree writes do",
+        "So each file that it writes is its blob as the trusted reader of `done` reads it, on every computer.",
+        "`the_moved_files_are_the_same_whatever_the_global_attributes`",
+    ] {
+        assert!(rebase.contains(text), "§7.2 must say {text}");
+    }
+}

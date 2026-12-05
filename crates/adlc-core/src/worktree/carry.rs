@@ -4,7 +4,10 @@
 //! same commit, checks the copy, and only then moves the branch to that worktree. Every step
 //! fails closed: when a step fails, the session checkout keeps its branch and its changes.
 
-use super::{Carried, HandOff, MARKER, Marker, add, claim, idle, list, read, read_text, run_git};
+use super::{
+    Carried, HandOff, MARKER, Marker, add, claim, idle, list, read, read_text, run_git,
+    without_global_attributes,
+};
 use crate::git::Repo;
 use crate::settings::WorktreeMode;
 use std::path::{Path, PathBuf};
@@ -225,8 +228,18 @@ fn snapshot(top: &Path, branch: &str, scratch: &Path) -> Result<Snapshot, String
                 .into(),
         );
     }
-    let (index, files) = trees(top, scratch)?;
+    // The session checkout is the person's own: read it as their git would.
+    let (index, files) = trees(top, scratch, Attributes::Person)?;
     Ok(Snapshot { head, index, files })
+}
+
+/// Which attributes files git reads when it turns working files into blobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attributes {
+    /// The person's global and system attributes files apply, as in their own checkout.
+    Person,
+    /// Only the repository's attributes apply, as when `run_git` wrote the files.
+    Repository,
 }
 
 /// The tree of the index and the tree of the working files. Both come from a private copy of
@@ -234,7 +247,7 @@ fn snapshot(top: &Path, branch: &str, scratch: &Path) -> Result<Snapshot, String
 /// untracked files that are not ignored, and leaves out deleted files. The copy is removed on
 /// every path. The objects that git writes are unreachable, and git's own garbage collection
 /// removes them.
-fn trees(dir: &Path, scratch: &Path) -> Result<(String, String), String> {
+fn trees(dir: &Path, scratch: &Path, attributes: Attributes) -> Result<(String, String), String> {
     std::fs::create_dir_all(scratch)
         .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
     let temp = scratch.join(format!("carry-{}.index", std::process::id()));
@@ -249,9 +262,9 @@ fn trees(dir: &Path, scratch: &Path) -> Result<(String, String), String> {
             std::fs::copy(&index, &temp)
                 .map_err(|error| format!("cannot copy the index: {error}"))?;
         }
-        let staged = output(dir, &["write-tree"], Some(&temp))?;
-        output(dir, &["add", "--all", "--", "."], Some(&temp))?;
-        let files = output(dir, &["write-tree"], Some(&temp))?;
+        let staged = output(dir, &["write-tree"], Some(&temp), attributes)?;
+        output(dir, &["add", "--all", "--", "."], Some(&temp), attributes)?;
+        let files = output(dir, &["write-tree"], Some(&temp), attributes)?;
         Ok((staged, files))
     })();
     let _ = std::fs::remove_file(&temp);
@@ -297,7 +310,8 @@ fn apply(path: &Path, snapshot: &Snapshot, scratch: &Path) -> Result<(), String>
         .map_err(|why| format!("the changes do not apply cleanly in the worktree: {why}"))?;
     run_git(path, &["read-tree", &snapshot.index])?;
     let _ = run_git(path, &["update-index", "-q", "--refresh"]);
-    let (index, files) = trees(path, scratch)?;
+    // `run_git` wrote these files without the person's attributes files; read them the same way.
+    let (index, files) = trees(path, scratch, Attributes::Repository)?;
     if index != snapshot.index || files != snapshot.files {
         return Err("the copy in the worktree does not match this checkout; nothing moved".into());
     }
@@ -369,8 +383,16 @@ fn clean(path: &Path) -> bool {
 }
 
 /// Runs the person's git and returns its trimmed output. `index` sets a private index file.
-fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, String> {
+fn output(
+    dir: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    attributes: Attributes,
+) -> Result<String, String> {
     let mut command = Command::new("git");
+    if attributes == Attributes::Repository {
+        without_global_attributes(&mut command);
+    }
     command
         .args(args)
         .current_dir(dir)
