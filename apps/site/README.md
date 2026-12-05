@@ -2,6 +2,7 @@
 
 A static site made with [Astro](https://astro.build) and the [Starlight](https://starlight.astro.build) docs theme.
 The site is built from the repository, so it cannot drift from the code.
+[Website and workspace](../../docs/decisions/website-and-workspace.md) records the decision and what still waits.
 
 ## Build it
 
