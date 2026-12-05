@@ -101,6 +101,17 @@ published JSON Schema.
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
   - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
+  - A decision's `by` must match the answer source that run state records for that answer. The core refuses
+    another `by`.
+- An answered planner decision stays bound to the question that the core showed.
+  - When the core first shows a planner question, run state keeps its text and options, outside the change folder.
+  - The core compares the kept copy with the decision's `question` in `ticket.json`. It also compares it with the
+    `text` and `options` of each `questions.json` entry that has the decision's id. Options keep their order.
+  - The core refuses a difference at `done` in the `questions` and `plan-approval` steps, and before it records a
+    plan approval. The refusal names the decision and the file.
+  - To ask something different, the planner restores the shown question and adds a new question with a new id.
+  - At the `plan-approval` step, the core asks each `questions.json` question that has no answer before it shows a
+    new approval request. So a question that a re-plan adds is asked as at the `questions` step.
 - `tests.skipReason` is filled when no failing test is required. Examples: styling, copy, config, a dependency bump,
   generated files.
 - The ticket holds no approvals, results or timings. They are statements (§9).
