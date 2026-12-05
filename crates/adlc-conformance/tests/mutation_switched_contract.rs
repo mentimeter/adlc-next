@@ -25,7 +25,6 @@ fn section(contract: &str) -> &str {
 fn switched_contract_matches_the_rust_pack() {
     let root = vectors::repo_root();
     let contract = contract();
-    let section = section(&contract);
     let pack: Value =
         serde_json::from_slice(&fs::read(root.join("packs/rust/pack.json")).unwrap()).unwrap();
     let forms = pack["mutation"]["related"].as_array().unwrap();
@@ -83,37 +82,100 @@ fn switched_contract_matches_the_rust_pack() {
             assert!(template.contains(placeholder), "{template}");
         }
     }
-    // The TypeScript pack has no switch, so its mutants run as before.
-    let typescript: Value =
-        serde_json::from_slice(&fs::read(root.join("packs/typescript/pack.json")).unwrap())
-            .unwrap();
-    for form in typescript["mutation"]["related"].as_array().unwrap() {
-        assert!(form.get("switch").is_none(), "{form}");
-    }
-    let typescript: Value =
-        serde_json::from_slice(&fs::read(root.join("packs/typescript/rules.json")).unwrap())
-            .unwrap();
-    assert!(typescript.get("switch").is_none());
-    assert!(
-        typescript["rules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|rule| rule.get("switch").is_none())
-    );
-    assert!(
-        section.contains("The TypeScript pack has no switch form, so its mutants run as before.")
-    );
     // The pack form and the rule data are in the lists of pack data, with each field.
     for field in [
-        "`mutation.related[].switch`, for a form with `package` only",
+        "`mutation.related[].switch`, for a form with `package` or `files`",
+        "A form without `files` needs `env`, `list` and `units`.",
+        "`files` is optional. It holds the words that run the named test files in place of the form's `args`. It contains `{files}` once, as its own word.",
+        "`check` has `args` and `error`, and an optional `command`.",
         "`rest` is optional.",
-        "`check` has `args` and `error`",
         "The rules file may hold `switch`, a set of named **switch templates**",
         "its query then also captures `@wrap`",
         "It holds `{id}`, and `{mutated}` and `{original}` once each.",
     ] {
         assert!(contract.contains(field), "contract must list {field}");
+    }
+}
+
+#[test]
+fn switched_contract_matches_the_typescript_pack() {
+    let root = vectors::repo_root();
+    let contract = contract();
+    let section = section(&contract);
+    let pack: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/typescript/pack.json")).unwrap())
+            .unwrap();
+    let check = json!({
+        "command": "node node_modules/typescript/bin/tsc --noEmit",
+        "args": ["--pretty", "false"],
+        "error": ": error TS"
+    });
+    // Each form names its test files in place of its arguments, and checks the types.
+    let forms = pack["mutation"]["related"].as_array().unwrap();
+    let switch = |ends: Value| {
+        forms
+            .iter()
+            .find(|form| form["endsWith"] == ends)
+            .map(|form| form["switch"].clone())
+            .unwrap()
+    };
+    assert_eq!(
+        switch(json!(["vitest", "run"])),
+        json!({"files": ["run", "{files}", "--isolate"], "check": check})
+    );
+    assert_eq!(
+        switch(json!(["jest"])),
+        json!({"files": ["--runTestsByPath", "{files}"], "check": check})
+    );
+    assert!(forms.iter().all(|form| form["switch"].is_object()));
+    // The kill reads the report of a test file, so the pack has no failed-test line.
+    assert!(pack["mutation"]["stopAt"].is_null() && pack["syntaxCheck"].is_string());
+    let rules: Value =
+        serde_json::from_slice(&fs::read(root.join("packs/typescript/rules.json")).unwrap())
+            .unwrap();
+    let templates = rules["switch"].as_object().unwrap();
+    for rule in rules["rules"].as_array().unwrap() {
+        let name = rule["switch"].as_str().unwrap_or_else(|| panic!("{rule}"));
+        assert!(templates.contains_key(name), "{rule}");
+        assert!(rule["query"].as_str().unwrap().contains("@wrap"), "{rule}");
+    }
+    for template in templates.values().map(|text| text.as_str().unwrap()) {
+        // The switch reads the same file as the Rust switch, once in each realm, through
+        // `node:fs`. The variable only names the reach record.
+        for part in [
+            "getBuiltinModule?.(\"node:fs\")",
+            "throw new Error(",
+            "fs.readFileSync(\"{dir}/active\", \"utf8\")",
+            "p.env.{name}",
+            "\"{dir}/reach/\"",
+            "\"none\"",
+            "p.abort()",
+            "(globalThis as any).{name} ??=",
+            "(\"{id}\")",
+            "{mutated}",
+            "{original}",
+        ] {
+            assert!(template.contains(part), "{part}: {template}");
+        }
+        assert!(!template.contains('\n'));
+    }
+    for rule in [
+        "The Rust and TypeScript packs do.",
+        "The template of the TypeScript pack reads the same file, with the same values",
+        "Without `node:fs`, the switch throws an error, so the run fails.",
+        "The TypeScript forms of Vitest and Jest name their test files with `files`",
+        "The runner does not check the types, so the check runs before any test runs on the copy.",
+        "So a mutant that does not type-check behind its switch is dropped and runs the classic path.",
+        "Each test file in its whole, passing report is a unit.",
+        "The run is also the baseline of the whole command",
+        "Run alone, the report must name only that file.",
+        "When the run with the switch on was that file alone, it is also the run of that file alone with the switch on.",
+        "the file that reaches the fewest mutants runs alone first.",
+        "The mutant survives only when both runs pass.",
+        "For a form with `files`, when switches hold the reported column, only the innermost of them holds the error.",
+        "such as `node_modules`, are folders of links to the builder's folders",
+    ] {
+        assert!(section.contains(rule), "contract must state: {rule}");
     }
 }
 
@@ -267,9 +329,32 @@ fn switched_contract_names_its_checks() {
             &["a_switched_mutant_is_decided_without_a_write_to_the_source"][..],
         ),
         (
+            "crates/adlc-packs/tests/mutation_switched_typescript.rs",
+            &[
+                "typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them",
+                "typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way",
+                "typescript_switched_and_classic_paths_give_the_same_verdicts",
+            ][..],
+        ),
+        (
+            "crates/adlc-packs/src/mutation/switched_files_tests.rs",
+            &[
+                "a_builtin_form_with_files_reads_its_words_and_its_check_command",
+                "a_switch_form_needs_a_package_or_its_test_files",
+                "a_form_with_files_runs_the_named_files_in_place_of_its_args",
+                "the_check_reads_both_error_forms_and_the_innermost_switch_at_the_column_holds_the_error",
+                "the_units_of_a_form_with_files_are_the_test_files_of_a_whole_report",
+            ][..],
+        ),
+        (
+            "crates/adlc-packs/src/mutation/test_report.rs",
+            &["failed_and_passed_files_read_whole_vitest_and_jest_reports"][..],
+        ),
+        (
             "crates/adlc-conformance/tests/mutation_switched_contract.rs",
             &[
                 "switched_contract_matches_the_rust_pack",
+                "switched_contract_matches_the_typescript_pack",
                 "switched_contract_states_each_verdict_rule",
                 "switched_contract_names_its_checks",
             ][..],
@@ -304,6 +389,9 @@ fn switched_contract_names_its_checks() {
     let form =
         &schema["properties"]["mutation"]["properties"]["related"]["items"]["properties"]["switch"];
     assert_eq!(form["additionalProperties"], false);
-    assert_eq!(form["required"], json!(["env", "list", "units", "check"]));
+    // A form without `files` needs `env`, `list` and `units`. The loader checks that.
+    assert_eq!(form["required"], json!(["check"]));
+    assert!(form["properties"]["files"].is_object());
+    assert!(form["properties"]["check"]["properties"]["command"].is_object());
     assert_eq!(form["properties"]["check"]["additionalProperties"], false);
 }

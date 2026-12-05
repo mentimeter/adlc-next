@@ -482,9 +482,13 @@ fn output(command: &mut Command) -> Option<String> {
 }
 
 /// Worktree writes use the person's git, as the person would, so the repository's own
-/// checkout hooks run.
+/// checkout hooks run. The global and system attributes files stay out: the core compares the
+/// files it writes here with the trusted reader, which reads neither file, so a person's `eol`
+/// or `binary` attribute cannot make the copy differ on one computer only.
 fn run_git(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    without_global_attributes(&mut command);
+    let out = command
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -500,6 +504,20 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<(), String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ))
     }
+}
+
+/// Makes `command`, a git command, read no global or system attributes file. The repository's
+/// own `.gitattributes` files and `info/attributes` still apply, as they do for the trusted
+/// reader. Place it before the git subcommand.
+fn without_global_attributes(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .arg("-c")
+        .arg(if cfg!(windows) {
+            "core.attributesFile=NUL"
+        } else {
+            "core.attributesFile=/dev/null"
+        })
 }
 
 /// The command that opens OpenCode in `path` with `/adlc-next <request>`. The second value is

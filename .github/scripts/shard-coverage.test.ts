@@ -27,6 +27,21 @@ test("all shards cover the filtered full list exactly once", () => {
   assert.deepEqual(checkCoverage(shards(), 2), { expected: 4, actual: 4, shards: 2 });
 });
 
+const setup = (body = "") =>
+  `<testsuite name="@setup-script:git-isolation"><testcase name="git-isolation">${body}</testcase></testsuite>`;
+
+test("a setup script in each shard is not counted as a test", () => {
+  const input = shards();
+  for (const shard of input) shard.junit = shard.junit.replace("<testsuites>", `<testsuites>${setup()}`);
+  assert.deepEqual(checkCoverage(input, 2), { expected: 4, actual: 4, shards: 2 });
+});
+
+test("a failed setup script fails", () => {
+  const input = shards();
+  input[1].junit = input[1].junit.replace("<testsuites>", `<testsuites>${setup('<failure message="exit 1" />')}`);
+  assert.throws(() => checkCoverage(input, 2), /failure element/);
+});
+
 test("a missing test names its identity", () => {
   const input = shards();
   input[1].junit = junit("third");

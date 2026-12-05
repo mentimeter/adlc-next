@@ -362,7 +362,13 @@ fn run_inner(
             ran = runner.run_switched(mutant, allowed)?;
         }
         let (ran, killing_file, syntax_check, stopped_at, subset) = match ran {
-            Some(ran) => (ran, None, None, runner.take_stopped_at(), None),
+            Some(ran) => (
+                ran,
+                runner.take_killing_file(),
+                None,
+                runner.take_stopped_at(),
+                None,
+            ),
             None => {
                 let file = path(top, &mutant.file)?;
                 let original = fs::read(&file).map_err(error)?;

@@ -291,6 +291,8 @@ fn form() -> manifest::Switch {
         rest: words("--rest"),
         check_args: words("--short"),
         check_error: ": error".into(),
+        check_command: None,
+        files: None,
     }
 }
 
@@ -310,6 +312,7 @@ fn prepared() -> related::Prepared {
                 keep: words("--kept"),
                 coverage: None,
                 switch: Some(form()),
+                prefix: vec![],
             },
         )]
         .into(),
@@ -332,6 +335,7 @@ fn render(
             id: mutant.id.clone(),
             number: *number,
             lines: (index + 2, index + 2),
+            columns: (1, format!("// switch {number}").len() + 1),
         });
     }
     Ok(adlc_mutator::Switched {

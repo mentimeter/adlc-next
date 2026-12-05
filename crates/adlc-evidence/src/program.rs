@@ -1445,11 +1445,18 @@ pub fn git_publish_command(repo: &Path) -> Result<Command, Error> {
 
 /// Like [`git_publish_command`], for a command that writes files in a checkout, such as
 /// `reset --keep`. Filter drivers from clone or worktree config are blanked, as the working-tree
-/// reader blanks them, so a checkout runs no clone program.
+/// reader blanks them, so a checkout runs no clone program. The global and system attributes
+/// files are not read, as the trusted reader reads neither: a written file is then its blob as
+/// that reader sees it, on every computer.
 pub fn git_checkout_command(repo: &Path) -> Result<Command, Error> {
-    let filters = GitReader::open(repo)?.filters;
+    let mut config = GitReader::open(repo)?.filters;
+    config.push((
+        "core.attributesFile".into(),
+        null_device(cfg!(windows)).into(),
+    ));
     let mut command = git_publish_command(repo)?;
-    append_config(&mut command, &filters);
+    command.env("GIT_ATTR_NOSYSTEM", "1");
+    append_config(&mut command, &config);
     Ok(command)
 }
 

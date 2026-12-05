@@ -22,6 +22,9 @@ pub struct Site {
     pub number: usize,
     /// The first and last 1-based line of the switch in the switched file.
     pub lines: (usize, usize),
+    /// The 1-based byte column where the switch starts on its first line, and the column
+    /// just after its end on its last line.
+    pub columns: (usize, usize),
 }
 
 /// A switched file.
@@ -206,6 +209,13 @@ impl Mutator {
                 .filter(|b| **b == b'\n')
                 .count()
         };
+        let column_of = |offset: usize| {
+            1 + offset
+                - out.as_bytes()[..offset]
+                    .iter()
+                    .rposition(|b| *b == b'\n')
+                    .map_or(0, |at| at + 1)
+        };
         spans.sort_unstable();
         let sites = spans
             .into_iter()
@@ -213,6 +223,7 @@ impl Mutator {
                 id: kept[index].mutant.id.clone(),
                 number: kept[index].number,
                 lines: (line_of(from), line_of(to)),
+                columns: (column_of(from), column_of(to)),
             })
             .collect();
         left_out.sort();

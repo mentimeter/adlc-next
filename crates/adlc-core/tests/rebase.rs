@@ -591,3 +591,28 @@ fn a_signed_plan_approval_in_the_chain_refuses() {
     assert_eq!(r.head(), r.base);
     assert_eq!(r.tracking(), r.base);
 }
+
+#[test]
+fn the_moved_files_are_the_same_whatever_the_global_attributes() {
+    let folder = Repo::empty();
+    if adlc_conformance::test_env::in_global_attributes_children(&folder.0) {
+        return;
+    }
+    let r = planning_run();
+    let tip = advance_origin(
+        &r.remote,
+        &[("merged.md", "Merged\n"), ("notes/more.txt", "one\ntwo\n")],
+    );
+    let reply = r.rebase();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["to"], tip, "{reply}");
+    assert_eq!(r.head(), tip);
+    // `reset --keep` writes each file as its blob, as the trusted reader of `done` reads it.
+    for (file, text) in [("merged.md", "Merged\n"), ("notes/more.txt", "one\ntwo\n")] {
+        assert_eq!(
+            std::fs::read(r.repo.0.join(file)).unwrap(),
+            text.as_bytes(),
+            "{file}"
+        );
+    }
+}

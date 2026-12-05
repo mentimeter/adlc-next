@@ -59,6 +59,7 @@ fn prepared(form: manifest::Coverage) -> related::Prepared {
             "source.rs".to_owned(),
             related::Planned {
                 switch: None,
+                prefix: vec![],
                 command: RELATED.into(),
                 require_test: false,
                 same_build: vec![],
