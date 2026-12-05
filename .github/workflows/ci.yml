@@ -127,7 +127,11 @@ jobs:
       - name: Hostile global git config
         run: echo "GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git" "$HOME/.config")" >> "$GITHUB_ENV"
 
+      # The setup script in .config/nextest.toml isolates git in every test process. This makes its
+      # guard test fail, not skip, when the script did not run.
       - name: cargo nextest
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
 
       # Record the disk use after the tests, so a log shows how close a shard is to full.

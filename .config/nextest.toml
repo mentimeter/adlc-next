@@ -2,7 +2,8 @@
 # nextest runs each test in its own process, so one test cannot slow or break
 # another through shared process state, and a hung test is killed by name.
 
-# Setup scripts are an experimental nextest feature. CI pins the nextest version.
+# Setup scripts are an experimental nextest feature. Every CI job installs the exact nextest version
+# and checksum in .github/actions/rust-setup/action.yml (NEXTEST_VERSION).
 experimental = ["setup-scripts"]
 
 # Every test process reads no global or system git config, ignore or attributes file. Product code

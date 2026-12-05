@@ -466,6 +466,11 @@ test("CI runs this check, and runs the test shards with a hostile global git con
   );
   const nextest = ci.indexOf("run: cargo nextest run --locked --workspace --profile ci --partition");
   assert.ok(hostile !== -1 && nextest !== -1 && hostile < nextest, "the hostile config step must come before cargo nextest");
+  assert.match(
+    ci,
+    /^ {10}ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n {8}run: cargo nextest run --locked --workspace --profile ci --partition/m,
+    "the test shards must require the git-isolation setup script",
+  );
 });
 
 test("the hostile git config names a global ignore and attributes file, and writes them to the config home", () => {

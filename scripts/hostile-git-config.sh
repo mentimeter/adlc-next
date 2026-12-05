@@ -13,10 +13,19 @@ for hook in pre-commit prepare-commit-msg commit-msg pre-merge-commit pre-rebase
   chmod +x "$dir/hooks/$hook"
 done
 # The global ignore hides every untracked file. The global attributes turn diffs into "Binary files
-# differ" and check files out with CRLF line endings.
-printf '*\n' > "$dir/ignore"
-printf '* -diff eol=crlf\n' > "$dir/attributes"
+# differ" and check files out with CRLF line endings. The first line marks a file as written here.
+marker='# hostile test file written by scripts/hostile-git-config.sh'
+printf '%s\n*\n' "$marker" > "$dir/ignore"
+printf '%s\n* -diff eol=crlf\n' "$marker" > "$dir/attributes"
 if [ -n "${2:-}" ]; then
+  # Never replace a person's own ignore or attributes file: only a missing file or one written here.
+  for name in ignore attributes; do
+    target="$2/git/$name"
+    if [ -e "$target" ] && [ "$(head -n 1 "$target")" != "$marker" ]; then
+      echo "Refusing to replace $target: it is not a file that this script wrote. Name an empty config home, such as a new temporary folder." >&2
+      exit 1
+    fi
+  done
   mkdir -p "$2/git"
   cp "$dir/ignore" "$dir/attributes" "$2/git/"
 fi
