@@ -8943,7 +8943,7 @@ fn countersign_report(
         let tree = {
             let path = f.repo.0.join("countersign-tree");
             std::fs::write(&path, &listing).unwrap();
-            let out = std::process::Command::new("git")
+            let out = adlc_conformance::test_env::git()
                 .current_dir(&f.repo.0)
                 .args(["mktree"])
                 .stdin(std::fs::File::open(&path).unwrap())
