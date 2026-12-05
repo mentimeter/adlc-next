@@ -187,9 +187,8 @@ jobs:
               cargo nextest run --locked --profile ci -p adlc-packs --lib -E 'test(=mutation_step_tests::mutation_lint_and_following_work_stay_before_hard_deadline)' --stress-count 20 --no-fail-fast
               cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 10 --no-fail-fast
           - name: main-deadline
+            ref: main
             run: |
-              git fetch --no-tags --depth=1 origin main
-              git checkout --detach FETCH_HEAD
               cargo nextest run --locked --profile ci -p adlc-packs --lib -E 'test(=mutation_step_tests::mutation_lint_and_following_work_stay_before_hard_deadline)' --stress-count 20 --no-fail-fast
     concurrency:
       group: ci-platforms-windows-loops-${{ matrix.name }}-${{ github.run_id }}
@@ -200,6 +199,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ matrix.ref }}
 
       - uses: ./.github/actions/rust-setup
 
