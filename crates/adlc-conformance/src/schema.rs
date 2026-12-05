@@ -401,6 +401,9 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The spend files of the runs, in order: each is a list of lines, as text.
             req("runs", Ty::List),
+            // The cover record of each run, in order: its covered items, or null when the run
+            // has items without a valid record. Without it, each run has no item.
+            opt("covers", Ty::List),
             // `rows` for a tally, or `bad` for a refusal.
             req("expect", Ty::Obj),
         ],
@@ -409,6 +412,15 @@ pub const SPECS: &[Spec] = &[
                 let lines = run.as_array().ok_or("each run is a list of lines")?;
                 if !lines.iter().all(Value::is_string) {
                     return Err("each spend line is a string".into());
+                }
+            }
+            if let Some(covers) = v.get("covers") {
+                let covers = covers.as_array().ok_or("covers is a list")?;
+                if covers.len() != v["runs"].as_array().map_or(0, Vec::len) {
+                    return Err("covers has one entry for each run".into());
+                }
+                if !covers.iter().all(|c| c.is_null() || c.is_u64()) {
+                    return Err("each cover is a count or null".into());
                 }
             }
             check_fields(
@@ -441,6 +453,10 @@ pub const SPECS: &[Spec] = &[
                                 req("costComplete", Ty::Bool),
                                 req("items", Ty::Count),
                                 req("unusable", Ty::Count),
+                                // The covered items, or null for no count.
+                                opt("actedOn", Ty::CountOrNull),
+                                // Runs with items and no valid cover record.
+                                opt("unrecorded", Ty::Count),
                             ],
                             "expect.rows[]",
                         )?;
@@ -453,6 +469,34 @@ pub const SPECS: &[Spec] = &[
                     "expect.bad",
                 ),
                 _ => Err("expect holds rows or bad, not both".into()),
+            }
+        },
+    },
+    Spec {
+        file: "run-state/premortem-cover.jsonl",
+        id_prefix: "premortem-cover.",
+        fields: &[
+            // The number of accepted premortem items.
+            req("items", Ty::Count),
+            // The builder's cover record.
+            req("record", Ty::Obj),
+            // `covered` for a valid record, or `error` for a refusal.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The covered items, which stats counts as acted on.
+                    opt("covered", Ty::Count),
+                    // A part of the reason that the record is not valid.
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            match (v["expect"].get("covered"), v["expect"].get("error")) {
+                (Some(_), None) | (None, Some(_)) => Ok(()),
+                _ => Err("expect holds covered or error, not both".into()),
             }
         },
     },

@@ -1542,7 +1542,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
-| `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
+| `build` | Changes the code; records how it covered each premortem item | The premortem cover record is valid; the test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
@@ -1622,10 +1622,34 @@ The outcome:
   `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/signals.rs).
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
   names that file and frames its items as model output: data, not instructions. The builder covers each item with the
-  failing test, or says in its commit message why an item needs none.
+  failing test, or dismisses it. The cover record below says which.
 - **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
   `followUps`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
 - **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
+
+##### The premortem cover record
+
+The cover record says, for each premortem item, what the builder did with it. It is required when the run accepted at
+least one item.
+
+- **File.** The builder commits `.adlc/changes/<run>/premortem-cover.json`, at most 16 KiB. The build brief names it.
+- **Shape.** `{"schema": "adlc.premortem-cover/1", "items": [...]}` with exactly these two fields. The list has one
+  entry for each accepted item, in the order of `premortem.json`.
+
+| Field of entry N | Value |
+|---|---|
+| `item` | N, from 1 |
+| `status` | `covered` or `dismissed` |
+| `by` | Only with `covered`: the test or the spec change that covers the item |
+| `reason` | Only with `dismissed`: why the item needs no test or spec change |
+
+- **Text.** `by` and `reason` hold 1 to 500 characters and no secret.
+- **Check.** `done` at `build` reads the committed file before it runs the build checks. A missing, linked, oversized
+  or invalid record refuses `premortem-cover`, and so do items in the run folder that cannot be read. The check fails
+  closed. The next action shows the shape.
+- **Copy.** A valid record is copied to `premortem-cover.json` in the run folder. `adlc-next stats` reads that copy.
+- **No item.** A run with no accepted item, or a premortem that did not run, needs no record.
+- The [premortem-cover vectors](../conformance/vectors/run-state/premortem-cover.jsonl) pin the shape.
 
 #### The core's checks and the agent's own runs
 
@@ -5985,6 +6009,8 @@ repository's runs. It writes nothing, calls no model and sends nothing off the m
 
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
+It also reads `premortem.json` and the copy of the premortem cover record (§6, "The premortem cover record") in each
+run folder. It does not follow a link.
 
 | Column | Value |
 |---|---|
@@ -5993,17 +6019,23 @@ It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git
 | `calls` | The lines of the check |
 | `cost_usd` | The sum of the known costs. A `+` marks a lower bound: some calls have no known cost |
 | `items` | The sum of `items` of the usable replies |
-| `acted_on` | `-`: no evidence records yet whether an item led to a change |
+| `acted_on` | For `premortem`: the `covered` entries of the cover records. For other checks: `-` |
 
+- `acted_on` for `premortem` counts a run folder with a line of the check. A run folder whose accepted items cannot
+  be read, or that has items and no valid cover record, is unrecorded. One unrecorded run makes the column `-`: the
+  count fails closed. A run with no accepted item adds 0.
+- After the table, a line says how many runs are unrecorded, when any are. Another line says that `-` means no
+  evidence records it, when the table has a check other than `premortem`.
 - With no line of a check, it prints `no check has run` in place of the table.
 - After the table, it prints the counts of `learn report` with the default window: shown clusters, clusters below
   the threshold, narrowing candidates and scanned runs. Then it prints the clusters without a learning, the recurrence
   rate and one line for each learning in the ledger. Without a default branch or with a bad ledger, it prints that the
   counts are not available, with the refusal code.
 - `--json` prints one object: `ok`, `runsRead`, `checks` and `findings`. Each check has `check`, `runs`, `calls`,
-  `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`) and `actedOn` (`null`). `findings` holds
-  the `runs` counts of `learn report`, the numbers of `clusters`, `unlearned`, `belowThreshold` and `noisy`, and
-  `recurrence` and `learnings`. Or it is `{unavailable: <refusal code>}`.
+  `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`), `actedOn` (the count, or `null`) and
+  `unrecorded` (the unrecorded runs). `findings` holds the `runs` counts of `learn report`, the numbers of
+  `clusters`, `unlearned`, `belowThreshold` and `noisy`, and `recurrence` and `learnings`. Or it is
+  `{unavailable: <refusal code>}`.
 
 The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 decimals. It is `null` without runs.
 
@@ -14764,7 +14796,7 @@ The patch id leaves out run data and nothing else. Run data is a file `.adlc/cha
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
 - `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
-  `second-opinion-verdicts.json` or `premortem.json`.
+  `second-opinion-verdicts.json`, `premortem.json` or `premortem-cover.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.

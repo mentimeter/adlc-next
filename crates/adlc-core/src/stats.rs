@@ -1,7 +1,8 @@
 //! The read-only `adlc-next stats` (contract §7.1): cost and yield per judgment check.
 //!
 //! It reads the spend lines (§7.4) of every run folder under `<git common dir>/adlc-next/runs`
-//! and `<git common dir>/adlc-next/archive`. It writes nothing and calls no model.
+//! and `<git common dir>/adlc-next/archive`, and each run's premortem cover record. It writes
+//! nothing and calls no model.
 
 use crate::refusal::Refusal;
 use serde_json::{Value, json};
@@ -10,6 +11,9 @@ use std::path::{Path, PathBuf};
 
 /// The folders under `<git common dir>/adlc-next` that hold run folders.
 pub const RUN_ROOTS: [&str; 2] = ["runs", "archive"];
+
+/// The check whose items a builder's cover record marks as acted on.
+pub const COVERED_CHECK: &str = "premortem";
 
 /// The longest check id that `stats` accepts.
 const MAX_CHECK_ID: usize = 64;
@@ -29,6 +33,11 @@ pub struct Row {
     pub items: u64,
     /// Calls whose reply was unusable: `items` is `null`.
     pub unusable: u64,
+    /// The covered items of the cover records. `None` for a check without cover records, or
+    /// when a run of the check has items and no valid cover record.
+    pub acted_on: Option<u64>,
+    /// Runs of the check whose items have no valid cover record.
+    pub unrecorded: u64,
 }
 
 impl Row {
@@ -41,8 +50,8 @@ impl Row {
             "costComplete": self.cost_complete,
             "items": self.items,
             "unusable": self.unusable,
-            // No evidence records yet whether an item led to a change.
-            "actedOn": Value::Null,
+            "actedOn": self.acted_on,
+            "unrecorded": self.unrecorded,
         })
     }
 }
@@ -54,6 +63,24 @@ pub struct RunSpend {
     /// The file to name in a refusal.
     pub file: PathBuf,
     pub text: String,
+    /// What the run's premortem cover record says.
+    pub cover: Cover,
+}
+
+/// What one run folder records about the premortem items that its builder covered.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Cover {
+    /// The number of covered items. 0 when the run accepted no item.
+    Covered(u64),
+    /// The run accepted items, or its items cannot be read, and it has no valid cover record.
+    Unrecorded,
+}
+
+impl Cover {
+    /// The cover state of a run folder.
+    pub fn of(dir: &Path) -> Self {
+        crate::premortem_step::acted_on(dir).map_or(Cover::Unrecorded, Cover::Covered)
+    }
 }
 
 /// One spend line, as `stats` reads it.
@@ -131,9 +158,19 @@ pub fn tally(spends: &[RunSpend]) -> Result<Vec<Row>, Refusal> {
                 cost_complete: true,
                 items: 0,
                 unusable: 0,
+                acted_on: (id == COVERED_CHECK).then_some(0),
+                unrecorded: 0,
             });
-            if seen.insert(id) {
+            if seen.insert(id.clone()) {
                 row.runs += 1;
+                if id == COVERED_CHECK {
+                    match spend.cover {
+                        Cover::Covered(n) => {
+                            row.acted_on = row.acted_on.and_then(|sum| sum.checked_add(n));
+                        }
+                        Cover::Unrecorded => row.unrecorded += 1,
+                    }
+                }
             }
             row.calls += 1;
             match line.cost_usd {
@@ -152,6 +189,12 @@ pub fn tally(spends: &[RunSpend]) -> Result<Vec<Row>, Refusal> {
             if !row.cost_usd.is_finite() {
                 return Err(bad_line(&spend.file, index + 1));
             }
+        }
+    }
+    // A missing or unreadable cover record fails closed: the row shows no count.
+    for row in rows.values_mut() {
+        if row.unrecorded > 0 {
+            row.acted_on = None;
         }
     }
     Ok(rows.into_values().collect())
@@ -211,6 +254,7 @@ pub fn read_spends(common_dir: &Path) -> Result<Vec<RunSpend>, Refusal> {
             let text = String::from_utf8(bytes).map_err(|_| bad_line(&file, 1))?;
             spends.push(RunSpend {
                 run: format!("{root}/{}", name.to_string_lossy()),
+                cover: Cover::of(&dir.join(&name)),
                 file,
                 text,
             });
@@ -249,9 +293,13 @@ pub fn render(reply: &Value) -> String {
             "acted_on".into(),
         ]];
         let mut partial = false;
+        let mut unrecorded = 0;
+        let mut no_record = false;
         for row in &rows {
             let complete = row["costComplete"] == true;
             partial |= !complete;
+            unrecorded += row["unrecorded"].as_u64().unwrap_or(0);
+            no_record |= row["check"] != COVERED_CHECK;
             table.push([
                 row["check"].as_str().unwrap_or_default().to_string(),
                 row["runs"].to_string(),
@@ -281,7 +329,16 @@ pub fn render(reply: &Value) -> String {
         if partial {
             out.push_str("+ Some calls have no known cost. The cost is a lower bound.\n");
         }
-        out.push_str("acted_on: - means no evidence records it yet.\n");
+        if unrecorded > 0 {
+            out.push_str(&format!(
+                "acted_on: - for {COVERED_CHECK}: {unrecorded} runs have items without a valid cover record. The core keeps the record at build.\n"
+            ));
+        }
+        if no_record {
+            out.push_str(&format!(
+                "acted_on: - for a check other than {COVERED_CHECK} means no evidence records it.\n"
+            ));
+        }
     }
     let findings = &reply["findings"];
     if let Some(code) = findings["unavailable"].as_str() {
@@ -338,6 +395,7 @@ mod tests {
 
     fn spend(run: &str, lines: &[&str]) -> RunSpend {
         RunSpend {
+            cover: Cover::Covered(0),
             run: run.into(),
             file: PathBuf::from(format!("{run}/spend.jsonl")),
             text: lines.iter().map(|line| format!("{line}\n")).collect(),
@@ -372,5 +430,48 @@ mod tests {
         );
         assert!(text.contains("lower bound"), "{text}");
         assert!(text.contains("learn-no-base"), "{text}");
+    }
+
+    #[test]
+    fn render_prints_acted_on_and_says_why_a_count_is_missing() {
+        let reply = json!({"checks":[
+            {"check":"premortem","runs":2,"calls":2,"costUsd":0.5,"costComplete":true,
+                "items":3,"unusable":0,"actedOn":2,"unrecorded":0},
+            {"check":"spec-lint","runs":1,"calls":1,"costUsd":0.0,"costComplete":true,
+                "items":1,"unusable":0,"actedOn":null,"unrecorded":0}],
+            "findings":{"unavailable":"learn-no-base"}});
+        let text = render(&reply);
+        assert!(
+            text.contains("premortem     2      2    0.5000      3         2"),
+            "{text}"
+        );
+        assert!(!text.contains("cover record"), "{text}");
+        assert!(
+            text.contains("other than premortem means no evidence"),
+            "{text}"
+        );
+        let reply = json!({"checks":[
+            {"check":"premortem","runs":2,"calls":2,"costUsd":0.5,"costComplete":true,
+                "items":3,"unusable":0,"actedOn":null,"unrecorded":1}],
+            "findings":{"unavailable":"learn-no-base"}});
+        let text = render(&reply);
+        assert!(
+            text.contains("premortem: 1 runs have items without a valid cover record"),
+            "{text}"
+        );
+        assert!(!text.contains("other than premortem"), "{text}");
+    }
+
+    #[test]
+    fn an_unrecorded_run_fails_closed() {
+        let line = r#"{"step":"premortem","role":"premortem","model":"m","family":"f","tokens_in":1,"tokens_out":1,"cost_usd":0.1,"check":"premortem","items":2}"#;
+        let mut covered = spend("runs/a", &[line, line]);
+        covered.cover = Cover::Covered(2);
+        let rows = tally(std::slice::from_ref(&covered)).unwrap();
+        assert_eq!((rows[0].acted_on, rows[0].unrecorded), (Some(2), 0));
+        let mut missing = spend("runs/b", &[line]);
+        missing.cover = Cover::Unrecorded;
+        let rows = tally(&[covered, missing]).unwrap();
+        assert_eq!((rows[0].acted_on, rows[0].unrecorded), (None, 1));
     }
 }
