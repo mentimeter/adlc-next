@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 thread_local! {
     static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The git subcommand of each start, without `-c` settings and global options.
+    static SUBCOMMANDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output, Error> {
@@ -49,7 +51,19 @@ pub(crate) fn output(repo: &Path, args: &[&str], input: &[u8]) -> Result<Output,
         command.env("GCM_INTERACTIVE", "never");
     }
     #[cfg(test)]
-    SPAWNS.set(SPAWNS.get() + 1);
+    {
+        SPAWNS.set(SPAWNS.get() + 1);
+        let mut rest = args;
+        while let [first, tail @ ..] = rest {
+            match *first {
+                "-c" => rest = tail.get(1..).unwrap_or_default(),
+                option if option.starts_with('-') => rest = tail,
+                _ => break,
+            }
+        }
+        let name = rest.first().copied().unwrap_or_default().to_string();
+        SUBCOMMANDS.with_borrow_mut(|names| names.push(name));
+    }
     // Reads honour the request deadline. A write must not stop half done.
     // The runner prefers git's explanation if it exited before reading all input.
     if object_read || args.first() == Some(&"symbolic-ref") && args.contains(&"--quiet") {
@@ -366,6 +380,27 @@ fn untracked_paths(bytes: &[u8], ignored: bool) -> Result<Vec<String>, Error> {
         .collect()
 }
 
+/// Resolves a reference to a commit id. Refs resolve live every time. Inside a
+/// read scope, a full id that git already resolved to itself is not resolved
+/// again: a commit object never changes.
+pub(crate) fn commit_id(repo: &Path, reference: &str) -> Result<String, Error> {
+    if crate::memo::known_commit(repo, reference) {
+        return Ok(reference.into());
+    }
+    let commit = text(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{reference}^{{commit}}"),
+        ],
+        &[],
+    )?;
+    crate::memo::insert_commit(repo, &commit);
+    Ok(commit)
+}
+
 /// Binds the statement to a commit, its tree and the whitespace-exact merge-base diff.
 pub fn subject(
     repo: &Path,
@@ -377,33 +412,11 @@ pub fn subject(
     if let Some(digest) = key.as_ref().and_then(crate::memo::subject) {
         return Ok(digest);
     }
-    let commit = text(
-        repo,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{head}^{{commit}}"),
-        ],
-        &[],
-    )?;
+    let commit = commit_id(repo, head)?;
     let tree = text(repo, &["rev-parse", &format!("{commit}^{{tree}}")], &[])?;
-    let resolved_base = base
-        .map(|base| {
-            text(
-                repo,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--end-of-options",
-                    &format!("{base}^{{commit}}"),
-                ],
-                &[],
-            )
-        })
-        .transpose()?;
+    let resolved_base = base.map(|base| commit_id(repo, base)).transpose()?;
     let patch_id = if let Some((change, base)) = change.zip(resolved_base.as_deref()) {
-        let diff = crate::run_data::change_diff(repo, &commit, crate::Change { base, ..change })?;
+        let diff = crate::run_data::commit_diff(repo, &commit, crate::Change { base, ..change })?;
         // `--verbatim` keeps whitespace and still ignores line numbers and file order.
         let id = text(repo, &["patch-id", "--verbatim"], &diff)?;
         id.split_whitespace().next().map(str::to_string)
@@ -482,6 +495,134 @@ mod tests {
             untracked_paths("folder-�/.gitignore\0".as_bytes(), true).unwrap(),
             ["folder-�/.gitignore"]
         );
+    }
+
+    fn subcommands(f: impl FnOnce()) -> Vec<String> {
+        SUBCOMMANDS.with_borrow_mut(Vec::clear);
+        f();
+        SUBCOMMANDS.take()
+    }
+
+    #[test]
+    fn a_change_diff_without_run_data_reads_the_raw_diff_once() {
+        let repo = fixtures::Repo::new();
+        let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let head = repo.commit("code.rs", "fn answer() {}\n");
+        let change = crate::Change {
+            base: &base,
+            run: "T-synthetic",
+        };
+        let started = subcommands(|| {
+            crate::run_data::change_diff(&repo.0, &head, change).unwrap();
+        });
+        assert_eq!(
+            started,
+            [
+                "rev-parse",
+                "rev-parse",
+                "merge-base",
+                "diff",
+                "ls-tree",
+                "diff"
+            ],
+            "no exclusion: the raw diff is not read a second time"
+        );
+        std::fs::create_dir_all(repo.0.join(".adlc/changes/T-synthetic")).unwrap();
+        let head = repo.commit(".adlc/changes/T-synthetic/spec.md", "Synthetic run data\n");
+        let started = subcommands(|| {
+            crate::run_data::change_diff(&repo.0, &head, change).unwrap();
+        });
+        assert_eq!(
+            started,
+            [
+                "rev-parse",
+                "rev-parse",
+                "merge-base",
+                "diff",
+                "ls-tree",
+                "diff",
+                "diff"
+            ],
+            "an exclusion is still confirmed against git's raw diff"
+        );
+    }
+
+    #[test]
+    fn subject_resolves_each_commit_once_and_shares_the_change_diff_in_a_scope() {
+        let repo = fixtures::Repo::new();
+        let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let head = repo.commit("code.rs", "fn answer() {}\n");
+        let change = crate::Change {
+            base: &base,
+            run: "T-synthetic",
+        };
+        let expected = super::subject(&repo.0, &head, Some(change)).unwrap();
+        let alone = subcommands(|| {
+            super::subject(&repo.0, &head, Some(change)).unwrap();
+        });
+        assert_eq!(
+            alone,
+            [
+                "rev-parse",
+                "rev-parse",
+                "rev-parse",
+                "merge-base",
+                "diff",
+                "ls-tree",
+                "diff",
+                "patch-id"
+            ],
+            "the diff does not resolve the head and base again"
+        );
+        crate::reuse_object_reads(|| {
+            let diff = subcommands(|| {
+                crate::run_data::change_diff(&repo.0, &head, change).unwrap();
+            });
+            assert_eq!(diff.len(), 6);
+            let shared = subcommands(|| {
+                assert_eq!(
+                    super::subject(&repo.0, &head, Some(change)).unwrap(),
+                    expected
+                );
+            });
+            assert_eq!(
+                shared,
+                ["rev-parse", "patch-id"],
+                "known commits and their diff are reused; the tree and patch id are not"
+            );
+            let live = subcommands(|| {
+                crate::run_data::change_diff(&repo.0, "HEAD", change).unwrap();
+            });
+            assert_eq!(live, ["rev-parse"], "a ref still resolves live");
+        });
+        let outside = subcommands(|| {
+            crate::run_data::change_diff(&repo.0, &head, change).unwrap();
+        });
+        assert_eq!(outside.len(), 6, "a new request builds the diff again");
+    }
+
+    #[test]
+    fn commit_ids_are_kept_only_as_git_printed_them() {
+        let repo = fixtures::Repo::new();
+        let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        let absent = "0".repeat(head.len());
+        crate::reuse_object_reads(|| {
+            for reference in ["HEAD", &head[..12], &absent, "HEAD", &head[..12], &absent] {
+                let started = subcommands(|| {
+                    let _ = commit_id(&repo.0, reference);
+                });
+                assert_eq!(started, ["rev-parse"], "{reference} must resolve live");
+            }
+            assert!(commit_id(&repo.0, &absent).is_err());
+            let started = subcommands(|| {
+                assert_eq!(commit_id(&repo.0, &head).unwrap(), head);
+            });
+            assert!(started.is_empty(), "git printed this id for HEAD");
+        });
+        let started = subcommands(|| {
+            assert_eq!(commit_id(&repo.0, &head).unwrap(), head);
+        });
+        assert_eq!(started, ["rev-parse"], "no reuse outside a scope");
     }
 
     #[test]

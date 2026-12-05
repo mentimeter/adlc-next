@@ -232,28 +232,45 @@ pub fn trees_differ(repo: &Path, run: &str, before: &str, after: &str) -> Result
 
 /// Builds the merge-base diff that the patch id hashes.
 pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
-    let resolve = |reference: &str| {
-        git::text(
-            repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{reference}^{{commit}}"),
-            ],
-            &[],
-        )
-    };
-    let head = resolve(head)?;
-    let base = resolve(change.base)?;
-    let base = git::text(repo, &["merge-base", &base, &head], &[])?;
-    let entries = raw(repo, &base, &head, &[])?;
-    let (kept, exclusions) = if disables_run_data_exemption(repo, &head)? {
+    let head = git::commit_id(repo, head)?;
+    let base = git::commit_id(repo, change.base)?;
+    commit_diff(
+        repo,
+        &head,
+        Change {
+            base: &base,
+            ..change
+        },
+    )
+}
+
+/// [`change_diff`] for a head and base that git already resolved to commit ids.
+/// Inside a read scope, the diff of the same commits and run is built once.
+pub(crate) fn commit_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
+    let key = crate::memo::diff_key(repo, head, change);
+    if let Some(diff) = key.as_ref().and_then(crate::memo::diff) {
+        return Ok(diff);
+    }
+    let diff = build_diff(repo, head, change)?;
+    if let Some(key) = key {
+        crate::memo::insert_diff(key, diff.clone());
+    }
+    Ok(diff)
+}
+
+fn build_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
+    let base = git::text(repo, &["merge-base", change.base, head], &[])?;
+    let entries = raw(repo, &base, head, &[])?;
+    let (kept, exclusions) = if disables_run_data_exemption(repo, head)? {
         (entries.clone(), Vec::new())
     } else {
         plan(&entries, change.run)?
     };
-    confirm(&raw(repo, &base, &head, &exclusions)?, &kept)?;
+    // With no exclusions, the check would repeat the same raw diff of the same
+    // commits. The kept entries are then exactly that diff.
+    if !exclusions.is_empty() {
+        confirm(&raw(repo, &base, head, &exclusions)?, &kept)?;
+    }
     let mut args = vec![
         "-c",
         "core.quotePath=true",
@@ -275,7 +292,7 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
         "--inter-hunk-context=0",
         "--indent-heuristic",
         &base,
-        &head,
+        head,
         "--",
     ];
     args.extend(exclusions.iter().map(String::as_str));

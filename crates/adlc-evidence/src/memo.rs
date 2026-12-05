@@ -1,8 +1,11 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 type Key = (PathBuf, Vec<String>);
+
+/// A change diff: the repository, git's resolved head and base commit ids, and the run.
+type DiffKey = (PathBuf, String, String, String);
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) struct SubjectKey {
@@ -17,6 +20,8 @@ struct Memo {
     depth: usize,
     reads: HashMap<Key, Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
+    commits: HashSet<(PathBuf, String)>,
+    diffs: HashMap<DiffKey, Vec<u8>>,
     batches: HashMap<PathBuf, crate::batch::Batch>,
     objects: HashMap<PathBuf, crate::batch::Objects>,
     publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
@@ -35,6 +40,8 @@ impl Drop for Scope {
             if memo.depth == 0 {
                 memo.reads.clear();
                 memo.subjects.clear();
+                memo.commits.clear();
+                memo.diffs.clear();
                 memo.batches.clear();
                 memo.objects.clear();
                 memo.publishers.clear();
@@ -55,6 +62,8 @@ pub fn reset_request_reads() {
         memo.batches.clear();
         memo.reads.clear();
         memo.subjects.clear();
+        memo.commits.clear();
+        memo.diffs.clear();
         memo.publishers.clear();
         // Successful raw bytes keyed by full object id remain immutable. Keep
         // those request-local bytes, not a process or configuration snapshot.
@@ -210,6 +219,49 @@ pub(crate) fn insert_subject(key: SubjectKey, digest: crate::Digest, resolved_ba
     if key.head == digest.git_commit && key.base.as_deref() == resolved_base {
         MEMO.with_borrow_mut(|memo| memo.subjects.insert(key, digest));
     }
+}
+
+/// Whether git already resolved `reference` to itself as a commit in this scope.
+/// Only git's own output is kept, so a 40-character abbreviation of a SHA-256
+/// id never matches, and a ref name never qualifies.
+pub(crate) fn known_commit(repo: &Path, reference: &str) -> bool {
+    crate::object_id(reference)
+        && MEMO.with_borrow(|memo| {
+            memo.depth > 0
+                && memo
+                    .commits
+                    .contains(&(repo.to_path_buf(), reference.to_string()))
+        })
+}
+
+/// Keep a commit id that git printed for a successful `^{commit}` resolution.
+pub(crate) fn insert_commit(repo: &Path, commit: &str) {
+    MEMO.with_borrow_mut(|memo| {
+        if memo.depth > 0 && crate::object_id(commit) {
+            memo.commits
+                .insert((repo.to_path_buf(), commit.to_string()));
+        }
+    });
+}
+
+/// The key of a change diff between two commit ids that git resolved.
+pub(crate) fn diff_key(repo: &Path, head: &str, change: crate::Change<'_>) -> Option<DiffKey> {
+    (active() && known_commit(repo, head) && known_commit(repo, change.base)).then(|| {
+        (
+            repo.to_path_buf(),
+            head.to_string(),
+            change.base.to_string(),
+            change.run.to_string(),
+        )
+    })
+}
+
+pub(crate) fn diff(key: &DiffKey) -> Option<Vec<u8>> {
+    MEMO.with_borrow(|memo| memo.diffs.get(key).cloned())
+}
+
+pub(crate) fn insert_diff(key: DiffKey, bytes: Vec<u8>) {
+    MEMO.with_borrow_mut(|memo| memo.diffs.insert(key, bytes));
 }
 
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {
