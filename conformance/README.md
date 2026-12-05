@@ -52,7 +52,6 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Spend lines | `cargo test -p adlc-core --test premortem spend_line_vectors_pass` |
 | `stats` rows and refusals | `cargo test -p adlc-core --test learn stats_vectors_pass` |
 | Signals that an approval covers | `cargo test -p adlc-signals --test vectors approval_vectors_pass` |
-| Signer delegation files | `cargo test -p adlc-signals --test vectors signer_delegation_vectors_pass` |
 | Config-only classifier | `cargo test -p adlc-signals --test config_only_vectors config_only_vectors_pass` |
 | Base proof | `cargo test -p adlc-packs --test base_proof base_proof_vectors_run_in_process` |
 | Switched-build verdict | `cargo test -p adlc-packs --test mutation_switched switch_verdict_vectors_pass` |

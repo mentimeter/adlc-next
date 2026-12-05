@@ -207,44 +207,34 @@ fn signing_reply(input: &Value) -> Value {
             },
         ))
     })();
-    // A `signing/delegated-signer.jsonl` vector: `delegation` is the holding delegation of
-    // the run. `keySigned: false` says that its key did not sign the statement.
-    // `remoteHolds` says that the statement's own remote decision holds.
+    // A `signing/delegated-signer.jsonl` vector: `delegation` is the holding delegation
+    // whose key verifies the statement's signature.
     let result = result.map(|outcome| match input.get("delegation") {
         None => outcome,
         Some(delegation) => {
-            let field = |name: &str| {
-                delegation
-                    .get(name)
+            let delegation = delegation.as_object().map(|d| adlc_evidence::Delegation {
+                id: "remote-000000000000".into(),
+                key: d
+                    .get("key")
                     .and_then(Value::as_str)
                     .unwrap_or_default()
-                    .to_string()
-            };
-            let delegation = adlc_evidence::Delegation {
-                id: "signer-000000000000".into(),
-                key: field("key"),
-                issued: field("issued"),
-                expires: field("expires"),
-                owner: "SHA256:synthetic".into(),
-            };
-            let signed_by = input["keySigned"]
-                .as_bool()
-                .unwrap_or(true)
-                .then_some(&delegation);
+                    .into(),
+                expires: d
+                    .get("expires")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .into(),
+            });
             adlc_evidence::delegated_outcome(
                 outcome,
-                signed_by,
-                true,
-                adlc_evidence::Delegated {
-                    step: input["step"].as_str().unwrap_or_default(),
-                    actor: input["actor"].as_str().unwrap_or_default(),
-                    source: input["source"]
-                        .as_str()
-                        .and_then(adlc_evidence::ApprovalSource::parse),
-                    remote_holds: input["remoteHolds"].as_bool().unwrap_or(false),
-                    time: input["time"].as_str().unwrap_or_default(),
-                    now: input["now"].as_str().unwrap_or_default(),
-                },
+                delegation.as_ref(),
+                input["step"].as_str().unwrap_or_default(),
+                input["actor"].as_str().unwrap_or_default(),
+                input["source"]
+                    .as_str()
+                    .and_then(adlc_evidence::ApprovalSource::parse),
+                input["time"].as_str().unwrap_or_default(),
+                input["now"].as_str().unwrap_or_default(),
             )
             .0
         }

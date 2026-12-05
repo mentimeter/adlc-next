@@ -71,10 +71,8 @@ pub use git_deadline::{
 };
 pub use github::{GitHub, RATE_LIMIT_MESSAGE, Secret};
 pub use grant::{
-    GRANT_NAMESPACE, REMOTE_NAMESPACE, SIGNER_NAMESPACE, STANDING_GRANT_REF, SignerSignature,
-    StoredGrant, check_signer_signature, grant_commit, grant_ref, read_grant, sign_remote_decision,
-    sign_signer_delegation, ssh_fingerprint, verify_grant_signature, verify_remote_signature,
-    write_grant,
+    GRANT_NAMESPACE, REMOTE_NAMESPACE, STANDING_GRANT_REF, StoredGrant, grant_commit, grant_ref,
+    read_grant, sign_remote_decision, verify_grant_signature, verify_remote_signature, write_grant,
 };
 pub use identity::*;
 #[cfg(feature = "test-trace")]
@@ -93,14 +91,10 @@ pub use refreeze::{
     regular_blobs,
 };
 pub use remote::{
-    DECISION_FILE, DELEGATION_FILE, DELEGATION_SIGNATURE_FILE, ListedDecision, RemoteLearnRefs,
-    SIGNATURE_FILE, fetch_origin_branch, fetch_origin_chain, fetch_remote_decisions,
-    list_remote_decisions, list_remote_learn_refs, origin_default_branch, push_remote_decision,
-    read_remote_decision, remote_decision_ref, resolve_ref,
-    valid_name as valid_remote_decision_name, write_remote_decision,
-};
-pub use remote::{
-    delegation_ref, fetch_delegations, read_delegation, valid_delegation_name, write_delegation,
+    DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, fetch_origin_branch,
+    fetch_origin_chain, fetch_remote_decisions, list_remote_decisions, list_remote_learn_refs,
+    origin_default_branch, push_remote_decision, read_remote_decision, remote_decision_ref,
+    resolve_ref, valid_name as valid_remote_decision_name, write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};
@@ -113,9 +107,9 @@ pub use sign::{
     signature_header, signature_shaped, validate_eval_key, windows_path,
 };
 pub use signer::{
-    Delegated, Delegation, SIGNER_DELEGATIONS, SIGNER_FILE, delegable, delegated_outcome,
-    fetch_origin_signer, generate_run_key, judge_delegated, judging_delegation, publish_signer,
-    run_public_key, signed_by, signer_ref, valid_signer_key,
+    Delegation, SIGNER_FILE, delegable, delegated_outcome, fetch_origin_signer, generate_run_key,
+    judge_delegated, judging_delegation, publish_signer, run_public_key, signed_by, signer_ref,
+    valid_signer_key,
 };
 pub use statement::*;
 pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};

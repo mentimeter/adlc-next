@@ -886,12 +886,8 @@ impl Engine {
             check_start_git_deadline(phased)?;
             // A grant binds only to a real run; eval mode settles by its own config.
             let mut grant_notice = None;
-            let mut delegate_elsewhere = None;
             if !st.eval {
                 grant_notice = self.bind_grant(repo, &st, obj)?;
-                // The run key exists before the first statement, so the owner can delegate
-                // it before an express or policy approval (contract §9.3).
-                delegate_elsewhere = crate::run_signer::delegate_elsewhere(repo, &st);
             }
             if let Some(mode) = &self.eval {
                 if phased {
@@ -906,9 +902,6 @@ impl Engine {
                 adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None))?;
             }
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
-            if let Some(elsewhere) = delegate_elsewhere {
-                reply["delegateElsewhere"] = elsewhere;
-            }
             if let Some(notice) = crate::human_gates::notice(repo, &st) {
                 reply["notice"] = json!(notice);
             }

@@ -1696,107 +1696,13 @@ fn decision_on_origin(world: &World, reference: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// The delegation file and its signature that the ref `reference` holds on origin.
-fn delegation_on_origin(world: &World, reference: &str) -> (String, String) {
-    let file = |name: &str| {
-        run_git(
-            &world.bare,
-            &[],
-            &["cat-file", "blob", &format!("{reference}:{name}")],
-        )
-    };
-    (file("signer.json") + "\n", file("signer.json.sig") + "\n")
-}
-
-/// The delegations that the run folder records.
-fn recorded_delegations(model: &Model, run: &str) -> Vec<String> {
-    let path = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/signer-delegations.json"));
-    let Ok(bytes) = std::fs::read(path) else {
-        return vec![];
-    };
-    let record: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(record["schema"], "adlc.signer-record/1", "{record}");
-    record["delegations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["id"].as_str().unwrap().to_string())
-        .collect()
-}
-
-/// The outcomes of the run's `signer-delegation` log events, in order.
-fn delegation_outcomes(model: &Model, run: &str) -> Vec<String> {
-    model
-        .log(run)
-        .iter()
-        .filter(|event| event["event"] == "signer-delegation")
-        .map(|event| event["outcome"].as_str().unwrap().to_string())
-        .collect()
-}
-
-/// Signs `delegation` with `key` for `namespace` and pushes it to origin as a delegation
-/// ref, as an agent with push rights could. Returns the delegation id.
-fn push_delegation(
-    world: &World,
-    run: &str,
-    key: &Path,
-    namespace: &str,
-    delegation: &Value,
-    name_time: &str,
-) -> String {
-    let bytes = format!("{delegation}\n");
-    let file = world.dir.path.join("forged-signer.json");
-    std::fs::write(&file, &bytes).unwrap();
-    let _ = std::fs::remove_file(world.dir.path.join("forged-signer.json.sig"));
-    let signed = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-Y", "sign", "-n", namespace, "-f"])
-        .arg(key)
-        .arg(&file)
-        .status()
-        .unwrap();
-    assert!(signed.success());
-    let signature = std::fs::read(world.dir.path.join("forged-signer.json.sig")).unwrap();
-    let id = adlc_signals::delegation::id(bytes.as_bytes());
-    let bare = &world.bare;
-    let blob_a = run_git_input(bare, &["hash-object", "-w", "--stdin"], bytes.as_bytes());
-    let blob_b = run_git_input(bare, &["hash-object", "-w", "--stdin"], &signature);
-    let tree = run_git_input(
-        bare,
-        &["mktree"],
-        format!("100644 blob {blob_a}\tsigner.json\n100644 blob {blob_b}\tsigner.json.sig\n")
-            .as_bytes(),
-    );
-    let commit = run_git(
-        bare,
-        &[
-            ("GIT_AUTHOR_NAME", "Agent"),
-            ("GIT_AUTHOR_EMAIL", "agent@example.org"),
-            ("GIT_COMMITTER_NAME", "Agent"),
-            ("GIT_COMMITTER_EMAIL", "agent@example.org"),
-        ],
-        &["commit-tree", &tree, "-m", "Signer delegation"],
-    );
-    run_git(
-        bare,
-        &[],
-        &[
-            "update-ref",
-            &format!("refs/adlc/remote/{run}/{name_time}-{id}"),
-            &commit,
-        ],
-    );
-    id
-}
-
 #[test]
-fn the_owners_remote_approval_signs_a_delegation_of_the_run_signer_by_default() {
+fn the_owners_remote_approval_delegates_the_run_signer_by_default() {
     let Some(mut world) = World::new("remote-delegate") else {
         return;
     };
     // The agent's committer email, a@example.org, is outside this domain. The base does
-    // not name signing.delegatedSigners: it is allowed by default.
+    // not name signing.delegatedSigners: delegated run signers are on by default.
     world.signing = json!({"mode":"git","emailDomain":"example.com"});
     let (mut model, run) = world.run_at_approval("remote-delegate");
     let packet = model.one(Call::send("next"));
@@ -1831,61 +1737,22 @@ fn the_owners_remote_approval_signs_a_delegation_of_the_run_signer_by_default() 
         "approve",
     );
     assert_eq!(signed["ok"], true, "{signed}");
-    // The decision delegates nothing itself.
     let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
-    assert!(decision.get("signer").is_none(), "{decision}");
-    assert!(decision.get("signerExpires").is_none(), "{decision}");
-    // The delegation is its own file, signed in its own namespace.
-    let id = signed["delegation"].as_str().unwrap().to_string();
-    let (file, signature) = delegation_on_origin(&world, signed["delegationRef"].as_str().unwrap());
-    let parsed = adlc_signals::delegation::Delegation::parse(file.as_bytes()).unwrap();
-    assert_eq!(parsed.key, signer);
-    assert_eq!(parsed.run, run);
-    assert_eq!(parsed.repository, "acme/app");
-    assert_eq!(adlc_signals::delegation::id(file.as_bytes()), id);
-    let issued = adlc_signals::remote::seconds(&parsed.issued).unwrap();
-    let until = adlc_signals::remote::seconds(&parsed.expires).unwrap();
-    assert_eq!(until - issued, 7 * 24 * 60 * 60, "{file}");
-    let keys = [world.owner_public.clone()];
-    let expected = adlc_signals::delegation::Expected {
-        allowed: true,
-        repository: Some("acme/app"),
-        run: &run,
-    };
-    let held = adlc_signals::delegation::check(
-        &model.repo,
-        &keys,
-        file.as_bytes(),
-        signature.as_bytes(),
-        &expected,
-    )
-    .unwrap();
-    assert!(held.owner.starts_with("SHA256:"), "{held:?}");
-    // The delegation's signature never verifies as a remote decision.
-    assert!(
-        adlc_evidence::verify_remote_signature(
-            &model.repo,
-            &keys,
-            file.as_bytes(),
-            signature.as_bytes()
-        )
-        .is_err()
-    );
+    assert_eq!(decision["signer"], signer, "{decision}");
+    let issued = adlc_signals::remote::seconds(decision["issued"].as_str().unwrap()).unwrap();
+    let until = adlc_signals::remote::seconds(decision["signerExpires"].as_str().unwrap()).unwrap();
+    assert_eq!(until - issued, 7 * 24 * 60 * 60, "{decision}");
 
-    // An older owner core named another key in the decision: the core signs nothing for it.
+    // A listed key delegates another key than the run's: the core signs nothing for it.
     let other = std::fs::read_to_string(world.agent_key.with_extension("pub")).unwrap();
     let other = other.trim().rsplit_once(' ').unwrap().0.to_string();
     let mut wrong = decision.clone();
     wrong["signer"] = json!(other);
-    wrong["signerExpires"] = json!(parsed.expires);
     wrong["nonce"] = json!("33333333333333333333333333333333");
     // The newest name is checked first.
     world.push_signed(&run, &world.owner_key, &wrong, "20991231T235959Z");
     let reply = model.one(Call::send("next"));
     assert_eq!(outcomes(&reply), ["remote-signer", "applied"], "{reply}");
-    // The core recorded the owner's delegation for its closing statement.
-    assert_eq!(recorded_delegations(&model, &run), [id]);
-    assert_eq!(delegation_outcomes(&model, &run), ["accepted"]);
 
     // The run key signed the approval, not the git signer.
     let (commit, statement) = approval(&model.repo, &run).unwrap();
@@ -1905,94 +1772,12 @@ fn the_owners_remote_approval_signs_a_delegation_of_the_run_signer_by_default() 
 }
 
 #[test]
-fn the_core_keeps_only_a_delegation_of_its_own_key_by_a_listed_owner_key() {
-    let Some(mut world) = World::new("remote-delegate-forged") else {
-        return;
-    };
-    world.signing = json!({"mode":"git","emailDomain":"example.com"});
-    let (mut model, run) = world.run_at_approval("remote-delegate-forged");
-    let packet = model.one(Call::send("next"));
-    let signer = packet["approveElsewhere"]["signer"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let other = std::fs::read_to_string(world.agent_key.with_extension("pub")).unwrap();
-    let other = other.trim().rsplit_once(' ').unwrap().0.to_string();
-    let file = |key: &str, run: &str, repository: &str| {
-        json!({"schema":"adlc.signer/1","repository":repository,"run":run,"key":key,
-            "issued":"2026-12-01T00:00:00Z","expires":"2026-12-08T00:00:00Z"})
-    };
-    // Each forged delegation and the refusal that the core logs for it.
-    let cases = [
-        (
-            file(&signer, &run, "acme/app"),
-            &world.agent_key,
-            "adlc-next-signer",
-            "signer-key",
-        ),
-        (
-            file(&signer, &run, "acme/app"),
-            &world.owner_key,
-            "adlc-next-remote",
-            "signer-namespace",
-        ),
-        (
-            file(&signer, &run, "acme/other"),
-            &world.owner_key,
-            "adlc-next-signer",
-            "signer-repository",
-        ),
-        (
-            file(&signer, OTHER_RUN, "acme/app"),
-            &world.owner_key,
-            "adlc-next-signer",
-            "signer-run",
-        ),
-        (
-            file(&other, &run, "acme/app"),
-            &world.owner_key,
-            "adlc-next-signer",
-            "signer-other-key",
-        ),
-    ];
-    for (at, (delegation, key, namespace, _)) in cases.iter().enumerate() {
-        push_delegation(
-            &world,
-            &run,
-            key,
-            namespace,
-            delegation,
-            &format!("2099123{at}T000000Z"),
-        );
-    }
-    model.one(Call::send("next"));
-    let mut logged = delegation_outcomes(&model, &run);
-    logged.sort();
-    let mut wanted: Vec<String> = cases.iter().map(|case| case.3.to_string()).collect();
-    wanted.sort();
-    assert_eq!(logged, wanted);
-    assert!(recorded_delegations(&model, &run).is_empty());
-    // A delegation by the listed owner key, for this run's own key, is kept.
-    let id = push_delegation(
-        &world,
-        &run,
-        &world.owner_key,
-        "adlc-next-signer",
-        &file(&signer, &run, "acme/app"),
-        "20991231T235959Z",
-    );
-    model.one(Call::send("next"));
-    assert_eq!(recorded_delegations(&model, &run), [id]);
-}
-
-#[test]
-fn where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_delegated() {
+fn in_unsigned_mode_no_run_key_exists_and_the_approval_delegates_nothing() {
     let Some(mut world) = World::new("remote-no-delegate") else {
         return;
     };
-    world.signing = json!({"mode":"git","emailDomain":"example.com","delegatedSigners":"off"});
+    world.signing = json!({"mode":"unsigned","emailDomain":"example.com"});
     let (mut model, run) = world.run_at_approval("remote-no-delegate");
-    // The agent's git has no signing key here, so the approval itself is not applied.
     let packet = model.one(Call::send("next"));
     assert!(
         packet["approveElsewhere"].get("signer").is_none(),
@@ -2010,89 +1795,38 @@ fn where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_d
         "approve",
     );
     assert_eq!(signed["ok"], true, "{signed}");
-    assert!(signed.get("delegation").is_none(), "{signed}");
     let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
     assert!(decision.get("signer").is_none(), "{decision}");
     assert!(decision.get("signerExpires").is_none(), "{decision}");
-    let delegations = run_git(
-        &world.bare,
-        &[],
-        &["for-each-ref", &format!("refs/adlc/remote/{run}")],
-    );
-    assert!(!delegations.contains("-signer-"), "{delegations}");
-    // The separate command refuses too.
-    let refused = world.owner(
-        &clone,
-        &["delegate", "--remote", "--run", &run, "--key", key],
-        "delegate",
-    );
-    assert_eq!(refused["ok"], false, "{refused}");
-    assert!(
-        refused["refusal"]["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("turns delegated run signers off"),
-        "{refused}"
-    );
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
 }
 
 #[test]
-fn the_owner_delegates_the_run_signer_for_a_run_without_a_person_approval() {
-    let Some(mut world) = World::new("remote-delegate-command") else {
+fn where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_delegated() {
+    let Some(mut world) = World::new("remote-delegate-off") else {
         return;
     };
-    world.signing = json!({"mode":"git","emailDomain":"example.com"});
-    let (model, run) = world.started("remote-delegate-command", json!({}));
-    // `start` made the run key before any statement and published its public half.
+    world.signing = json!({"mode":"git","emailDomain":"example.com","delegatedSigners":"off"});
+    let (mut model, run) = world.run_at_approval("remote-delegate-off");
+    let packet = model.one(Call::send("next"));
     assert!(
-        adlc_evidence::read_chain(&model.repo, &run)
-            .unwrap()
-            .is_empty()
+        packet["approveElsewhere"].get("signer").is_none(),
+        "{packet}"
     );
-    let signer = run_git(
-        &world.bare,
-        &[],
-        &[
-            "cat-file",
-            "blob",
-            &format!("refs/adlc/signer/{run}:signer.pub"),
-        ],
-    );
-    assert!(adlc_evidence::valid_signer_key(&signer), "{signer}");
-    let clone = world.owner_clone("delegate-command");
+    let listed = run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/signer"]);
+    assert_eq!(listed, "");
+    let clone = world.owner_clone("delegate-off");
     let key = world.owner_key.to_str().unwrap();
-    // A wrong word signs nothing.
-    let refused = world.owner(
-        &clone,
-        &["delegate", "--remote", "--run", &run, "--key", key],
-        "approve",
-    );
-    assert_eq!(refused["ok"], false, "{refused}");
     let signed = world.owner(
         &clone,
-        &["delegate", "--remote", "--run", &run, "--key", key],
-        "delegate",
+        &[
+            "approve", "--remote", "feature", "--run", &run, "--key", key,
+        ],
+        "approve",
     );
     assert_eq!(signed["ok"], true, "{signed}");
-    assert_eq!(signed["signer"], signer, "{signed}");
-    let (file, _) = delegation_on_origin(&world, signed["ref"].as_str().unwrap());
-    let parsed = adlc_signals::delegation::Delegation::parse(file.as_bytes()).unwrap();
-    assert_eq!(parsed.key, signer);
-    assert_eq!(parsed.run, run);
-    assert_eq!(
-        adlc_signals::delegation::id(file.as_bytes()),
-        signed["delegation"]
-    );
-    // Without a terminal, nothing is signed.
-    let output = std::process::Command::new(support::BIN)
-        .args(["delegate", "--remote", "--run", &run, "--key", key])
-        .current_dir(&clone)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(
-        reply["refusal"]["code"], "person-remote-required",
-        "{reply}"
-    );
+    let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
+    assert!(decision.get("signer").is_none(), "{decision}");
+    assert!(decision.get("signerExpires").is_none(), "{decision}");
 }

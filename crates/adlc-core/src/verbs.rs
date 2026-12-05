@@ -283,18 +283,6 @@ pub const VERBS: &[Verb] = &[
                           sign an archive of a stopped run on another machine, in a person's terminal",
     },
     Verb {
-        name: "delegate",
-        aliases: &[],
-        flags: &[
-            flag("--remote"),
-            valued("--run", Values::Free),
-            valued("--key", Values::Free),
-        ],
-        args: &[],
-        help: "  delegate --remote --run ID [--key PATH]
-                          sign a delegation of the run's signer key, for an express or policy run on another machine, in a person's terminal",
-    },
-    Verb {
         name: "report",
         aliases: &[],
         flags: &[valued("--run", Values::Runs)],

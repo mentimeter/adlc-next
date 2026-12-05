@@ -318,7 +318,7 @@ fn sha256_digest(text: &str) -> bool {
     })
 }
 
-pub(crate) fn ticket_id(text: &str) -> bool {
+fn ticket_id(text: &str) -> bool {
     const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     text.strip_prefix("T-").is_some_and(|body| {
         body.len() == 26
@@ -813,7 +813,7 @@ pub fn gated_signals<'a>(ids: impl IntoIterator<Item = &'a str>) -> Vec<String> 
     gated
 }
 
-pub(crate) fn repository(text: &str) -> bool {
+fn repository(text: &str) -> bool {
     let part = |part: &str| {
         !part.is_empty()
             && part.len() <= 100

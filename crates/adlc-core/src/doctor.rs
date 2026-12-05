@@ -624,7 +624,7 @@ pub fn signing_email_line(
             let route = if delegated_off {
                 "This repository sets signing.delegatedSigners to off, so the run's other statements stay evidence-only"
             } else {
-                "That approval also signs a delegation of the run's signer key, which lets the key certify the run's statements. For an express or policy run, run adlc-next delegate --remote --run <id> on your own machine before the plan is approved"
+                "That approval also delegates the run's signer key, which lets the key certify the run's statements. An express or policy plan approval gets no delegation and stays evidence-only"
             };
             format!(
                 "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. {route}"

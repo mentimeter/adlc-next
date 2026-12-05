@@ -6,7 +6,6 @@ mod config_only_git_tests;
 #[cfg(test)]
 mod config_only_tests;
 pub mod conformance;
-pub mod delegation;
 mod diff;
 pub mod gates;
 pub mod grants;

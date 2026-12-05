@@ -463,15 +463,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
-        "approve" | "stop" | "archive" | "reopen" | "answer" | "update" | "delegate"
+        "approve" | "stop" | "archive" | "reopen" | "answer" | "update"
             if rest.iter().any(|arg| arg == "--remote") =>
         {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
-        }
-        "delegate" => {
-            return Err(usage(
-                "delegate works only with --remote: adlc-next delegate --remote --run ID [--key PATH].",
-            ));
         }
         "archive" => {
             return Err(usage(
@@ -1100,7 +1095,6 @@ fn remote_decision(
         "update" => {
             "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."
         }
-        "delegate" => "Use delegate --remote --run ID [--key PATH].",
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -1163,28 +1157,6 @@ fn remote_decision(
     // An update names one release tag and the target of the agent's machine.
     if verb == "update" && (words.len() != 1 || target.is_none()) {
         return Err(usage(form));
-    }
-    if verb == "delegate" {
-        let reply = if eval {
-            crate::approve::eval_refusal().to_json()
-        } else if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            // Only a person signs a delegation; the agent's shell has no terminal.
-            crate::refusal::Refusal::new(
-                "person-remote-required",
-                "Only a person can sign a delegation, in a terminal.",
-                "Ask the owner to run this command in their own terminal.",
-            )
-            .to_json()
-        } else {
-            let cwd = std::env::current_dir().map_err(|_| usage("Run from a git repository."))?;
-            crate::remote_decision::delegate(&cwd, &run, key.as_deref(), &mut TerminalAsk)
-                .unwrap_or_else(|refusal| refusal.to_json())
-        };
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&reply).expect("delegation reply")
-        );
-        return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
     let action = match verb {
         "approve" => Action::Approve,

@@ -208,7 +208,7 @@ impl BasePolicy {
             allow_express: express,
             bot_accounts: bots,
             mode: selected,
-            // Allowed unless the base config or the organisation policy turns it off.
+            // On by default; `off` in the base config or the organisation policy wins.
             delegated_signers: !delegated.contains(&Some(false)),
             signing,
             human_gates: (repository_gates.is_some() || organisation_gates.is_some()).then(|| {

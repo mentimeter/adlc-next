@@ -802,8 +802,6 @@ pub(crate) enum SigningDenial {
     LaunchPath,
     GrantVerb,
     ArchiveVerb,
-    /// `adlc-next delegate`: only a person signs a delegation of a run's signer key.
-    DelegateVerb,
     ReopenVerb,
     RemoteAnswerVerb,
     Command,
@@ -1041,7 +1039,6 @@ fn names_reserved_verb(args: &[Word]) -> bool {
         "update",
         "grant",
         "archive",
-        "delegate",
         "reopen",
         "__complete",
     ]) || has(&HOOK_EVENTS)

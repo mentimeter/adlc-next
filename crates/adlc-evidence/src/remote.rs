@@ -12,12 +12,6 @@ pub const DECISION_FILE: &str = "decision.json";
 /// The file that holds the decision's SSH signature.
 pub const SIGNATURE_FILE: &str = "decision.json.sig";
 
-/// The file that holds a signer delegation in a delegation commit (contract §9.3,
-/// "Delegated run signers").
-pub const DELEGATION_FILE: &str = "signer.json";
-/// The file that holds the delegation's SSH signature.
-pub const DELEGATION_SIGNATURE_FILE: &str = "signer.json.sig";
-
 /// The most bytes of each file in a decision commit.
 const MAX_FILE: usize = 16 * 1024;
 
@@ -40,30 +34,9 @@ pub fn resolve_ref(repo: &Path, reference: &str) -> Result<Option<String>, Error
     crate::git::resolve(repo, reference)
 }
 
-/// The local ref of a signer delegation: `refs/adlc/remote/<run>/<name>`, where the name
-/// is `<time>-signer-<12 hex>`.
-pub fn delegation_ref(run: &str, name: &str) -> Result<String, Error> {
-    if !valid_delegation_name(name) {
-        return Err(Error::new(
-            "The delegation ref name is not <time>-signer-<12 hex>.",
-            "Sign the delegation again with adlc-next delegate --remote.",
-        ));
-    }
-    Ok(format!("{}/{name}", crate::git::reference("remote", run)?))
-}
-
 /// Whether `name` is `YYYYMMDDTHHMMSSZ-remote-<12 lowercase hex>`. Names sort by time.
 pub fn valid_name(name: &str) -> bool {
-    shaped(name, b"00000000T000000Z-remote-hhhhhhhhhhhh")
-}
-
-/// Whether `name` is `YYYYMMDDTHHMMSSZ-signer-<12 lowercase hex>`: a signer delegation
-/// that shares the decision refs of the run.
-pub fn valid_delegation_name(name: &str) -> bool {
-    shaped(name, b"00000000T000000Z-signer-hhhhhhhhhhhh")
-}
-
-fn shaped(name: &str, shape: &[u8]) -> bool {
+    let shape = b"00000000T000000Z-remote-hhhhhhhhhhhh";
     name.len() == shape.len()
         && name.bytes().zip(shape).all(|(b, s)| match s {
             b'0' => b.is_ascii_digit(),
@@ -87,11 +60,7 @@ impl ListedDecision {
     /// mirror gets its own local ref, so a mirror ref with the same name never replaces
     /// the canonical one, nor the other way round.
     pub fn local_ref(&self, run: &str) -> Result<String, Error> {
-        let canonical = if valid_delegation_name(&self.name) {
-            delegation_ref(run, &self.name)?
-        } else {
-            remote_decision_ref(run, &self.name)?
-        };
+        let canonical = remote_decision_ref(run, &self.name)?;
         if self.remote_ref.starts_with("refs/heads/") {
             let base = crate::git::reference("remote", run)?;
             Ok(format!("{base}/mirror/{}", self.name))
@@ -151,26 +120,8 @@ pub fn fetch_remote_decisions(
     run: &str,
     decisions: &[ListedDecision],
 ) -> Result<bool, Error> {
-    fetch_listed(repo, run, decisions, valid_name)
-}
-
-/// Fetches the listed signer delegations, as [`fetch_remote_decisions`] does decisions.
-pub fn fetch_delegations(
-    repo: &Path,
-    run: &str,
-    delegations: &[ListedDecision],
-) -> Result<bool, Error> {
-    fetch_listed(repo, run, delegations, valid_delegation_name)
-}
-
-fn fetch_listed(
-    repo: &Path,
-    run: &str,
-    decisions: &[ListedDecision],
-    valid: fn(&str) -> bool,
-) -> Result<bool, Error> {
     let mut specs = Vec::new();
-    for decision in decisions.iter().filter(|d| valid(&d.name)) {
+    for decision in decisions.iter().filter(|d| valid_name(&d.name)) {
         let local = decision.local_ref(run)?;
         specs.push(format!("+{}:{local}", decision.remote_ref));
     }
@@ -193,29 +144,7 @@ fn fetch_listed(
 /// Reads a decision commit: it has no parent, and its tree holds exactly the decision
 /// file and its signature, each a regular file of at most 16 KiB. Returns both files.
 pub fn read_remote_decision(repo: &Path, commit: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
-    read_signed_pair(repo, commit, DECISION_FILE, SIGNATURE_FILE, "decision")
-}
-
-/// Reads a delegation commit as [`read_remote_decision`] reads a decision commit: no
-/// parent, and only `signer.json` and `signer.json.sig`.
-pub fn read_delegation(repo: &Path, commit: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
-    read_signed_pair(
-        repo,
-        commit,
-        DELEGATION_FILE,
-        DELEGATION_SIGNATURE_FILE,
-        "delegation",
-    )
-}
-
-fn read_signed_pair(
-    repo: &Path,
-    commit: &str,
-    file: &str,
-    signature_file: &str,
-    what: &str,
-) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let invalid = |problem: &str| format!("The {what} commit {problem}. Sign the {what} again.");
+    let invalid = |what: &str| format!("The decision commit {what}. Sign the decision again.");
     let kind = crate::git::text(repo, &["cat-file", "-t", commit], &[])
         .map_err(|_| invalid("cannot be read"))?;
     if kind != "commit" {
@@ -249,14 +178,14 @@ fn read_signed_pair(
         if size > MAX_FILE {
             return Err(invalid("holds a file larger than 16 KiB"));
         }
-        let slot = if path == file {
-            &mut decision
-        } else if path == signature_file {
-            &mut signature
-        } else {
-            return Err(invalid(&format!(
-                "holds a file other than the {what} and its signature"
-            )));
+        let slot = match path {
+            DECISION_FILE => &mut decision,
+            SIGNATURE_FILE => &mut signature,
+            _ => {
+                return Err(invalid(
+                    "holds a file other than the decision and its signature",
+                ));
+            }
         };
         let bytes = crate::git::run(repo, &["cat-file", "blob", oid], &[])
             .map_err(|_| invalid("has an unreadable file"))?;
@@ -264,9 +193,7 @@ fn read_signed_pair(
     }
     match (decision, signature) {
         (Some(decision), Some(signature)) => Ok((decision, signature)),
-        _ => Err(invalid(&format!(
-            "does not hold both the {what} and its signature"
-        ))),
+        _ => Err(invalid("does not hold both the decision and its signature")),
     }
 }
 
@@ -277,48 +204,16 @@ pub fn write_remote_decision(
     decision: &[u8],
     signature: &[u8],
 ) -> Result<String, Error> {
-    write_signed_pair(
-        repo,
-        reference,
-        (DECISION_FILE, decision),
-        (SIGNATURE_FILE, signature),
-        "Remote decision",
-    )
-}
-
-/// Writes a delegation commit with no parent and sets its local ref. Returns the commit.
-pub fn write_delegation(
-    repo: &Path,
-    reference: &str,
-    delegation: &[u8],
-    signature: &[u8],
-) -> Result<String, Error> {
-    write_signed_pair(
-        repo,
-        reference,
-        (DELEGATION_FILE, delegation),
-        (DELEGATION_SIGNATURE_FILE, signature),
-        "Signer delegation",
-    )
-}
-
-fn write_signed_pair(
-    repo: &Path,
-    reference: &str,
-    (file, bytes): (&str, &[u8]),
-    (signature_file, signature): (&str, &[u8]),
-    message: &str,
-) -> Result<String, Error> {
-    let decision_blob = crate::git::blob(repo, bytes)?;
+    let decision_blob = crate::git::blob(repo, decision)?;
     let signature_blob = crate::git::blob(repo, signature)?;
     let tree = crate::git::tree(
         repo,
         format!(
-            "100644 blob {decision_blob}\t{file}\0100644 blob {signature_blob}\t{signature_file}\0"
+            "100644 blob {decision_blob}\t{DECISION_FILE}\0100644 blob {signature_blob}\t{SIGNATURE_FILE}\0"
         )
         .as_bytes(),
     )?;
-    let commit = crate::git::text(repo, &["commit-tree", &tree, "-m", message], &[])?;
+    let commit = crate::git::text(repo, &["commit-tree", &tree, "-m", "Remote decision"], &[])?;
     crate::git::update(repo, reference, &commit, None)?;
     Ok(commit)
 }
