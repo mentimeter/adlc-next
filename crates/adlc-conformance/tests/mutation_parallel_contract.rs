@@ -21,6 +21,22 @@ fn only_the_typescript_pack_allows_parallel_workers() {
 }
 
 #[test]
+fn only_the_rust_switch_form_allows_workers_of_the_switched_build() {
+    let rust = &pack("rust")["mutation"]["related"];
+    assert_eq!(
+        rust[0]["switch"]["workers"],
+        serde_json::json!({"threads": "RUST_TEST_THREADS"})
+    );
+    let typescript = pack("typescript");
+    let forms = typescript["mutation"]["related"].as_array().unwrap();
+    assert!(
+        forms
+            .iter()
+            .all(|form| form["switch"].get("workers").is_none())
+    );
+}
+
+#[test]
 fn parallel_workers_contract_names_its_rules_and_pinning_tests() {
     let root = vectors::repo_root();
     let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
@@ -33,8 +49,9 @@ fn parallel_workers_contract_names_its_rules_and_pinning_tests() {
         .unwrap();
     for text in [
         "`mutation.workers`",
-        "an integer from 2 to 8",
-        "Absent\n  means 1, and 1 turns workers off.",
+        "an integer from 2 to 8, or `auto`. Absent means 1, and 1 turns workers off.",
+        "`auto` is half of the cores that the core's process may use, from 1 to 8.",
+        "the CPU quota of its cgroup",
         "The pack that owns the mutant's file has `mutation.parallel`.",
         "The TypeScript pack names `node_modules`\n  next to `package.json`",
         "no recheck plan and no covering tests",
@@ -57,6 +74,15 @@ fn parallel_workers_contract_names_its_rules_and_pinning_tests() {
         "a worker keeps a\n`survived` outcome as it is",
         "It does not see a write deeper inside\nan installed package.",
         "only when its target stays inside the tree",
+        "These workers share the one copy and the one build, so nothing builds again.",
+        "in the variable that `workers.threads`\n  names. The Rust pack names `RUST_TEST_THREADS`.",
+        "While the workers run, the active file holds `workers`.",
+        "the variable with the switch name and `_ON`",
+        "It then sets the active file as the sequential loop\n  does, without the cap on threads",
+        "It keeps only a `killed` or `survived`\n  outcome.",
+        "A `killed` outcome counts only when the worker runs the mutant again alone\n  and gets `killed` again.",
+        "A run among the others counts only when the file `stray` did not grow while it ran.",
+        "The core compares every file of the copy, with its bytes and mode, before and after the workers.",
     ] {
         assert!(
             section.contains(text),
@@ -82,6 +108,28 @@ fn parallel_workers_contract_names_its_rules_and_pinning_tests() {
             "missing test {name}"
         );
     }
+    let switched =
+        fs::read_to_string(root.join("crates/adlc-packs/src/mutation/switched_tests.rs")).unwrap();
+    for name in [
+        "switched_workers_decide_the_same_verdicts_as_one_worker",
+        "a_switched_kill_under_load_counts_only_when_it_fails_again_alone",
+        "a_process_without_its_workers_value_makes_each_mutant_run_alone",
+        "a_test_that_writes_into_the_shared_copy_discards_the_workers_verdicts",
+        "workers_share_the_cores_and_need_two_mutants",
+    ] {
+        assert!(section.contains(name), "contract must name {name}");
+        assert!(
+            switched.contains(&format!("fn {name}()")),
+            "missing test {name}"
+        );
+    }
+    let real =
+        fs::read_to_string(root.join("crates/adlc-packs/tests/mutation_switched.rs")).unwrap();
+    assert!(section.contains("rust_workers_decide_the_same_verdicts_as_one_worker"));
+    assert!(real.contains("fn rust_workers_decide_the_same_verdicts_as_one_worker()"));
+    let settings = fs::read_to_string(root.join("crates/adlc-packs/tests/config.rs")).unwrap();
+    assert!(section.contains("mutation_workers_can_follow_the_cores"));
+    assert!(settings.contains("fn mutation_workers_can_follow_the_cores()"));
     let config = fs::read_to_string(root.join("docs/configuration.md")).unwrap();
     assert!(config.contains("| `mutation.workers` |"));
     assert!(config.contains("contract.md#mutation-parallel-workers"));

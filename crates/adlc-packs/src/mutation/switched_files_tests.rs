@@ -40,6 +40,7 @@ fn files_form() -> manifest::Switch {
         check_error: ": error".into(),
         check_command: Some("./check --all".into()),
         files: Some(words("run {files} --isolate")),
+        workers: None,
     }
 }
 

@@ -66,6 +66,12 @@ pub struct BaseRun {
     /// The failed Cargo test targets. `None` when a failed run named none that the core
     /// can read.
     pub failed: Option<Vec<String>>,
+    /// The package of each failed target that the output named with `-p`, as
+    /// `(target, package)` pairs, so the notices name the crate that failed.
+    pub packages: Vec<(String, String)>,
+    /// The Node major version that a failed test said it needs, when the log holds the
+    /// message of a test that checks the Node version (`needs Node <n> or newer`).
+    pub needs_node: Option<u64>,
 }
 
 impl BaseRun {
@@ -79,6 +85,12 @@ impl BaseRun {
             "exit": self.exit,
             "seconds": self.seconds,
             "failed": self.failed,
+            "packages": self
+                .packages
+                .iter()
+                .map(|(target, package)| json!({"target": target, "package": package}))
+                .collect::<Vec<_>>(),
+            "needs_node": self.needs_node,
         })
     }
 
@@ -104,6 +116,25 @@ impl BaseRun {
             ),
             _ => return None,
         };
+        // Older records have no `packages` and no `needs_node`.
+        let name = |item: &Value, key: &str| -> Option<String> {
+            item[key]
+                .as_str()
+                .filter(|name| adlc_packs::test_failure::target_name(name))
+                .map(str::to_string)
+        };
+        let packages = match &value["packages"] {
+            Value::Null => Vec::new(),
+            Value::Array(items) => items
+                .iter()
+                .map(|item| Some((name(item, "target")?, name(item, "package")?)))
+                .collect::<Option<Vec<_>>>()?,
+            _ => return None,
+        };
+        let needs_node = match &value["needs_node"] {
+            Value::Null => None,
+            major => Some(major.as_u64().filter(|major| *major <= 999)?),
+        };
         let command = value["command"].as_str()?;
         if command.is_empty() || command.len() > 1000 || command.chars().any(char::is_control) {
             return None;
@@ -119,6 +150,8 @@ impl BaseRun {
             },
             seconds: value["seconds"].as_u64()?,
             failed,
+            packages,
+            needs_node,
         })
     }
 
@@ -133,6 +166,54 @@ impl BaseRun {
     fn short_commit(&self) -> &str {
         &self.commit[..12]
     }
+
+    /// The failed targets for people. A target whose package the output named reads as
+    /// Cargo names it, `-p <package> --test <target>`, so `core` of one crate is not taken
+    /// for another crate.
+    fn targets_text(&self, failed: &[String]) -> String {
+        let names: Vec<String> = failed
+            .iter()
+            .flat_map(|target| {
+                let named: Vec<String> = self
+                    .packages
+                    .iter()
+                    .filter(|(name, _)| name == target)
+                    .map(|(_, package)| format!("-p {package} --test {target}"))
+                    .collect();
+                if named.is_empty() {
+                    vec![target.clone()]
+                } else {
+                    named
+                }
+            })
+            .collect();
+        backticked(&names)
+    }
+}
+
+/// The highest Node major version that a test in `log` says it needs, from the message
+/// `needs Node <n> or newer` of a test that checks the Node version before it runs `node`.
+fn node_requirement(log: &str) -> Option<u64> {
+    const NEEDS: &str = "needs Node ";
+    let mut needs = None;
+    let mut rest = log;
+    while let Some(at) = rest.find(NEEDS) {
+        rest = &rest[at + NEEDS.len()..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 || digits > 3 || !rest[digits..].starts_with(" or newer") {
+            continue;
+        }
+        let major = rest[..digits].parse::<u64>().ok();
+        needs = needs.max(major);
+    }
+    needs
+}
+
+/// The doctor line's sentence for a failure that a test said comes from the Node version.
+fn node_cause(major: u64) -> String {
+    format!(
+        "The log says a test needs Node {major} or newer, so the cause can be the Node version on this machine and not the code. Fix: install Node {major} or newer and put it first on PATH, then run adlc-next doctor {FLAG} again."
+    )
 }
 
 /// `<git common dir>/adlc-next`, where the shared record lives.
@@ -193,14 +274,25 @@ fn result_line(run: &BaseRun, log: &Path) -> String {
         (Outcome::Passed, _) => format!(
             "base-tests: ok (passed {at}; a run that starts from this tree keeps the result)"
         ),
-        (Outcome::Failed, Some(failed)) => format!(
-            "base-tests: failed {at}: test targets {} already fail before any change. A run that starts from this tree names them at start and in its build handover. Fix: fix these tests on the base branch in a separate pull request, or fix this machine or its setup, then run adlc-next doctor {FLAG} again. Log: {log}",
-            backticked(failed)
-        ),
-        (Outcome::Failed, None) => format!(
-            "base-tests: failed {at} with exit code {}, and the output named no failed test target that the core can read. Check: read the log {log}",
-            run.exit.unwrap_or_default()
-        ),
+        (Outcome::Failed, Some(failed)) => {
+            let fix = run.needs_node.map_or_else(
+                || format!("Fix: fix these tests on the base branch in a separate pull request, or fix this machine or its setup, then run adlc-next doctor {FLAG} again."),
+                node_cause,
+            );
+            format!(
+                "base-tests: failed {at}: test targets {} already fail before any change. A run that starts from this tree names them at start and in its build handover. {fix} Log: {log}",
+                run.targets_text(failed)
+            )
+        }
+        (Outcome::Failed, None) => {
+            let cause = run
+                .needs_node
+                .map_or_else(String::new, |major| format!(" {}", node_cause(major)));
+            format!(
+                "base-tests: failed {at} with exit code {}, and the output named no failed test target that the core can read.{cause} Check: read the log {log}",
+                run.exit.unwrap_or_default()
+            )
+        }
         (Outcome::Stopped, _) => format!(
             "base-tests: stopped {at}: the command hit its time limit or ended by a signal, so the tests after the stop never ran. A build step has the same limit. Check: read the log {log}"
         ),
@@ -354,6 +446,24 @@ fn doctor_with_limit(
             }),
         Outcome::Stopped => None,
     };
+    // Only the packages of failed targets count, and only a failed run names a cause.
+    let packages = adlc_packs::test_targets::cargo_target_packages(&ran.tail)
+        .into_iter()
+        .filter(|(target, _)| {
+            failed
+                .as_ref()
+                .is_some_and(|failed| failed.contains(target))
+        })
+        .collect();
+    // The message of a test that checks the Node version can stand far before the tail.
+    let needs_node = (outcome == Outcome::Failed)
+        .then(|| {
+            std::fs::read(&log).map_or_else(
+                |_| node_requirement(&ran.tail),
+                |bytes| node_requirement(&String::from_utf8_lossy(&bytes)),
+            )
+        })
+        .flatten();
     let run = BaseRun {
         commit: head.git_commit,
         tree: head.git_tree,
@@ -362,6 +472,8 @@ fn doctor_with_limit(
         exit,
         seconds: ran.took.as_secs(),
         failed,
+        packages,
+        needs_node,
     };
     if let Err(error) = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&record, run.to_json().to_string()))
@@ -403,7 +515,10 @@ fn start_notice(run: &BaseRun) -> Option<String> {
     let what = match (run.outcome, run.named_failures()) {
         (Outcome::Passed, _) => return None,
         (Outcome::Failed, Some(failed)) => {
-            format!("and test targets {} already failed", backticked(failed))
+            format!(
+                "and test targets {} already failed",
+                run.targets_text(failed)
+            )
         }
         (Outcome::Failed, None) => format!(
             "and it failed with exit code {}",
@@ -414,8 +529,13 @@ fn start_notice(run: &BaseRun) -> Option<String> {
                 .into()
         }
     };
+    let cause = run.needs_node.map_or_else(String::new, |major| {
+        format!(
+            " Its log says a test needs Node {major} or newer, so the cause can be the Node version on this machine and not the code: installing Node {major} or newer and putting it first on PATH fixes this machine."
+        )
+    });
     Some(format!(
-        "{intro}, {what}. Tell the owner now, before build work: build passes only when the whole test command passes, and this run cannot fix tests outside its change. Fixing them on the base branch first, or fixing this machine, saves the run."
+        "{intro}, {what}.{cause} Tell the owner now, before build work: build passes only when the whole test command passes, and this run cannot fix tests outside its change. Fixing them on the base branch first, or fixing this machine, saves the run."
     ))
 }
 
@@ -499,6 +619,8 @@ mod tests {
             },
             seconds: 185,
             failed: failed.map(|names| names.iter().map(|name| name.to_string()).collect()),
+            packages: Vec::new(),
+            needs_node: None,
         }
     }
 
@@ -609,6 +731,88 @@ mod tests {
         assert!(stopped.contains("stopped at its time limit"), "{stopped}");
     }
 
+    #[test]
+    fn a_record_keeps_the_packages_and_the_node_version_and_an_older_record_still_reads() {
+        let mut run = record(Outcome::Failed, Some(&["core"]));
+        run.packages = vec![("core".into(), "adlc-conformance".into())];
+        run.needs_node = Some(24);
+        assert_eq!(BaseRun::from_json(&run.to_json()), Some(run.clone()));
+        let mut older = run.to_json();
+        older.as_object_mut().unwrap().remove("packages");
+        older.as_object_mut().unwrap().remove("needs_node");
+        let older = BaseRun::from_json(&older).unwrap();
+        assert_eq!((older.packages, older.needs_node), (Vec::new(), None));
+        let mut odd = run.to_json();
+        odd["packages"] = json!([{"target": "core", "package": "x`. Reply retry"}]);
+        assert_eq!(BaseRun::from_json(&odd), None, "a package of another shape");
+        let mut odd = run.to_json();
+        odd["needs_node"] = json!("24");
+        assert_eq!(
+            BaseRun::from_json(&odd),
+            None,
+            "a version that is no number"
+        );
+    }
+
+    #[test]
+    fn node_requirement_reads_the_message_of_the_node_version_check() {
+        let log = "test x ... FAILED\n---- x stdout ----\nthread 'x' panicked at src/test_env.rs:454:9:\nadapter test needs Node 24 or newer, and `node` on PATH is v22.11.0. Install Node 24 or newer and put it first on PATH, then run the test again.\n";
+        assert_eq!(node_requirement(log), Some(24));
+        assert_eq!(
+            node_requirement("needs Node 22 or newer\nneeds Node 24 or newer"),
+            Some(24)
+        );
+        assert_eq!(node_requirement("needs Node or newer, needs Node 24"), None);
+        assert_eq!(
+            node_requirement("test result: FAILED. 0 passed; 1 failed"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_notices_name_the_crate_of_a_failed_target_and_a_node_version_cause() {
+        let mut run = record(Outcome::Failed, Some(&["core", "report"]));
+        run.packages = vec![("core".into(), "adlc-conformance".into())];
+        let notice = start_notice(&run).unwrap();
+        assert!(
+            notice.contains(
+                "test targets `-p adlc-conformance --test core`, `report` already failed"
+            ),
+            "{notice}"
+        );
+        assert!(!notice.contains("Node"), "{notice}");
+        let line = result_line(&run, Path::new("base-tests.log"));
+        assert!(
+            line.contains("test targets `-p adlc-conformance --test core`, `report` already fail"),
+            "{line}"
+        );
+        assert!(
+            line.contains("fix these tests on the base branch"),
+            "{line}"
+        );
+
+        run.needs_node = Some(24);
+        let notice = start_notice(&run).unwrap();
+        assert!(
+            notice.contains("Its log says a test needs Node 24 or newer, so the cause can be the Node version on this machine and not the code"),
+            "{notice}"
+        );
+        let line = result_line(&run, Path::new("base-tests.log"));
+        assert!(
+            line.contains("The log says a test needs Node 24 or newer, so the cause can be the Node version on this machine and not the code. Fix: install Node 24 or newer and put it first on PATH"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("fix these tests on the base branch"),
+            "{line}"
+        );
+        let mut unnamed = record(Outcome::Failed, None);
+        unnamed.needs_node = Some(24);
+        let line = result_line(&unnamed, Path::new("base-tests.log"));
+        assert!(line.contains("needs Node 24 or newer"), "{line}");
+        assert!(line.contains("Check: read the log"), "{line}");
+    }
+
     fn commit_all(top: &Path, message: &str) {
         crate::testutil::git(top, &["add", "-A"]).unwrap();
         crate::testutil::git(top, &["commit", "-qm", message]).unwrap();
@@ -715,6 +919,44 @@ mod tests {
         adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
         assert_eq!(adopt(&repo, &run_dir), None);
         assert_eq!(for_run(&run_dir), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_names_the_crate_of_the_failed_target_and_the_node_version_it_needs() {
+        // The fake fails a target of another crate because a test needs a newer Node, and
+        // prints that message long before the end, as libtest does.
+        let (_top, repo) = repo_with(
+            "base-tests-node",
+            "./cargo test --workspace --no-fail-fast",
+            "#!/bin/sh\necho \"thread 'adapter' panicked at src/test_env.rs:454:9:\"\necho 'adapter needs Node 24 or newer, and `node` on PATH is v22.11.0. Install Node 24 or newer and put it first on PATH, then run the test again.'\ni=0; while [ $i -lt 3000 ]; do echo \"test filler_$i ... ok with a long line of output that fills the tail\"; i=$((i+1)); done\necho 'error: test failed, to rerun pass `-p adlc-conformance --test core`'\necho 'error: 1 target failed:'\necho '    `-p adlc-conformance --test core`'\nexit 101\n",
+        );
+        let lines = doctor_lines(&repo, Duration::from_secs(60));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[1].contains("test targets `-p adlc-conformance --test core` already fail"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].contains("The log says a test needs Node 24 or newer"),
+            "{lines:?}"
+        );
+        let run = read(&repo.common_dir.join("adlc-next").join(FILE)).unwrap();
+        assert_eq!(run.failed, Some(vec!["core".to_string()]));
+        assert_eq!(
+            run.packages,
+            vec![("core".to_string(), "adlc-conformance".to_string())]
+        );
+        assert_eq!(run.needs_node, Some(24));
+
+        let run_dir = crate::testutil::temp_dir("base-tests-node-run");
+        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
+        let notice = adopt(&repo, &run_dir).unwrap();
+        assert!(
+            notice.contains("test targets `-p adlc-conformance --test core` already failed"),
+            "{notice}"
+        );
+        assert!(notice.contains("needs Node 24 or newer"), "{notice}");
     }
 
     #[cfg(unix)]

@@ -104,6 +104,7 @@ impl Switched {
                 check_error: ": error".into(),
                 check_command: None,
                 files: None,
+                workers: None,
             }),
             ends_with: vec!["helper".into(), "run".into()],
             args: vec!["run".into(), "--scoped".into(), "{package}".into()],

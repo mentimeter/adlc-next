@@ -18,6 +18,10 @@ const OUTPUT: usize = 8 * 1024 * 1024;
 const RECORD: &str = "0";
 /// The value of the active file with the switch off and no records.
 const OFF: &str = "";
+/// The value of the active file while workers run: each process reads its worker's value.
+pub(crate) const WORKERS: &str = "workers";
+/// The end of the name of the variable that holds a worker's value.
+const WORKER_VALUE: &str = "_ON";
 
 fn limits(id: &str, timeout: Duration) -> Limits {
     Limits {
@@ -51,6 +55,10 @@ impl Layout {
     }
     fn active(&self) -> PathBuf {
         self.switch.join("active")
+    }
+    /// The file of the processes that did not find their worker's value.
+    pub(crate) fn stray(&self) -> PathBuf {
+        self.switch.join("stray")
     }
     fn reach(&self, token: &str) -> PathBuf {
         self.switch.join("reach").join(token)
@@ -1869,7 +1877,22 @@ pub fn verdict_reply(input: &Value) -> Value {
     json!({"id": input["id"], "outcome": outcome, "path": decided, "runs": runs})
 }
 
+/// The switch channel of one worker (contract, "Mutation: parallel workers").
+#[derive(Debug, Clone)]
+pub(crate) struct Worker {
+    /// The variable that holds the worker's value.
+    pub var: String,
+    /// The variable that caps the threads of the test runner, and its value.
+    pub threads: Option<(String, String)>,
+    /// The worker runs while no other worker runs a test. It then sets the active file, as
+    /// the sequential loop does.
+    pub alone: bool,
+    /// The worker's value: the active mutant, or the switch off.
+    pub value: String,
+}
+
 /// The switched build of one call, for the mutant loop.
+#[derive(Debug, Clone)]
 pub(crate) struct Build {
     pub layout: Layout,
     /// The variables of every command on the copy.
@@ -1886,6 +1909,13 @@ pub(crate) struct Build {
     pub by_file: BTreeMap<String, (Vec<String>, Vec<String>, manifest::Switch)>,
     /// The path and reach record of the mutant that ran last.
     pub last: Option<(DecidedBy, Option<Reach>)>,
+    /// The switch name of the build.
+    pub name: String,
+    /// The mutants whose form lets workers run them, with the variable that caps the threads
+    /// of the test runner, if the form names one.
+    pub workers: BTreeMap<String, Option<String>>,
+    /// Present in a worker: its own switch channel.
+    pub worker: Option<Worker>,
 }
 
 impl Build {
@@ -1969,6 +1999,14 @@ impl Build {
                 }
             }
         }
+        let workers = mutants
+            .iter()
+            .filter_map(|mutant| {
+                let full = base(prepared, selected, &mutant.file)?;
+                let threads = full.form.workers.as_ref()?.threads.clone();
+                Some((mutant.id.clone(), threads))
+            })
+            .collect();
         // A build whose folders are gone decides nothing.
         let present = layout.copy.is_dir() && layout.switch.join("reach").is_dir();
         Some(Self {
@@ -1984,7 +2022,53 @@ impl Build {
             proofs,
             by_file,
             last: None,
+            name: name.to_owned(),
+            workers,
+            worker: None,
         })
+    }
+
+    /// Sets the active mutant for the processes that start next. A worker that runs among
+    /// others keeps the value for its own processes, and the active file keeps the value of
+    /// workers. A worker that runs alone sets the active file, and leaves it with the value
+    /// of workers when the switch goes off.
+    fn set(&mut self, value: &str) -> Result<(), MutatorError> {
+        let file = match &mut self.worker {
+            Some(worker) => {
+                worker.value = value.to_owned();
+                match (worker.alone, value) {
+                    (false, _) => return Ok(()),
+                    (true, OFF) => WORKERS,
+                    (true, value) => value,
+                }
+            }
+            None => value,
+        };
+        self.layout.set_active(file).map_err(|e| MutatorError {
+            message: e.message,
+            next: e.next,
+        })
+    }
+
+    /// The variables of a command on the copy: the form's, and in a worker that runs among
+    /// others, the worker's value and its cap on threads.
+    fn command_env(&self) -> Vec<(String, String)> {
+        let mut env = self.env.clone();
+        if let Some(worker) = self.worker.as_ref().filter(|worker| !worker.alone) {
+            env.push((worker.var.clone(), worker.value.clone()));
+            env.extend(worker.threads.clone());
+        }
+        env
+    }
+
+    /// The channel of a worker of this build.
+    pub(crate) fn channel(&self, threads: Option<(String, String)>) -> Worker {
+        Worker {
+            var: format!("{}{WORKER_VALUE}", self.name),
+            threads,
+            alone: false,
+            value: OFF.to_owned(),
+        }
     }
 }
 
@@ -2008,8 +2092,8 @@ impl CommandRunner<'_> {
             .and_then(|(pack, (_, before))| stop_at(std::slice::from_ref(pack), before))
             .zip(stop.and_then(|(full, _)| build.passed.get(full)))
             .map(|(stop, passed)| command::Watch::Stop(stop.clone(), passed.clone()));
-        let env = build
-            .env
+        let vars = build.command_env();
+        let env = vars
             .iter()
             .map(|(name, value)| (name.as_str(), std::ffi::OsStr::new(value)))
             .collect::<Vec<_>>();
@@ -2047,7 +2131,6 @@ impl CommandRunner<'_> {
         build.last = Some((DecidedBy::Classic, Some(plan.reach.clone())));
         // The form names its test files: a kill is read from the report of one test file.
         let by_file = build.by_file.contains_key(&plan.full);
-        let layout = build.layout.clone();
         let limit = self.rechecks.limit;
         let started = Instant::now();
         let mut seen = Observed {
@@ -2060,11 +2143,8 @@ impl CommandRunner<'_> {
             .command
             .clone()
             .unwrap_or_else(|| plan.full.clone());
-        let set = |value: &str| {
-            layout.set_active(value).map_err(|e| MutatorError {
-                message: e.message,
-                next: e.next,
-            })
+        let set = |runner: &mut Self, value: &str| {
+            runner.switched.as_mut().expect("switched build").set(value)
         };
         let mut line = None;
         let decision = loop {
@@ -2079,9 +2159,9 @@ impl CommandRunner<'_> {
                     let mut result = SwitchRun::Passed;
                     for run in &runs {
                         let left = timeout.saturating_sub(started.elapsed());
-                        set(&plan.number.to_string())?;
+                        set(self, &plan.number.to_string())?;
                         let ran = self.run_on_copy(&mutant.file, run, left, None);
-                        set(OFF)?;
+                        set(self, OFF)?;
                         let (ran, _) = ran?;
                         result = match ran.exit {
                             Exit::Code(0) => SwitchRun::Passed,
@@ -2114,7 +2194,7 @@ impl CommandRunner<'_> {
                     seen.run = Some(result);
                 }
                 Decision::Run => {
-                    set(&plan.number.to_string())?;
+                    set(self, &plan.number.to_string())?;
                     // A run of single tests adds only the pack's words that run one test
                     // alone, so the pack's lines hold as for the command of the units.
                     let before = if plan.tests.is_empty() {
@@ -2124,7 +2204,7 @@ impl CommandRunner<'_> {
                     };
                     let ran =
                         self.run_on_copy(&mutant.file, &command, left, Some((&plan.full, before)));
-                    set(OFF)?;
+                    set(self, OFF)?;
                     let (ran, watched) = ran?;
                     // A run of single tests proves nothing unless each of them passed in it.
                     let each_ran = plan
@@ -2152,13 +2232,13 @@ impl CommandRunner<'_> {
                         seen.fails_alone_on = Some(false);
                         continue;
                     }
-                    set(&plan.number.to_string())?;
+                    set(self, &plan.number.to_string())?;
                     let failed = if by_file {
                         self.file_failed_alone_on_copy(&mutant.file, &plan.full, line, left)
                     } else {
                         self.failed_alone_on_copy(&mutant.file, &plan.alone, line, left)
                     };
-                    set(OFF)?;
+                    set(self, OFF)?;
                     seen.fails_alone_on = Some(failed?);
                 }
                 Decision::AloneOff => {
@@ -2185,7 +2265,7 @@ impl CommandRunner<'_> {
                             continue;
                         }
                         None => {
-                            set(OFF)?;
+                            set(self, OFF)?;
                             let (ran, _) = self.run_on_copy(&mutant.file, &alone, left, None)?;
                             if ran.exit == Exit::TimedOut && timeout < limit {
                                 seen.cut = true;

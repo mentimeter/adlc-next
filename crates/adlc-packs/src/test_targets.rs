@@ -534,6 +534,40 @@ fn failed_target(entry: &str) -> Option<String> {
     valid.then(|| name.to_string())
 }
 
+/// The package of each failed integration test target that `output` names with `-p`, as
+/// `(target, package)` pairs in the order the output names them. Cargo names the package in
+/// its `to rerun pass` lines and in its `--no-fail-fast` list when the command runs more than
+/// one package, so a reader can tell two targets of the same name apart. A target that a line
+/// names without `-p` has no pair. Each pair counts once.
+pub fn cargo_target_packages(output: &str) -> Vec<(String, String)> {
+    let valid = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for line in output.lines().map(crate::mutation::test_report::strip_csi) {
+        let Some(before) = line.trim_end().strip_suffix('`') else {
+            continue;
+        };
+        let Some((_, entry)) = before.rsplit_once('`') else {
+            continue;
+        };
+        let words: Vec<&str> = entry.split(' ').collect();
+        if let ["-p", package, "--test", name] = words.as_slice()
+            && valid(package)
+            && valid(name)
+            && !pairs
+                .iter()
+                .any(|(target, owner)| target == name && owner == package)
+        {
+            pairs.push(((*name).to_string(), (*package).to_string()));
+        }
+    }
+    pairs
+}
+
 /// The command that reruns only `targets`: the configured command with one
 /// `--test <name>` per target. [`cargo_failed_targets`] proved it has no `--`.
 pub fn cargo_rerun(command: &str, targets: &[String]) -> String {
@@ -1011,6 +1045,24 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn cargo_target_packages_names_the_package_of_each_target() {
+        let output = "error: test failed, to rerun pass `-p adlc-conformance --test core`\n\
+            error: 3 targets failed:\n    `-p adlc-conformance --test core`\n    `-p adlc-core --test core`\n    `--test report`\n";
+        assert_eq!(
+            cargo_target_packages(output),
+            vec![
+                ("core".to_string(), "adlc-conformance".to_string()),
+                ("core".to_string(), "adlc-core".to_string())
+            ]
+        );
+        assert_eq!(
+            cargo_target_packages("    `-p web --test api`\n    `-p x y --test z`\n"),
+            vec![("api".to_string(), "web".to_string())]
+        );
+        assert!(cargo_target_packages("    `--test report`\n").is_empty());
     }
 
     #[test]

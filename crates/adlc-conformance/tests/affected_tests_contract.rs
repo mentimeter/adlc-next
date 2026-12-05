@@ -233,6 +233,64 @@ pub fn run_affected_tests_contract(bin: &Path) {
 
     run_hint_scope_and_tries(bin);
     run_hint_entry_forms(bin);
+    run_hint_binds_names_to_files(bin);
+}
+
+/// A name that the spec names with a test file finds that file only, not a same-named
+/// test in another file.
+fn run_hint_binds_names_to_files(bin: &Path) {
+    let extra = [
+        (
+            "tests/cli.rs".to_string(),
+            "#[test]\nfn usage_errors_exit_2() {}\n".to_string(),
+        ),
+        (
+            "tests/provider.rs".to_string(),
+            "#[test]\nfn usage_errors_exit_2() {}\n".to_string(),
+        ),
+    ];
+    let kept = "- Unchanged: `tests/rows.rs`: It checks the old helper, which stays.\n";
+    let bound = SPEC.replace(
+        "Rows always use the new layout.",
+        "Rows always use the new layout.\nChange `usage_errors_exit_2` in `tests/cli.rs`.",
+    );
+    let (repo, mut serve, run, _stub) = start_with(bin, &extra);
+    write_spec_text(&repo, &run, &bound, "", kept);
+    let refused = done(&mut serve, &repo, &run);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("\n`tests/cli.rs` holds `usage_errors_exit_2`."),
+        "{refused}"
+    );
+    assert!(!message.contains("tests/provider.rs"), "{refused}");
+
+    // Listed under ## Changed tests, the bound test needs no `Unchanged:` line for the other file.
+    write_spec_text(
+        &repo,
+        &run,
+        &bound,
+        "\n## Changed tests\n- `tests/cli.rs`: `usage_errors_exit_2` expects exit 2.\n",
+        kept,
+    );
+    let planned = done(&mut serve, &repo, &run);
+    assert_eq!(planned["step"], "plan-approval", "{planned}");
+
+    // Named without a file, the same name finds both files.
+    let free = SPEC.replace(
+        "Rows always use the new layout.",
+        "Rows always use the new layout.\nChange `usage_errors_exit_2`.",
+    );
+    let (repo, mut serve, run, _stub) = start_with(bin, &extra);
+    write_spec_text(&repo, &run, &free, "", kept);
+    let refused = done(&mut serve, &repo, &run);
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    for file in ["tests/cli.rs", "tests/provider.rs"] {
+        assert!(
+            message.contains(&format!("\n`{file}` holds `usage_errors_exit_2`.")),
+            "{refused}"
+        );
+    }
 }
 
 /// A kept file may have words after its path, an entry may wrap over several lines, and a
@@ -398,6 +456,8 @@ fn contract_says_how_wrapped_and_noted_entries_read() {
         "or ``Unchanged: `<test file>` unit tests: <reason>``",
         "The planner keeps it with its own `Unchanged:` entry.",
         "outside fenced blocks, `Check N:` lines and `Unchanged:` lines.",
+        "A line that names a test file binds each name on it to that file",
+        "A name that every line binds finds only the test files that bind it.",
     ] {
         assert!(joined.contains(rule), "{rule}");
     }

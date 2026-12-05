@@ -2291,21 +2291,24 @@ fn changed_test_modules(
     let Some(frozen) = git::file(top, first, path)? else {
         return Ok(true);
     };
-    let modules = |bytes: &[u8]| {
-        adlc_packs::test_modules::find(path, bytes).and_then(|modules| modules.digest(bytes))
+    // The digest also reads the module files that the file declares (contract 11.1), so
+    // each one comes from the same commit.
+    let modules = |commit: &str, bytes: &[u8]| {
+        let read = |file: &str| git::file(top, commit, file).map_err(|e| e.message);
+        adlc_packs::test_modules::find_in(path, bytes, &read)
+            .and_then(|modules| modules.digest(bytes))
     };
-    let frozen_modules = modules(&frozen);
+    let frozen_modules = modules(first, &frozen);
+    // A commit that changes only a module file can change the digest too, so each commit
+    // after the freeze counts.
     let commits = git::text(
         top,
         &[
-            "--literal-pathspecs",
             "rev-list",
             "--full-history",
             head,
             &format!("^{first}"),
             &format!("^{base}"),
-            "--",
-            path,
         ],
     )?;
     // History simplification can skip a merge, so head always counts.
@@ -2313,7 +2316,7 @@ fn changed_test_modules(
         let Some(bytes) = git::file(top, commit, path)? else {
             return Ok(true);
         };
-        let same = match (&frozen_modules, modules(&bytes)) {
+        let same = match (&frozen_modules, modules(commit, &bytes)) {
             (Some(frozen), Some(now)) => *frozen == now,
             _ => bytes == frozen,
         };
@@ -2535,6 +2538,29 @@ mod tests {
         assert!(changed(&test), "a change inside the module is refused");
         let restored = repo.commit("lib.rs", &file("1", module));
         assert!(changed(&restored), "a transient module change still counts");
+    }
+
+    #[test]
+    fn a_macro_import_in_a_declared_module_file_counts() {
+        let repo = repo::Repo::new();
+        let base = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        let module = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert_eq!(super::one(), 1);\n    }\n}\n";
+        let quiet = "macro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n";
+        repo.commit("quiet.rs", quiet);
+        let first = repo.commit(
+            "lib.rs",
+            &format!("mod quiet;\npub fn one() -> u8 {{\n    1\n}}\n\n{module}"),
+        );
+        let changed =
+            |head: &str| changed_test_modules(&repo.0, &base, &first, head, "lib.rs").unwrap();
+        // The macros of a module file without a macro import stay in that module.
+        let plain = repo.commit("quiet.rs", &format!("pub fn help() {{}}\n{quiet}"));
+        assert!(!changed(&plain), "a plain module file change is allowed");
+        // Only the module file changes, and the frozen file stays the same.
+        let imported = repo.commit("quiet.rs", &format!("#![macro_use]\n{quiet}"));
+        assert!(changed(&imported), "an inner macro import is refused");
+        let restored = repo.commit("quiet.rs", quiet);
+        assert!(changed(&restored), "a transient macro import still counts");
     }
 
     #[test]
