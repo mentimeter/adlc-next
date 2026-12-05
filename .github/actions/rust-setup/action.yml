@@ -34,7 +34,8 @@ runs:
         # Only main writes the cache, so pull requests cannot fill it with entries
         # that main would not use. A pull_request_target run also has the ref of main,
         # but a pull request starts it, so it does not write the cache either.
-        save-if: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target' }}
+        # TEMPORARY for the batch proof: manual runs of the batch branch also save the cache.
+        save-if: ${{ (github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/claude/windows-batch')) && github.event_name != 'pull_request_target' }}
 
     # The release archive is checked against its sha256, as for gitleaks below.
     - name: Install cargo-nextest
