@@ -21,9 +21,11 @@ pub(crate) fn rules_changed(top: &Path, base: &str, head: &str) -> bool {
     }
 }
 
-/// Add a finding when team rules changed and no passing `review` or
-/// `second-opinion` statement has a review eval that passed or warned, of its
-/// own tree and of the team rule text of `head`.
+/// Add a finding when team rules changed and the latest passing `review` or
+/// `second-opinion` statement has no review eval that passed or warned, of its
+/// own tree and of the team rule text of `head`. Only the latest statement of
+/// each step counts (contract §10), and of those only the later one: an
+/// earlier statement's eval never covers a later review.
 pub(crate) fn check(
     reader: &dyn git::GitRead,
     top: &Path,
@@ -36,48 +38,37 @@ pub(crate) fn check(
     if !rules_changed(top, base, head) {
         return;
     }
-    let reviews: Vec<&Statement> = statements
-        .iter()
-        .filter(|statement| {
-            matches!(
-                statement.predicate.step.as_str(),
-                "review" | "second-opinion"
-            ) && statement.predicate.result == StepResult::Pass
-        })
-        .collect();
-    if reviews.is_empty() {
+    let Some(review) = latest_review(statements) else {
         // A change to REVIEW.md or a file it imports raises trust-root-change, so
         // its run has a second-opinion statement to carry the eval.
         findings.push(
             "review-eval-missing: This pull request changes team rules, but its chain has no passing review or second-opinion statement with a review eval; finish the run's review steps with a current adlc-next.".into(),
         );
         return;
-    }
-    // (whether the statement carries an eval, its problem)
-    let problems: Vec<(bool, &str)> = reviews
-        .iter()
-        .filter_map(|statement| {
-            let carries = statement
-                .predicate
-                .evidence
-                .iter()
-                .any(|entry| entry.name == EVIDENCE);
-            evidence(reader, top, run, statement)
-                .and_then(|()| current_rules(top, head, statement))
-                .err()
-                .map(|why| (carries, why))
-        })
-        .collect();
-    if problems.len() == reviews.len() {
+    };
+    if let Err(why) =
+        evidence(reader, top, run, review).and_then(|()| current_rules(top, head, review))
+    {
         findings.push(format!(
-            "review-eval-missing: This pull request changes team rules, but no passing review or second-opinion statement records a passing review eval (the latest {}); run the review step again with a current adlc-next so it records the review eval, or ask the owner to decide on its outcome.",
-            problems
-                .iter()
-                .rfind(|(carries, _)| *carries)
-                .or(problems.last())
-                .map_or("has none", |(_, why)| *why)
+            "review-eval-missing: This pull request changes team rules, but the latest passing {} statement {why}; run the review step again with a current adlc-next so it records the review eval, or ask the owner to decide on its outcome.",
+            review.predicate.step
         ));
     }
+}
+
+/// The later of the latest `review` and the latest `second-opinion` statement
+/// that passes. A step whose latest statement does not pass offers none.
+fn latest_review(statements: &[Statement]) -> Option<&Statement> {
+    ["review", "second-opinion"]
+        .into_iter()
+        .filter_map(|step| {
+            statements
+                .iter()
+                .rposition(|statement| statement.predicate.step == step)
+        })
+        .filter(|&index| statements[index].predicate.result == StepResult::Pass)
+        .max()
+        .map(|index| &statements[index])
 }
 
 /// An eval judges the team rule text of its statement's commit. It counts only
