@@ -65,6 +65,17 @@ if [ -n "$dir" ]; then printf '%s|%s|%s|%s\n' "$raw" "$active" "${TEST_THREADS-}
 if [ "$raw" = workers ] && [ -f "$control/write-copy" ]; then : > written-by-a-test; fi
 named=$(env | grep -c '^ADLC_SWITCH_')
 printf '%s|%s|%s|%s\n' "$active" "$unit" "$named" "$*" >> "$control/calls"
+# The unit that the unit file names during this call. Two calls at once leave `overlap`.
+seen=""; if [ -n "$dir" ] && [ -f "$dir/unit" ]; then seen=$(cat "$dir/unit"); fi
+printf '%s|%s|%s\n' "$active" "$seen" "$*" >> "$control/unit-files"
+if mkdir "$control/lock" 2>/dev/null; then trap 'rmdir "$control/lock"' EXIT; else : > "$control/overlap"; fi
+if [ -f "$control/slow-units" ] && [ -n "$dir" ]; then sleep 0.2; fi
+# A process with a cleared environment: the switch reads its unit from the unit file.
+cleared() {
+  token=$(cat "$dir/unit" 2>/dev/null)
+  case "$token" in ''|*[!0-9]*) token=none ;; esac
+  printf '%s\t\t%s\n' "$1" "$2" >> "$dir/reach/$token"
+}
 case " $* " in
   *" list "*)
     if [ -f "$control/slow-build" ]; then sleep 4; fi
@@ -116,6 +127,7 @@ if [ "$active" = 3 ] && [ -z "$exact" ]; then alpha=1; fi
 if [ "$active" = 4 ]; then beta=1; fi
 if [ "$active" = 6 ]; then gamma=1; fi
 if [ "$exact" = gamma ] && [ -n "$dir" ] && [ -z "$active" ] && [ -f "$control/gamma-needs-others" ]; then gamma=1; fi
+if [ "$active" = 2 ] && [ -f "$control/cleared" ]; then alpha=1; fi
 alpha_two=0
 if [ "$active" = 5 ]; then alpha_two=1; fi
 if [ -f "$control/prefix" ]; then t alpha $one $alpha 1 3 5 6
@@ -125,6 +137,12 @@ if [ -f "$control/prefix" ]; then t alpha_two $one $alpha_two; fi
 if [ -f "$control/should-panic" ]; then t beta $one $beta 4 11; else t beta $one $beta 4; fi
 t gamma $two $gamma 4 6 7 8
 if [ "$active" = 0 ] && [ -n "$dir" ]; then
+  # `alpha` starts a program with a cleared environment that reaches mutant 2.
+  if [ "$one" = 1 ] && [ -f "$control/cleared" ]; then cleared 2 /bin/child; fi
+  # A program that `one` left running reaches mutant 11 while `two` runs alone.
+  if [ "$two" = 1 ] && [ "$one" = 0 ] && [ -f "$control/orphan-next" ]; then cleared 11 /bin/orphan; fi
+  # A program that `one` left running reaches mutant 5 after the units ran.
+  if [ "$rest" = 1 ] && [ -f "$control/late" ]; then cleared 5 /bin/orphan; fi
   if [ "$one" = 1 ] && [ -f "$control/child" ]; then printf '4\tmain\t/bin/child\n' >> "$dir/reach/$unit"; fi
   if [ "$two" = 1 ] && [ -f "$control/thread" ]; then printf '6\t\t/bin/two\n' >> "$dir/reach/$unit"; fi
 fi
@@ -1849,4 +1867,169 @@ fn a_test_that_writes_into_the_shared_copy_discards_the_workers_verdicts() {
     assert!(world.state.join("switched/src/written-by-a-test").is_file());
     assert_eq!(decided, 0);
     assert_eq!(verdicts(&workers), verdicts(&one));
+}
+
+/// The calls of the runner with the unit that the unit file named during each, as
+/// `<active>|<unit file>|<words>`.
+fn unit_files(world: &World) -> Vec<String> {
+    fs::read_to_string(world.control.join("unit-files"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_program_with_a_cleared_environment_writes_to_the_unit_that_runs_alone() {
+    // `alpha` of `one` starts a program without the variable of its unit, and that program
+    // reaches mutant 2. With mutant 2 on, the program makes `alpha` fail.
+    let world = World::new("switched-cleared");
+    world.set("by-test");
+    world.set("cleared");
+    let record = world.ready();
+    let name = name_of(&record);
+    let reach = &record["commands"][RELATED]["reach"];
+    let units = reach["units"].as_array().unwrap();
+    assert!(ids(&units[0]["reached"]).unwrap().contains(&2), "{reach}");
+    assert!(!ids(&units[1]["reached"]).unwrap().contains(&2), "{reach}");
+    assert_eq!(reach["unattributed"], json!([]));
+    assert_eq!(reach["complete"], true);
+    // The line has no thread name, so no single test stands for it.
+    let line =
+        fs::read_to_string(world.state.join("switched").join(&name).join("reach/1")).unwrap();
+    assert!(line.contains("2\t\t/bin/child\n"), "{line}");
+    let map = &record["commands"][RELATED]["testMap"];
+    assert!(map["unattributed"].as_array().unwrap().contains(&json!(2)));
+    let units = "./runner test --unit one --kept";
+    let plan = plan_of(&world, &record, 2);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 1,
+            tests: None,
+            complete: true,
+            command: Some(units.into()),
+        }
+    );
+    // The unit decides: `alpha` fails with the switch on, alone too, and passes alone off.
+    let before = world.calls().len();
+    let ran = world.run(
+        &record,
+        &[2],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "killed", "{}", ran[0]);
+    assert_eq!(ran[0]["path"], "switch");
+    assert_eq!(ran[0]["stoppedAt"], "test alpha ... FAILED");
+    assert_eq!(world.calls()[before], format!("2|none|0|{}", &units[9..]));
+    assert!(
+        !world.calls()[before..]
+            .iter()
+            .any(|call| call.ends_with("test --kept")),
+        "{:?}",
+        world.calls()
+    );
+}
+
+#[test]
+fn a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit() {
+    // A program that `one` left running reaches mutant 11 while `two` runs alone. The line
+    // belongs to `two`, so `two` runs for mutant 11. The record of `one` stays as it was.
+    let world = World::new("switched-orphan-next");
+    world.set("orphan-next");
+    let record = world.ready();
+    let reach = &record["commands"][RELATED]["reach"];
+    let units = reach["units"].as_array().unwrap();
+    assert!(!ids(&units[0]["reached"]).unwrap().contains(&11), "{reach}");
+    assert!(ids(&units[1]["reached"]).unwrap().contains(&11), "{reach}");
+    assert_eq!(reach["complete"], true);
+    let plan = plan_of(&world, &record, 11);
+    assert_eq!(
+        plan.reach,
+        Reach {
+            units: 1,
+            tests: None,
+            complete: true,
+            command: Some("./runner test --unit two --kept".into()),
+        }
+    );
+    let ran = world.run(
+        &record,
+        &[11],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    // `two` passes with mutant 11, so it survives by the run of the unit, never without one.
+    assert_eq!(ran[0]["outcome"], "survived");
+    assert_eq!(ran[0]["path"], "switch");
+    assert_eq!(ran[0]["reach"]["units"], 1);
+}
+
+#[test]
+fn a_program_that_writes_after_the_units_ran_makes_the_record_incomplete() {
+    // A program that `one` left running reaches mutant 5 in the `rest` run, when no unit
+    // runs alone. The unit file is empty, so the line goes to `none`.
+    let world = World::new("switched-late");
+    world.set("late");
+    let record = world.ready();
+    let reach = &record["commands"][RELATED]["reach"];
+    assert_eq!(reach["unattributed"], json!([5]));
+    assert!(
+        reach["units"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|unit| !ids(&unit["reached"]).unwrap().contains(&5)),
+        "{reach}"
+    );
+    let plan = plan_of(&world, &record, 5);
+    assert!(!plan.reach.complete);
+    // Without a complete record, mutant 5 cannot survive without a run: the whole command
+    // decides.
+    let ran = world.run(
+        &record,
+        &[5],
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert_eq!(ran[0]["outcome"], "survived");
+    assert_eq!(ran[0]["path"], "switch-whole");
+    assert_eq!(ran[0]["reach"], json!({"units":0,"complete":false}));
+}
+
+#[test]
+fn the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit() {
+    let world = World::new("switched-serial");
+    world.set("slow-units");
+    let record = world.ready();
+    let name = name_of(&record);
+    // No two runs on the copy overlapped, though each took a while.
+    assert!(!world.control.join("overlap").exists());
+    // The unit file named the unit during its run alone, and no unit in any other run.
+    let seen = unit_files(&world)
+        .into_iter()
+        .filter(|call| !call.starts_with("|"))
+        .collect::<Vec<_>>();
+    let unit_runs = seen
+        .iter()
+        .filter(|call| call.contains("--unit"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        unit_runs,
+        ["0|1|test --unit one --kept", "0|2|test --unit two --kept"]
+    );
+    assert!(
+        seen.iter()
+            .filter(|call| !call.contains("--unit"))
+            .all(|call| call.split('|').nth(1) == Some("")),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|call| call == "0||test --rest --kept"),
+        "{seen:?}"
+    );
+    // After the map, the file names no unit, so a later process writes to `none`.
+    let unit = world.state.join("switched").join(&name).join("unit");
+    assert_eq!(fs::read_to_string(unit).unwrap(), "");
 }

@@ -275,6 +275,8 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
         )),
         "{message}"
     );
+    // The mutants used the related command, so the summary gives no reason.
+    assert!(!message.contains("related unavailable"), "{message}");
     assert!(!state.join("switched").exists());
     assert!(state.join("switched.json").is_file());
     // A later call reuses every saved outcome, with the saved build as its evidence.

@@ -63,6 +63,20 @@ impl Layout {
     fn reach(&self, token: &str) -> PathBuf {
         self.switch.join("reach").join(token)
     }
+    /// The file that names the test unit that runs alone in the reach map. It is empty at
+    /// any other time.
+    fn unit(&self) -> PathBuf {
+        self.switch.join("unit")
+    }
+    /// Names the unit that runs now for a process without the variable of its unit, or no
+    /// unit with an empty value.
+    fn set_unit(&self, token: &str) -> Result<(), PackError> {
+        adlc_evidence::write_atomic(&self.unit(), token.as_bytes()).map_err(|e| {
+            error(format!(
+                "Cannot name the test unit of the switched build's reach map: {e}."
+            ))
+        })
+    }
     /// Sets the active mutant for the processes that start next.
     pub(crate) fn set_active(&self, value: &str) -> Result<(), PackError> {
         adlc_evidence::write_atomic(&self.active(), value.as_bytes()).map_err(|e| {
@@ -1071,6 +1085,7 @@ fn stages(
                 let token = form.files.as_ref().map(|_| "0");
                 if token.is_some() {
                     let _ = fs::remove_file(layout.reach("0"));
+                    layout.set_unit("")?;
                     layout.set_active(RECORD)?;
                 }
                 let began = Instant::now();
@@ -1161,11 +1176,15 @@ fn stages(
                 }
                 let began = Instant::now();
                 let _ = fs::remove_file(layout.reach(&token));
+                // The units run one after the other, so a process that has no variable and
+                // reaches a switch while this unit runs writes to this unit's record.
+                layout.set_unit(&token)?;
                 layout.set_active(RECORD)?;
                 let ran = unit_command
                     .as_deref()
                     .map(|unit| run(unit, "switched-reach", left(), Some(&token), collect()));
                 layout.set_active(OFF)?;
+                layout.set_unit("")?;
                 if matches!(&ran, Some(Ok((ran, _))) if ran.exit == Exit::TimedOut)
                     && left().is_zero()
                 {
@@ -1208,6 +1227,7 @@ fn stages(
                 }
                 let began = Instant::now();
                 let _ = fs::remove_file(layout.reach("0"));
+                layout.set_unit("")?;
                 layout.set_active(RECORD)?;
                 let ran = run(rest, "switched-reach", left(), Some("0"), collect());
                 layout.set_active(OFF)?;
@@ -1259,6 +1279,7 @@ fn stages(
                     return cut("the baseline", advanced);
                 }
                 let _ = fs::remove_file(layout.reach("0"));
+                layout.set_unit("")?;
                 layout.set_active(RECORD)?;
                 let began = Instant::now();
                 let ran = run(command, "switched-baseline", left(), Some("0"), collect());
@@ -1312,7 +1333,8 @@ fn stages(
             let outside = known.then(|| numbers_of(&others.difference(&alone).cloned().collect()));
             let mut all = numbers_of(&alone);
             all.extend(numbers_of(&others));
-            // A process without the variable of its test unit wrote here.
+            // A process without the variable of its test unit wrote here, outside the run of a
+            // unit alone.
             let none = reached(&layout.reach("none")).map(|records| numbers_of(&records));
             record["commands"][command]["reach"]["unattributed"] = json!(none);
             record["commands"][command]["reach"]["outside"] = json!(outside);
@@ -1422,7 +1444,7 @@ pub(crate) struct Plan {
 pub(crate) const MAX_TESTS_COMMAND: usize = 32 * 1024;
 
 /// The numbers that a reach list holds.
-fn ids(value: &Value) -> Option<BTreeSet<u64>> {
+pub(crate) fn ids(value: &Value) -> Option<BTreeSet<u64>> {
     value.as_array()?.iter().map(Value::as_u64).collect()
 }
 

@@ -324,6 +324,10 @@ jobs:
           node -e 'const assert = require("node:assert/strict"); assert.deepEqual(require("node:fs").readdirSync("node_modules/@mentimeter").sort(), ["adlc-next", "adlc-next-darwin-arm64"]);'
           test "$(npx --no-install adlc-next --version)" = "adlc-next $V"
 
+  # The one job that writes. It holds the release environment, so a release asks for one approval.
+  # Earlier jobs build and verify the artifacts with read-only tokens and pass them to it.
+  # The steps run in order and each one runs only when every step before it succeeded:
+  # stage the draft, publish to npm (stable versions only), then publish the draft.
   release:
     needs: [plan, npm-install, checksums, archives]
     if: needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -331,15 +335,26 @@ jobs:
     environment: release
     permissions:
       contents: write
-    timeout-minutes: 5
+      id-token: write
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          # The job token can write releases. Node downloads do not need it.
+          token: ''
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archives
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-tarballs
+          path: tarballs
       - name: Stage the verified archives
         env:
           V: ${{ needs.plan.outputs.version }}
@@ -375,46 +390,12 @@ jobs:
           fi
           actual=$(gh release view "v$V" --json assets --jq '.assets[].name' | LC_ALL=C sort)
           test "$actual" = "$expected"
-
-  npm-publish:
-    needs: [plan, npm-install, release]
-    if: needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.plan.outputs.prerelease == 'false'
-    runs-on: ubuntu-24.04
-    environment: release
-    permissions:
-      contents: read
-      id-token: write
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: npm-tarballs
-          path: tarballs
       - name: Publish platform packages, then the launcher
+        if: needs.plan.outputs.prerelease == 'false'
         env:
           V: ${{ needs.plan.outputs.version }}
         run: |
           node release/npm/pack.mjs publish "$V" tarballs
-
-  publish-release:
-    needs: [plan, release, npm-publish]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.release.result == 'success' && (needs.npm-publish.result == 'success' || (needs.npm-publish.result == 'skipped' && needs.plan.outputs.prerelease == 'true')) && needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-24.04
-    environment: release
-    permissions:
-      contents: write
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: archives

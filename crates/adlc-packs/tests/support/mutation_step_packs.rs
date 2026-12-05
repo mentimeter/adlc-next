@@ -216,6 +216,16 @@ impl Scenario {
         assert!(message.contains("src/value.unit"), "{summary}");
         assert!(!message.contains("Ignored explanations"), "{summary}");
         assert!(!message.contains(": ."), "{summary}");
+        // Mutants that ran the selected command end the summary with why. A run without
+        // mutants planned nothing, so it gives no reason.
+        let ran = !message.contains("Mutation passed: 0 selected");
+        assert_eq!(
+            message.ends_with(
+                "\nrelated unavailable: the test command does not end in a runner form that the pack knows"
+            ),
+            ran,
+            "{summary}"
+        );
     }
 }
 
@@ -1033,6 +1043,45 @@ fn mutation_step_reports_unmatched_source_in_result_and_summary() {
     assert_eq!(report["unmatched"], json!(["src/value.unit"]));
     assert_eq!(report["mutants"], json!([]));
     scenario.assert_summary_names_unmatched();
+}
+
+#[test]
+fn survivors_are_printed_as_found_and_match_the_refusal() {
+    let scenario = Scenario::new(true);
+    crate::mutation::REPORTED_SURVIVORS.with(|lines| lines.borrow_mut().clear());
+    let Verdict::NotReady { message, .. } = scenario.check(true) else {
+        panic!("the survivors need tests or explanations");
+    };
+    let printed = crate::mutation::REPORTED_SURVIVORS.with(|lines| lines.take());
+    let report = scenario.report();
+    let survivors = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "survived")
+        .collect::<Vec<_>>();
+    assert!(survivors.len() >= 2, "{report}");
+    let expected = survivors
+        .iter()
+        .map(|m| {
+            let text = |key: &str| m[key].as_str().unwrap();
+            let entry = format!(
+                "{} ({} → {})",
+                text("id"),
+                text("original"),
+                text("replacement")
+            );
+            assert!(
+                message.contains(&entry),
+                "the refusal lists `{entry}`: {message}"
+            );
+            format!("Mutant survived at {}:{}: {entry}", text("file"), m["line"])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        printed, expected,
+        "one line per survivor, in the order found"
+    );
 }
 
 #[test]

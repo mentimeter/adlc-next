@@ -555,6 +555,62 @@ fn repair_does_not_create_an_unborn_branch_commit() {
     assert!(!output.status.success());
 }
 
+/// A branch with no commit and a person's global ignore line for `.adlc/`: `start` with a
+/// request cannot commit the repair, so it names the global rule and the lines to commit.
+#[test]
+fn unborn_branch_with_a_global_ignore_names_the_rule() {
+    use adlc_conformance::core::Serve;
+    use run_documents_fixture::{Repo, ask};
+    let repo = Repo::new("start-unborn-global-ignore");
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/unborn"]);
+    repo.git(&["rm", "-rf", "--quiet", "--", "."]);
+    let home = adlc_conformance::target_scratch!("start-unborn-global-ignore-home");
+    std::fs::create_dir_all(home.path.join("config/git")).unwrap();
+    let serve = |ignore: Option<&str>| {
+        if let Some(text) = ignore {
+            std::fs::write(home.path.join("config/git/ignore"), text).unwrap();
+        }
+        let config = home.path.join("config");
+        let global = home.path.join("absent-global");
+        Serve::start_with_env(
+            std::path::Path::new(support::BIN),
+            &repo.0,
+            &[
+                ("ADLC_NEXT_STEP_TABLE", "stubs"),
+                ("HOME", home.path.to_str().unwrap()),
+                ("XDG_CONFIG_HOME", config.to_str().unwrap()),
+                ("GIT_CONFIG_GLOBAL", global.to_str().unwrap()),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+            ],
+        )
+        .unwrap()
+    };
+
+    let mut hostile = serve(Some(".adlc/\n"));
+    let reply = ask(&mut hostile, "start");
+    drop(hostile);
+    assert_refusal(&reply, "run-documents-ignored");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("git/ignore:1:.adlc/"), "{reply}");
+    assert!(message.contains("no commit"), "{reply}");
+    let next = reply["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("!/.adlc/changes/**"), "{next}");
+    assert!(next.contains("Commit .gitignore"), "{next}");
+    assert!(!repo.0.join(".gitignore").exists());
+    let head = repo
+        .command("git")
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(!head.status.success(), "start made the first commit");
+
+    // Without the global line, the same start succeeds.
+    std::fs::remove_file(home.path.join("config/git/ignore")).unwrap();
+    let mut plain = serve(None);
+    let reply = ask(&mut plain, "start");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
 #[test]
 fn personal_session_title_is_scrubbed_and_bounded_on_start_and_next() {
     let settings = ".git/personal/settings.json";
