@@ -22,6 +22,7 @@ mod folder;
 mod git;
 mod home;
 mod lexer;
+mod python;
 mod reads;
 mod signing;
 mod transfer;
@@ -32,6 +33,7 @@ pub use folder::{code_parts, could_form, line_folders};
 use git::*;
 pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;
+pub(crate) use python::*;
 pub(crate) use reads::*;
 pub(crate) use signing::*;
 pub(crate) use transfer::*;
@@ -6717,6 +6719,11 @@ fn program_targets(
         {
             Ok(Vec::new())
         }
+        // Inline code that the proof reads writes only the literal files it opens for
+        // writing (contract section 8, "Inline Python reads").
+        "python3" | "python" => literal_texts(args)
+            .and_then(|texts| inline_python(&texts))
+            .ok_or_else(|| program.to_string()),
         other => Err(other.to_string()),
     }
 }

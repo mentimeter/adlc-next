@@ -473,12 +473,14 @@ pub(crate) fn decide_guarded(
         parts.remove(0);
         args["workdir"] = Value::String(ctx.root.clone());
     }
-    let last = parts.len().saturating_sub(1);
     let every_part_passes = parts.iter().enumerate().all(|(index, part)| {
-        // The verb changes the run's step, which an earlier part's decision reads. So it
-        // comes last, and only once.
-        if index == last
-            && let Some(verb) = agent_verb(part)
+        // The verb changes the run's step, which a later part's decision reads. So it
+        // comes once, and only parts that read no state of the run may follow it, such as
+        // `date` (contract section 8, "Agent verbs in a command list").
+        if let Some(verb) = agent_verb(part)
+            && parts[index + 1..]
+                .iter()
+                .all(|later| crate::shell::reads_no_state(later))
         {
             return agent_tool(verb) == Decision::Allow;
         }
@@ -2327,13 +2329,16 @@ fn decide_unknown(
     if what == "shell command"
         && let Some(name) = args["command"].as_str().and_then(shell::inline_interpreter)
     {
+        let mut next = "Use write, edit or apply_patch for that path instead of inline code. These tools change a file that the step may write.".to_string();
+        if name.starts_with("python") {
+            next.push_str(INLINE_PYTHON_NEXT);
+        }
         return deny(
             format!(
                 "Cannot find what this shell command writes: the core does not read inline `{name}` code for the files it writes, and step `{}` {limit}.",
                 ctx.step
             ),
-            "Use write, edit or apply_patch for that path instead of inline code. These tools change a file that the step may write."
-                .into(),
+            next,
         );
     }
     let next = match args["command"].as_str().filter(|_| what == "shell command") {
@@ -2788,6 +2793,10 @@ fn repair_path(
 
 /// The next action for a write outside the repository. Agents often reach for a scratch folder
 /// such as the system temp folder, so the action names where notes may go instead.
+/// The part of the next action for refused inline Python that names the form the guard reads
+/// (contract section 8, "Inline Python reads").
+const INLINE_PYTHON_NEXT: &str = " To read files, or to write a file named as one string literal, run `python3 -I -c '…'` and use only the modules json, re, sys, math, collections and itertools, with no eval, exec or getattr.";
+
 /// When the harness names a usable scratchpad, the action names it first.
 fn outside_next(ctx: &StepContext) -> String {
     let scratchpad = ctx
