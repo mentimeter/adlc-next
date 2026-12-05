@@ -13,7 +13,7 @@ after it replaces the binary. Both respect a disabled integration. See
 
 | File | Installed at |
 |---|---|
-| [`index.ts`](index.ts), [`package.json`](package.json), `binary.json` | `<config>/plugins/adlc-next/` |
+| [`index.ts`](index.ts), [`undo.mjs`](undo.mjs), [`package.json`](package.json), `binary.json` | `<config>/plugins/adlc-next/` |
 | [Report skill](skills/adlc-next-report-issue/SKILL.md) | `<config>/skills/adlc-next-report-issue/` |
 | Personal settings skill | `<config>/skills/adlc-next-user-config/` |
 
@@ -86,6 +86,8 @@ cargo test -p adlc-core --test adapter_ops --test opencode_adapter --test doctor
 cargo test -p adlc-core --test dispatch_vectors
 cargo test -p adlc-conformance adapter_binary_missing
 ```
+
+[`index.ts`](index.ts) only registers the OpenCode hooks. [`undo.mjs`](undo.mjs) holds what each hook does.
 
 Node runs `index.ts` as plain JavaScript, without a TypeScript loader. Without Node, the local shim tests print a
 skip. In CI, they fail instead.
