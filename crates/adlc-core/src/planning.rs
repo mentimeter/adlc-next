@@ -490,7 +490,10 @@ fn check_with_ticket_write(
         Err(plan::CheckError::Problems(problems)) => Err(problems),
         Ok(progress) => Ok(progress),
     };
-    if let Err(error) = check_answer_sources(ctx.top, ctx.run, ctx.answers) {
+    if let Err(error) = check_answer_sources(ctx.top, ctx.run, ctx.answers).and_then(|()| {
+        let shown = shown_questions(ctx.state_dir, ctx.run)?;
+        check_shown_questions(ctx.top, ctx.run, ctx.answers, &shown)
+    }) {
         return Outcome::NotReady {
             message: error.message,
             next: error.next,
@@ -743,6 +746,74 @@ pub(crate) fn check_answer_sources(
                     ),
                     format!("Restore by to {by} for {}, then call done.", decision.id),
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The planner questions as the core first showed them, from run state outside the change folder.
+fn shown_questions(
+    state_dir: &std::path::Path,
+    run: &str,
+) -> Result<std::collections::BTreeMap<String, Question>, crate::refusal::Refusal> {
+    crate::state::load_from_dir(state_dir, run).map(|st| st.planning_questions)
+}
+
+fn changed_question(id: &str, what: &str, file: &str) -> crate::refusal::Refusal {
+    crate::refusal::Refusal::new(
+        "not-ready",
+        format!(
+            "Decision {id}: the {what} in {file} differs from the question the core showed when it was answered."
+        ),
+        format!(
+            "Restore the text and options of {id} in {file} exactly as they were asked, then call done. To ask something different, add a new question with a new id."
+        ),
+    )
+}
+
+/// An answered planner question stays bound to the text and options that the core showed.
+/// Compares `ticket.json` and `questions.json` with the record in run state. Ids without a
+/// record are left to the other plan checks.
+pub(crate) fn check_shown_questions(
+    top: &std::path::Path,
+    run: &str,
+    answers: &[crate::state::Answer],
+    shown: &std::collections::BTreeMap<String, Question>,
+) -> Result<(), crate::refusal::Refusal> {
+    let folder = top.join(format!(".adlc/changes/{run}"));
+    let ticket = adlc_ticket::ticket::load(&folder.join("ticket.json"), run).ok();
+    // Ordinary schema and missing-file feedback belongs to check_plan.
+    let listed: Vec<serde_json::Value> = std::fs::read(folder.join("questions.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    for answer in answers
+        .iter()
+        .filter(|a| crate::answer_choice::is_planner_question(&a.question))
+    {
+        let id = answer.question.as_str();
+        let Some(question) = shown.get(id) else {
+            continue;
+        };
+        if let Some(ticket) = &ticket
+            && adlc_ticket::ticket::decisions(ticket)
+                .iter()
+                .any(|d| d.id == id && d.question != question.text)
+        {
+            return Err(changed_question(id, "question text", "ticket.json"));
+        }
+        for entry in listed.iter().filter(|entry| entry["id"] == id) {
+            if entry["text"].as_str() != Some(question.text.as_str()) {
+                return Err(changed_question(id, "question text", "questions.json"));
+            }
+            let options: Option<Vec<&str>> = entry["options"]
+                .as_array()
+                .map(|options| options.iter().map(|o| o.as_str()).collect())
+                .and_then(|options: Vec<Option<&str>>| options.into_iter().collect());
+            let expected: Vec<&str> = question.options.iter().map(String::as_str).collect();
+            if options.as_ref() != Some(&expected) {
+                return Err(changed_question(id, "options", "questions.json"));
             }
         }
     }

@@ -1961,6 +1961,7 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
         return Err(planning::problems(errors));
     }
     planning::check_answer_sources(&repo.top, run, &st.answers)?;
+    planning::check_shown_questions(&repo.top, run, &st.answers, &st.planning_questions)?;
     Ok(plan)
 }
 
