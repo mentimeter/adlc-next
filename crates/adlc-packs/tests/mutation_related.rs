@@ -523,3 +523,45 @@ fn a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn one_off_reply_records_the_time_of_each_stage() {
+    let scratch = cargo_workspace("related-cargo-stages", false);
+    let result = cargo_mutation_with(
+        &scratch.path,
+        "cargo test -p base -p app",
+        "base/src/lib.rs",
+    );
+    let stages = &result["stages"];
+    let ms = |name: &str| {
+        stages[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {result}"))
+    };
+    let sequential = [
+        "syntaxMs",
+        "baselineMs",
+        "relatedMs",
+        "coverageMs",
+        "switchedMs",
+        "mutantsMs",
+        "cleanupMs",
+    ];
+    assert!(ms("baselineMs") > 0, "{result}");
+    // The stages run one after the other inside the reply.
+    assert!(
+        sequential.iter().map(|name| ms(name)).sum::<u64>() <= ms("totalMs"),
+        "{result}"
+    );
+    // Each mutant's time is a part of the mutant loop, and the recheck proofs are a part of
+    // each mutant's time.
+    let mutants: u64 = result["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mutant| mutant["ms"].as_u64().unwrap_or(0))
+        .sum();
+    assert!(mutants <= ms("mutantsMs"), "{result}");
+    assert!(ms("recheckMs") <= mutants, "{result}");
+}

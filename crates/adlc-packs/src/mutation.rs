@@ -354,7 +354,10 @@ impl Runner for CommandRunner<'_> {
                 // No time now. A later mutant asks again.
                 continue;
             }
-            let ran = self.run_tests(&alone, timeout)?;
+            let proof = Instant::now();
+            let ran = self.run_tests(&alone, timeout);
+            self.rechecks.proof_time += proof.elapsed();
+            let ran = ran?;
             let proven = ran.exit == Exit::Code(0)
                 && ran
                     .tail
@@ -642,7 +645,7 @@ fn baseline(
     deadline: Instant,
     packs: &[(&Pack, Vec<String>)],
 ) -> Result<Duration, PackError> {
-    baseline_watched(top, command, deadline, packs, None).map(|(took, _)| took)
+    baseline_watched(top, command, deadline, packs, None).map(|baseline| baseline.took)
 }
 
 /// The failed-test line of the first pack that has one. A command with a `--` word passes
@@ -706,6 +709,16 @@ fn passed_tests(
     all
 }
 
+/// The selected baseline of one call: its syntax check and its test command on the unmutated tree.
+struct Baseline {
+    /// The time of the test command.
+    took: Duration,
+    /// The time of the syntax check before it.
+    syntax: Duration,
+    /// The names of the passed tests that `run_baseline_tests` keeps.
+    passed: Option<Vec<String>>,
+}
+
 /// As `baseline`, and the names of the passed tests that `run_baseline_tests` keeps.
 fn baseline_watched(
     top: &Path,
@@ -713,8 +726,10 @@ fn baseline_watched(
     deadline: Instant,
     packs: &[(&Pack, Vec<String>)],
     stop: Option<&manifest::StopAt>,
-) -> Result<(Duration, Option<Vec<String>>), PackError> {
+) -> Result<Baseline, PackError> {
+    let syntax = Instant::now();
     baseline_syntax(top, deadline, packs)?;
+    let syntax = syntax.elapsed();
     let budget_cut = || {
         PackError::new(
             "The mutation step budget ran out before the baseline could finish.",
@@ -740,7 +755,11 @@ fn baseline_watched(
             ).with_cause("baseline-failed"));
         }
     }
-    Ok((started.elapsed(), names))
+    Ok(Baseline {
+        took: started.elapsed(),
+        syntax,
+        passed: names,
+    })
 }
 fn baseline_syntax(
     top: &Path,
@@ -892,7 +911,9 @@ pub fn mutate_reply(input: &Value) -> Value {
             .ok_or_else(|| error(format!("Unknown built-in pack `{id}`.")))?;
         let state = top.join(".adlc/mutation-conformance");
         adlc_mutator::recover(top, &state).map_err(engine_error)?;
-        let deadline = Instant::now() + crate::steps::STEP_BUDGET;
+        let started = Instant::now();
+        let deadline = started + crate::steps::STEP_BUDGET;
+        let mut stages = StageTimes::default();
         let mut inputs = Vec::new();
         let mut skipped = Vec::new();
         for entry in changed {
@@ -935,14 +956,21 @@ pub fn mutate_reply(input: &Value) -> Value {
             vec![(pack, files)]
         };
         let packs = std::slice::from_ref(pack);
-        let (baseline, passed) = baseline_watched(
+        let Baseline {
+            took: baseline,
+            syntax,
+            passed,
+        } = baseline_watched(
             top,
             command,
             deadline,
             &syntax_packs,
             stop_at(packs, command),
         )?;
+        stages.syntax = syntax;
+        stages.baseline = baseline;
         let mut related_baselines = serde_json::Map::new();
+        let related_started = Instant::now();
         // The one-off reply has no run base, so it cannot prove a package script unchanged.
         let prepared = related::prepare_plans(
             top,
@@ -958,7 +986,9 @@ pub fn mutate_reply(input: &Value) -> Value {
             },
             || Ok(()),
         )?;
+        stages.related = related_started.elapsed();
         let mut coverage = serde_json::Map::new();
+        let coverage_started = Instant::now();
         // The one-off reply measures coverage only when the caller asks for it.
         if input["coverage"] == true {
             coverage::measure(
@@ -978,7 +1008,10 @@ pub fn mutate_reply(input: &Value) -> Value {
                 || Ok(()),
             )?;
         }
+        stages.coverage = coverage_started.elapsed();
+        let cleanup = Instant::now();
         let _ = fs::remove_dir_all(state.join("coverage"));
+        stages.cleanup += cleanup.elapsed();
         let subsets = coverage::subsets(&prepared, command, &generated.mutants, "", &coverage);
         // The one-off reply uses the switched build only when the caller asks for it.
         let mut switched_record = Value::Null;
@@ -988,8 +1021,11 @@ pub fn mutate_reply(input: &Value) -> Value {
             // The folder is new for each reply, so no stage is reused. It lies beside the
             // repository, so the reply leaves no file in it.
             let folder = one_off_switched(top)?;
+            let cleanup = Instant::now();
             let _ = fs::remove_dir_all(&folder);
-            let stages = switched::prepare(
+            stages.cleanup += cleanup.elapsed();
+            let switched_started = Instant::now();
+            let prepared_stages = switched::prepare(
                 &switched::Prepare {
                     top,
                     state: &folder,
@@ -1007,7 +1043,8 @@ pub fn mutate_reply(input: &Value) -> Value {
                         .map_err(engine_error)
                 },
             )?;
-            if stages == switched::Stages::Done {
+            stages.switched = switched_started.elapsed();
+            if prepared_stages == switched::Stages::Done {
                 build = switched::Build::new(
                     &folder,
                     &prepared,
@@ -1038,22 +1075,68 @@ pub fn mutate_reply(input: &Value) -> Value {
             decided_by: None,
             stopped_at: None,
         };
-        adlc_mutator::run(
+        let mutants_started = Instant::now();
+        let ran = adlc_mutator::run(
             top,
             &state,
             &mut generated.mutants,
             deadline,
             timeout(baseline),
             &mut runner,
-        )
-        .map_err(|error| runner.into_pack_error(error))?;
+        );
+        stages.mutants = mutants_started.elapsed();
+        stages.recheck = runner.rechecks.proof_time;
+        ran.map_err(|error| runner.into_pack_error(error))?;
         if input["switched"] == true {
+            let cleanup = Instant::now();
             let _ = fs::remove_dir_all(one_off_switched(top)?);
+            stages.cleanup += cleanup.elapsed();
         }
+        stages.total = started.elapsed();
         Ok(
-            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record}),
+            json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record,"stages":stages.to_json()}),
         )
     })
+}
+
+/// The wall time of each stage of a one-off reply.
+#[derive(Debug, Default)]
+struct StageTimes {
+    /// The baseline syntax check on the unmutated tree.
+    syntax: Duration,
+    /// The selected test command on the unmutated tree.
+    baseline: Duration,
+    /// The related plans, with their listings, same-build checks and related baselines.
+    related: Duration,
+    /// The coverage measurement.
+    coverage: Duration,
+    /// The stages of the switched build.
+    switched: Duration,
+    /// The mutant loop, with the recheck proofs.
+    mutants: Duration,
+    /// The recheck proofs on the restored tree. They are a part of the `ms` of each mutant.
+    recheck: Duration,
+    /// The removal of the coverage and switched build folders.
+    cleanup: Duration,
+    /// The whole reply after the mutants were generated.
+    total: Duration,
+}
+
+impl StageTimes {
+    fn to_json(&self) -> Value {
+        let ms = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+        json!({
+            "syntaxMs": ms(self.syntax),
+            "baselineMs": ms(self.baseline),
+            "relatedMs": ms(self.related),
+            "coverageMs": ms(self.coverage),
+            "switchedMs": ms(self.switched),
+            "mutantsMs": ms(self.mutants),
+            "recheckMs": ms(self.recheck),
+            "cleanupMs": ms(self.cleanup),
+            "totalMs": ms(self.total),
+        })
+    }
 }
 
 /// The state folder of the switched build of a one-off reply: a folder beside the repository.
@@ -2231,7 +2314,11 @@ fn mutation_check(
                 serde_json::from_value::<Vec<String>>(saved["passedTests"].clone()).ok(),
             )
         } else {
-            let (duration, passed) = baseline_watched(
+            let Baseline {
+                took: duration,
+                passed,
+                ..
+            } = baseline_watched(
                 ctx.top,
                 &command,
                 ctx.deadline,
