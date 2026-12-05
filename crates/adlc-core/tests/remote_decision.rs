@@ -2079,3 +2079,99 @@ fn a_delegated_run_records_its_delegation_in_the_closing_statement() {
     );
     assert!(!names.iter().any(|name| name == "run-grant"), "{names:?}");
 }
+
+/// The owner countersigns the closing statement that origin holds (contract §10, "Owner
+/// countersignature"). The decision goes to the ref that the gate reads for that exact
+/// commit. The run never acts on a countersignature, wherever its ref is.
+#[test]
+fn the_owner_countersigns_the_closing_statement_and_the_run_does_not_act_on_it() {
+    let Some(world) = World::new("countersign") else {
+        return;
+    };
+    let (mut model, run, _) = world.started_reply_on(Model::new("countersign"), json!({}));
+    let clone = world.owner_clone("countersign");
+    let key = world.owner_key.to_str().unwrap();
+    let args = ["countersign", "--remote", "--run", &run, "--key", key];
+    // A run without a certificate on origin has nothing to countersign.
+    let refused = world.owner(&clone, &args, "countersign");
+    assert_eq!(refused["ok"], false, "{refused}");
+    let listed = run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/countersign"]);
+    assert_eq!(listed, "");
+
+    close_stubs(&mut model, &run);
+    let tip = run_git(
+        &model.repo,
+        &[],
+        &["rev-parse", &format!("refs/adlc/cert/{run}")],
+    );
+    run_git(
+        &model.repo,
+        &[],
+        &[
+            "push",
+            "-q",
+            world.bare.to_str().unwrap(),
+            &format!("refs/adlc/cert/{run}:refs/adlc/cert/{run}"),
+        ],
+    );
+    let signed = world.owner(&clone, &args, "countersign");
+    assert_eq!(signed["ok"], true, "{signed}");
+    assert_eq!(signed["action"], "countersign", "{signed}");
+    let reference = format!("refs/adlc/countersign/{run}/{tip}");
+    assert_eq!(signed["ref"], reference, "{signed}");
+    let decision = decision_on_origin(&world, &reference);
+    assert_eq!(decision["action"], "countersign", "{decision}");
+    assert_eq!(decision["commit"], tip, "{decision}");
+    assert_eq!(
+        decision["question"],
+        format!("countersign-{}", &tip[..12]),
+        "{decision}"
+    );
+    assert!(decision.get("plan").is_none(), "{decision}");
+    assert!(decision.get("signer").is_none(), "{decision}");
+    let seconds =
+        |name: &str| adlc_signals::remote::seconds(decision[name].as_str().unwrap()).unwrap();
+    assert_eq!(
+        seconds("expires") - seconds("issued"),
+        7 * 24 * 60 * 60,
+        "{decision}"
+    );
+    // A second signature for the same closing statement replaces the first one.
+    let again = world.owner(&clone, &args, "countersign");
+    assert_eq!(again["ok"], true, "{again}");
+    assert_ne!(again["commit"], signed["commit"], "{again}");
+    let on_origin = run_git(&world.bare, &[], &["rev-parse", &reference]);
+    assert_eq!(on_origin, again["commit"].as_str().unwrap());
+
+    // An agent with push rights puts the countersignature among the run's decisions. The
+    // run refuses it and changes nothing.
+    let bytes = run_git(
+        &world.bare,
+        &[],
+        &["cat-file", "blob", &format!("{reference}:decision.json")],
+    );
+    let signature = run_git(
+        &world.bare,
+        &[],
+        &[
+            "cat-file",
+            "blob",
+            &format!("{reference}:decision.json.sig"),
+        ],
+    );
+    let bytes = format!("{bytes}\n");
+    let id = adlc_signals::remote::id(bytes.as_bytes());
+    world.push_files(
+        &run,
+        &format!("20991231T235959Z-{id}"),
+        bytes.as_bytes(),
+        format!("{signature}\n").as_bytes(),
+    );
+    let before = adlc_evidence::read_chain(&model.repo, &run).unwrap().len();
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["remote-action"], "{reply}");
+    assert_eq!(
+        adlc_evidence::read_chain(&model.repo, &run).unwrap().len(),
+        before
+    );
+}

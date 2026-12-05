@@ -1087,6 +1087,26 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "gate/countersign.jsonl",
+        id_prefix: "countersign.",
+        fields: &[
+            // Keys that the vector adds to the base config's humanGates section.
+            opt("baseConfig", Ty::Obj),
+            // The organisation policy file of the trusted base, as a JSON object.
+            opt("policy", Ty::Obj),
+            // The source of the person's plan approval. Absent: remote.
+            opt("approval", Ty::OneOf(&["remote", "terminal"])),
+            // A feedback round and its source. Absent: none.
+            opt("round", Ty::OneOf(&["none", "remote", "terminal"])),
+            // The gate mode. Absent: enforce.
+            opt("mode", Ty::OneOf(&["warn", "enforce"])),
+            // The owner's countersignature on origin. Absent: none.
+            opt("countersign", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: countersign,
+    },
+    Spec {
         file: "gate/test-growth.jsonl",
         id_prefix: "growth.",
         fields: &[
@@ -2219,6 +2239,7 @@ pub const SPECS: &[Spec] = &[
                             "answer",
                             "update-core",
                             "delegate",
+                            "countersign",
                         ]),
                     ),
                     opt("question", Ty::Str),
@@ -2484,6 +2505,8 @@ pub const SPECS: &[Spec] = &[
                     opt("configured", Ty::Bool),
                     opt("level", Ty::OneOf(&["strict", "standard", "autonomous"])),
                     opt("values", Ty::Obj),
+                    opt("remoteApprovalRequired", Ty::Bool),
+                    opt("ownerCountersignRequired", Ty::Bool),
                     opt("error", Ty::OneOf(&["config-invalid"])),
                 ],
                 "expect",
@@ -3293,6 +3316,46 @@ fn gate_verdict(expect: &Value) -> Result<(), String> {
         return Err("expect.finding is required with verdict fail, and only then".into());
     }
     Ok(())
+}
+
+/// The owner's countersignature of a `gate/countersign.jsonl` vector (§10, "Owner
+/// countersignature"). Each key changes one part of a countersignature that holds.
+fn countersign(v: &Value) -> Result<(), String> {
+    if let Some(countersign) = v.get("countersign") {
+        check_fields(
+            countersign,
+            &[
+                // The signing key: the listed owner key, or another key.
+                opt("key", Ty::OneOf(&["owner", "other"])),
+                // The SSH namespace of the signature.
+                opt("namespace", Ty::OneOf(&["remote", "grant"])),
+                opt("action", Ty::OneOf(&["countersign", "stop"])),
+                opt("run", Ty::OneOf(&["this", "other"])),
+                opt("repository", Ty::NonEmptyStr),
+                // The commit that the decision names, and the commit whose ref holds it.
+                opt(
+                    "commit",
+                    Ty::OneOf(&["tip", "parent", "previous-certificate"]),
+                ),
+                opt("ref", Ty::OneOf(&["tip", "previous-certificate"])),
+                opt("publication", Ty::OneOf(&["canonical", "mirror", "split"])),
+                opt("shape", Ty::OneOf(&["valid", "extra-file", "parent"])),
+                // A decision file with an unknown key.
+                opt("invalid", Ty::Bool),
+                opt("issued", Ty::NonEmptyStr),
+                opt("expires", Ty::NonEmptyStr),
+            ],
+            "countersign",
+        )?;
+        let previous = |key: &str| countersign[key] == "previous-certificate";
+        if (previous("commit") || previous("ref"))
+            && v["round"] != "remote"
+            && v["round"] != "terminal"
+        {
+            return Err("a previous certificate needs a feedback round".into());
+        }
+    }
+    gate_verdict(&v["expect"])
 }
 
 /// Changed tickets of a stacked pull request and the run the gate chooses (§10).
