@@ -959,6 +959,19 @@ A signal reason names the cause when no judge answered:
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harness"` pin the reply check.
 
+#### No judge at `start`
+
+When `signals.json` records `judge: "unavailable"`, the `start` reply has a `notice`. The notice says:
+
+- that no signal judge is available: no provider key is set, and the harness runs no judge subagent;
+- which signals `start` added without a judgment, by the `judge not configured` reasons in the table above, and that
+  the run takes the steps that they switch on. With no such signal, it says that `start` decided the signals by rules
+  alone;
+- how to make the judge available: set `AI_GATEWAY_API_KEY`, or `ADLC_JUDGE_URL` with `ADLC_JUDGE_API_KEY`, where the
+  agent starts, then start a new run. It names `adlc-next doctor`.
+
+The notice does not change the signals or the steps. Without a judge, the lane choice stays conservative.
+
 #### A Done-when list without a judge
 
 When no judge exists, a request with an explicit Done-when list does not get `unclear-request` from the request
@@ -4807,6 +4820,12 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
   run's other statements stay evidence-only. It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
+
+**Judge in a cloud session.** In a Claude Code cloud session (§8, "The `adlc_next` MCP tool"), the harness runs no
+judge subagent. When `AI_GATEWAY_API_KEY` is not set, and `ADLC_JUDGE_URL` with `ADLC_JUDGE_API_KEY` is not set, doctor
+prints a `judge: missing:` line after the `gateway` line. It says that `start` then adds the judged signals without a
+judgment (§5, "No judge at `start`"). Its fix adds `AI_GATEWAY_API_KEY` to the cloud environment. Outside a cloud
+session, doctor prints no `judge` line. The line does not fail doctor.
 
 **Signing problems.** Doctor prints a `git-signing: missing:` line in place of `git-signing: ok` for each signing
 problem that it finds. When git has no supported key, the lines come after the `git-signing: missing:` line of the key.
