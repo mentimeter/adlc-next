@@ -463,7 +463,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
-        "approve" | "stop" | "archive" | "reopen" | "answer" | "update"
+        "approve" | "stop" | "archive" | "reopen" | "answer" | "update" | "delegate"
             if rest.iter().any(|arg| arg == "--remote") =>
         {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
@@ -471,6 +471,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "archive" => {
             return Err(usage(
                 "archive works only with --remote: adlc-next archive --remote --run ID [--key PATH]. In a chat, ask for the confirm action with kind archive.",
+            ));
+        }
+        "delegate" => {
+            return Err(usage(
+                "delegate works only with --remote, in the owner's own clone: adlc-next delegate --remote --run ID [--key PATH].",
             ));
         }
         "dashboard" | "dash" => {
@@ -1075,7 +1080,7 @@ fn approve_chat() -> i32 {
 
 /// `approve --remote BRANCH`, `stop --remote`, `archive --remote`, `reopen --remote
 /// ITEM...`, `answer --remote --generation G --answers N QUESTION ANSWER` and `update --remote
-/// --target TARGET TAG`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on
+/// --target TARGET TAG` and `delegate --remote`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on
 /// a run from another machine").
 fn remote_decision(
     verb: &str,
@@ -1095,6 +1100,7 @@ fn remote_decision(
         "update" => {
             "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."
         }
+        "delegate" => "Use delegate --remote --run ID [--key PATH].",
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -1164,6 +1170,7 @@ fn remote_decision(
         "reopen" => Action::Reopen,
         "answer" => Action::Answer,
         "update" => Action::UpdateCore,
+        "delegate" => Action::Delegate,
         _ => Action::Archive,
     };
     let reply = if eval {

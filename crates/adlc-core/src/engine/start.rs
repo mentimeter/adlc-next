@@ -889,6 +889,16 @@ impl Engine {
             if !st.eval {
                 grant_notice = self.bind_grant(repo, &st, obj)?;
             }
+            // The run key, made and published before the run's first statement, so that
+            // the owner can delegate it for a run without a person's remote plan approval
+            // (contract §9.3, "Delegated run signers").
+            let delegate_elsewhere = if st.eval {
+                None
+            } else {
+                adlc_evidence::with_git_deadline(None, || {
+                    crate::run_signer::offer_at_start(repo, &st)
+                })
+            };
             if let Some(mode) = &self.eval {
                 if phased {
                     // Eval settlement can sign or write refs; do not kill its children.
@@ -908,6 +918,12 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
+            let delegate_notice = delegate_elsewhere
+                .as_ref()
+                .and_then(|elsewhere| elsewhere["text"].as_str().map(str::to_string));
+            if let Some(elsewhere) = delegate_elsewhere {
+                reply["delegateElsewhere"] = elsewhere;
+            }
             let route_notice =
                 crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
             // A base key that this core does not know: the core is older than the repository.
@@ -921,6 +937,7 @@ impl Engine {
                 base_tests_notice,
                 issue_notice,
                 grant_notice,
+                delegate_notice,
                 route_notice,
                 core_notice,
                 build_notice,

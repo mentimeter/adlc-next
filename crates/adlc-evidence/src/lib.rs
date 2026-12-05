@@ -107,9 +107,9 @@ pub use sign::{
     signature_header, signature_shaped, validate_eval_key, windows_path,
 };
 pub use signer::{
-    Delegation, SIGNER_FILE, delegable, delegated_outcome, fetch_origin_signer, generate_run_key,
-    judge_delegated, judging_delegation, publish_signer, run_public_key, signed_by, signer_ref,
-    valid_signer_key,
+    Delegation, MAX_SIGNER_DELEGATIONS, SIGNER_DELEGATIONS_EVIDENCE, SIGNER_FILE, delegable,
+    delegated_outcome, fetch_origin_signer, generate_run_key, judge_delegated, judging_delegation,
+    publish_signer, run_public_key, signed_by, signer_ref, valid_signer_key,
 };
 pub use statement::*;
 pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};

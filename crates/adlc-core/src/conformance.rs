@@ -224,6 +224,8 @@ fn signing_reply(input: &Value) -> Value {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .into(),
+                // A delegation from the owner's `delegate` decision names its issue time.
+                from: d.get("from").and_then(Value::as_str).map(str::to_string),
             });
             adlc_evidence::delegated_outcome(
                 outcome,

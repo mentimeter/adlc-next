@@ -638,7 +638,7 @@ fn join_continuations(text: &str, continuations: &[&str]) -> String {
 
 /// Reserved `adlc-next` verbs that the shell reader marks only in shell commands. In a
 /// message, `adlc-next grant` or `adlc-next confirm` is an action too.
-const MESSAGE_RESERVED_VERBS: &[&str] = &["grant", "confirm", "reopen", "archive"];
+const MESSAGE_RESERVED_VERBS: &[&str] = &["grant", "confirm", "reopen", "archive", "delegate"];
 
 /// Whether `text` holds the program word and a verb of [`MESSAGE_RESERVED_VERBS`].
 fn message_reserved_words(text: &str) -> bool {
@@ -802,6 +802,7 @@ pub(crate) enum SigningDenial {
     LaunchPath,
     GrantVerb,
     ArchiveVerb,
+    DelegateVerb,
     ReopenVerb,
     RemoteAnswerVerb,
     Command,

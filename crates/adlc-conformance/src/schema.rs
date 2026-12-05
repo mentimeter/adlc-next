@@ -2174,6 +2174,7 @@ pub const SPECS: &[Spec] = &[
                             "reopen",
                             "answer",
                             "update-core",
+                            "delegate",
                         ]),
                     ),
                     opt("question", Ty::Str),
@@ -2270,7 +2271,13 @@ pub const SPECS: &[Spec] = &[
             if v.get("delegation").is_some() {
                 check_fields(
                     &v["delegation"],
-                    &[req("key", Ty::NonEmptyStr), req("expires", Ty::NonEmptyStr)],
+                    &[
+                        req("key", Ty::NonEmptyStr),
+                        req("expires", Ty::NonEmptyStr),
+                        // The issue time of the owner's `delegate` decision. Absent for a
+                        // delegation in a remote plan approval.
+                        opt("from", Ty::NonEmptyStr),
+                    ],
                     "delegation",
                 )?;
             }
