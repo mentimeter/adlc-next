@@ -170,6 +170,54 @@ jobs:
         shell: bash
         run: bash scripts/ci-conformance.sh
 
+  # TEMPORARY: loop jobs that prove the Windows fixes of one batch. Manual runs only.
+  # Remove this job before the pull request merges.
+  windows-loops:
+    name: on request / loop (windows-latest, ${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: opencode-1
+            run: cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 22 --stress-count 25 --no-fail-fast
+          - name: opencode-2
+            run: cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 22 --stress-count 25 --no-fail-fast
+          - name: held-output-1
+            run: cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 17 --no-fail-fast
+          - name: held-output-2
+            run: cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 17 --no-fail-fast
+          - name: held-output-3
+            run: cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 17 --no-fail-fast
+          - name: typescript-load-1
+            run: cargo nextest run --locked --profile ci -p adlc-core --test typescript_lifecycle --test signals --test run_passes_gate -E 'test(=scripted_typescript_plan_red_build_static_mutation_and_explanations) | test(=sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate) | test(=committed_test_first_passes_verify)' --stress-count 13 --no-fail-fast
+          - name: typescript-load-2
+            run: cargo nextest run --locked --profile ci -p adlc-core --test typescript_lifecycle --test signals --test run_passes_gate -E 'test(=scripted_typescript_plan_red_build_static_mutation_and_explanations) | test(=sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate) | test(=committed_test_first_passes_verify)' --stress-count 13 --no-fail-fast
+          - name: gpg
+            run: |
+              where.exe gpg || true
+              gpg --version || true
+              git --exec-path
+              ls "$(dirname "$(dirname "$(git --exec-path)")")/../usr/bin/gpg.exe" || true
+              cargo nextest run --locked --profile ci -p adlc-evidence --test sign -E 'test(=git_gpg_signs_verifies_without_overriding_user_config)' --stress-count 5 --no-fail-fast --no-capture
+    concurrency:
+      group: ci-platforms-windows-loops-${{ matrix.name }}-${{ github.run_id }}
+      cancel-in-progress: true
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: loop
+        shell: bash
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
+        run: ${{ matrix.run }}
+
   windows:
     name: on request / rust (windows-latest)
     needs: [windows-lint, windows-tests, windows-conformance]
