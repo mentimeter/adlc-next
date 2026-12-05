@@ -2727,7 +2727,7 @@ fn check_write_target(
         Err(ResolveError::Path(PathError::OutsideRoot { .. }))
             if scratchpad && scratchpad_write(ctx, target, directory) =>
         {
-            return None;
+            return cargo_config_denial(ctx, &target.raw);
         }
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
@@ -2749,6 +2749,11 @@ fn check_write_target(
             return Some(git_dir_denial(ctx, path));
         }
     }
+    for path in std::iter::once(&target.raw).chain(&frozen_paths(ctx, &paths)) {
+        if let Some(denial) = cargo_config_denial(ctx, path) {
+            return Some(denial);
+        }
+    }
     match repair_path(ctx, &paths, test_config_repair) {
         Ok(true) => return None,
         Ok(false) => {}
@@ -2767,6 +2772,40 @@ fn check_write_target(
         return Some(outside_step(ctx, path));
     }
     None
+}
+
+/// Whether a segment of `path` names a Cargo config folder: `.cargo`, or its short name
+/// `cargo~N`, in any letter case, with trailing dots or spaces, or with a `:` stream suffix.
+fn names_cargo_config_folder(path: &str) -> bool {
+    path.split(['/', '\\']).any(|segment| {
+        let name = segment
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(['.', ' '])
+            .to_ascii_lowercase();
+        name == ".cargo"
+            || name.strip_prefix("cargo~").is_some_and(|number| {
+                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+            })
+    })
+}
+
+/// The denial for a write under a Cargo config folder in a step that is not broad, or
+/// `None`. A Cargo config file can set the same wrapper, runner and linker options as the
+/// refused start-up variables (contract section 8, "Cargo config folders in steps that
+/// are not broad").
+fn cargo_config_denial(ctx: &StepContext, path: &str) -> Option<Decision> {
+    if (!is_narrow(&ctx.may_write) && ctx.frozen.is_empty()) || !names_cargo_config_folder(path) {
+        return None;
+    }
+    Some(deny(
+        format!(
+            "`{path}` is in a Cargo config folder (`.cargo`). A Cargo config file can set a wrapper, runner or linker without a change to a guarded file, and step `{}` is not broad.",
+            ctx.step
+        ),
+        "Leave `.cargo` folders unchanged in this step. If the change needs a Cargo config file, ask the person to make that change.".into(),
+    ))
 }
 
 fn writable_repair_path(paths: &crate::resolve::Paths, mode: TestConfigRepair) -> bool {

@@ -13810,6 +13810,28 @@ one, also in front of a known runner or a plain call.
 A broad step keeps its rules. The `tool-before.start-up-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
+#### Cargo config folders in steps that are not broad
+
+A Cargo config file can set the same wrapper, runner, linker and flags options as the start-up variables above. Cargo
+reads `.cargo/config.toml` and `.cargo/config` in its working folder and in each parent folder. So a step that is not
+broad denies a write to any path under a `.cargo` folder.
+
+- The rule reads each segment of the path as written and of the resolved path. A segment counts when it is `.cargo`
+  without regard to letter case, also with trailing dots or spaces, or with a `:` stream suffix. The Windows short
+  name `cargo~N` counts too.
+- The rule covers every write that the guard reads: file tools, redirects, file writers, the destinations of `cp` and
+  `mv`, both operands of a link command, and writes to the harness's scratchpad folder.
+- A frozen path or a `.git` path keeps its own denial.
+- The denial names the path. The next action asks the agent to leave `.cargo` folders unchanged, and to ask the person
+  to make a Cargo config change that the work needs.
+- Writes outside the repository, such as to a parent folder or to the Cargo home, stay denied by the path rules.
+
+This rule accepts one limit. In `test-first`, `build`, `static-checks` and `mutation`, an unlisted program can still
+write a Cargo config file (see "Unlisted programs in build steps"). The guard does not see that write.
+
+A broad step keeps its rules. The `tool-before.cargo-config-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
 #### Listed commands in review steps
 
 In `review` and `second-opinion`, a shell call may also run a listed command. The list holds:
