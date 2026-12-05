@@ -19218,6 +19218,10 @@ Otherwise the core records nothing:
 So a proxy answer can never approve a plan, reopen a run, stop a run, grant, waive or delegate. It never makes a run
 certify: plan approval and every decision after the plan still need a person, the policy or a person's grant.
 
+The core does not verify the proxy's name, and the agent itself can be the source of a proxy answer. On a base with
+the opt-in and a policy that may approve plans, a run can finish with no person involved; the gate summary shows the
+proxy count.
+
 A recorded proxy answer is marked everywhere:
 
 - Run state and the ticket record it `by: proxy`. Run state keeps the proxy's name in `proxySources`.

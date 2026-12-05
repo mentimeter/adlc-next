@@ -5428,3 +5428,55 @@ fn a_proxy_answer_cannot_approve_reopen_stop_grant_waive_or_delegate() {
     assert_eq!(proxy_answer(&mut model, "D1", "Keep going")["ok"], true);
     assert_eq!(answers_of(&model, &run)[0]["by"], "proxy");
 }
+
+#[test]
+fn a_proxy_answer_rewritten_to_another_author_in_the_ticket_is_refused_at_done() {
+    let (mut model, run) = proxy_model(
+        "proxy-rewritten",
+        Some(json!({"proxyAnswers":"allowed"})),
+        two_formats(),
+    );
+    assert_eq!(proxy_answer(&mut model, "D1", "CSV")["ok"], true);
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    assert_eq!(ticket(&model, &run)["decisions"][0]["by"], "proxy");
+    for author in ["owner", "away", "policy"] {
+        let mut value = ticket(&model, &run);
+        for decision in value["decisions"].as_array_mut().unwrap() {
+            decision["noChange"] = json!(true);
+            if decision["id"] == "D1" {
+                decision["by"] = json!(author);
+            }
+        }
+        save_ticket(&mut model, &run, &value);
+        let reply = model.one(Call::send("done"));
+        assert_refusal(&reply, "not-ready");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Decision D1: by differs from the core's recorded answer source."),
+            "{author}: {reply}"
+        );
+        // Run state keeps the proxy as the author.
+        assert_eq!(answers_of(&model, &run)[0]["by"], "proxy", "{author}");
+    }
+    // Three refusals hand over to a person. A proxy cannot answer the handover.
+    assert_refusal(
+        &proxy_answer(&mut model, "handover-questions", "retry"),
+        "proxy-answer-not-allowed",
+    );
+    assert_eq!(
+        answer(&mut model, "handover-questions", "retry")["ok"],
+        true
+    );
+    // Restored, the plan moves on and still shows the proxy.
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        if decision["id"] == "D1" {
+            decision["by"] = json!("proxy");
+        }
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+}

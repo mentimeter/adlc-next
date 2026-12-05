@@ -954,6 +954,25 @@ mod tests {
     }
 
     #[test]
+    fn a_proxy_answer_is_built_from_run_state_with_its_source() {
+        let mut st = state();
+        st.answers = vec![
+            answer("D1", "Keep", None, AnswerBy::Proxy, 20),
+            answer("D2", "Short", None, AnswerBy::Owner, 30),
+        ];
+        st.proxy_sources
+            .insert("D1".into(), "advisor session".into());
+        // A stale name for an owner answer never shows.
+        st.proxy_sources.insert("D2".into(), "not shown".into());
+        let built = build(&st);
+        let entries = built["decisions"].as_array().unwrap();
+        assert_eq!(entries[0]["source"], "proxy");
+        assert_eq!(entries[0]["proxy"], "advisor session");
+        assert_eq!(entries[1]["source"], "owner");
+        assert!(entries[1].get("proxy").is_none(), "{built}");
+    }
+
+    #[test]
     fn entries_carry_source_kind_and_timestamps() {
         let mut st = state();
         st.answers = vec![
