@@ -286,3 +286,46 @@ fn a_global_config_write_fails_and_leaves_the_fixture_identity_as_it_is() {
     let author = text(run(&repo.path, &["log", "-1", "--format=%an"]));
     assert_eq!(author, FIXTURE_GIT_NAME);
 }
+
+/// The nextest setup script `scripts/test-git-env.sh` gives every test process a git environment that
+/// reads no global or system config, ignore or attributes file. Product code that a test calls in its
+/// own process runs git with that environment, so the test helpers cannot isolate it.
+#[test]
+fn the_test_process_reads_no_global_git_config_ignore_or_attributes() {
+    if std::env::var_os("NEXTEST").is_none() {
+        adlc_conformance::test_env::skip(
+            "the_test_process_reads_no_global_git_config_ignore_or_attributes",
+            "cargo nextest, which runs the setup script in .config/nextest.toml",
+            "Run the tests with cargo nextest run.",
+        );
+        return;
+    }
+    let variable = |name: &str| {
+        std::env::var_os(name).unwrap_or_else(|| {
+            panic!("{name} is not set in the test process. Check the git-isolation setup script in .config/nextest.toml.")
+        })
+    };
+    assert_eq!(
+        variable("GIT_CONFIG_NOSYSTEM"),
+        "1",
+        "the test process reads the system git config"
+    );
+    let global = std::path::PathBuf::from(variable("GIT_CONFIG_GLOBAL"));
+    let config_home = std::path::PathBuf::from(variable("XDG_CONFIG_HOME"));
+    for path in [
+        global.clone(),
+        config_home.join("git/ignore"),
+        config_home.join("git/attributes"),
+    ] {
+        assert!(
+            !path.exists(),
+            "{} exists, so git in the test process reads it. Check scripts/test-git-env.sh.",
+            path.display()
+        );
+    }
+    assert!(
+        global.parent().is_some_and(|folder| !folder.exists()),
+        "the folder of GIT_CONFIG_GLOBAL ({}) exists, so a `git config --global` write leaves a file for a later test",
+        global.display()
+    );
+}

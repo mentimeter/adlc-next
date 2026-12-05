@@ -122,9 +122,10 @@ jobs:
           df -h /
 
       # A test must not read the runner's git config. This global config breaks a fixture that does:
-      # a failing hooks path, signing on and an identity only from config.
+      # a failing hooks path, signing on, an identity only from config, and a global ignore and
+      # attributes file, which the script also writes to ~/.config/git, where git reads them by default.
       - name: Hostile global git config
-        run: echo "GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git")" >> "$GITHUB_ENV"
+        run: echo "GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git" "$HOME/.config")" >> "$GITHUB_ENV"
 
       - name: cargo nextest
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
