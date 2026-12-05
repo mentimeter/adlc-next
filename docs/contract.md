@@ -13797,7 +13797,7 @@ one, also in front of a known runner or a plain call.
 - The check reads every command of the line, whatever its program.
 - A Cargo `--config` option after a `cargo` word, before `--`, counts when it can set a wrapper, runner or linker. That
   is a file (a value without `=`, or one that ends with `.toml`), a value that the shell expands, a `KEY=VALUE` whose
-  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, or a flags key whose value holds a
+  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, an `include` key, or a flags key whose value holds a
   word of the Rust flags row.
 - A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
   the table counts, whatever its value, and so does a `--config` after `cargo`.

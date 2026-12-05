@@ -4213,8 +4213,8 @@ pub fn start_up_assignment(command: &str) -> Option<(String, &'static str)> {
 }
 
 /// Whether the text of a Cargo `--config` option can set a wrapper, runner or linker:
-/// a file, a key or value that names one, an `env` key, or a flags value with a Rust
-/// flag word.
+/// a file, a key or value that names one, an `env` key, an `include` key that loads
+/// another config file, or a flags value with a Rust flag word.
 fn cargo_config_sets_a_tool(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     let Some((key, value)) = lower.split_once('=') else {
@@ -4228,6 +4228,7 @@ fn cargo_config_sets_a_tool(text: &str) -> bool {
         .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
         .collect();
     key.split('.').next() == Some("env")
+        || key.split('.').any(|part| part == "include")
         || ["wrapper", "runner", "link", "rustc", "rustdoc"]
             .iter()
             .any(|word| lower.contains(word))
