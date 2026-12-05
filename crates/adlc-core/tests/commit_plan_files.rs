@@ -314,6 +314,61 @@ fn planning_dirty_normal_commit_then_pass_is_free() {
     assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
 }
 
+/// The plan packet names the add-and-commit command up front. It is the command that the
+/// `uncommitted-changes` refusal gives, for the run folder instead of the listed paths. The
+/// guard allows it, and after it runs, `done` passes.
+#[test]
+fn plan_packet_names_the_refusal_commit_command() {
+    let (repo, mut serve, started) = start_shape_plan("plan-packet-commit-command", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let instruction = started["instruction"].as_str().unwrap();
+    let packet_command = instruction
+        .split("For the whole run folder, that command is `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap_or_else(|| panic!("no commit command in the plan packet: {instruction}"))
+        .to_owned();
+    let refusal = ask(&mut serve, "done", json!({}));
+    assert_eq!(
+        refusal["refusal"]["code"], "uncommitted-changes",
+        "{refusal}"
+    );
+    let next = refusal["refusal"]["next"].as_str().unwrap();
+    let refusal_command: Vec<&str> = next.split('`').skip(1).step_by(2).collect();
+    assert_eq!(refusal_command.len(), 1, "{next}");
+    let refusal_command = refusal_command[0];
+    let words = refusal_command
+        .strip_prefix("git add -- ")
+        .and_then(|rest| rest.split(" && ").next())
+        .unwrap_or_else(|| panic!("unexpected refusal command: {refusal_command}"));
+    assert!(words.contains(&folder), "{refusal_command}");
+    assert_eq!(
+        packet_command.replace(&folder, "<paths>"),
+        refusal_command.replace(words, "<paths>"),
+        "packet: {packet_command}\nrefusal: {refusal_command}"
+    );
+    let allowed = ask(
+        &mut serve,
+        "tool-before",
+        json!({"tool":"bash","args":{"command":packet_command}}),
+    );
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    let out = Command::new("sh")
+        .current_dir(&repo)
+        .args(["-c", &packet_command])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{packet_command}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let passed = ask(&mut serve, "done", json!({}));
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "plan", "{passed}");
+}
+
 #[test]
 fn planning_dirty_early_refusal_keeps_marker() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-early", true);

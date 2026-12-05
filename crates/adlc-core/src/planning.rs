@@ -267,10 +267,20 @@ pub(crate) fn brief_with_issue_context(
     )
 }
 
+/// The one command that stages and commits exactly `paths` as plan files. The plan packet
+/// names it for the run folder, and the `uncommitted-changes` refusal names it for the paths
+/// it lists.
+pub(crate) fn plan_commit_command(paths: &[String]) -> String {
+    let words = paths
+        .iter()
+        .map(|path| quote_path(path))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("git add -- {words} && git commit -m \"chore(plan): update plan files\" -- {words}")
+}
+
 pub(crate) fn commit_next(run: &str) -> String {
-    format!(
-        "From the repository root, run `git add -- .adlc/changes/{run}` then `git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
-    )
+    commit_paths_next(run, &[format!(".adlc/changes/{run}")])
 }
 
 /// The next action for uncommitted plan files: one command that stages and commits exactly
@@ -279,13 +289,9 @@ pub(crate) fn commit_paths_next(run: &str, paths: &[String]) -> String {
     if paths.is_empty() {
         return commit_next(run);
     }
-    let words = paths
-        .iter()
-        .map(|path| quote_path(path))
-        .collect::<Vec<_>>()
-        .join(" ");
     format!(
-        "From the repository root, run `git add -- {words} && git commit -m \"chore(plan): update plan files\" -- {words}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step."
+        "From the repository root, run `{}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step.",
+        plan_commit_command(paths)
     )
 }
 
@@ -317,7 +323,7 @@ pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, reco
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
+        Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, run its command from the repository root, then call done again. For the whole run folder, that command is `git add -- .adlc/changes/{run} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
         Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
@@ -1099,6 +1105,28 @@ pub(crate) mod tests {
             "{spaced}"
         );
         assert_eq!(commit_paths_next(RUN, &[]), commit_next(RUN));
+    }
+
+    /// The plan step names the run-folder commit command up front, the same command the
+    /// `uncommitted-changes` refusal gives for the run folder.
+    #[test]
+    fn the_plan_packet_names_the_refusal_commit_command() {
+        let folder = format!(".adlc/changes/{RUN}");
+        let command = plan_commit_command(std::slice::from_ref(&folder));
+        let plan = table()
+            .steps()
+            .iter()
+            .find(|step| step.id == "plan")
+            .unwrap()
+            .instruction_for(RUN);
+        assert!(plan.contains(&format!("`{command}`")), "{plan}");
+        for next in [
+            commit_next(RUN),
+            commit_paths_next(RUN, &[]),
+            commit_paths_next(RUN, std::slice::from_ref(&folder)),
+        ] {
+            assert!(next.contains(&format!("`{command}`")), "{next}");
+        }
     }
 
     /// Each commit the core asks for in planning has a Conventional Commits message.
