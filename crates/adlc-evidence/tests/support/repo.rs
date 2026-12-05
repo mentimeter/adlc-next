@@ -224,6 +224,23 @@ pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output 
     run_command(&mut command, input, COMMAND_TIMEOUT).unwrap_or_else(|error| panic!("{error}"))
 }
 
+/// The keyring folder as `GNUPGHOME` names it. Git for Windows runs its own gpg, which
+/// reads `C:\...` as a relative path and needs `/c/...`. Every gpg of a test must
+/// see the same folder, or a gpg finds no keyring and starts a second agent.
+fn gnupg_home(keyring: &Path) -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        let text = keyring.to_str().expect("a UTF-8 temporary folder");
+        if let Some((drive, rest)) = text.split_once(':') {
+            return format!("/{}{}", drive.to_ascii_lowercase(), rest.replace('\\', "/")).into();
+        }
+    }
+    keyring.as_os_str().to_owned()
+}
+
+/// The isolated child's keyring folder as a path of this system.
+pub const KEYRING_FOLDER: &str = "ADLC_TEST_KEYRING";
+
 /// Re-exec a signing test with an isolated environment for library-spawned git
 /// children too. Never mutate process-wide environment in parallel Rust tests.
 pub fn isolated(name: &str) -> bool {
@@ -255,7 +272,8 @@ pub fn isolated(name: &str) -> bool {
         .env("ADLC_SIGNING_TEST", name)
         .env("ADLC_NEXT_SETTINGS", &settings)
         .env("HOME", &home.0)
-        .env("GNUPGHOME", &keyring)
+        .env("GNUPGHOME", gnupg_home(&keyring))
+        .env(KEYRING_FOLDER, &keyring)
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("SSH_AUTH_SOCK")
@@ -265,7 +283,7 @@ pub fn isolated(name: &str) -> bool {
     let cleanup = run_command(
         Command::new("gpgconf")
             .env("HOME", &home.0)
-            .env("GNUPGHOME", &keyring)
+            .env("GNUPGHOME", gnupg_home(&keyring))
             .args(["--kill", "gpg-agent"]),
         &[],
         COMMAND_TIMEOUT,
