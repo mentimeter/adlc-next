@@ -202,8 +202,17 @@ pub fn agent_verb(command: &str, session: &str, subagent: bool) -> Option<&'stat
 /// redirect, a background job, or a `$`, a backtick, a backslash, parentheses, braces or
 /// `#` outside single quotes can hide a command anywhere, so it never has this case.
 pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
+    agent_verb_reading(command).map(|(verb, _)| verb)
+}
+
+/// The agent verb of [`names_agent_verb`], and whether the refusal may name it as a verb of
+/// the line. `false` means that no word of the line is the verb, only an expansion
+/// elsewhere in the line could form it ([`expanded_agent_verb`]), and no command with a
+/// literal program word has an expansion ([`program_command_expands`]). The guard then
+/// does not know the verb, so a refusal must not name one.
+pub(crate) fn agent_verb_reading(command: &str) -> Option<(&'static str, bool)> {
     if let Some(AgentCommand { verb, .. }) = agent_command(command) {
-        return Some(verb);
+        return Some((verb, true));
     }
     // A backslash before a line break joins the lines, also inside quoted code that a
     // shell runs with `-c`.
@@ -238,6 +247,7 @@ pub(crate) fn names_agent_verb(command: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|verb| words.contains(verb))
+        .map(|verb| (verb, true))
         .or_else(|| expanded_agent_verb(command))
 }
 
@@ -278,7 +288,10 @@ const PROGRAM_NAMES: &[&str] = &[
 /// only for the verb, and only a `$` expansion forms a verb. The line must have a program word, literal or formed, and a
 /// verb word, literal or formed. Words split at blanks and shell operators, with quotes
 /// and backslashes removed.
-fn expanded_agent_verb(command: &str) -> Option<&'static str> {
+///
+/// The flag is `false` when no word of the line is the verb, the program word is literal,
+/// and no command with the program word has an expansion. See [`agent_verb_reading`].
+fn expanded_agent_verb(command: &str) -> Option<(&'static str, bool)> {
     let parts: Vec<String> = adlc_paths::shell::code_parts(&leading_assignment_output(command))
         .into_iter()
         .map(|part| part.to_ascii_lowercase())
@@ -306,8 +319,9 @@ fn expanded_agent_verb(command: &str) -> Option<&'static str> {
             .any(|part| part.contains('$') && adlc_paths::shell::could_form(part, verb))
     });
     match (literal_program, formed_program, literal_verb, formed_verb) {
-        (_, true, Some(verb), _) | (_, true, None, Some(verb)) => Some(verb),
-        (true, false, None, Some(verb)) => Some(verb),
+        (_, true, Some(verb), _) => Some((verb, true)),
+        (_, true, None, Some(verb)) => Some((verb, true)),
+        (true, false, None, Some(verb)) => Some((verb, program_command_expands(command))),
         _ => None,
     }
 }
@@ -331,6 +345,41 @@ fn leading_assignment_output(command: &str) -> String {
         return format!("{}{}", &joined[..dollar], &joined[dollar + 1..]);
     }
     joined
+}
+
+/// Whether a command of `command` that has a literal program word also has a `$`, so an
+/// expansion may form the verb of that call. The line splits into commands at `;`, `&`,
+/// `|` and line breaks outside quotes and after no backslash. The split reads less than
+/// the shell does: a `$` anywhere in such a command counts, also inside quotes. So a
+/// `false` only says that the expansions of the line are outside each command that names
+/// the program.
+fn program_command_expands(command: &str) -> bool {
+    let joined = command.replace("\\\n", "");
+    let mut commands = vec![String::new()];
+    let (mut single, mut double, mut escaped) = (false, false, false);
+    for c in joined.chars() {
+        let split = !escaped && !single && !double && matches!(c, ';' | '&' | '|' | '\n');
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if !single => escaped = true,
+            '\'' if !double => single = !single,
+            '"' if !single => double = !double,
+            _ => {}
+        }
+        if split {
+            commands.push(String::new());
+        } else {
+            commands.last_mut().expect("one command").push(c);
+        }
+    }
+    commands.iter().any(|text| {
+        let words: String = text
+            .chars()
+            .filter(|c| !matches!(c, '\'' | '"' | '+' | '\\'))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        program_words(&words) && text.contains('$')
+    })
 }
 
 /// The words of lower-case `text` for [`names_agent_verb`], split at every character
