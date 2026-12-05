@@ -102,7 +102,10 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   // The steps, without the blank lines and comments before the next job.
   const steps = (text: string) => text.slice(text.indexOf("    steps:")).replace(/(?:\n(?: {2}#.*)?)+$/, "");
   const mac = steps(job(platforms, "macos"));
-  const nextest = "      - name: cargo nextest\n        run: cargo nextest run --locked --workspace --profile ci\n\n";
+  const nextest = "      - name: cargo nextest\n" +
+    "        # The guard test fails, not skips, when the git-isolation setup script did not run.\n" +
+    "        env:\n          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n" +
+    "        run: cargo nextest run --locked --workspace --profile ci\n\n";
   assert.ok(mac.includes(nextest));
   assert.equal(mac.replace(nextest, ""), steps(job(ci, "rust-checks")));
   const shards = job(ci, "rust-tests");

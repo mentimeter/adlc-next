@@ -461,9 +461,12 @@ test("integration tests, the shared helpers, product code, strings and comments 
 test("CI runs this check, and runs the test shards with a hostile global git config", () => {
   const ci = readFileSync(new URL("../workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ci, /^ {8}run: node \.github\/scripts\/test-git-starts\.ts$/m);
+  // The script runs in an assignment, not inside echo, so its exit status fails the step.
   const hostile = ci.indexOf(
-    'GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git" "$HOME/.config")',
+    '          config=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git" "$HOME/.config")\n' +
+      '          echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"\n',
   );
+  assert.doesNotMatch(ci, /echo "[^"\n]*\$\(bash scripts\/hostile-git-config\.sh/, "echo must not hide the exit status of the script");
   const nextest = ci.indexOf("run: cargo nextest run --locked --workspace --profile ci --partition");
   assert.ok(hostile !== -1 && nextest !== -1 && hostile < nextest, "the hostile config step must come before cargo nextest");
   assert.match(
@@ -471,6 +474,11 @@ test("CI runs this check, and runs the test shards with a hostile global git con
     /^ {10}ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n {8}run: cargo nextest run --locked --workspace --profile ci --partition/m,
     "the test shards must require the git-isolation setup script",
   );
+  const platforms = readFileSync(new URL("../workflows/platforms.yml", import.meta.url), "utf8");
+  const runs = platforms.match(/^ {8}run: cargo nextest run .*$/gm) ?? [];
+  const required = platforms.match(/^ {10}ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n {8}run: cargo nextest run .*$/gm) ?? [];
+  assert.ok(runs.length > 0, "platforms.yml runs cargo nextest");
+  assert.equal(required.length, runs.length, "every nextest step in platforms.yml must require the git-isolation setup script");
 });
 
 test("the hostile git config names a global ignore and attributes file, and writes them to the config home", () => {
