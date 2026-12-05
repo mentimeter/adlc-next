@@ -304,6 +304,10 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
         expected["instruction"].as_str().unwrap()
     ));
     expected["sessionTitle"] = json!("Change the documentation · plan");
+    // The run has no judge, so start says which signals it added without one (§5).
+    expected["notice"] = json!(
+        "No signal judge is available: no provider key is set, and this harness does not run judge subagents. So start added behavior-change, unclear-request without a judgment, and the run takes the steps that they switch on. A judge can leave them out, which can give a shorter lane. To make the judge available, set AI_GATEWAY_API_KEY, or ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY, where the agent starts, then start a new run. Run adlc-next doctor to check the setup."
+    );
     assert_eq!(
         serde_json::from_str::<Value>(&normalized).unwrap(),
         expected

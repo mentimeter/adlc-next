@@ -2167,6 +2167,10 @@ pub(crate) fn start(
     // Without origin, publication needs no network time. With origin, the probe
     // pushes before planning starts, even when the run has no refs yet.
     let mut notice = None;
+    let judge_notice = run
+        .judge
+        .is_some()
+        .then(|| unavailable_judge_notice(&run.signals));
     if crate::publication::has_origin(repo)? {
         before_publish(announce)?;
         let default = match (&run.base_ref, &run.start_head) {
@@ -2188,7 +2192,35 @@ pub(crate) fn start(
         };
     }
     crate::publication::publish(repo, st)?;
-    Ok(notice)
+    Ok(match (judge_notice, notice) {
+        (Some(judge), Some(other)) => Some(format!("{judge} {other}")),
+        (judge, other) => judge.or(other),
+    })
+}
+
+/// The start of every signal reason that a missing judge wrote (§5, the reason table).
+const NOT_CONFIGURED_MARK: &str = "judge not configured";
+
+/// The `start` notice when no judge existed: no provider route and no harness judge (§5, "No
+/// judge at `start`"). It names the signals that `start` added without a judgment, so the reader
+/// sees why the run takes their steps. The lane choice itself stays fail-closed.
+pub(crate) fn unavailable_judge_notice(signals: &SignalSet) -> String {
+    let added: Vec<&str> = signals
+        .iter()
+        .filter(|signal| signal.reason.starts_with(NOT_CONFIGURED_MARK))
+        .map(|signal| signal.id.as_str())
+        .collect();
+    let effect = if added.is_empty() {
+        "So start decided the signals by rules alone.".to_string()
+    } else {
+        format!(
+            "So start added {} without a judgment, and the run takes the steps that they switch on. A judge can leave them out, which can give a shorter lane.",
+            added.join(", ")
+        )
+    };
+    format!(
+        "No signal judge is available: no provider key is set, and this harness does not run judge subagents. {effect} To make the judge available, set AI_GATEWAY_API_KEY, or ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY, where the agent starts, then start a new run. Run adlc-next doctor to check the setup."
+    )
 }
 
 /// The most paths that the no-judge scope read takes from the request text, and the most files and bytes that it

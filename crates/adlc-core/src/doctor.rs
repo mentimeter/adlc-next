@@ -582,6 +582,9 @@ pub fn prerequisite_checks(
         }
     })
     .collect::<Vec<_>>();
+    if let Some(line) = cloud_judge_line(&env) {
+        lines.push(line);
+    }
     lines.push(github_line(&env, github));
     if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
         // The signing path signs explicitly, independently of commit.gpgsign.
@@ -592,6 +595,22 @@ pub fn prerequisite_checks(
         ));
     }
     lines
+}
+
+/// Names the missing judge configuration in a Claude Code cloud session. There, the harness
+/// runs no judge subagent, so only a provider key gives `start` a signal judge. Without one,
+/// `start` adds the judged signals conservatively (§5).
+fn cloud_judge_line(env: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    let set = |name: &str| env(name).is_some_and(|value| !value.trim().is_empty());
+    let configured = set(adlc_models::ApiKey::ENV)
+        || (set(adlc_models::judge_endpoint::URL_ENV) && set(adlc_models::judge_endpoint::KEY_ENV));
+    if configured || !crate::claude_code::cloud_session(&|name| env(name)) {
+        return None;
+    }
+    Some(
+        "judge: missing: no signal judge in this cloud session: AI_GATEWAY_API_KEY is not set, and ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY is not set. So start adds the judged signals without a judgment and can choose a longer lane. Fix: add AI_GATEWAY_API_KEY to the cloud environment, then start a new session."
+            .into(),
+    )
 }
 
 /// Warns when the git email cannot sign owner approvals under `signing.emailDomain`.

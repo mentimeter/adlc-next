@@ -4494,6 +4494,65 @@ fn no_judge_records_judge_unavailable_once() {
 }
 
 #[test]
+fn start_says_when_the_judge_is_unavailable() {
+    if signing_fixture::isolated("start_says_when_the_judge_is_unavailable") {
+        return;
+    }
+    let mut r = Run::new("signals-judge-unavailable-notice");
+    r.key.clear();
+    r.table = "builtin";
+    r.configure_test_command();
+    let started = r.call(&["start", "Improve the export"]);
+    assert_eq!(started["ok"], true, "{started}");
+    let id = started["run"].as_str().unwrap().to_string();
+    let saved = r.saved(&id);
+    let notice = started["notice"].as_str().expect("start has a notice");
+    assert!(notice.contains("No signal judge is available"), "{notice}");
+    // The notice names each signal that start added without a judgment, and nothing else.
+    let unjudged: Vec<&str> = saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| {
+            s["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("judge not configured")
+        })
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert!(unjudged.contains(&"behavior-change"), "{saved}");
+    assert!(
+        notice.contains(&format!(
+            "So start added {} without a judgment",
+            unjudged.join(", ")
+        )),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("the run takes the steps that they switch on"),
+        "{notice}"
+    );
+    for fix in [
+        "AI_GATEWAY_API_KEY",
+        "ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY",
+        "adlc-next doctor",
+    ] {
+        assert!(notice.contains(fix), "{fix}: {notice}");
+    }
+    // The notice changes nothing: the fail-closed lane stays.
+    assert_eq!(saved["judge"], "unavailable", "{saved}");
+    assert!(
+        saved["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "premortem"),
+        "{saved}"
+    );
+}
+
+#[test]
 fn a_judge_that_answers_records_no_unavailable_judge() {
     if signing_fixture::isolated("a_judge_that_answers_records_no_unavailable_judge") {
         return;
@@ -4510,6 +4569,13 @@ fn a_judge_that_answers_records_no_unavailable_judge() {
     let started = r.call(&["start", "Improve the export"]);
     let id = started["run"].as_str().unwrap().to_string();
     assert!(r.saved(&id).get("judge").is_none());
+    assert!(
+        !started["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("No signal judge is available"),
+        "{started}"
+    );
     support::planning::write_plan(&r.repo, &id);
     // A planner cannot claim a missing judge in the ticket.
     let (path, mut ticket) = ticket_at(&r, &id);
