@@ -1,5 +1,473 @@
 import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createInterface } from "node:readline";
+
+// The plugin behind index.ts: the connection to the core and every OpenCode hook. index.ts only registers
+// the hooks. The core decides; this code forwards calls and does what the core answers.
+
+// An OpenChamber tool that shows a page in the chat, with or without a client prefix.
+const RENDER = /^(?:[a-z0-9_-]+_)?openchamber_render$/i;
+const INSTALL = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
+// The advice after each cause of a stopped core.
+const RECOVER = " Run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before retrying done, "
+  + "approve or confirm.";
+// The causes of a stopped core: no reply in time, an exit, or a reply that breaks the protocol.
+const DEAD = "adlc-next did not answer after its time limit, so the plugin stopped it.";
+const BAD = "adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.";
+function gone(code, signal) {
+  return `adlc-next ${signal ? "exited by signal " + signal : code != null ? "exited with code " + code : "exited or closed its output"}.`;
+}
+const LOST = "OpenCode did not return the session within 5 s, so adlc-next did not check or run this call. Retry it; if this repeats, "
+  + "restart OpenCode.";
+
+// The error of a call that missed its time limit. A late start or answer may still take effect.
+function missed(op) {
+  return /^(start|answer)$/.test(op)
+    ? `adlc-next missed the ${op} time limit and is still running, so the ${op} may still take effect. Do not repeat it: call adlc_next `
+      + "with action status to check it."
+    : `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
+}
+
+// `url` is the module URL of index.ts: binary.json lies beside it.
+export function plugin(ctx, url) {
+  const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
+  const bin = () => coreBinary(url);
+  const abort = new AbortController();
+  const wakes = new Map(), notices = new Set(), nonces = [], requests = new Map();
+  const core = coreConnection(bin, opts, wakes, notices, abort.signal);
+  const look = sessionID => new Promise((ok, no) => {
+    AbortSignal.timeout(5000).onabort = () => no(new Error(LOST));
+    ctx.session.get({ sessionID }).then(ok, no);
+  });
+  const calls = toolCalls();
+  const usage = usageReports(ctx, core.ask, look, abort.signal);
+  const chat = chatCommand(bin, opts);
+  const titles = sessionTitles(ctx, abort.signal);
+  const undo = undoReports(ctx, core.ask, titles);
+  const before = guard(ctx, { core, look, calls, undo, notices, cwd });
+  const after = async e => {
+    const dispatch = calls.get(e)?.dispatch;
+    calls.finish(e);
+    const { result, sessionID } = e;
+    const child = e.tool === "subagent" && (result?.output?.sessionID ?? result?.metadata?.sessionID);
+    if (dispatch && typeof child === "string" && child) void usage.report(child, sessionID, dispatch, []).catch(() => {});
+    if (e.status !== "completed" || !result || (e.tool !== "question" && !RENDER.test(e.tool))) return;
+    const r = await chat({ ...result.output, ...result, session: sessionID, tool: e.tool, input: e.input, nonces: [...nonces] });
+    if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []), { type: "text", text: r.text }];
+  };
+  // The capabilities that start reports. approvalPage depends on the tools of the moment.
+  const capabilities = {
+    toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications: false,
+    commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true,
+    judgeDispatch: ctx.options?.judgeDispatch !== false,
+  };
+  const tool = () => agentTool(ctx, { ask: core.ask, look, calls, undo, titles, requests, nonces, capabilities });
+  const command = () => ({
+    name: "adlc-next",
+    description: "Start or resume a change.",
+    execute: async ({ sessionID, prompt, delivery }) => {
+      const r = await core.ask(sessionID, "command", { arguments: prompt.text });
+      if (r.request != null) requests.set(sessionID, { id: Symbol(), text: r.request });
+      else requests.delete(sessionID);
+      if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
+      await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
+    },
+  });
+  const wake = turnEnded(ctx, core.ask, wakes, titles, undo);
+  return {
+    before, after, tool, command,
+    observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo, chat, nonces),
+    close: () => {
+      abort.abort();
+      core.stop();
+    },
+  };
+}
+
+// The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
+// raise the time limit of the first request with a reply budget line. A missing, stopped or invalid core
+// fails every waiting request; a later call starts a new core at least five seconds after the failure.
+function coreConnection(bin, opts, wakes, notices, signal) {
+  let serial = 0, core;
+  const start = () => {
+    const pending = new Map(), c = core = { pending };
+    let child, lines, timer, stall, late, spawned = false;
+    const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode)) => {
+      if (c !== core || c.failure) return;
+      c.failure = new Error(spawned ? why + RECOVER : INSTALL);
+      c.failedAt = Date.now();
+      for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
+      wakes.clear();
+      for (const p of pending.values()) p.reject(c.failure);
+      pending.clear();
+      lines?.close();
+      child?.kill();
+    };
+    try {
+      child = c.child = spawn(bin(), ["serve"], opts);
+    } catch {
+      stop();
+      return;
+    }
+    c.ready = new Promise(done => {
+      child.once("spawn", () => {
+        spawned = true;
+        done();
+      });
+      child.once("error", done);
+    });
+    lines = createInterface({ input: child.stdout });
+    // Output can close just before the exit event, so wait 1 s for the exit code before naming the cause.
+    lines.on("close", () => c.failure || (child.exitCode ?? child.signalCode) != null ? stop() : setTimeout(stop, 1000));
+    child.on("error", () => stop()).on("exit", (code, signal) => stop(gone(code, signal)));
+    child.stdin.on("error", () => stop());
+    // Time the first waiting request. A late request keeps its place; the core gets 60 s more to answer it.
+    c.arm = () => {
+      clearTimeout(timer);
+      const [id, p] = pending.entries().next().value ?? [];
+      if (p && late === undefined) {
+        timer = setTimeout(() => {
+          late = id;
+          stall = setTimeout(stop, 60000, DEAD);
+          if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p.op)), { late: true }));
+        }, p.timeout);
+      }
+    };
+    lines.on("line", line => {
+      if (c !== core || c.failure) return;
+      try {
+        const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value;
+        if (!p || (late != null && r.id !== late)) return stop(BAD);
+        if ("replyTimeoutMs" in r || "phase" in r || "stage" in r) {
+          if (!budget(r, p, head)) return stop(BAD);
+          p.budgetPhase = "phase" in r ? 2 : 1;
+          p.timeout = r.replyTimeoutMs;
+          if (late != null) {
+            clearTimeout(stall);
+            stall = setTimeout(stop, r.replyTimeoutMs, DEAD);
+          } else c.arm();
+          return;
+        }
+        if (late != null) {
+          clearTimeout(stall);
+          late = undefined;
+        }
+        notices.clear();
+        pending.delete(r.id);
+        if (head) c.arm();
+        try {
+          p.after?.(r);
+        } catch {}
+        p.resolve(r);
+      } catch {
+        stop(BAD);
+      }
+    });
+  };
+  start();
+  const connection = async () => {
+    if (core.failure && !signal.aborted && Date.now() - core.failedAt >= 5000) start();
+    const c = core;
+    await c.ready;
+    return c;
+  };
+  const ask = async (session, op, args = {}, c, after) => {
+    c ??= await connection();
+    if (c.failure) throw c.failure;
+    const id = ++serial, { pending } = c;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { op, after, resolve, reject, budgetPhase: 0, timeout: 10000, canPublish: /^(start|done)$/.test(op) });
+      if (pending.size === 1) c.arm();
+      c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true, replyPhases: true }) + "\n");
+    });
+  };
+  return { connection, ask, stop: () => core.stop() };
+}
+
+// Whether a reply budget line `r` is valid for the waiting request `p`. Only the first request gets one. Its
+// limit is a positive 32-bit count of milliseconds. A plain budget comes first and once; a `stage` budget
+// names git, issue or judge; a `phase` budget is the last, and only start and done have the publication phase.
+function budget(r, p, head) {
+  const ms = r.replyTimeoutMs, phase = "phase" in r, stage = "stage" in r;
+  if (!head || !Number.isInteger(ms) || ms <= 0 || ms > 2147483647 || p.budgetPhase === 2) return false;
+  if (phase) return !stage && r.phase === "publication" && p.canPublish;
+  if (stage) return ["git", "issue", "judge"].includes(r.stage);
+  return p.budgetPhase === 0;
+}
+
+// The tool calls that OpenCode has started and not finished, by call. `done` waits for the calls of its
+// own message, so it reads their effects. A call that the guard has not admitted within 10 s is dropped.
+function toolCalls() {
+  const calls = new Map();
+  const id = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]);
+  const scope = e => JSON.stringify([e.sessionID, e.messageID]);
+  const tracked = e => !["adlc_next", "execute"].includes(e.tool);
+  const prune = () => {
+    for (const [key, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(key);
+  };
+  return {
+    prune,
+    get: e => calls.get(id(e)),
+    // Count a started call. Returns its entry; `admit` marks it admitted by the guard.
+    begin: e => {
+      const entry = calls.get(id(e)) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
+      if (tracked(e)) {
+        entry.count++;
+        calls.set(id(e), entry);
+      }
+      return entry;
+    },
+    admit: (e, entry) => {
+      if (!tracked(e)) return;
+      entry.admitted = true;
+      calls.set(id(e), entry);
+    },
+    finish: e => {
+      if (!tracked(e)) return;
+      const c = calls.get(id(e));
+      if (c && --c.count === 0) calls.delete(id(e));
+    },
+    // Wait up to 120 s for the other calls of `context`'s message, then forget them.
+    drain: async context => {
+      const key = scope(context), until = Date.now() + 120000;
+      try {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        for (;;) {
+          prune();
+          if (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break;
+          if (context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      } finally {
+        for (const [k, c] of calls) if (c.key === key) calls.delete(k);
+      }
+    },
+  };
+}
+
+// The `execute.before` hook: the core allows or denies every tool call. While the core is down, reads still
+// work, and other tools work only when no run entry exists in the repository (contract section 8).
+function guard(ctx, { core, look, calls, undo, notices, cwd }) {
+  const parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
+  const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
+  return async e => {
+    calls.prune();
+    const { sessionID, tool } = e;
+    const entry = calls.begin(e);
+    let c;
+    try {
+      c = await core.connection();
+      if (c.failure) throw c.failure;
+      await undo.before(sessionID);
+      if (!parents.has(sessionID)) parents.set(sessionID, (await look(sessionID)).parentID ?? null);
+      const r = await core.ask(sessionID, "tool-before", { tool, args: e.input, parentSession: parents.get(sessionID) }, c);
+      if (r.ok !== true || r.decision !== "allow") {
+        throw new Error([
+          r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
+          r.next ?? r.refusal?.next ?? "Call adlc_next with action next.",
+        ].join(" "));
+      }
+    } catch (error) {
+      const down = c?.failure && error === c.failure;
+      const read = isRead(tool) && !evalMode;
+      if (!down || evalMode || (!read && (tool === "adlc_next" || runEntry(cwd)))) {
+        calls.finish(e);
+        throw error;
+      }
+      if (!read && !notices.has(sessionID)) {
+        notices.add(sessionID);
+        const text = `${error.message} Tools still work because no adlc-next run is open here.`;
+        void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
+      }
+    }
+    calls.admit(e, entry);
+    if (tool === "subagent") {
+      const { agent, model, prompt } = e.input ?? {};
+      entry.dispatch = {
+        call: e.id,
+        startedAt: entry.at,
+        agent: agent ?? null,
+        model: model ?? null,
+        briefSha256: typeof prompt === "string" ? createHash("sha256").update(prompt).digest("hex") : null,
+      };
+    }
+  };
+}
+
+// Usage reports: the assistant messages of a session that changed since the last report, 200 at a time.
+function usageReports(ctx, ask, look, signal) {
+  const fingerprints = new Map(), reports = new Map();
+  const report = (session, parentSession, dispatch, messages) =>
+    ask(session, "usage", { parentSession, source: "opencode", semantics: "opencode-v2", dispatch, messages });
+  const reportTurn = sessionID => {
+    const job = (reports.get(sessionID) ?? Promise.resolve()).then(async () => {
+      const parent = (await look(sessionID)).parentID ?? null, messages = [], changed = new Map();
+      for (const { type, id, model, agent, time, finish, error, tokens, cost } of await ctx.session.context({ sessionID })) {
+        if (type !== "assistant") continue;
+        const raw = { id, model, agent, time, finish, error: !!error, tokens, cost };
+        const key = JSON.stringify([sessionID, id]), value = JSON.stringify(raw);
+        if (fingerprints.get(key) !== value) {
+          messages.push(raw);
+          changed.set(key, value);
+        }
+      }
+      while (messages.length && !signal.aborted) {
+        const batch = messages.splice(0, 200);
+        await report(sessionID, parent, null, batch);
+        for (const raw of batch) {
+          const key = JSON.stringify([sessionID, raw.id]);
+          fingerprints.set(key, changed.get(key));
+        }
+      }
+    }).catch(() => {}).finally(() => {
+      if (reports.get(sessionID) === job) reports.delete(sessionID);
+    });
+    reports.set(sessionID, job);
+  };
+  return { report, reportTurn };
+}
+
+// `adlc-next approve --chat`: the core reads a form answer and says what to show. Null when it fails.
+function chatCommand(bin, opts) {
+  return input => new Promise(resolve => {
+    let out = "", p;
+    try {
+      p = spawn(bin(), ["approve", "--chat"], opts);
+    } catch {
+      resolve(null);
+      return;
+    }
+    const t = setTimeout(() => p.kill(), 600000);
+    p.stdout.on("data", d => {
+      out += d;
+    });
+    p.on("error", () => resolve(null));
+    p.stdin.on("error", () => {});
+    p.stdin.end(JSON.stringify(input));
+    p.on("close", () => {
+      clearTimeout(t);
+      try {
+        resolve(JSON.parse(out));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+// The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
+// request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
+function agentTool(ctx, { ask, look, calls, undo, titles, requests, nonces, capabilities }) {
+  const text = () => ({ type: "string" });
+  const execute = async ({ action, ...args }, context) => {
+    const { sessionID } = context;
+    const req = action === "start" ? requests.get(sessionID) : undefined;
+    if (req) args.request = req.text;
+    if (action === "done") await calls.drain(context);
+    const resume = undo.resumes(action, args);
+    const finishStart = action === "start" || resume ? undo.starting(sessionID) : () => {};
+    let startedRun;
+    try {
+      const captured = action === "start" ? await undo.capture(context) : {};
+      if (["start", "next"].includes(action)) args.harness = await harness(ctx, look, sessionID);
+      if (action === "start") {
+        args.capabilities = { ...capabilities, approvalPage: (await ctx.tool.list().catch(() => [])).some(t => RENDER.test(t.id)) };
+      }
+      // Runs before the core's next reply, so a later call sees the run that this one opened.
+      const settle = r => {
+        if (typeof r.forward === "string") {
+          nonces.push(r.forward);
+          if (nonces.length > 64) nonces.shift();
+        }
+        if ((action === "start" || resume) && r.ok === true) {
+          startedRun = r.run;
+          undo.started(sessionID, resume ? { startMessage: true } : captured, r.run);
+        } else if (r.refusal?.code === "judge-dispatch") undo.judging(sessionID, captured);
+        if (action === "start" && (r.ok === true || r.refusal?.code === "run-open") && requests.get(sessionID)?.id === req?.id) {
+          requests.delete(sessionID);
+        }
+      };
+      const r = await ask(sessionID, action, { ...args, ...captured }, undefined, settle);
+      delete r.forward;
+      if (action !== "why") titles.apply(sessionID, r.sessionTitle, r.run);
+      return { content: JSON.stringify(r) };
+    } finally {
+      finishStart(startedRun);
+    }
+  };
+  return {
+    name: "adlc_next",
+    options: { codemode: false },
+    description: "Use only for owner /adlc-next requests or runs already open in this session. "
+      + "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",
+    input: {
+      type: "object",
+      properties: {
+        action: { ...text(), enum: ["start", "next", "done", "answer", "approve", "status", "why", "rebase", "confirm"] },
+        request: text(), run: text(), step: text(), question: text(), text: text(), reply: text(),
+        params: { type: "object" },
+        judgeReplies: { type: "object", additionalProperties: text() },
+        kind: text(), reason: text(),
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+    execute,
+  };
+}
+
+// The `harness` report of start and next: the session's model provider and, when OpenCode gives it within
+// 2 s, the origin and path of the provider's base URL.
+async function harness(ctx, look, sessionID) {
+  const { model } = await look(sessionID), providerID = model?.providerID ?? ctx.options?.modelProvider;
+  const report = { modelProvider: providerID, modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" };
+  let timer;
+  try {
+    const wait = new Promise(resolve => {
+      timer = setTimeout(resolve, 2000);
+    });
+    const base = (await Promise.race([ctx.provider?.get({ providerID }), wait]))?.settings?.baseURL;
+    if (typeof base === "string") {
+      const u = new URL(base);
+      report.modelBaseURL = u.origin + u.pathname;
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
+  return report;
+}
+
+// The end of a turn: the core may send a nudge, a session title, and a time to wake the session again.
+function turnEnded(ctx, ask, wakes, titles, undo) {
+  const wake = async (id, woken = false, turnId, generation) => {
+    try {
+      const clear = () => {
+        clearTimeout(wakes.get(id));
+        wakes.delete(id);
+      };
+      clear();
+      const r = await ask(id, "turn-ended", { wake: woken, turnId, wakeGeneration: generation }), ms = r.wakeAfterMs;
+      clear();
+      if (Number.isFinite(ms) && ms >= 0) wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
+      if (r.duplicate) return;
+      titles.apply(id, r.sessionTitle, r.run || undo.current(id));
+      if (r.nudge) {
+        try {
+          await ctx.session.synthetic({ sessionID: id, text: r.nudge, resume: true });
+        } catch {
+          await ctx.session.prompt({ sessionID: id, text: r.nudge, delivery: "queue" });
+        }
+      }
+    } catch {
+      // The next write reports recovery.
+    }
+  };
+  return wake;
+}
+
 // Forward OpenCode's revert evidence. The core decides whether it proves an undo.
 // Also forward OpenChamber answers that arrive as messages; the core decides whether one answers its form.
 export function observe(ctx, signal, wake, reportTurn, undo, chat, nonces) {
