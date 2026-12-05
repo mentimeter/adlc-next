@@ -308,9 +308,22 @@ pub(crate) fn repair_for_start(
         .status
         .success()
     {
-        // Preserve the existing unborn-branch refusal; never create its first commit.
-        crate::existing_work::local::gather(repo)?;
-        return Err(refused("Cannot read HEAD before repairing .gitignore."));
+        // Never create a branch's first commit. Keep the refusals that rank above this
+        // one, such as a detached HEAD or an open run. The unborn-branch refusal ranks
+        // below it and would hide the ignore rule, so name that rule instead.
+        match crate::existing_work::local::gather(repo) {
+            Err(error) if error.code != "no-existing-work" => return Err(error),
+            Ok(_) => return Err(refused("Cannot read HEAD before repairing .gitignore.")),
+            Err(_) => {}
+        }
+        return Err(Refusal::new(
+            "run-documents-ignored",
+            format!(
+                ".adlc/changes/ is ignored by `{}`, and this branch has no commit, so start cannot commit a .gitignore repair.",
+                ignored.source
+            ),
+            start_fix_text(&ignored),
+        ));
     }
     let git = || {
         adlc_evidence::git_publish_command(&repo.top)

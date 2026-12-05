@@ -8524,6 +8524,9 @@ When a repair is needed, `start` refuses:
 - an unsafe Git filter;
 - an ignore rule that the root file cannot fix.
 
+On a branch with no commit, `start` never makes the repair commit. It refuses `run-documents-ignored`, also when the
+rule is in the owner's global ignore file. The refusal names the rule and the lines to commit in `.gitignore`.
+
 Other repair rules:
 
 - The repair may reveal changes that were ignored before. The clean-tree check still refuses them. The repair commit
