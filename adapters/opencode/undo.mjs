@@ -120,7 +120,13 @@ function coreConnection(bin, opts, wakes, notices, signal) {
     });
     lines = createInterface({ input: child.stdout });
     // Output can close just before the exit event, so wait 1 s for the exit code before naming the cause.
-    lines.on("close", () => c.failure || (child.exitCode ?? child.signalCode) != null ? stop() : setTimeout(stop, 1000));
+    // A closed output cannot carry a reply, so no request limit may fire during that wait: a known exit wins.
+    lines.on("close", () => {
+      if (c.failure || (child.exitCode ?? child.signalCode) != null) return stop();
+      clearTimeout(timer);
+      clearTimeout(stall);
+      setTimeout(stop, 1000);
+    });
     child.on("error", () => stop()).on("exit", (code, signal) => stop(gone(code, signal)));
     child.stdin.on("error", () => stop());
     // Time the first waiting request. A late request keeps its place; the core gets 60 s more to answer it.
