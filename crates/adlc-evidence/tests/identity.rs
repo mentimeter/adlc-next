@@ -128,15 +128,31 @@ fn delegated_signer_vectors_match_the_judgment() {
                 policy_waiver: v["allowPolicyWaiver"].as_bool().unwrap_or(false),
             },
         );
-        let delegation = v["delegation"].as_object().map(|d| Delegation {
-            id: "remote-000000000000".into(),
-            key: d["key"].as_str().unwrap().into(),
-            expires: d["expires"].as_str().unwrap().into(),
-            from: d
-                .get("from")
-                .and_then(|from| from.as_str())
-                .map(str::to_string),
-        });
+        // The trusted base's files: one that sets `signing.delegatedSigners` to `off`
+        // turns the delegation off. `keySigned: false`: the delegated key did not sign.
+        let files: Vec<Option<bool>> = ["baseConfig", "policy"]
+            .iter()
+            .filter_map(|name| v.get(*name))
+            .map(|file| {
+                adlc_evidence::signing_settings(&file.to_string())
+                    .unwrap()
+                    .delegated_signers
+            })
+            .collect();
+        let applies = adlc_evidence::delegated_signers_allowed(&files)
+            && v["keySigned"].as_bool().unwrap_or(true);
+        let delegation = v["delegation"]
+            .as_object()
+            .filter(|_| applies)
+            .map(|d| Delegation {
+                id: "remote-000000000000".into(),
+                key: d["key"].as_str().unwrap().into(),
+                expires: d["expires"].as_str().unwrap().into(),
+                from: d
+                    .get("from")
+                    .and_then(|from| from.as_str())
+                    .map(str::to_string),
+            });
         let (outcome, by) = delegated_outcome(
             outcome,
             delegation.as_ref(),

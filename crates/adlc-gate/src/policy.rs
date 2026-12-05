@@ -209,7 +209,7 @@ impl BasePolicy {
             bot_accounts: bots,
             mode: selected,
             // On by default; `off` in the base config or the organisation policy wins.
-            delegated_signers: !delegated.contains(&Some(false)),
+            delegated_signers: adlc_evidence::delegated_signers_allowed(&delegated),
             signing,
             human_gates: (repository_gates.is_some() || organisation_gates.is_some()).then(|| {
                 let mut table = effective(repository_gates.as_ref(), organisation_gates.as_ref());

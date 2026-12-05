@@ -49,6 +49,45 @@ fn read(top: &Path, path: &str) -> Result<Vec<u8>, PackError> {
         )
     })
 }
+/// Reads the module files that a file with frozen test modules declares from the working tree.
+/// A symlink counts as a file that cannot be read, as it does in Git objects.
+pub(crate) fn worktree(top: &Path) -> impl Fn(&str) -> Result<Option<Vec<u8>>, String> + '_ {
+    move |path| {
+        no_symlink(top, path).map_err(|e| e.message)?;
+        match adlc_paths::config::read_regular(&top.join(path)) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+/// Reads the module files that a file with frozen test modules declares from `commit`. A
+/// symlink, a submodule or a folder counts as a file that cannot be read.
+fn committed<'a>(
+    top: &'a Path,
+    commit: &'a str,
+) -> impl Fn(&str) -> Result<Option<Vec<u8>>, String> + 'a {
+    move |path| {
+        let entry =
+            frozen_git(top, &["ls-tree", "-z", commit, "--", path]).map_err(|e| e.message)?;
+        if entry.is_empty() {
+            return Ok(None);
+        }
+        if !entry.starts_with(b"100644 blob ") && !entry.starts_with(b"100755 blob ") {
+            return Err(format!("{path} is not a regular file"));
+        }
+        frozen_git(top, &["cat-file", "blob", &format!("{commit}:{path}")])
+            .map(Some)
+            .map_err(|e| e.message)
+    }
+}
 pub(crate) fn no_symlink(top: &Path, path: &str) -> Result<(), PackError> {
     let mut full = top.to_path_buf();
     for part in path.split('/') {
@@ -82,7 +121,7 @@ pub fn freeze(top: &Path, paths: &[String]) -> Result<Frozen, PackError> {
                 Ok(FrozenFile {
                     path: path.clone(),
                     sha256: adlc_evidence::lower_hex(&Sha256::digest(&bytes)),
-                    modules: crate::test_modules::find(path, &bytes)
+                    modules: crate::test_modules::find_in(path, &bytes, &worktree(top))
                         .and_then(|modules| modules.digest(&bytes)),
                 })
             })
@@ -554,7 +593,7 @@ impl Record {
                             })
                             .is_some_and(|grown| adds_lines_only(&bytes, &grown))
                 };
-                if !cached.matches(&bytes) && !grown() {
+                if !cached.matches_in(&bytes, &committed(top, commit)) && !grown() {
                     // Statement blobs use Git's canonical bytes. Keep the same
                     // personal CRLF checkout exception as clean statements.
                     let (_, autocrlf) =
@@ -924,18 +963,19 @@ pub fn drift(top: &Path, frozen: &Frozen) -> Vec<String> {
                 !std::fs::symlink_metadata(top.join(&f.path))
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             } else {
-                !read(top, &f.path).is_ok_and(|bytes| f.matches(&bytes))
+                !read(top, &f.path).is_ok_and(|bytes| f.matches_in(&bytes, &worktree(top)))
             }
         })
         .map(|f| f.path.clone())
         .collect()
 }
 impl FrozenFile {
-    /// Whether `bytes` keep what this entry froze. With test modules, only the modules count.
-    /// When the core cannot parse the file, it falls back to the whole file.
-    pub fn matches(&self, bytes: &[u8]) -> bool {
+    /// Whether `bytes` keep what this entry froze. With test modules, only the modules count,
+    /// with the module files that `read` returns. When the core cannot parse the file, it
+    /// falls back to the whole file.
+    pub fn matches_in(&self, bytes: &[u8], read: &crate::test_modules::Reader<'_>) -> bool {
         if let Some(frozen) = &self.modules
-            && let Some(digest) = crate::test_modules::find(&self.path, bytes)
+            && let Some(digest) = crate::test_modules::find_in(&self.path, bytes, read)
                 .and_then(|modules| modules.digest(bytes))
         {
             return digest == *frozen;
@@ -955,7 +995,7 @@ fn unparsed_note(top: &Path, frozen: &Frozen, changed: &[String]) -> String {
         let Ok(bytes) = read(top, &file.path) else {
             continue;
         };
-        match crate::test_modules::find(&file.path, &bytes) {
+        match crate::test_modules::find_in(&file.path, &bytes, &worktree(top)) {
             Some(crate::test_modules::Modules::Unparsed(reason)) => notes.push_str(&format!(
                 " The core cannot parse `{}` ({reason}), so it cannot find the test module and treats the whole file as frozen.",
                 file.path
@@ -964,7 +1004,7 @@ fn unparsed_note(top: &Path, frozen: &Frozen, changed: &[String]) -> String {
                 let outside = modules.outside_note();
                 if !outside.is_empty() {
                     notes.push_str(&format!(
-                        " The frozen test modules of `{}` include the items around each module, each definition or import of an assertion name and each macro import outside them.{outside} Undo each of these that is new since the freeze.",
+                        " The frozen test modules of `{}` include the items around each module, each definition or import of an assertion name and each macro import outside them, and what their module files bring in.{outside} Undo each of these that is new since the freeze.",
                         file.path
                     ));
                 }

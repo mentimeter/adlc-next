@@ -10,6 +10,7 @@
     "attribute": "#[cfg(test)]",
     "excludeAttributes": ["#[path"],
     "innerAttributeItem": "inner_attribute_item",
+    "shebangItem": "shebang",
     "conditionAttributes": ["#![cfg"],
     "assertionNames": [
       "assert",
@@ -27,7 +28,9 @@
     "importItem": "use_declaration",
     "pathSeparator": "::",
     "macroImportItems": ["mod_item", "extern_crate_declaration"],
-    "macroImportAttributes": ["macro_use"]
+    "macroImportAttributes": ["macro_use"],
+    "moduleFiles": ["{name}.rs", "{name}/mod.rs"],
+    "modulePathAttribute": "path"
   },
   "testFocusSkipMarkers": ["#[ignore"],
   "mutation": {
@@ -81,7 +84,8 @@
             { "kind": "bin", "select": ["--bin", "{name}"] }
           ],
           "rest": ["--doc"],
-          "check": { "args": ["--message-format=short"], "error": ": error" }
+          "check": { "args": ["--message-format=short"], "error": ": error" },
+          "workers": { "threads": "RUST_TEST_THREADS" }
         },
         "sameBuild": [
           {

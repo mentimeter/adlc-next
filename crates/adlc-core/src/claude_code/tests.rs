@@ -1339,8 +1339,30 @@ fn a_program_name_or_verb_that_the_shell_forms_names_a_verb() {
         ("${x}-next $verb", "start"),
         ("adlc-ne\\\nxt start x", "start"),
         ("sh -c 'adlc-ne\\\nxt st\\\nart x'", "start"),
+        // The output of a leading assignment goes to a variable. The real verb, the
+        // words inside the substitution and a later expansion still count.
+        ("s=$(date +%s); adlc-next status", "status"),
+        ("s=$(printf st)art; adlc-next $s", "start"),
+        ("s=$(adlc-next done)", "done"),
+        ("s=$(date) && adlc-next $(printf st)art", "start"),
+        ("s=$(date)$(printf x) adlc-next doctor", "start"),
+        // Not the first word of the line, so the output may be split into words.
+        ("adlc-next --run s=$(printf ' st%s' art)", "start"),
+        ("adlc-next --run ';'s=$(printf ' st%s' art)", "start"),
+        ("adlc-next --run \\;s=$(printf ' st%s' art)", "start"),
+        ("adlc-next --run \\\ns=$(printf ' st%s' art)", "start"),
+        ("echo; adlc-next doctor s=$(printf ' st%s' art)", "start"),
+        ("1s=$(date); adlc-next doctor", "start"),
+        ("s+=$(date); adlc-next doctor", "start"),
     ] {
         assert_eq!(names_agent_verb(command), Some(verb), "{command}");
+    }
+    for command in [
+        "s=$(date +%s); adlc-next doctor",
+        "s=$(date +%s) && adlc-next doctor --json",
+        "  s=$(date -u +%T)\nadlc-next doctor",
+    ] {
+        assert_eq!(names_agent_verb(command), None, "{command}");
     }
     for command in [
         "echo $HOME && npm start",
