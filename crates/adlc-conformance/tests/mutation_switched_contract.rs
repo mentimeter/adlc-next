@@ -69,6 +69,13 @@ fn switched_contract_matches_the_rust_pack() {
         );
         assert!(template.contains("\"{dir}/reach/{unit}\""), "{template}");
         assert!(template.contains("\"none\""), "{template}");
+        // Without the variable, the switch reads its unit from the unit file, and writes no
+        // thread name.
+        assert!(
+            template.contains("::std::fs::read_to_string(\"{dir}/unit\")")
+                && template.contains("if own {"),
+            "{template}"
+        );
         // In record mode, each thread writes its name once, so the core can name the test.
         assert!(
             template.contains("::std::thread::current()")
@@ -224,6 +231,11 @@ fn switched_contract_states_each_verdict_rule() {
         "so a test whose name starts another name runs alone.",
         "This run proves a survivor only when it shows the passed-test line of each of those tests. Otherwise the classic path decides.",
         "A test that a kill needs runs alone after the command of the units, as before.",
+        "Without that variable, the switch reads the number of a test unit from the file `unit` beside `active`, at the same first reach, and writes an empty thread name.",
+        "The reach map runs one unit at a time, never two at once.",
+        "Before a unit runs alone, the core writes the number of that unit to the file `unit`. When the run ends, the core empties the file. In the build, the `rest` run and the baseline, the file is empty.",
+        "Neither lets a mutant survive without a run of the tests that reached it.",
+        "It does not read the file `unit`, so without the variable its record is `none`.",
     ] {
         assert!(section.contains(rule), "contract must state: {rule}");
     }
@@ -273,7 +285,7 @@ fn switched_contract_names_its_checks() {
                 "rust_mutant_outside_code_has_no_switch",
                 "rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units",
                 "rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build",
-                "rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides",
+                "rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides",
                 "rust_tests_that_need_a_git_clone_pass_on_the_copy",
                 "rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs",
                 "rust_test_that_panics_in_setup_keeps_its_reach",
@@ -308,6 +320,10 @@ fn switched_contract_names_its_checks() {
                 "an_incomplete_record_runs_the_whole_command_and_no_single_test",
                 "a_run_of_single_tests_without_their_result_lines_proves_nothing",
                 "the_test_map_is_a_stage_of_its_own",
+                "a_program_with_a_cleared_environment_writes_to_the_unit_that_runs_alone",
+                "a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit",
+                "a_program_that_writes_after_the_units_ran_makes_the_record_incomplete",
+                "the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit",
             ][..],
         ),
         (

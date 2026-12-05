@@ -3097,8 +3097,10 @@ switch as its test.
   mutant's number, the name of the thread and the path of the program, with a tab between them. A thread without a
   name, or with a tab or a line end in its name, writes an empty name. The Rust test runner names the thread of each
   test after the test. The record is the file that the variable of the switch names: the number of a test unit, or `0`
-  for the `rest` run and the whole command. Without that variable, the record is the file `none`. The environment adds only this to the
-  switch. A process that cannot write its record stops with a failure.
+  for the `rest` run and the whole command. Without that variable, the switch reads the number of a test unit from
+  the file `unit` beside `active`, at the same first reach, and writes an empty thread name. When that file names no
+  unit, the record is the file `none`. The environment adds only this to the switch. A process that cannot write its
+  record stops with a failure.
 - With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
   variable.
 - With any other value, the switch is off and nothing is recorded.
@@ -3110,7 +3112,7 @@ The template of the TypeScript pack reads the same file, with the same values:
 - It reads the file and appends its records with `node:fs`, which it gets from `process.getBuiltinModule`. Without
   `node:fs`, the switch throws an error, so the run fails.
 - It reads the variable from `process.env`. A record line holds only the mutant's number, because every test process
-  is the same program.
+  is the same program. It does not read the file `unit`, so without the variable its record is `none`.
 - A process that cannot write its record stops with `process.abort()`.
 
 **The switch name.** The name of the variable and of the folder that holds `active` is `ADLC_SWITCH_` and 16 random
@@ -3179,9 +3181,20 @@ The reach record of a mutant is **complete** when all of these hold:
 
 - Every unit of the full command ran alone and passed, and each of its records could be read whole.
 - The file `none` does not hold the mutant. A process wrote there because it did not have the variable of its test
-  unit, such as a program that a test starts with a cleared environment.
+  unit and reached the switch while no unit ran alone, such as a program that a unit left running.
 - In the `rest` run, or in the baseline of the whole command, no program reached the mutant that no unit run shows
   for that mutant. Such a program belongs to a test that is no unit, such as a documentation test.
+
+**The unit file.** The reach map runs one unit at a time, never two at once.
+
+- Before a unit runs alone, the core writes the number of that unit to the file `unit`. When the run ends, the core
+  empties the file. In the build, the `rest` run and the baseline, the file is empty.
+- So a program that a test starts with a cleared environment writes to the record of its own unit. Its units then
+  decide the mutant, as for any other process of the unit.
+- A program that outlives its unit and reaches a switch later writes to the record of a later unit, or to `none`. A
+  later unit then also runs for that mutant, and `none` makes the record incomplete. Neither lets a mutant survive
+  without a run of the tests that reached it.
+- Such a line has no thread name, so it names no test (see the test map).
 
 **The test map.** The test map says which single tests reached each mutant in the runs of the units. A line of a
 unit's record **names a test** when its thread name is the name of a test that passed in that unit's run. A passed-test
@@ -3190,7 +3203,7 @@ the name of the first thread of any program.
 
 - A mutant is in `tests`, with the names of its tests, when every line of every unit's record for it names a test.
 - Any other line puts the mutant in `unattributed`. Such a line comes from a thread that a test starts, from a program
-  that a test starts with the variable of its unit, or from a record without thread names. The units of such a mutant
+  that a test starts, with or without the variable of its unit, or from a record without thread names. The units of such a mutant
   still run, when its reach record is complete.
 - `select` holds the pack's `stopAt.alone` words, which run named tests alone. It is `null` when those words have no
   `{test}`.
@@ -3276,7 +3289,7 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
   `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
   `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
-  `rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides`,
+  `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
   `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
@@ -3295,7 +3308,11 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `a_test_whose_name_starts_another_name_runs_alone_by_its_exact_name`,
   `a_test_that_starts_a_child_or_a_thread_keeps_its_reach_and_its_units_run`,
   `a_test_that_panics_in_setup_keeps_its_reach`, `an_incomplete_record_runs_the_whole_command_and_no_single_test`,
-  `a_run_of_single_tests_without_their_result_lines_proves_nothing` and `the_test_map_is_a_stage_of_its_own` in
+  `a_run_of_single_tests_without_their_result_lines_proves_nothing`, `the_test_map_is_a_stage_of_its_own`,
+  `a_program_with_a_cleared_environment_writes_to_the_unit_that_runs_alone`,
+  `a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit`,
+  `a_program_that_writes_after_the_units_ran_makes_the_record_incomplete` and
+  `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
   [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
