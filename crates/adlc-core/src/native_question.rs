@@ -203,6 +203,50 @@ pub fn unattended_reason(completed: &Value) -> Option<String> {
     ))
 }
 
+/// Records the session's last known attended state from an adapter request: `attended`
+/// is the adapter's verdict for the harness state of that request. A request without a
+/// boolean `attended` changes nothing. A session with no record counts as unattended.
+pub fn note_attended(common_dir: &Path, session: &str, request: &serde_json::Map<String, Value>) {
+    if let Some(attended) = request.get("attended").and_then(Value::as_bool) {
+        let _ = state::record_attended(common_dir, session, attended);
+    }
+}
+
+/// Whether the session that holds the run last reported a harness state in which the
+/// prompt waits for a person. An unknown state fails closed.
+pub fn holder_attended(common_dir: &Path, st: &RunState) -> bool {
+    state::attended(common_dir, &st.session)
+}
+
+/// What the agent does at owner questions when the session's last known harness state
+/// lets the prompt return without a person: the packet carries no `nativeQuestion`.
+pub const NOT_ATTENDED: &str = "This session's last known permission mode lets the AskUserQuestion prompt return without a person, so the core cannot count an answer from it, and the packet offers no prompt. Do not ask through AskUserQuestion. Relay the open questions to the owner in chat, word for word, and end your turn: the run waits for the owner. When the owner replies, relay their own words with answer.";
+
+/// What the agent does at plan approval in the same state.
+pub const NOT_ATTENDED_APPROVAL: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. The owner approves on the approval page, with `adlc-next approve` in a terminal in this repository, or with the `approve --remote` command from their own machine.";
+
+/// The instruction for open questions that the answer prompt would ask, when the holder
+/// is not attended. `None` when the prompt would ask nothing.
+pub fn not_attended_instruction(st: &RunState, step: &str, dir: &Path) -> Option<String> {
+    if !reported(st) || plan(st, step, &away_off).0.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    if let Some(refused) = read_refusal(dir)
+        && refused
+            .questions
+            .iter()
+            .any(|id| st.questions.iter().any(|q| &q.id == id))
+    {
+        text.push_str(&format!(
+            "The adlc-next hook recorded nothing from the last prompt: {} ",
+            refused.reason
+        ));
+    }
+    text.push_str(NOT_ATTENDED);
+    Some(text)
+}
+
 pub fn read_refusal(dir: &Path) -> Option<Refused> {
     let bytes = std::fs::read(dir.join(REFUSAL_FILE)).ok()?;
     serde_json::from_slice(&bytes).ok()

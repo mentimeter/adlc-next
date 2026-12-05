@@ -1011,6 +1011,7 @@ impl Engine {
             Ok(repo) => repo,
             Err(_) => return Ok(silent),
         };
+        crate::native_question::note_attended(&repo.common_dir, session, obj);
         // The parent that the harness names for this session, as `tool-before` takes it.
         let parent = obj
             .get("parentSession")

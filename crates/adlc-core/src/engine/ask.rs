@@ -42,6 +42,9 @@ impl Engine {
     /// the capability belongs to the session.
     pub fn native_answers(&self, session: &str, completed: &Value) -> Option<ask::HookText> {
         let repo = crate::git::discover(self.cwd()).ok()?;
+        if let Some(fields) = completed.as_object() {
+            ask::note_attended(&repo.common_dir, session, fields);
+        }
         let st = state::find_open_run_of(&repo.common_dir, session)?;
         if self.eval.is_some() || !ask::reported(&st) {
             return None;
