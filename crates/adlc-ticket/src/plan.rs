@@ -536,7 +536,8 @@ pub fn check_step_with_coverage(
             return Err(problems.into());
         }
     }
-    if matches!(stage, Stage::Questions) {
+    // A question that a re-plan adds at plan approval is asked before a new approval request.
+    if matches!(stage, Stage::Questions | Stage::Approval) {
         let questions = questions(&plan)?;
         sync_answers(&plan, state_dir, &questions, answers, ticket_written)?;
         plan.ticket = ticket::load(&plan.change_dir.join("ticket.json"), run)?;
