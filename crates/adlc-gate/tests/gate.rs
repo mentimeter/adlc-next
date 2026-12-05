@@ -7901,6 +7901,28 @@ fn delegated_run_report(
     records: &[serde_json::Value],
     times: &RunTimes<'_>,
 ) -> Report {
+    delegated_run_report_with(
+        approver,
+        owner_public,
+        run_key,
+        config,
+        records,
+        times,
+        None,
+    )
+}
+
+/// Like [`delegated_run_report`], with `policy` as the organisation policy file of the
+/// trusted base.
+fn delegated_run_report_with(
+    approver: &str,
+    owner_public: &str,
+    run_key: &std::path::Path,
+    config: serde_json::Value,
+    records: &[serde_json::Value],
+    times: &RunTimes<'_>,
+    policy_file: Option<&serde_json::Value>,
+) -> Report {
     let mut base = json!({"signing":{"mode":"git","emailDomain":"example.org"},
         "gate":{"allowExpress":true},"humanGates":{"level":"standard","grantKeys":[owner_public]}});
     for (name, value) in config.as_object().unwrap() {
@@ -7911,7 +7933,26 @@ fn delegated_run_report(
             _ => base[name] = value.clone(),
         }
     }
+    if policy_file.is_some() {
+        base["policy"] = json!(ORG_POLICY);
+    }
     let mut f = Fixture::new(&base.to_string());
+    if let Some(policy) = policy_file {
+        // The organisation policy is part of the trusted base.
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        std::fs::create_dir_all(f.repo.0.join("policy")).unwrap();
+        let commit = f.repo.commit(ORG_POLICY, &policy.to_string());
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(
+            &f.repo.0,
+            &["rebase", "--quiet", "--onto", &commit, &f.base],
+        );
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.base = commit;
+    }
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let plan = head_covered(&f.repo.0, spec).hash();
@@ -8337,6 +8378,86 @@ fn an_unreadable_or_forged_delegation_record_fails_contract() {
     );
     assert!(
         !report.text.contains("Signed by a delegated run signer"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn the_organisation_policy_turns_a_delegate_decision_off_contract() {
+    let Some((_of, owner_key, owner_public, _rf, run_key, run_public)) = owner_and_run_keys()
+    else {
+        return;
+    };
+    let record = delegate_record(
+        &owner_key,
+        "acme/app",
+        ID,
+        &run_public,
+        (DELEGATED_AT, DELEGATED_UNTIL),
+    );
+    let report = |policy: serde_json::Value| {
+        delegated_run_report_with(
+            "express",
+            &owner_public,
+            &run_key,
+            json!({"signing":{"delegatedSigners":"allowed"}}),
+            std::slice::from_ref(&record),
+            &WITHIN,
+            Some(&policy),
+        )
+    };
+    // `off` in the organisation policy wins over `allowed` in the repository config.
+    let off = report(
+        json!({"signing":{"mode":"git","emailDomain":"example.org","delegatedSigners":"off"}}),
+    );
+    assert_eq!(off.verdict, Verdict::Fail, "{}", off.text);
+    assert!(
+        off.text.contains("Signatures: evidence-only."),
+        "{}",
+        off.text
+    );
+    assert!(
+        !off.text.contains("Signed by a delegated run signer"),
+        "{}",
+        off.text
+    );
+    // A policy that does not name the key keeps the default.
+    let on = report(json!({"signing":{"mode":"git","emailDomain":"example.org"}}));
+    assert_eq!(on.verdict, Verdict::Pass, "{}", on.text);
+}
+
+#[test]
+fn a_delegate_decision_never_counts_as_a_remote_plan_approval_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let signer = public.rsplit_once(' ').unwrap().0.to_string();
+    // The plan approval carries the owner's delegate decision as its remote decision.
+    let report = remote_report(
+        "remote",
+        &public,
+        |_, _| {
+            delegate_record(
+                &key,
+                "acme/app",
+                ID,
+                &signer,
+                ("2026-12-09T00:00:00Z", "2026-12-16T00:00:00Z"),
+            )
+        },
+        &RepoHost,
+    );
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("The decision asks to delegate"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .contains("A person must approve the plan in a new run."),
         "{}",
         report.text
     );

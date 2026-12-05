@@ -1406,7 +1406,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
                 })?;
             decision.signer = Some(key.clone());
             escaped(&format!(
-                "Run: {run}\nRepository: {repository}\nAction: delegate the run's signer key for seven days.\nRun signer key: {key}\n\nThe gate lets this key certify the run's statements that the run signs from now on, until the delegation expires, including a plan approval by the express lane or the human gate policy. The gate's own checks of those approvals still apply. The key is on the agent's machine: it proves no person, and whoever holds it can sign statements of this run. A person's decision under this key counts only with your own signed remote decision. A waiver never counts under it."
+                "Run: {run}\nRepository: {repository}\nAction: delegate the run's signer key for seven days.\nRun signer key: {key}\n\nThe gate lets this key certify the run's statements that the run signs from now on, until the delegation expires, including a plan approval by the express lane or the human gate policy. The gate's own checks of those approvals still apply. The key is on the agent's machine. It proves no person: whoever holds it, the agent included, can sign run, express and policy statements of this run until the delegation expires, seven days after you sign. A person's decision under this key counts only with your own signed remote decision. A waiver never counts under it."
             ))
         }
         Action::Stop => format!(

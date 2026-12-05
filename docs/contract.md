@@ -6865,8 +6865,9 @@ cannot compute the SHA-256 of the agent's build.
 2. It reads the run's signer ref from origin, as `approve --remote` does. Without a signer ref, it refuses.
 3. It shows the run, the repository and the key. It says that the gate lets the key certify the run's statements
    from now on for seven days, including an express or policy plan approval, and that the gate's own checks of such
-   an approval still apply. It says that the key is on the agent's machine, that it proves no person, and that a
-   waiver never counts under it.
+   an approval still apply. It says that the key is on the agent's machine, that it proves no person, that whoever
+   holds it can sign run, express and policy statements of the run until the delegation expires, and that a waiver
+   never counts under it.
 4. It asks the owner to type `delegate`.
 
 After the owner types the word, the command:
