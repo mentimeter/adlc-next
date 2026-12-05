@@ -950,8 +950,19 @@ fn form_model(label: &str, capabilities: Value, away: Option<&str>) -> (Model, S
         json!({"request":"Export rows", "capabilities":capabilities}),
     ));
     let run = started["run"].as_str().unwrap().to_owned();
+    attend(&model, "default");
     option_questions(&mut model, &run, two_formats());
     (model, run)
+}
+
+/// Runs a harmless `PreToolUse` hook of session `s-1` in permission mode `mode`, as Claude
+/// Code does before each tool call, so the core knows the session's last permission mode.
+fn attend(model: &Model, mode: &str) {
+    model.hook(
+        "pre-tool-use",
+        &json!({"session_id":"s-1","hook_event_name":"PreToolUse","permission_mode":mode,
+            "tool_name":"Read","tool_input":{"file_path":"README.md"},"tool_use_id":"toolu_mode"}),
+    );
 }
 
 #[test]
@@ -1112,9 +1123,26 @@ fn a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits()
                 && entry["reply"]["refusal"]["code"] == "prompt-unattended"),
         "{logged:?}"
     );
-    // The questions stay open, and the packet sends the agent to chat.
+    // The questions stay open, and the packet sends the agent to chat. The session's last
+    // permission mode cannot wait for a person, so the packet offers no prompt.
     let reply = model.one(Call::send("next"));
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    for text in [
+        "Relay the open questions to the owner in chat",
+        "recorded nothing from the last prompt",
+        "Do not ask through AskUserQuestion",
+    ] {
+        assert!(instruction.contains(text), "{text}: {instruction}");
+    }
+    assert!(
+        !instruction.contains("Show the prompt again"),
+        "{instruction}"
+    );
+    // Back in a mode with a person, the packet keeps the unattended refusal.
+    attend(&model, "default");
+    let reply = model.one(Call::send("next"));
     assert_eq!(reply["nativeQuestion"]["questionIds"], json!(["D1", "D2"]));
     assert_eq!(reply["nativeQuestion"]["unattended"], true, "{reply}");
     let instruction = reply["instruction"].as_str().unwrap();
@@ -1174,6 +1202,155 @@ fn a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits()
                 && entry["reply"]["ok"] == true),
         "{logged:?}"
     );
+}
+
+#[test]
+fn the_question_packet_offers_the_prompt_only_while_the_session_is_attended() {
+    let (mut model, _run) = form_model("ask-mode", json!({"nativeQuestion":true}), None);
+    let attended = model.one(Call::send("next"));
+    assert_eq!(
+        attended["nativeQuestion"]["questionIds"],
+        json!(["D1", "D2"])
+    );
+    // A mode where the prompt can return without a person, or a mode that the core does
+    // not know, leaves the prompt out and sends the agent to chat.
+    for mode in ["auto", "bypassPermissions", "dontAsk", "someNewMode"] {
+        attend(&model, mode);
+        let reply = model.one(Call::send("next"));
+        assert_eq!(reply["waitingFor"], "owner", "{reply}");
+        assert!(reply.get("nativeQuestion").is_none(), "{mode}: {reply}");
+        let instruction = reply["instruction"].as_str().unwrap();
+        for text in [
+            "Relay the open questions to the owner in chat",
+            "Do not ask through AskUserQuestion",
+        ] {
+            assert!(instruction.contains(text), "{mode}: {instruction}");
+        }
+        for text in ["nativeQuestion", "any available ask tool"] {
+            assert!(!instruction.contains(text), "{mode}: {instruction}");
+        }
+        // The questions themselves stay in the packet for the chat.
+        assert_eq!(reply["questions"], attended["questions"], "{reply}");
+    }
+    // Back in a mode with a person, the prompt returns unchanged.
+    attend(&model, "acceptEdits");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(
+        reply["nativeQuestion"], attended["nativeQuestion"],
+        "{reply}"
+    );
+    assert_eq!(reply["instruction"], attended["instruction"], "{reply}");
+}
+
+#[test]
+fn a_session_whose_permission_mode_is_unknown_gets_no_prompt() {
+    // No hook has reported a permission mode for the session: fail closed.
+    let mut model = Model::builtin("ask-mode-unknown").with_personal_settings();
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"nativeQuestion":true}}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, two_formats());
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+    let instruction = reply["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("Relay the open questions to the owner in chat"),
+        "{instruction}"
+    );
+    // A hook input without a permission mode is no better.
+    model.hook(
+        "pre-tool-use",
+        &json!({"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Read",
+            "tool_input":{"file_path":"README.md"},"tool_use_id":"toolu_none"}),
+    );
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("nativeQuestion").is_none(), "{reply}");
+    // Once the session reports a mode with a person, the prompt shows.
+    attend(&model, "plan");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["nativeQuestion"]["questionIds"], json!(["D1", "D2"]));
+}
+
+#[test]
+fn an_adapter_without_the_prompt_keeps_its_packet_whatever_it_reports() {
+    // An OpenCode-style adapter reports a form, not `nativeQuestion`, and its requests
+    // carry no `attended` field.
+    let mut model = Model::builtin("ask-mode-opencode").with_personal_settings();
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows", "capabilities":{"questions":true}}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, two_formats());
+    let before = model.one(Call::send("next"));
+    assert_eq!(before["questionPrompt"]["tool"], "question", "{before}");
+    let guard = model.one(Call::send_with(
+        "tool-before",
+        json!({"harness":"opencode","tool":"read","args":{"filePath":"README.md"}}),
+    ));
+    assert_eq!(guard["ok"], true, "{guard}");
+    let after = model.one(Call::send("next"));
+    assert!(after.get("nativeQuestion").is_none(), "{after}");
+    assert_eq!(after["questionPrompt"], before["questionPrompt"], "{after}");
+    assert_eq!(after["instruction"], before["instruction"], "{after}");
+    assert!(
+        !after["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("permission mode"),
+        "{after}"
+    );
+}
+
+#[test]
+fn the_approval_notice_shows_only_while_the_session_is_attended() {
+    let (mut model, _run, reply) = prompt_approval_model("approval-notice-mode", json!({}));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert_eq!(reply["nativeQuestion"]["answeredBy"], "agent", "{reply}");
+    attend(&model, "bypassPermissions");
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    assert!(packet.get("nativeQuestion").is_none(), "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    for text in [
+        "offers no approval prompt",
+        "approval page",
+        "`adlc-next approve`",
+        "`approve --remote`",
+    ] {
+        assert!(instruction.contains(text), "{text}: {instruction}");
+    }
+    attend(&model, "default");
+    let packet = model.one(Call::send("next"));
+    assert_eq!(
+        packet["nativeQuestion"], reply["nativeQuestion"],
+        "{packet}"
+    );
+}
+
+#[test]
+fn the_approval_prompt_shows_only_while_the_session_is_attended() {
+    let (mut model, _run, reply) =
+        prompt_approval_model("approval-prompt-mode", json!({"promptApproval":"allowed"}));
+    assert_eq!(reply["nativeQuestion"]["approval"], true, "{reply}");
+    attend(&model, "auto");
+    let packet = model.one(Call::send("next"));
+    assert!(packet.get("nativeQuestion").is_none(), "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(
+        instruction.contains("offers no approval prompt"),
+        "{instruction}"
+    );
+    assert!(
+        !instruction.contains("nativeQuestion.args"),
+        "{instruction}"
+    );
+    attend(&model, "default");
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["nativeQuestion"]["approval"], true, "{packet}");
 }
 
 #[test]
@@ -4209,13 +4386,14 @@ fn prompt_approval_model(label: &str, gates: Value) -> (Model, String, Value) {
         json!({"request":"Export rows", "capabilities":{"nativeQuestion":true}}),
     ));
     let run = started["run"].as_str().unwrap().to_owned();
+    attend(&model, "default");
     let reply = approval(&mut model, &run);
     (model, run, reply)
 }
 
 fn pre_tool_use(call: &str, questions: &Value) -> Value {
-    json!({"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
-        "tool_use_id":call,"tool_input":{"questions":questions}})
+    json!({"session_id":"s-1","hook_event_name":"PreToolUse","permission_mode":"default",
+        "tool_name":"AskUserQuestion","tool_use_id":call,"tool_input":{"questions":questions}})
 }
 
 fn post_tool_use(call: &str, questions: &Value, answer: &str) -> Value {
@@ -4256,7 +4434,21 @@ fn an_approval_prompt_that_no_person_may_have_answered_signs_nothing() {
         "{context}"
     );
     assert!(hook_message(&output).contains("signed nothing"), "{output}");
-    // The next packet keeps the owner on the other approval routes.
+    // The session's last permission mode cannot wait for a person, so the next packet
+    // offers no prompt and names the routes that work.
+    let packet = model.one(Call::send("next"));
+    assert!(packet.get("nativeQuestion").is_none(), "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    for text in [
+        "offers no approval prompt",
+        "approval page",
+        "`adlc-next approve`",
+        "`approve --remote`",
+    ] {
+        assert!(instruction.contains(text), "{text}: {instruction}");
+    }
+    // Back in a mode with a person, the packet keeps the owner on the other approval routes.
+    attend(&model, "default");
     let packet = model.one(Call::send("next"));
     assert_eq!(packet["nativeQuestion"]["unattended"], true, "{packet}");
     let instruction = packet["instruction"].as_str().unwrap();
@@ -4935,7 +5127,7 @@ fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
     let run = started["run"].as_str().unwrap().to_owned();
     let pre = |model: &Model, agent: Option<&str>, tool: &str, input: Value| {
         let mut hook = json!({"session_id":session,"hook_event_name":"PreToolUse",
-            "tool_name":tool,"tool_input":input,"tool_use_id":"toolu_1"});
+            "permission_mode":"default","tool_name":tool,"tool_input":input,"tool_use_id":"toolu_1"});
         if let Some(agent) = agent {
             hook["agent_id"] = json!(agent);
             hook["agent_type"] = json!("general-purpose");

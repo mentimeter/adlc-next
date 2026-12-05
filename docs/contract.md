@@ -8994,8 +8994,26 @@ The page never signs a plan or confirms an action. `approve --chat` returns `tex
 
 #### Packet field: `nativeQuestion`
 
-`nativeQuestion` is present only when the adapter reported `nativeQuestion` at `start`, and the run is open and
-outside eval mode. It has three forms: the answer prompt, the approval prompt and the approval notice.
+`nativeQuestion` is present only when the adapter reported `nativeQuestion` at `start`, the run is open and
+outside eval mode, and the session that holds the run is **attended**. It has three forms: the answer prompt, the
+approval prompt and the approval notice.
+
+A session is attended when the last adapter request from it that carried `attended` had `attended: true`. The adapter
+sets `attended` from the harness state of that request (§8, "Owner questions under Claude Code"). The core keeps the
+last value per session in `<git common dir>/adlc-next/sessions`. A session with no value, an unreadable one or a failed
+write counts as not attended: fail closed.
+
+When the holder is not attended, the packet leaves out the form that it would otherwise carry, and the instruction
+names the routes that work:
+
+- In place of the answer prompt, the instruction tells the agent not to ask through the tool, to relay the open
+  questions in chat, word for word, and to end the turn. The agent relays the owner's own words with `answer`. A
+  `refused` reason, when present, comes first.
+- In place of the approval prompt or the approval notice, the instruction tells the agent not to ask through the tool,
+  and names the approval page, `adlc-next approve` in a terminal in the repository, and `approve --remote` from the
+  owner's own machine.
+- A value of `attended` never makes a prompt answer count. The hook's completed prompt carries its own `attended`, which
+  §8 checks.
 
 **The answer prompt** is present when an open question qualifies:
 
@@ -10987,8 +11005,10 @@ prompt at once with a picked option. So the core fails closed:
 
 - It records nothing, and the questions stay open. The core checks the binding first, so a forged prompt keeps its own
   reason.
-- The run log gets a `prompt-unattended` refusal. `ask-refusal.json` marks the reason `unattended`, and the packet
-  shows `nativeQuestion.unattended: true`.
+- The run log gets a `prompt-unattended` refusal. `ask-refusal.json` marks the reason `unattended`.
+- The completed prompt's `attended` also becomes the session's last known state, so the next packet leaves out
+  `nativeQuestion` while that state lasts (§7.2). If the session is attended again, the packet shows
+  `nativeQuestion.unattended: true`.
 - The hook's text and the next instruction tell the agent not to ask through the tool again in the session. The agent
   relays the questions in chat and ends its turn. The owner's own words then go to the core with `answer`.
 - The adapter's `turn-ended` request carries `attended: false` in the same state. The core then sends no re-ask
@@ -11526,7 +11546,10 @@ Claude Code implements "Native owner questions" with its `AskUserQuestion` tool 
   return a pick at once. A missing or unknown mode also gives `false`.
 - With `attended: false`, the owner answers in chat, and the agent relays their own words with `answer`. This is the
   route for a cloud session in `auto` mode.
-- The `stop` hook's `turn-ended` request carries `attended` by the same rule.
+- The `stop` hook's `turn-ended` request and the `pre-tool-use` hook's `tool-before` request carry `attended` by the
+  same rule, and `mode` from `permission_mode`. Claude Code runs `pre-tool-use` before each tool call, the `adlc_next`
+  tool and a shell verb included. So the packet that `next` returns follows the mode of that call (§7.2, "Packet
+  field: `nativeQuestion`").
 - The hook session is `session_id`. A subagent's call names its child session, which never holds the run.
 - Claude Code reads a missing `multiSelect` as `false`, and so does the core.
 - A permission handler without a prompt, such as an SDK host's `canUseTool` or a permission prompt tool, can answer
@@ -11587,8 +11610,13 @@ These rules read the command, not the files it runs. Known limits:
   prompt, see that section's known limits.
 
 The planning [tests](../crates/adlc-core/tests/planning.rs)
-`a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits` and
-`an_approval_prompt_that_no_person_may_have_answered_signs_nothing` cover the permission mode rules. The
+`a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits`,
+`an_approval_prompt_that_no_person_may_have_answered_signs_nothing`,
+`the_question_packet_offers_the_prompt_only_while_the_session_is_attended`,
+`a_session_whose_permission_mode_is_unknown_gets_no_prompt`,
+`the_approval_notice_shows_only_while_the_session_is_attended`,
+`the_approval_prompt_shows_only_while_the_session_is_attended` and
+`an_adapter_without_the_prompt_keeps_its_packet_whatever_it_reports` cover the permission mode rules. The
 `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.hook-*` and `tool-before.*-variable-program` [vectors](../conformance/vectors/path-rules/tool-before.jsonl)
 pin these rules.

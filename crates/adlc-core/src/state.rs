@@ -1087,6 +1087,36 @@ pub fn record_root(common_dir: &Path, session: &str) -> io::Result<()> {
     }
 }
 
+/// The attended marker sits next to the parent record. It holds `attended` or
+/// `unattended`: whether the session's last known harness state lets a native question
+/// prompt wait for a person.
+fn attended_file(common_dir: &Path, session: &str) -> PathBuf {
+    session_file(common_dir, session).with_extension("mode")
+}
+
+/// Remembers whether the harness last reported that a person answers `session`'s native
+/// prompt. Writes only when the value changes.
+pub fn record_attended(common_dir: &Path, session: &str, attended: bool) -> io::Result<()> {
+    let path = attended_file(common_dir, session);
+    let text = if attended { "attended" } else { "unattended" };
+    if std::fs::read_to_string(&path).is_ok_and(|known| known == text) {
+        return Ok(());
+    }
+    let written = std::fs::create_dir_all(sessions_dir(common_dir))
+        .and_then(|()| adlc_evidence::write_atomic(&path, text.as_bytes()));
+    if written.is_err() {
+        // A stale record must not outlive a change it failed to note: fail closed.
+        let _ = std::fs::remove_file(&path);
+    }
+    written
+}
+
+/// Whether `session`'s last known harness state lets a native question prompt wait for a
+/// person. A session with no record, or with an unreadable one, is not attended.
+pub fn attended(common_dir: &Path, session: &str) -> bool {
+    std::fs::read_to_string(attended_file(common_dir, session)).is_ok_and(|text| text == "attended")
+}
+
 /// Like [`parent_checked`], but tells a reported root from a session whose
 /// ancestry was never reported.
 pub(crate) fn ancestry_checked(common_dir: &Path, session: &str) -> io::Result<Ancestry> {

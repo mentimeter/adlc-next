@@ -365,6 +365,10 @@ fn pre_tool_use(
         "harness": HARNESS,
         "tool": tool,
         "args": args,
+        // Whether a person answers this session's native prompt: the core offers the
+        // prompt in a packet only then.
+        "attended": attended(input),
+        "mode": input["permission_mode"],
     });
     if let Some(folder) = scratchpad(input) {
         request["scratchpad"] = json!(folder);
