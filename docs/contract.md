@@ -620,6 +620,11 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
     [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
   - A span that starts with `std::`, `core::` or `alloc::` gives no name.
 - The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
+- A line that names a test file binds each name on it to that file, as in
+  ``Change `usage_errors_exit_2` in `tests/cli.rs`.``
+  - A name that every line binds finds only the test files that bind it. Another test with the same name in another
+    file is not a hint.
+  - A name on a line without a test file finds every test file that holds it.
 - A name that more than 10 test files hold is too common to be a hint. It finds no file.
   - When the step is refused, the next action names each such name.
   - The plan approval request names each such name too, so the owner sees what the hint did not check.
