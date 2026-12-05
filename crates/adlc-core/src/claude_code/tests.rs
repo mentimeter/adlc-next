@@ -56,7 +56,7 @@ fn a_write_maps_to_the_guard_and_a_denial_prints_a_deny_decision() {
     assert_eq!(
         sent,
         [
-            json!({"op":"tool-before","session":"s-1","parentSession":null,"harness":"claude-code","tool":"write","args":{"filePath":"src/lib.rs","content":"x"}})
+            json!({"op":"tool-before","session":"s-1","parentSession":null,"harness":"claude-code","tool":"write","args":{"filePath":"src/lib.rs","content":"x"},"attended":false,"mode":null})
         ]
     );
     let out = stdout(&output);

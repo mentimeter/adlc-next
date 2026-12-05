@@ -858,10 +858,37 @@ impl Engine {
             ));
         }
         // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
-        // `nativeQuestion`"). The hook submits its answers.
-        if let Some(ask) =
-            crate::native_question::packet(st, step.as_str().unwrap_or_default(), &state_dir)
-        {
+        // `nativeQuestion`"). The hook submits its answers. The prompt is offered only
+        // while the holder's last known harness state lets it wait for a person; an
+        // unknown state fails closed.
+        let attended = crate::native_question::holder_attended(&repo.common_dir, st);
+        let step_name = step.as_str().unwrap_or_default();
+        let approval_slot = step == "plan-approval"
+            && packet.get("approvalPage").is_none()
+            && packet.get("approvalPrompt").is_none()
+            && !packet["planReview"]["state"]
+                .as_str()
+                .is_some_and(|state| matches!(state, "waiting" | "failed"));
+        if !attended {
+            if let Some(text) =
+                crate::native_question::not_attended_instruction(st, step_name, &state_dir)
+            {
+                let instruction = packet["instruction"].as_str().unwrap_or_default().replacen(
+                    QUESTION_SURFACE,
+                    "",
+                    1,
+                );
+                packet["instruction"] = json!(format!("{text} {}", instruction.trim()));
+            } else if approval_slot && crate::native_question::approval_notice(st).is_some() {
+                // The approval prompt or notice would show here. Name the routes that work
+                // without a prompt (contract §8, "Plan approval through the prompt").
+                let instruction = packet["instruction"].as_str().unwrap_or_default();
+                packet["instruction"] = json!(format!(
+                    "{instruction} {}",
+                    crate::native_question::NOT_ATTENDED_APPROVAL
+                ));
+            }
+        } else if let Some(ask) = crate::native_question::packet(st, step_name, &state_dir) {
             let instruction = packet["instruction"].as_str().unwrap_or_default().replacen(
                 QUESTION_SURFACE,
                 "",
@@ -873,14 +900,7 @@ impl Engine {
                 instruction.trim()
             ));
             packet["nativeQuestion"] = ask;
-        } else if step == "plan-approval"
-            && packet.get("approvalPage").is_none()
-            && packet.get("approvalPrompt").is_none()
-            && !packet["planReview"]["state"]
-                .as_str()
-                .is_some_and(|state| matches!(state, "waiting" | "failed"))
-            && let Some(prompt) = crate::prompt_approval::packet(repo, st)
-        {
+        } else if approval_slot && let Some(prompt) = crate::prompt_approval::packet(repo, st) {
             // The trusted base allows plan approval through the prompt (contract §8,
             // "Plan approval through the prompt").
             let instruction = packet["instruction"].as_str().unwrap_or_default();
@@ -889,14 +909,7 @@ impl Engine {
                 crate::prompt_approval::instruction(&prompt)
             ));
             packet["nativeQuestion"] = prompt;
-        } else if step == "plan-approval"
-            && packet.get("approvalPage").is_none()
-            && packet.get("approvalPrompt").is_none()
-            && !packet["planReview"]["state"]
-                .as_str()
-                .is_some_and(|state| matches!(state, "waiting" | "failed"))
-            && let Some(notice) = crate::native_question::approval_notice(st)
-        {
+        } else if approval_slot && let Some(notice) = crate::native_question::approval_notice(st) {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!(
                 "{instruction} {}",

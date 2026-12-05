@@ -2258,8 +2258,8 @@ pub const SPECS: &[Spec] = &[
             req("now", Ty::Str),
             // The run's delegation. Absent: there is none.
             opt("delegation", Ty::Obj),
-            // Whether the delegated key signed the statement. Absent: it did.
-            opt("keySigned", Ty::Bool),
+            // The public key that signed the statement. Absent: the delegated key.
+            opt("signedBy", Ty::NonEmptyStr),
             // The trusted base's config and organisation policy, as JSON objects. A file
             // that sets `signing.delegatedSigners` to `off` turns the delegation off.
             opt("baseConfig", Ty::Obj),
@@ -2269,7 +2269,13 @@ pub const SPECS: &[Spec] = &[
             opt("allowPolicyWaiver", Ty::Bool),
             req(
                 "expect",
-                Ty::OneOf(&["certified", "evidence-only", "unsigned", "eval"]),
+                Ty::OneOf(&[
+                    "certified",
+                    "evidence-only",
+                    "unsigned",
+                    "eval",
+                    "config-error",
+                ]),
             ),
             opt("reason", Ty::NonEmptyStr),
         ],

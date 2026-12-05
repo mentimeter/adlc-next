@@ -98,7 +98,9 @@ pub use remote::{
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};
-pub use settings::{Settings, delegated_signers_allowed, signing_settings};
+pub use settings::{
+    Settings, delegated_signers_allowed, delegated_signers_allowed_in, signing_settings,
+};
 pub use sha::digest as sha256;
 pub use sha::lower_hex;
 pub use sha::shard;
@@ -108,8 +110,9 @@ pub use sign::{
 };
 pub use signer::{
     Delegation, MAX_SIGNER_DELEGATIONS, SIGNER_DELEGATIONS_EVIDENCE, SIGNER_FILE, delegable,
-    delegated_outcome, fetch_origin_signer, generate_run_key, judge_delegated, judging_delegation,
-    publish_signer, run_public_key, signed_by, signer_ref, valid_signer_key,
+    delegated_outcome, delegation_for_signer, fetch_origin_signer, generate_run_key,
+    judge_delegated, judging_delegation, publish_signer, run_public_key, signed_by, signer_ref,
+    valid_signer_key,
 };
 pub use statement::*;
 pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};

@@ -477,6 +477,8 @@ impl Engine {
         obj: &Map<String, Value>,
         session: &str,
     ) -> Result<Value, Refusal> {
+        // The adapter's verdict on whether a person answers this session's native prompt.
+        crate::native_question::note_attended(&repo.common_dir, session, obj);
         // A child tool call is evidence of a start even when the guard denies it.
         // The holder's dispatch call is tracked only after an allow decision below.
         if obj.get("tool").and_then(Value::as_str).is_some() && obj.contains_key("args") {
