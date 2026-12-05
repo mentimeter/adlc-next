@@ -329,3 +329,82 @@ fn a_plain_cargo_alias_option_passes() {
         assert_eq!(decide(&ctx, tool, &args), Decision::Allow, "{}", ctx.step);
     }
 }
+
+fn refused_for_cargo(ctx: &StepContext, root: &str, command: &str) -> Option<String> {
+    let decision = decide(ctx, "bash", &shell_at(root, command));
+    (!matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file")))
+        .then(|| format!("{} {:?}: {command}: {decision:?}", ctx.step, ctx.may_write))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_git_folder_still_gets_the_restore_check() {
+    let (_scratch, root) = history();
+    let root_path = std::path::Path::new(&root);
+    let moved = root_path.parent().unwrap().join("moved-git");
+    std::fs::rename(root_path.join(".git"), &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, root_path.join(".git")).unwrap();
+    let ctx = in_repo(&root, "build", &["**"], &["tests/**"]);
+    let mut wrong = Vec::new();
+    for command in [
+        "git checkout HEAD~1 -- 'src/*'",
+        "git restore --source=HEAD~1 -- 'src/?cargo'",
+        "git checkout HEAD~1 -- src",
+    ] {
+        wrong.extend(refused_for_cargo(&ctx, &root, command));
+    }
+    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &shell_at(&root, "git checkout HEAD~1 -- src/a.rs")
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn a_restore_inside_a_nested_repository_is_refused() {
+    let (_scratch, root) = history();
+    let nested = std::path::Path::new(&root).join("src/vendor");
+    std::fs::create_dir_all(nested.join(".cargo")).unwrap();
+    std::fs::write(nested.join(".cargo/config.toml"), "[build]\n").unwrap();
+    std::fs::write(nested.join("lib.rs"), "x\n").unwrap();
+    let git = |args: &[&str]| {
+        if let Err(error) = adlc_conformance::test_env::git_in(&nested, args) {
+            panic!("git {args:?}: {error}");
+        }
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "base"]);
+    git(&["rm", "-rq", ".cargo"]);
+    git(&["commit", "-qm", "remove"]);
+    let mut wrong = Vec::new();
+    for ctx in [
+        in_repo(&root, "build", &["**"], &["tests/**"]),
+        in_repo(&root, "build", &["src/**"], &["tests/**"]),
+    ] {
+        for command in [
+            "cd src/vendor && git checkout HEAD~1 -- lib.rs",
+            "cd src/vendor && git restore --source=HEAD~1 -- 'lib*'",
+            "cd src && cd vendor && git checkout HEAD~1 -- lib.rs",
+        ] {
+            wrong.extend(refused_for_cargo(&ctx, &root, command));
+        }
+        // The same restore in the outer repository still passes.
+        assert_eq!(
+            decide(
+                &ctx,
+                "bash",
+                &shell_at(&root, "cd src && git checkout HEAD~1 -- a.rs")
+            ),
+            Decision::Allow,
+            "{} {:?}",
+            ctx.step,
+            ctx.may_write
+        );
+    }
+    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
+}

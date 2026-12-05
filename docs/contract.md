@@ -13838,10 +13838,11 @@ rules, so an earlier denial keeps its reason.
 - The core lists the entries below the pathspec, or below its literal folder, in each source and in `HEAD`. A path
   with a `.cargo` segment is a Cargo config entry. A source whose Cargo config entries, with their modes and objects,
   differ from those of `HEAD` counts.
-- The call counts when git cannot give a list: a named source that names no tree, an unreadable `.git`, or a top
-  folder of the git worktree other than the root.
-- The check runs only at a git worktree: a root whose `.git` is a file, or a folder that holds `HEAD`. Git does not
-  read another root as a repository.
+- The call counts when git cannot give a list: a named source that names no tree, or an unreadable `.git`.
+- The call counts when the git top folder of the command's folder is not the root. So a checkout or restore after a
+  `cd` into a nested repository, such as a submodule or a vendored clone, counts.
+- The check skips a root that is not a git worktree. That is a root where `.git` is not a link, is not a file, and is
+  not a folder that holds `HEAD`, and where git finds no repository without looking above the root.
 
 **Command-line config.** A Cargo `--config` alias whose value holds `--config` counts as a `--config` option (see
 "Start-up variables in steps that are not broad").

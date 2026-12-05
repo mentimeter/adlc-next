@@ -2871,23 +2871,23 @@ fn cargo_restore_denial(ctx: &StepContext, pathspec: &shell::RestorePathspec) ->
             }
             None => raw.as_str(),
         };
-    // The guard runs at the top of a git worktree. Its `.git` is a file (a linked
-    // worktree) or a folder that holds `HEAD`, as git requires. Another root is not a
-    // worktree: there is nothing for git to restore from, and the vectors and tests use
-    // such roots.
-    let root = std::path::Path::new(&ctx.root);
-    let worktree = std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
-        && std::fs::symlink_metadata(root.join(".git")).is_ok_and(|metadata| {
-            metadata.is_file() || (metadata.is_dir() && root.join(".git/HEAD").exists())
-        });
-    if !worktree {
+    // The guard runs at the top of a git worktree. Only a root that is not one skips
+    // the check: the vectors and tests use such roots, and git has nothing there to
+    // restore from.
+    if !maybe_worktree(&ctx.root) {
         return None;
     }
-    // Git finds the repository from the root upward. A list from a repository with
-    // another top folder says nothing about this worktree.
-    if !git_top_is(&ctx.root) {
+    // Git finds the repository from the command's folder upward. A list from a
+    // repository with another top folder, such as a nested clone that a `cd` enters,
+    // says nothing about what the command restores.
+    let folder = match &pathspec.place.cwd {
+        Some(cwd) => std::path::Path::new(&ctx.root).join(cwd),
+        None => std::path::PathBuf::from(&ctx.root),
+    };
+    if !git_top_is(&folder, &ctx.root) {
         return refuse(format!(
-            "Cannot list the Cargo config files of {}, because it is not the top folder of a git worktree",
+            "The git top folder of {} is not the repository root {}, so the core cannot list the Cargo config files there",
+            place(pathspec.place.cwd.as_deref().unwrap_or_default()),
             ctx.root
         ));
     }
@@ -2939,10 +2939,39 @@ fn cargo_restore_denial(ctx: &StepContext, pathspec: &shell::RestorePathspec) ->
     None
 }
 
-/// Whether git reads `root` as the top folder of its worktree.
-fn git_top_is(root: &str) -> bool {
+/// Whether `root` may be a git worktree. It is one when its `.git` is a link, a file (a
+/// linked worktree) or a folder that holds `HEAD`, or when git finds a repository at the
+/// root without looking above it. Each test fails only for a root that git cannot read
+/// as a repository.
+fn maybe_worktree(root: &str) -> bool {
+    let root = std::path::Path::new(root);
+    if !std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir()) {
+        return false;
+    }
+    let git = root.join(".git");
+    if std::fs::symlink_metadata(&git).is_ok_and(|metadata| metadata.file_type().is_symlink())
+        || std::fs::metadata(&git).is_ok_and(|metadata| {
+            metadata.is_file() || (metadata.is_dir() && git.join("HEAD").exists())
+        })
+    {
+        return true;
+    }
+    let ceiling = root.parent().unwrap_or(root);
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--git-dir"])
+        .env("GIT_CEILING_DIRECTORIES", ceiling)
+        .output()
+        .map_or(true, |output| output.status.success())
+}
+
+/// Whether git reads `root` as the top folder of the worktree that holds `folder`.
+fn git_top_is(folder: &std::path::Path, root: &str) -> bool {
     let Ok(output) = std::process::Command::new("git")
-        .args(["-C", root, "rev-parse", "--show-toplevel"])
+        .arg("-C")
+        .arg(folder)
+        .args(["rev-parse", "--show-toplevel"])
         .output()
     else {
         return false;
