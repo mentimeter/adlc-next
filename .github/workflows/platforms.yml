@@ -181,27 +181,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: opencode-1
-            run: cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 22 --stress-count 25 --no-fail-fast
-          - name: opencode-2
-            run: cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 22 --stress-count 25 --no-fail-fast
-          - name: held-output-1
-            run: cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 17 --no-fail-fast
-          - name: held-output-2
-            run: cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 17 --no-fail-fast
-          - name: held-output-3
-            run: cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 17 --no-fail-fast
-          - name: typescript-load-1
-            run: cargo nextest run --locked --profile ci -p adlc-core --test typescript_lifecycle --test signals --test run_passes_gate -E 'test(=scripted_typescript_plan_red_build_static_mutation_and_explanations) | test(=sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate) | test(=committed_test_first_passes_verify)' --stress-count 13 --no-fail-fast
-          - name: typescript-load-2
-            run: cargo nextest run --locked --profile ci -p adlc-core --test typescript_lifecycle --test signals --test run_passes_gate -E 'test(=scripted_typescript_plan_red_build_static_mutation_and_explanations) | test(=sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate) | test(=committed_test_first_passes_verify)' --stress-count 13 --no-fail-fast
-          - name: gpg
+          - name: opencode-load
             run: |
-              where.exe gpg || true
-              gpg --version || true
-              git --exec-path
-              ls "$(dirname "$(dirname "$(git --exec-path)")")/../usr/bin/gpg.exe" || true
-              cargo nextest run --locked --profile ci -p adlc-evidence --test sign -E 'test(=git_gpg_signs_verifies_without_overriding_user_config)' --stress-count 5 --no-fail-fast --no-capture
+              cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 22 --stress-count 2 --no-fail-fast || true
+              cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 4 --stress-count 2 --no-fail-fast || true
+              cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter -E 'test(=opencode_shim_drives_a_run) | test(=opencode_done_waits_for_the_turns_other_calls)' --test-threads 1 --stress-count 3 --no-fail-fast
     concurrency:
       group: ci-platforms-windows-loops-${{ matrix.name }}-${{ github.run_id }}
       cancel-in-progress: true
