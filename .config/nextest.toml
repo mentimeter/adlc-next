@@ -1,6 +1,29 @@
-# Test runner settings for CI. Run with `cargo nextest run --profile ci`.
+# Test runner settings. Run with `cargo nextest run`, and with `--profile ci` in CI.
 # nextest runs each test in its own process, so one test cannot slow or break
 # another through shared process state, and a hung test is killed by name.
+
+# Setup scripts are an experimental nextest feature. Every CI job installs the exact nextest version
+# and checksum in .github/actions/rust-setup/action.yml (NEXTEST_VERSION).
+experimental = ["setup-scripts"]
+
+# Every test process reads no global or system git config, ignore or attributes file. Product code
+# that a test calls in its own process runs git with this environment. See scripts/test-git-env.sh.
+# Windows runs a PowerShell twin: a bare `bash` there can start the WSL launcher.
+[scripts.setup.git-isolation]
+command = "bash scripts/test-git-env.sh"
+
+[scripts.setup.git-isolation-windows]
+command = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-git-env.ps1"
+
+[[profile.default.scripts]]
+platform = "cfg(not(windows))"
+filter = "all()"
+setup = "git-isolation"
+
+[[profile.default.scripts]]
+platform = "cfg(windows)"
+filter = "all()"
+setup = "git-isolation-windows"
 
 [profile.ci]
 # A flaky test must be fixed, not retried into a pass.

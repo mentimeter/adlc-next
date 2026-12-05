@@ -461,7 +461,44 @@ test("integration tests, the shared helpers, product code, strings and comments 
 test("CI runs this check, and runs the test shards with a hostile global git config", () => {
   const ci = readFileSync(new URL("../workflows/ci.yml", import.meta.url), "utf8");
   assert.match(ci, /^ {8}run: node \.github\/scripts\/test-git-starts\.ts$/m);
-  const hostile = ci.indexOf('GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git")');
+  const hostile = ci.indexOf(
+    'GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git" "$HOME/.config")',
+  );
   const nextest = ci.indexOf("run: cargo nextest run --locked --workspace --profile ci --partition");
   assert.ok(hostile !== -1 && nextest !== -1 && hostile < nextest, "the hostile config step must come before cargo nextest");
+  assert.match(
+    ci,
+    /^ {10}ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n {8}run: cargo nextest run --locked --workspace --profile ci --partition/m,
+    "the test shards must require the git-isolation setup script",
+  );
+});
+
+test("the hostile git config names a global ignore and attributes file, and writes them to the config home", () => {
+  const script = readFileSync(new URL("../../scripts/hostile-git-config.sh", import.meta.url), "utf8");
+  assert.match(script, /^\texcludesFile = \$dir\/ignore$/m);
+  assert.match(script, /^\tattributesFile = \$dir\/attributes$/m);
+  assert.match(script, /cp "\$dir\/ignore" "\$dir\/attributes" "\$2\/git\/"/);
+});
+
+test("nextest gives every test process the isolated git environment", () => {
+  const config = readFileSync(new URL("../../.config/nextest.toml", import.meta.url), "utf8");
+  assert.match(config, /^\[scripts\.setup\.git-isolation\]\ncommand = "bash scripts\/test-git-env\.sh"$/m);
+  assert.match(
+    config,
+    /^\[scripts\.setup\.git-isolation-windows\]\ncommand = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\/test-git-env\.ps1"$/m,
+  );
+  assert.match(
+    config,
+    /^\[\[profile\.default\.scripts\]\]\nplatform = "cfg\(not\(windows\)\)"\nfilter = "all\(\)"\nsetup = "git-isolation"$/m,
+  );
+  assert.match(
+    config,
+    /^\[\[profile\.default\.scripts\]\]\nplatform = "cfg\(windows\)"\nfilter = "all\(\)"\nsetup = "git-isolation-windows"$/m,
+  );
+  for (const file of ["test-git-env.sh", "test-git-env.ps1"]) {
+    const script = readFileSync(new URL(`../../scripts/${file}`, import.meta.url), "utf8");
+    for (const name of ["GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME", "GIT_CONFIG_NOSYSTEM"]) {
+      assert.match(script, new RegExp(`\\b${name}=`), `${file} must set ${name}`);
+    }
+  }
 });
