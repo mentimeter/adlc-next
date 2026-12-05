@@ -4981,7 +4981,7 @@ fn stop_logged(model: &Model, run: &str) -> Vec<Value> {
 
 #[test]
 fn the_owner_stops_the_run_from_the_stop_prompt_only_for_the_recorded_prompt() {
-    let (mut model, run, status) = stop_prompt_model("stop-prompt", "default");
+    let (model, run, status) = stop_prompt_model("stop-prompt", "default");
     let prompt = &status["stopPrompt"];
     assert_eq!(prompt["tool"], "AskUserQuestion", "{status}");
     assert_eq!(prompt["answeredBy"], "hook", "{status}");
@@ -5091,7 +5091,7 @@ fn a_stop_prompt_that_no_person_may_have_answered_stops_nothing() {
 
 #[test]
 fn a_stop_prompt_for_another_run_or_from_another_session_stops_nothing() {
-    let (mut model, run, status) = stop_prompt_model("stop-prompt-forged", "default");
+    let (model, run, status) = stop_prompt_model("stop-prompt-forged", "default");
     let questions = status["stopPrompt"]["args"]["questions"].clone();
     // A prompt that names another run is not the core's stop prompt: the hook records
     // nothing and shows no message.
