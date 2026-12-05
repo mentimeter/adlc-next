@@ -2721,6 +2721,43 @@ reuse the unchanged passing baseline and give mutants nearly the whole budget. T
 Each attempted mutant records `timeoutMs`, the limit it received. A `timeout` counts as caught only after the **full**
 per-mutant limit. A timeout caused by a shorter remaining batch budget stays pending.
 
+#### Mutation: saved baselines
+
+The one-off mutation reply can reuse its passing baselines from an earlier reply. It does so only when the request
+holds `"reuseBaselines": true`. A baseline is a run of a test command on the unmutated tree: the selected baseline
+runs the selected test command, and a related baseline runs a related command.
+
+- The reply saves its baselines in `baselines.json`, in the folder beside the repository that also holds its switched
+  build. The repository's folder name with `.adlc-switched` added names that folder. The folder is never in the
+  repository.
+- The file holds `inputs`: the SHA-256 digest of the core's version, the pack, the selected test command, the changed
+  files and lines of the request, and each Git-visible file of the tree, with its bytes, its link target and its
+  executable bit. The pack and the changed lines choose each related command and its form. The tree digest is the one
+  that the switched build uses, so the test sources are in it.
+- A later reply reuses a saved baseline only when its `inputs` equal the digest of this reply. The selected record
+  must also name the same command, say `passed: true`, and hold `baselineMs` and a valid `passedTests`. A related
+  record must pass under the digest and name its command, as a related baseline must in a run.
+- A file that cannot be read, a file with another `schema`, a file with other `inputs` and a record that lacks a part
+  are not reused: that baseline runs again. When a file of the tree cannot be read, there is no digest, and nothing is
+  saved or reused.
+- Only a passing baseline is saved. A failed or cut selected baseline ends the reply, and a failed related baseline
+  is left out of the file. So a later reply runs each of them again.
+- The reply saves the file only when the tree after the baselines has the same digest as before them. A baseline that
+  changes the tree is not saved. A reply whose file cannot be saved goes on.
+- The syntax check before the selected baseline runs in every reply.
+- A reused selected baseline gives its saved `baselineMs` to the per-mutant limit, so each mutant gets the same limit
+  as with the run that it saved. A reused related baseline gives its saved passed tests. So the verdicts are the same
+  with and without the saved baselines.
+- The stage times of the reply say what it reused: `baselineReused` is `true` when it reused the selected baseline,
+  and `relatedReused` counts the related baselines that it reused. `baselineMs` is the time of the selected baseline
+  in this reply, so it is `0` when the reply reused it.
+
+The pinning tests are `a_second_reply_on_an_unchanged_tree_reuses_both_baselines`,
+`any_change_to_a_source_a_test_or_the_command_runs_the_baselines_again`,
+`a_failing_baseline_is_never_saved_or_reused` and
+`a_saved_record_that_cannot_be_read_or_checked_runs_the_baselines_again` in
+[`mutation_saved_baselines.rs`](../crates/adlc-packs/tests/mutation_saved_baselines.rs).
+
 #### Mutation: outcomes
 
 | Outcome | Meaning |
@@ -3966,6 +4003,10 @@ progress.
 - **The toolchain and reuse.** The `inputs` of a switched build do not hold the toolchain or files outside the copy. A
   new toolchain between two calls rebuilds the copy through the build tool, but the saved reach map stays. The reach
   map says which tests run a line. A new compiler does not change that, unless the code takes another path with it.
+- **The environment and saved baselines.** The `inputs` of the saved baselines of the one-off reply do not hold the
+  toolchain, the environment variables or files outside Git. A test that passes or skips itself by such an input can
+  give another result after a change to it. Send `"reuseBaselines": true` only when those stay the same between
+  replies.
 - **Recheck hints.** Hints come only from the last saved result. A call cut on an intermediate key can lose older hints.
   That costs time, not a kill.
 - **Carry-over.** A new test file can change how other tests run. Examples are a global setup file that a runner's

@@ -762,14 +762,14 @@ const INPUT_VARS: SwitchVars<'static> = SwitchVars {
     dir: "/adlc-switched-inputs",
 };
 
-fn digest_part(hash: &mut Sha256, part: &[u8]) {
+pub(crate) fn digest_part(hash: &mut Sha256, part: &[u8]) {
     hash.update((part.len() as u64).to_le_bytes());
     hash.update(part);
 }
 
 /// The digest of the Git-visible files of `top`: each path with its kind, its executable
 /// bit, and its bytes or link target.
-fn tree_digest(top: &Path, packs: &[Pack]) -> Result<String, String> {
+pub(crate) fn tree_digest(top: &Path, packs: &[Pack]) -> Result<String, String> {
     let files = visible_files(top)?;
     let mut hash = Sha256::new();
     for (path, meta) in &files {

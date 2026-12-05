@@ -123,6 +123,7 @@ pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
     parallel::workers_at_base(top, base)
 }
 pub(crate) mod related;
+pub(crate) mod saved_baselines;
 pub(crate) mod switched;
 pub(crate) mod switched_workers;
 pub(crate) mod test_report;
@@ -957,20 +958,50 @@ pub fn mutate_reply(input: &Value) -> Value {
             vec![(pack, files)]
         };
         let packs = std::slice::from_ref(pack);
-        let Baseline {
-            took: baseline,
-            syntax,
-            passed,
-        } = baseline_watched(
-            top,
-            command,
-            deadline,
-            &syntax_packs,
-            stop_at(packs, command),
-        )?;
-        stages.syntax = syntax;
-        stages.baseline = baseline;
-        let mut related_baselines = serde_json::Map::new();
+        // The one-off reply reuses its saved passing baselines only when the caller asks for
+        // it and every input of them is the same (contract, "Mutation: saved baselines").
+        let reuse = input["reuseBaselines"] == true;
+        let inputs = reuse
+            .then(|| saved_baselines::inputs(top, pack, command, &input["changed"]))
+            .flatten();
+        let saved_state = if inputs.is_some() {
+            Some(one_off_switched(top)?)
+        } else {
+            None
+        };
+        let saved = saved_state
+            .as_deref()
+            .zip(inputs.as_deref())
+            .map(|(state, inputs)| saved_baselines::load(state, inputs, command))
+            .unwrap_or_default();
+        let (baseline, passed) = if let Some((took, passed)) = saved.selected {
+            let started = Instant::now();
+            baseline_syntax(top, deadline, &syntax_packs)?;
+            stages.syntax = started.elapsed();
+            stages.baseline_reused = true;
+            (took, passed)
+        } else {
+            let Baseline {
+                took,
+                syntax,
+                passed,
+            } = baseline_watched(
+                top,
+                command,
+                deadline,
+                &syntax_packs,
+                stop_at(packs, command),
+            )?;
+            stages.syntax = syntax;
+            stages.baseline = took;
+            // A reused baseline gives the same limit as the run that it saved.
+            (
+                Duration::from_millis(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
+                passed,
+            )
+        };
+        stages.related_reused = saved.related.len();
+        let mut related_baselines = saved.related;
         let related_started = Instant::now();
         // The one-off reply has no run base, so it cannot prove a package script unchanged.
         let (prepared, _) = related::prepare_plans(
@@ -981,13 +1012,28 @@ pub fn mutate_reply(input: &Value) -> Value {
             &generated.mutants,
             deadline,
             related::Baselines {
-                // The one-off reply never reads or reuses its baseline records.
-                key: "",
+                // Without saved baselines, the one-off reply never reads its records again.
+                key: inputs.as_deref().unwrap_or(""),
                 records: &mut related_baselines,
             },
             || Ok(()),
         )?;
         stages.related = related_started.elapsed();
+        // Only baselines that left the tree as it was are saved.
+        if let (Some(state), Some(inputs)) = (&saved_state, &inputs)
+            && saved_baselines::inputs(top, pack, command, &input["changed"]).as_ref()
+                == Some(inputs)
+        {
+            // A reply whose baselines cannot be saved goes on. A later reply runs them again.
+            let _ = saved_baselines::save(
+                state,
+                inputs,
+                command,
+                baseline,
+                passed.as_deref(),
+                &related_baselines,
+            );
+        }
         let mut coverage = serde_json::Map::new();
         let coverage_started = Instant::now();
         // The one-off reply measures coverage only when the caller asks for it.
@@ -1091,7 +1137,12 @@ pub fn mutate_reply(input: &Value) -> Value {
             top,
             command,
             switched: build,
-            passed_tests: passed_tests(command, passed.as_deref(), "", &related_baselines),
+            passed_tests: passed_tests(
+                command,
+                passed.as_deref(),
+                inputs.as_deref().unwrap_or(""),
+                &related_baselines,
+            ),
             related: prepared.related,
             packs,
             log: None,
@@ -1131,8 +1182,12 @@ pub fn mutate_reply(input: &Value) -> Value {
 struct StageTimes {
     /// The baseline syntax check on the unmutated tree.
     syntax: Duration,
-    /// The selected test command on the unmutated tree.
+    /// The selected test command on the unmutated tree. Zero when the reply reused it.
     baseline: Duration,
+    /// Whether the reply reused the saved selected baseline instead of running it.
+    baseline_reused: bool,
+    /// The number of saved related baselines that the reply reused.
+    related_reused: usize,
     /// The related plans, with their listings, same-build checks and related baselines.
     related: Duration,
     /// The coverage measurement.
@@ -1157,6 +1212,8 @@ impl StageTimes {
         json!({
             "syntaxMs": ms(self.syntax),
             "baselineMs": ms(self.baseline),
+            "baselineReused": self.baseline_reused,
+            "relatedReused": self.related_reused,
             "relatedMs": ms(self.related),
             "coverageMs": ms(self.coverage),
             "switchedMs": ms(self.switched),
