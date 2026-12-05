@@ -624,7 +624,11 @@ impl Reach<'_, '_> {
 
     /// Read the module file `file`. `outer` tells whether the declaration imports its macros.
     fn module(&mut self, file: &str, outer: bool) {
+        // A module file that the core reached before adds a line instead of a second visit,
+        // so a cycle of module paths ends.
         if self.seen.iter().any(|seen| seen == file) {
+            self.lines
+                .push(format!("{file}: the module file is reached more than once"));
             return;
         }
         if self.seen.len() >= MODULE_FILES {

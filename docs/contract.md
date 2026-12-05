@@ -17021,6 +17021,7 @@ check reads. It reads at most 64 module files for one file. It adds a line for t
 - A module file that cannot be read, such as a folder or a symbolic link, or that cannot be parsed. The check fails
   closed.
 - A path value that is not a plain string, is absolute or leaves the repository.
+- A module file that the core reached before for the same file. So a cycle of module paths ends.
 - More than 64 module files.
 
 A missing module file adds no line. When a file with a span has such lines, the hash input after the macro import

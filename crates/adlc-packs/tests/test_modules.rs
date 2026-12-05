@@ -108,3 +108,41 @@ fn test_module_vectors() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Reading module files keeps the digest of each file that declares no module and has no
+/// module file. So the digests that runs froze before stay valid.
+#[test]
+fn a_file_without_module_files_keeps_its_digest() {
+    let none = |_: &str| Ok(None);
+    for source in [
+        "pub fn one() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\n",
+        "#[macro_use]\nmod helpers;\nmacro_rules! assert {\n    () => {};\n}\n#[cfg(test)]\nmod tests {}\n",
+        "mod outer {\n    mod helpers;\n}\n#[cfg(test)]\nmod tests {\n    mod inner;\n}\n",
+    ] {
+        let bytes = source.as_bytes();
+        let alone = test_modules::find("src/lib.rs", bytes).and_then(|m| m.digest(bytes));
+        let read = test_modules::find_in("src/lib.rs", bytes, &none).and_then(|m| m.digest(bytes));
+        assert!(alone.is_some(), "{source}");
+        assert_eq!(alone, read, "{source}");
+    }
+}
+
+#[test]
+fn a_module_cycle_ends_with_a_line() {
+    let lib = "#[macro_use]\nmod a;\n#[cfg(test)]\nmod tests {}\n";
+    // `a.rs` loads itself through a path attribute.
+    let read = |path: &str| {
+        Ok((path == "src/a.rs").then(|| b"#[macro_use]\n#[path = \"a.rs\"]\nmod a;\n".to_vec()))
+    };
+    let Some(Modules::Parsed { module_macros, .. }) =
+        test_modules::find_in("src/lib.rs", lib.as_bytes(), &read)
+    else {
+        panic!("the file parses");
+    };
+    assert!(
+        module_macros
+            .iter()
+            .any(|line| line == "src/a.rs: the module file is reached more than once"),
+        "{module_macros:?}"
+    );
+}
