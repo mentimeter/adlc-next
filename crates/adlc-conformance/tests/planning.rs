@@ -350,6 +350,92 @@ fn planning_dirty_handover_contract() {
     assert_eq!(state["answers"][1]["text"], "retry", "{state}");
 }
 
+/// Contract 7.2: the `plan` packet names the add-and-commit command for the run folder up
+/// front. It is the command the `uncommitted-changes` refusal gives, with the run folder in
+/// place of the listed paths, and it commits the plan files so that `done` passes.
+#[test]
+fn plan_packet_commit_command_contract() {
+    let Some(bin) = core::bin_or_skip("plan_packet_commit_command_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let instruction = started["instruction"].as_str().unwrap();
+    let packet_command = instruction
+        .split("For the whole run folder, that command is `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap_or_else(|| panic!("no commit command in the plan packet: {instruction}"))
+        .to_owned();
+    assert_eq!(
+        packet_command,
+        format!(
+            "git add -- {folder} && git commit -m \"chore(plan): update plan files\" -- {folder}"
+        )
+    );
+    let change = repo.0.join(&folder);
+    std::fs::create_dir_all(&change).unwrap();
+    let mut ticket: Value = serde_json::from_str(include_str!(
+        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+    ))
+    .unwrap();
+    ticket["id"] = json!(run);
+    ticket["decisions"] = json!([]);
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+    )
+    .unwrap();
+    std::fs::write(change.join("questions.json"), "[]").unwrap();
+    let refusal = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(
+        refusal["refusal"]["code"], "uncommitted-changes",
+        "{refusal}"
+    );
+    let next = refusal["refusal"]["next"].as_str().unwrap();
+    let commands: Vec<&str> = next.split('`').skip(1).step_by(2).collect();
+    assert_eq!(commands.len(), 1, "{next}");
+    let words = commands[0]
+        .strip_prefix("git add -- ")
+        .and_then(|rest| rest.split(" && ").next())
+        .unwrap_or_else(|| panic!("unexpected refusal command: {next}"));
+    assert_eq!(
+        packet_command.replace(&folder, "<paths>"),
+        commands[0].replace(words, "<paths>"),
+        "{next}"
+    );
+    let out = std::process::Command::new("sh")
+        .current_dir(&repo.0)
+        .args(["-c", &packet_command])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{packet_command}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let passed = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "plan", "{passed}");
+}
+
 /// Contract 7.2: a plan-rules refusal with only new problems adds no try, at
 /// most three times for each step. The handover lists each problem with its fix.
 #[test]

@@ -9682,6 +9682,12 @@ the message shortens the list. The commit message follows Conventional Commits. 
 repository root, then calls `done` again. When the ticket is frozen at approval, the next action instead asks the owner
 to commit only `spec.md` and restore any other changed files.
 
+The `plan` packet names the same command for the run folder up front:
+`git add -- .adlc/changes/<run> && git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The agent
+knows the command before the first refusal. The pinning tests are `plan_packet_names_the_refusal_commit_command` in
+[`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs) and `plan_packet_commit_command_contract` in
+[`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+
 Ticket bytes:
 
 - Repeating `done` produces the same ticket and signals bytes.
