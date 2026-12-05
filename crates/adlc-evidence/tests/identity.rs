@@ -129,29 +129,37 @@ fn delegated_signer_vectors_match_the_judgment() {
             },
         );
         // The trusted base's files: one that sets `signing.delegatedSigners` to `off`
-        // turns the delegation off. `keySigned: false`: the delegated key did not sign.
-        let files: Vec<Option<bool>> = ["baseConfig", "policy"]
+        // turns the delegation off, and one whose signing settings do not parse is a config
+        // error.
+        let files: Vec<String> = ["baseConfig", "policy"]
             .iter()
             .filter_map(|name| v.get(*name))
-            .map(|file| {
-                adlc_evidence::signing_settings(&file.to_string())
-                    .unwrap()
-                    .delegated_signers
-            })
+            .map(serde_json::Value::to_string)
             .collect();
-        let applies = adlc_evidence::delegated_signers_allowed(&files)
-            && v["keySigned"].as_bool().unwrap_or(true);
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let Ok(allowed) = adlc_evidence::delegated_signers_allowed_in(&files) else {
+            assert_eq!(v["expect"], "config-error", "{}", v["id"]);
+            continue;
+        };
         let delegation = v["delegation"]
             .as_object()
-            .filter(|_| applies)
+            .filter(|_| allowed)
             .map(|d| Delegation {
                 id: "remote-000000000000".into(),
                 key: d["key"].as_str().unwrap().into(),
                 expires: d["expires"].as_str().unwrap().into(),
             });
+        // `signedBy`: the public key that signed the statement; absent, the delegated key.
+        let signer = v["signedBy"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| delegation.as_ref().map(|d| d.key.clone()))
+            .unwrap_or_default();
         let (outcome, by) = delegated_outcome(
             outcome,
-            delegation.as_ref(),
+            delegation
+                .as_ref()
+                .and_then(|d| adlc_evidence::delegation_for_signer(d, &signer)),
             step,
             actor,
             v["source"].as_str().and_then(ApprovalSource::parse),

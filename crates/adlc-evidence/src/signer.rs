@@ -82,6 +82,17 @@ pub fn judge_delegated(
     Ok(())
 }
 
+/// The delegation whose key is `signer`, the public key that signed a statement. `None`
+/// when `signer` is not a valid signer key or is another key than the delegated one. The
+/// chain check proves the signer with the commit's SSH signature ([`signed_by`]); this
+/// compares two keys that are already known.
+pub fn delegation_for_signer<'a>(
+    delegation: &'a Delegation,
+    signer: &str,
+) -> Option<&'a Delegation> {
+    (valid_signer_key(signer) && signer == delegation.key).then_some(delegation)
+}
+
 /// Whether a delegation may replace `outcome`: the statement has a signature, and only
 /// the host's check of the signer or the domain rule kept it from certifying. An
 /// unsigned statement, an eval statement and a refused approval stay as they are.

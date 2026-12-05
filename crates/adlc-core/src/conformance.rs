@@ -195,53 +195,55 @@ fn signing_reply(input: &Value) -> Value {
         let v: adlc_evidence::HostVerification =
             serde_json::from_value(input["verification"].clone())
                 .map_err(|_| "invalid-verification")?;
-        Ok::<_, &str>(adlc_evidence::judge_allowed(
-            &v,
-            &domain,
-            input["step"].as_str().unwrap_or_default(),
-            input["actor"].as_str().unwrap_or_default(),
-            adlc_evidence::Allowed {
-                express: input["allowExpress"].as_bool().unwrap_or(false),
-                policy: input["allowPolicy"].as_bool().unwrap_or(false),
-                policy_waiver: input["allowPolicyWaiver"].as_bool().unwrap_or(false),
-            },
-        ))
-    })();
-    // A `signing/delegated-signer.jsonl` vector: `delegation` is the delegation of the
-    // run. `keySigned: false` says that its key did not sign the statement. `baseConfig`
-    // and `policy` are the trusted base's files; one that sets `signing.delegatedSigners`
-    // to `off` turns the delegation off.
-    let delegated = |input: &Value| {
-        let files: Vec<Option<bool>> = ["baseConfig", "policy"]
+        // A `signing/delegated-signer.jsonl` vector: `baseConfig` and `policy` are the
+        // trusted base's files. One that sets `signing.delegatedSigners` to `off` turns the
+        // delegation off, and one whose signing settings do not parse is a config error,
+        // never a silent file.
+        let files: Vec<String> = ["baseConfig", "policy"]
             .iter()
             .filter_map(|name| input.get(*name))
-            .map(|file| {
-                adlc_evidence::signing_settings(&file.to_string())
-                    .ok()
-                    .and_then(|settings| settings.delegated_signers)
-            })
+            .map(Value::to_string)
             .collect();
-        adlc_evidence::delegated_signers_allowed(&files)
-            && input["keySigned"].as_bool().unwrap_or(true)
-    };
-    let result = result.map(|outcome| match input.get("delegation") {
-        Some(delegation) if delegated(input) => {
-            let delegation = delegation.as_object().map(|d| adlc_evidence::Delegation {
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let allowed =
+            adlc_evidence::delegated_signers_allowed_in(&files).map_err(|_| "config-error")?;
+        Ok::<_, &str>((
+            adlc_evidence::judge_allowed(
+                &v,
+                &domain,
+                input["step"].as_str().unwrap_or_default(),
+                input["actor"].as_str().unwrap_or_default(),
+                adlc_evidence::Allowed {
+                    express: input["allowExpress"].as_bool().unwrap_or(false),
+                    policy: input["allowPolicy"].as_bool().unwrap_or(false),
+                    policy_waiver: input["allowPolicyWaiver"].as_bool().unwrap_or(false),
+                },
+            ),
+            allowed,
+        ))
+    })();
+    // `delegation` is the delegation of the run. `signedBy` is the public key that signed
+    // the statement; absent, it is the delegated key.
+    let result = result.map(|(outcome, allowed)| match input.get("delegation") {
+        Some(delegation) if allowed => {
+            let field = |name: &str| {
+                delegation
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let delegation = adlc_evidence::Delegation {
                 id: "remote-000000000000".into(),
-                key: d
-                    .get("key")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .into(),
-                expires: d
-                    .get("expires")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .into(),
-            });
+                key: field("key"),
+                expires: field("expires"),
+            };
+            let signer = input["signedBy"]
+                .as_str()
+                .map_or_else(|| delegation.key.clone(), str::to_string);
             adlc_evidence::delegated_outcome(
                 outcome,
-                delegation.as_ref(),
+                adlc_evidence::delegation_for_signer(&delegation, &signer),
                 input["step"].as_str().unwrap_or_default(),
                 input["actor"].as_str().unwrap_or_default(),
                 input["source"]
