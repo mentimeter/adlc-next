@@ -29,6 +29,8 @@ fn contract_states_where_agents_keep_notes() {
         "the folder exists as a real folder, not a link, and other users cannot write it;",
         "the folder does not hold the repository, and the repository does not hold it;",
         "a link or hard link made in the folder, and a removal or move of a path in it;",
+        "A shell line whose writes the guard cannot find stays denied when it saves its output in the scratchpad,",
+        "The next action of that denial names the scratchpad folder and the file tools.",
     ] {
         assert!(rule.contains(text), "§8 Agent notes must say {text}");
     }
@@ -56,6 +58,10 @@ fn contract_states_where_agents_keep_notes() {
         "tool-before.notes-scratchpad-make-symlink-out-denied",
         "tool-before.notes-scratchpad-make-hard-link-denied",
         "tool-before.notes-scratchpad-folder-link-not-used",
+        "tool-before.notes-scratchpad-unknown-program-output-denied",
+        "tool-before.notes-scratchpad-unknown-program-tee-denied",
+        "tool-before.notes-scratchpad-unknown-program-link-out-denied",
+        "tool-before.notes-scratchpad-unknown-program-worktree-denied",
     ] {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }

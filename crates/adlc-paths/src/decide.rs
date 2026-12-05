@@ -2337,12 +2337,14 @@ fn decide_unknown(
         );
     }
     let next = match args["command"].as_str().filter(|_| what == "shell command") {
-        Some(command) => writable_path_named(ctx, command).map(|path| {
-            format!(
-                "To change `{path}`, use {}, or a plain command that names its targets, such as `cmd > file`.",
-                file_tools(&ctx.harness)
-            )
-        }),
+        Some(command) => writable_path_named(ctx, command)
+            .map(|path| {
+                format!(
+                    "To change `{path}`, use {}, or a plain command that names its targets, such as `cmd > file`.",
+                    file_tools(&ctx.harness)
+                )
+            })
+            .or_else(|| scratchpad_output_next(ctx, command)),
         None => None,
     };
     deny(
@@ -2355,6 +2357,32 @@ fn decide_unknown(
                 .into()
         }),
     )
+}
+
+/// The next action for a refused shell line that saves its output in the harness's
+/// scratchpad, or `None`. The guard cannot see what the line's program writes, so the
+/// redirect does not make the line pass. The action names where the output may be
+/// saved instead: a file tool write in the scratchpad (contract section 8, "Agent
+/// notes"). It changes only the text of the denial.
+fn scratchpad_output_next(ctx: &StepContext, command: &str) -> Option<String> {
+    let raw = ctx.scratchpad.as_deref()?;
+    let path = written_words(command).into_iter().rev().find(|word| {
+        std::path::Path::new(word).is_absolute()
+            && !word.contains(['$', '`', '\\', '*', '?', '[', '{', '}', '='])
+            && !word.chars().any(char::is_control)
+            && scratchpad_write(
+                ctx,
+                &Target {
+                    raw: word.clone(),
+                    cwd: None,
+                },
+                false,
+            )
+    })?;
+    Some(format!(
+        "Saving output to `{path}` does not make this line pass, because the guard cannot see what its program writes. To save run output, run the command without saving it, then put the output in a new file in your scratchpad folder {raw} with {}.",
+        file_tools(&ctx.harness)
+    ))
 }
 
 /// The tools of `harness` that change a file.

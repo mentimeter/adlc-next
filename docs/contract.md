@@ -11949,6 +11949,10 @@ real place on disk must also be inside the folder. These writes keep the denial 
 - a link or hard link made in the folder, and a removal or move of a path in it;
 - any write during the test config repair, as for `harnessOwned`.
 
+A shell line whose writes the guard cannot find stays denied when it saves its output in the scratchpad, such as
+`adlc-next next > <scratchpad>/next.txt`. The next action of that denial names the scratchpad folder and the file tools.
+The agent runs the command without saving its output, then writes the output to the scratchpad with a file tool.
+
 The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
