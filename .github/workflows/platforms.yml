@@ -70,6 +70,9 @@ jobs:
         run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
 
       - name: cargo nextest
+        # The guard test fails, not skips, when the git-isolation setup script did not run.
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
         run: cargo nextest run --locked --workspace --profile ci
 
       - name: conformance (ADLC_NEXT_BIN)
@@ -140,6 +143,9 @@ jobs:
 
       # Each slice runs every twelfth test, so together the slices run the whole suite.
       - name: cargo nextest
+        # The guard test fails, not skips, when the git-isolation setup script did not run.
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/12
 
   windows-conformance:
