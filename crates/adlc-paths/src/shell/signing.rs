@@ -322,6 +322,8 @@ pub(super) struct SigningRead {
     pub(super) stop: bool,
     pub(super) grant: bool,
     pub(super) archive: bool,
+    /// `adlc-next delegate`, whose only form signs the owner's delegation of a run signer.
+    pub(super) delegate: bool,
     pub(super) reopen: bool,
     pub(super) remote_answer: bool,
     pub(super) update: bool,
@@ -377,6 +379,8 @@ pub(super) fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDen
             SigningDenial::GrantVerb
         } else if state.archive {
             SigningDenial::ArchiveVerb
+        } else if state.delegate {
+            SigningDenial::DelegateVerb
         } else if state.reopen {
             SigningDenial::ReopenVerb
         } else if state.remote_answer {
@@ -833,6 +837,11 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                 // Only a person signs a remote archive, in a terminal (contract §7.1).
                 if verb.first().is_some_and(|word| word.text == "archive") {
                     state.archive = true;
+                    return true;
+                }
+                // Only a person delegates a run's signer key, in a terminal (contract §7.1).
+                if verb.first().is_some_and(|word| word.text == "delegate") {
+                    state.delegate = true;
                     return true;
                 }
                 // Only a person reopens a finished run for a feedback round (contract §6).

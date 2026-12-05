@@ -662,6 +662,23 @@ fn apply(
             .map(|_| (Action::Approve, false))
             .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
         }
+        Action::Delegate => {
+            // The run's certificate records a delegation that holds (contract §9.3,
+            // "Delegated run signers"). Here the core checks only that it names the key
+            // that signs this run's statements.
+            if decision.signer.is_none()
+                || crate::run_signer::public_key(repo, run) != decision.signer
+            {
+                return refused(
+                    Refused::Signer,
+                    format!(
+                        "The decision delegates a signer key that is not this run's signer key. Ask the owner to sign a new delegation with {} after the agent calls next.",
+                        crate::run_signer::delegate_command(run)
+                    ),
+                );
+            }
+            Ok((Action::Delegate, false))
+        }
         Action::Stop => {
             if st.status != RunStatus::Open {
                 return refused(
@@ -1195,8 +1212,8 @@ fn check_items(items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `adlc-next approve|stop|archive|reopen|answer --remote`: signs a decision for a run on
-/// another machine and pushes it to origin. The person types the action's word first.
+/// `adlc-next approve|stop|archive|reopen|answer|update|delegate --remote`: signs a
+/// decision for a run on another machine and pushes it to origin. The person types the action's word first.
 pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let top = &repo.top;
@@ -1364,6 +1381,34 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             }
             escaped(&shown)
         }
+        Action::Delegate => {
+            // Only where origin's default branch allows delegated run signers, and only for
+            // the key that the run published.
+            let (default, default_tip) = origin_default.as_ref().map_err(Refusal::clone)?;
+            let delegates = adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+                .map_err(|error| usage(error.message, error.next))?
+                .delegated_signers;
+            if !delegates {
+                return Err(usage(
+                    format!(
+                        "origin's {default} sets signing.delegatedSigners to off, so no run signer can be delegated."
+                    ),
+                    "Set signing.delegatedSigners to allowed on the default branch, or approve the plan of a new run in a terminal of the allowed domain.",
+                ));
+            }
+            let key = adlc_evidence::fetch_origin_signer(top, run)
+                .map_err(evidence)?
+                .ok_or_else(|| {
+                    usage(
+                        format!("origin has no signer key for run {run}."),
+                        "Ask the agent to start the run in a clone with origin, so that its core publishes the run's signer key. Then delegate again.",
+                    )
+                })?;
+            decision.signer = Some(key.clone());
+            escaped(&format!(
+                "Run: {run}\nRepository: {repository}\nAction: delegate the run's signer key for seven days.\nRun signer key: {key}\n\nThe gate lets this key certify the run's statements that the run signs from now on, until the delegation expires, including a plan approval by the express lane or the human gate policy. The gate's own checks of those approvals still apply. The key is on the agent's machine. It proves no person: whoever holds it, the agent included, can sign run, express and policy statements of this run until the delegation expires, seven days after you sign. A person's decision under this key counts only with your own signed remote decision. A waiver never counts under it."
+            ))
+        }
         Action::Stop => format!(
             "Run: {run}\nRepository: {repository}\nAction: stop the run.\nThe agent's core stops the run at its next call for it. A stop does not end an agent that is already running."
         ),
@@ -1511,6 +1556,13 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         remote::MAX_UPDATE_LIFETIME_SECONDS
     } else {
         LIFETIME_SECONDS
+    };
+    // A delegation holds as long as the key that it delegates, so that a closing statement
+    // can record it until then.
+    let lifetime = if request.action == Action::Delegate {
+        remote::MAX_LIFETIME_SECONDS
+    } else {
+        lifetime
     };
     decision.expires = adlc_evidence::timestamp_at(now + lifetime);
     if decision.signer.is_some() {

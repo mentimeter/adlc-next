@@ -4829,8 +4829,8 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
   the email and the domain. It says that the gate records plan approvals through the prompt there as evidence-only
   (§9.3). It names `adlc-next approve --remote` (§7.2, "Remote decisions") on the
   owner's own machine, with a key in `humanGates.grantKeys`, as the route to a certified approval. It says that
-  this approval also delegates the run's signer key (§9.3, "Delegated run signers"), and that an express or policy
-  plan approval gets no delegation. Where the config sets `signing.delegatedSigners` to `off`, it says instead that the
+  this approval also delegates the run's signer key (§9.3, "Delegated run signers"). For an express or policy plan
+  approval, it names `adlc-next delegate --remote` right after the run starts. Where the config sets `signing.delegatedSigners` to `off`, it says instead that the
   run's other statements stay evidence-only. It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
@@ -6862,8 +6862,8 @@ owner signs a remote stop ("Act on a run from another machine" below).
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
 decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
-stopped run, reopens a finished run for a feedback round (§6), answers one open handover question or installs one
-release of the core on the machine that holds the run. The agent's core reads it from origin and acts once (§7.2,
+stopped run, reopens a finished run for a feedback round (§6), answers one open handover question, installs one
+release of the core on the machine that holds the run, or delegates the run's signer key. The agent's core reads it from origin and acts once (§7.2,
 "Remote decisions").
 
 | Command | What it signs |
@@ -6874,6 +6874,7 @@ release of the core on the machine that holds the run. The agent's core reads it
 | `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
 | `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
 | `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
+| `adlc-next delegate --remote --run ID [--key PATH]` | A delegation of the run's signer key, for a run whose plan the express lane or the human gate policy approves (§9.3, "Delegated run signers") |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -6950,11 +6951,23 @@ The plan approval question has its own command, `approve --remote`. Other owner 
 A branch build has no remote form. A build of a commit is not the same file on two machines, so the owner's machine
 cannot compute the SHA-256 of the agent's build.
 
+`delegate --remote` reads the run's signer key from origin:
+
+1. It fetches origin's default branch. Where that branch sets `signing.delegatedSigners` to `off`, it refuses, and
+   nothing is written.
+2. It reads the run's signer ref from origin, as `approve --remote` does. Without a signer ref, it refuses.
+3. It shows the run, the repository and the key. It says that the gate lets the key certify the run's statements
+   from now on for seven days, including an express or policy plan approval, and that the gate's own checks of such
+   an approval still apply. It says that the key is on the agent's machine, that it proves no person, that whoever
+   holds it can sign run, express and policy statements of the run until the delegation expires, and that a waiver
+   never counts under it.
+4. It asks the owner to type `delegate`.
+
 After the owner types the word, the command:
 
-- writes the decision file, with `issued` now and `expires` 24 hours later, or one hour later for `update-core`, and
-  a new random `nonce`. An approval that delegates the run's signer also has `signer` and `signerExpires`, seven days
-  after `issued`;
+- writes the decision file, with `issued` now and `expires` 24 hours later, one hour later for `update-core`, or
+  seven days later for `delegate`, and a new random `nonce`. An approval that delegates the run's signer, and every
+  `delegate`, also has `signer` and `signerExpires`, seven days after `issued`;
 - signs it with `ssh-keygen -Y sign -n adlc-next-remote`;
 - writes a commit with no parent whose tree holds only `decision.json` and `decision.json.sig`;
 - names it `refs/adlc/remote/<id>/<name>`, where `<name>` is the UTC issue time `YYYYMMDDTHHMMSSZ`, `-` and the
@@ -7867,11 +7880,11 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop`, `archive`, `reopen`, `answer` or `update-core` |
+| `action` | `approve`, `stop`, `archive`, `reopen`, `answer`, `update-core` or `delegate` |
 | `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `signals` | For `approve` only: the gated signals (§7.1) that the approval covers, a list of distinct ids, which may be empty. `approve --remote` always writes it. An approval without it covers no gated signal |
-| `signer`, `signerExpires` | For `approve` only, optional, both or neither. `signer` is the run's signer key that the owner delegates (§9.3, "Delegated run signers"): `ssh-ed25519`, one space and the 68 base64 characters of the key, with no comment. `signerExpires` is the UTC time before which a statement that the key signs can certify. It is after `issued` and at most seven days later |
+| `signer`, `signerExpires` | For `approve`, optional, both or neither. For `delegate`, both required. No other action has them. `signer` is the run's signer key that the owner delegates (§9.3, "Delegated run signers"): `ssh-ed25519`, one space and the 68 base64 characters of the key, with no comment. `signerExpires` is the UTC time before which a statement that the key signs can certify. It is after `issued` and at most seven days later |
 | `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
@@ -7923,6 +7936,8 @@ decision were there, and the next call tries again.
    After the other checks, a `signer` must be the public half of this run's signer key (§9.3, "Delegated run
    signers"). A run without a run key accepts no `signer`. Otherwise the core refuses `remote-signer` and signs
    nothing.
+   For `delegate`: the same `signer` check. A `delegate` names no plan, checks, signals, commit, round, items,
+   generation, answers or answer.
 8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
    the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
    that does not end with a certificate binds no reopen.
@@ -7976,6 +7991,8 @@ decision never makes the core read GitHub.
   The log request has `op: answer`, `source: remote`, `decision`, `question`, `generation`, `answers` and `holder`.
   `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
   stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
+- `delegate` changes nothing in the run. The decision is applied when its `signer` is the run's key. The run's
+  closing statement records it (§9.3, "Delegated run signers").
 - `update-core` installs the release's executable as the running core, in this order:
   1. The decision's `issued` must be later than the `issued` in `remote-update.json`, the last update-core that the
      run applied. Otherwise it refuses `remote-used`. So the owner's latest install wins, whatever order the refs come
@@ -8012,7 +8029,7 @@ The refusal codes are the codes of the
 `remote-repository`, `remote-run`, `remote-action`, `remote-question`, `remote-plan`, `remote-checks`,
 `remote-signals`, `remote-commit`, `remote-round`, `remote-item`, `remote-generation`, `remote-answer`, `remote-target`,
 `remote-binary`, `remote-expired`, `remote-not-yet` and `remote-used`. The core also refuses `remote-signer`, for an
-approval that delegates a key other than the run's signer key. `remote-signals` means that the approval
+approval or a `delegate` that delegates a key other than the run's signer key. `remote-signals` means that the approval
 would cover a gated signal that the decision does not list. `remote-target` means that an update-core is
 for another kind of machine, or for a machine whose target the check does not know. `remote-binary` means that the
 release's executable on this machine does not have the signed SHA-256. `remote-generation` means that the decision is for another instance of the
@@ -9257,6 +9274,17 @@ origin.
 - The instruction ends with `text`. It tells the agent to give the owner the commands word for word, to use them from
   the owner's own clone, and to call `next` after the owner signs. When the push failed, it says why and asks the agent
   to push the branch first.
+
+#### Start reply field: `delegateElsewhere`
+
+`delegateElsewhere` is present in the reply of `start` when the core made and tried to publish the run's signer key
+there (§9.3, "Delegated run signers"). The clone has origin.
+
+- It holds `command`: the exact `delegate --remote` command of §7.1 for this run. After a successful push, it also
+  holds `signer`, the public key.
+- `text` tells the agent to give the owner the command word for word when the express lane or the human gate policy
+  approves the plan, before the run signs its plan. It says that a statement signed before the owner signs stays
+  evidence only. When the push failed, it says why. The reply's `notice` ends with `text`.
 
 #### Packet field: `answerElsewhere`
 
@@ -12361,6 +12389,10 @@ command line is reserved for the person." `approve --remote` and `stop --remote`
 `stop`. The `tool-before.archive-verb` and `tool-before.remote-*` vectors pin these denials. The terminal check of each
 remote command (§7.1) holds even when the guard does not read a command.
 
+The guard also refuses an agent command that runs `adlc-next delegate`. The denial says "Delegating a run's signer
+key is reserved for the person." The `tool-before.delegate-verb*` vectors pin it. The terminal check of the verb (§7.1)
+holds even when the guard does not read a command.
+
 The guard also refuses an agent command that runs `adlc-next reopen`. The denial says "Reopening a run for a feedback
 round is reserved for the person." The `tool-before.reopen-*` vectors pin it. The terminal check of the verb (§6)
 holds even when the guard does not read a command.
@@ -15157,8 +15189,8 @@ on by default. `signing.delegatedSigners` set to `off` in the repository config 
 off (§12).
 
 **The run key.** The core makes one Ed25519 SSH key pair for a run, with no passphrase and no comment, as
-`signer-key` in the run folder (§12, "Where run state lives"). It makes the key when it builds `approveElsewhere`
-(§7.2) and all of these hold:
+`signer-key` in the run folder (§12, "Where run state lives"). It makes the key at `start` when the clone has
+origin, or else when it builds `approveElsewhere` (§7.2), and all of these hold:
 
 - The run is real, not eval, and has no statement yet.
 - The run base allows delegated run signers, and its signing mode is `git` with a `signing.emailDomain`. The core
@@ -15173,6 +15205,7 @@ space, the key's 68 base64 characters and one newline.
 
 - `refs/adlc/signer/<ticket id>` names it. The core pushes that ref to origin, or to the branch mirror (§9.1) when
   origin refuses `refs/adlc/*`.
+- The start reply then has `delegateElsewhere` (§7.2), with the key and the owner's `delegate --remote` command.
 - `approveElsewhere` then has `signer`, the public key, and its text says that the owner's approval also names the
   key. When the push fails, the text says why, and the approval delegates nothing.
 - The owner's command does not change: `adlc-next approve --remote BRANCH --run ID`. Where the trusted base allows
@@ -15186,6 +15219,23 @@ key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
   `remote-signer`.
 - The gate decides what the key certifies (§10, "Delegated run signers").
 
+**A run without a person's approval.** When the express lane or the human gate policy approves the plan (§6), no
+remote plan approval carries the key. The owner then runs `adlc-next delegate --remote --run ID` (§7.1). It signs a
+remote decision with the action `delegate`, which names the key as `signer`, with `signerExpires` (§7.2, "Remote
+decisions"). The decision names no plan.
+
+- One owner signature covers the repository, the run, the key and its expiry. The decision holds for seven days.
+- The decision covers only statements that the run signs from its `issued` time on. **The owner must sign before the
+  first statement that the delegation should cover.** The run signs its plan and an express or policy plan approval
+  early, so the owner signs right after `start`. A statement before `issued` stays evidence only.
+- The run's closing statement (`certificate` or `minimal`) records the delegation. Before it signs, the core lists
+  the run's decisions on origin, as in §7.2, and fetches at most 32, newest first. It keeps each `delegate` that holds
+  now against the run base's `humanGates.grantKeys`, this repository and this run, and whose `signer` is the run's
+  key. It records at most 8 in the closing statement's `signer-delegations` evidence: a JSON list of
+  `adlc.remote-record/1` records (`schema`, `id`, `decision`, `signature`). Without origin, or when origin does not
+  answer, it records none, and the statements stay evidence only.
+- A feedback round's new certificate records the delegations again while they hold.
+
 **Known limits.** The owner opts in knowingly.
 
 - A delegation makes the owner who signed it responsible for the run's statements. It does not prove that the core
@@ -15197,15 +15247,17 @@ key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
   `approve --remote` shows the key, and the agent's core refuses a key that is not its own.
 - A certified chain needs an owner key in `humanGates.grantKeys` that is not on the agent's machine. An owner without
   such a key has no certified route.
-- A run whose plan the express lane or the human gate policy approves has no remote approval. So it has no
-  delegation, and its statements stay evidence only. An express or policy plan approval under a delegated key is
-  refused too (§10, "Delegated run signers"). Express and policy runs have no certified route in a cloud container.
+- A run whose plan the express lane or the human gate policy approves has no remote approval. It has a certified
+  route only with the owner's `delegate` decision. Under a delegation in a remote plan approval, an express or policy
+  plan approval is refused (§10, "Delegated run signers"): the holder of the key could otherwise approve another plan.
+- Statement times come from the agent's machine. So the bound "from `issued` on" guards only a run whose core is
+  honest. A process on the agent's machine that holds the key can write any time.
 - A waiver never certifies under a delegated key, not even a policy waiver that a grant opens. Waivers and prompt
   re-freezes get no certified route in a run under a delegated key.
 - Statement times come from the agent's machine. The gate checks the expiry against its own clock, but it cannot
   check when the run really wrote a statement.
-- A run whose harness offers a chat approval or the approval prompt gets no `approveElsewhere` (§7.2). So it makes
-  no run key.
+- A run whose harness offers a chat approval or the approval prompt gets no `approveElsewhere` (§7.2). Its run key
+  comes from `start`. Its chat and prompt approvals stay evidence only under the key.
 - The gate checks the expiry against its own clock, not only against the statement times that the run writes
   (§10, "Delegated run signers"). So from the expiry on, every statement that only the delegated key certifies is
   evidence only, whatever its time. This includes a pull request that is still open then, and a feedback round that
@@ -15217,7 +15269,12 @@ The [remote decision tests](../crates/adlc-core/tests/remote_decision.rs)
 `the_owners_remote_approval_delegates_the_run_signer_by_default`,
 `where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_delegated` and
 `in_unsigned_mode_no_run_key_exists_and_the_approval_delegates_nothing` cover the run key, its publication and
-the delegation.
+the delegation. The remote decision tests `the_core_publishes_the_run_key_at_start_and_the_owner_delegates_it`,
+`the_core_checks_that_a_delegation_names_the_run_key` and
+`where_the_base_turns_delegated_signers_off_the_owner_cannot_delegate` cover the key at `start` and the owner's
+`delegate`. The [run signer](../crates/adlc-core/src/run_signer.rs) unit test
+`a_closing_statement_records_only_the_owners_delegate_decision_for_the_run_key` covers what the closing statement
+records.
 
 #### Actors and approvals
 
@@ -16060,13 +16117,26 @@ finding names the statement and `humanGates.promptApproval`.
 
 #### Delegated run signers
 
-A delegated run signer (§9.3) is a key that the owner's remote plan approval names. The gate uses a delegation only
-when all of these hold:
+A delegated run signer (§9.3) is a key that the owner's remote plan approval or the owner's `delegate` decision
+names. The gate uses a delegation only when all of these hold:
 
-- The trusted base allows delegated run signers: one of its files sets `signing.delegatedSigners` to `allowed`, and
-  no file sets `off` (§12).
-- The plan approval that names the key is a remote approval that holds (see "Remote approvals").
-- Its decision has `signer` and `signerExpires`.
+- The trusted base allows delegated run signers: no file of the base sets `signing.delegatedSigners` to `off`
+  (§12). The default is `allowed`.
+- Either the plan approval that names the key is a remote approval that holds (see "Remote approvals"), and its
+  decision has `signer` and `signerExpires`.
+- Or the run's last closing statement records the decision in its `signer-delegations` evidence (§9.3), and the
+  decision holds: see below.
+
+The gate checks each `delegate` decision that the last closing statement records. Any doubt is a violation, in
+`warn` and in `enforce`:
+
+- The evidence is a JSON list of 1 to 8 `adlc.remote-record/1` records. Each record's `id` matches its file, and no
+  record is there twice.
+- The trusted base has `humanGates`, and the decision's signature verifies with a key in its `grantKeys`.
+- The gate may rely on the closing statement's time (see "Statement times").
+- The decision is a valid `delegate` for this repository and this run, and holds at the closing statement's time.
+
+A recorded decision that holds is a delegation from its `issued` time on.
 
 The gate first judges each statement by the host and the domain rule (§9.3). A delegation can change only the
 outcomes `signature-not-verified` and `identity-not-allowed`. For such a statement, the gate checks the commit's SSH
@@ -16078,22 +16148,27 @@ signature against each delegated key, without the host. When one key verifies, t
    Any other one, such as a prompt approval, is `evidence-only` with `delegated-signer-person`. The gate
    checks the remote decision itself (see "Remote approvals" and "Remote reopens").
 3. A `plan-approval` must have the actor `person`. One with the actor `express` or `policy` is `evidence-only` with
-   `delegated-signer-approval`.
+   `delegated-signer-approval`. Under a `delegate` decision, such an approval passes this rule. The gate's express
+   and policy checks judge it before the delegation (§9.3, "Actors and approvals"), so `gate.allowExpress` and the
+   human gate policy still apply.
 4. The gate's own clock must be before `signerExpires`, and so must the statement's `time`, a UTC time. Otherwise
    the statement is `evidence-only` with `delegated-signer-expired`. The run writes the statement's time, so a
-   statement with an earlier time does not outlive the delegation. The run then needs a new remote plan approval.
-5. Any other statement is `certified`.
+   statement with an earlier time does not outlive the delegation. The run then needs a new remote plan approval or
+   a new `delegate`.
+5. Under a `delegate` decision, the statement's `time` must not be before the decision's `issued`. Otherwise the
+   statement is `evidence-only` with `delegated-signer-early`.
+6. Any other statement is `certified`.
 
 A newer remote plan approval of the run, such as after a late signal or a rebase, can delegate the same key again.
 When more than one delegation has a key that verifies, the gate uses one that these rules certify under, if any.
-Otherwise the statement keeps the outcome that rules 1 to 4 give.
+Otherwise the statement keeps the outcome that rules 1 to 5 give.
 
 - So the key never stands for a person. Under it, a plan is approved only by the owner's signed remote decision.
 - A statement that no delegated key signed keeps its outcome. So do an unsigned statement, an eval statement and
   an approval that §9.3 refuses.
-- Where the trusted base turns delegated run signers off, the gate ignores `signer` and `signerExpires`. The chain is
-  judged as without them.
-- A delegation covers only the run of its decision: the remote approval binds the repository and the run.
+- Where the trusted base turns delegated run signers off, the gate ignores `signer`, `signerExpires` and
+  `signer-delegations`. The chain is judged as without them.
+- A delegation covers only the run of its decision: the decision binds the repository and the run.
 - A terminal grant (§12, "Run grants") is not a statement. The gate judges its commit by the host and the domain
   only. So a terminal grant that the delegated key signed never holds.
 - The status comment has one line for each delegation that certified a statement:
@@ -16111,6 +16186,12 @@ that stay evidence only. The gate tests
 `a_terminal_grant_signed_by_the_delegated_run_key_never_holds_contract` cover the opt-in in the organisation policy,
 waivers and terminal grants. The gate test
 `a_newer_delegation_of_the_run_signer_holds_after_an_older_one_expires_contract` covers a chain with two delegations.
+The gate tests `an_express_or_policy_chain_under_the_owners_delegate_decision_certifies_contract` and
+`an_express_or_policy_chain_without_a_holding_delegate_decision_stays_evidence_only_contract` cover a certified
+express and policy chain and each refusal: no delegation, opt-in off, wrong key, a key outside `grantKeys`, another
+repository or run, a statement before `issued`, and the expiry. The gate tests
+`the_express_and_policy_checks_still_apply_under_a_delegate_decision_contract` and
+`an_unreadable_or_forged_delegation_record_fails_contract` cover the express and policy checks and forged records.
 
 #### Remote reopens
 
@@ -19414,8 +19495,8 @@ A file that parses with an invalid `signing` section is refused.
 
 `signing.delegatedSigners` is `off` or `allowed`. The default is `allowed`.
 
-- `allowed` lets the owner's remote plan approval delegate a run's signer key (§9.3, "Delegated run signers"; §10,
-  "Delegated run signers").
+- `allowed` lets the owner's remote plan approval, or the owner's `delegate` decision, delegate a run's signer key
+  (§9.3, "Delegated run signers"; §10, "Delegated run signers").
 - When the repository config or the organisation policy sets `off`, it is off. Either file can turn it off, as for
   `humanGates.promptApproval`.
 - The gate and the core read it from the trusted base, never from a pull request's own config.

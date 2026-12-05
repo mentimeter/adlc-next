@@ -39,6 +39,9 @@ pub enum Action {
     Answer,
     /// Install one release binary, named by its SHA-256, as the core of the run's machine.
     UpdateCore,
+    /// Delegate the run's signer key for a run without a person's remote plan approval,
+    /// such as an express or policy run.
+    Delegate,
 }
 
 impl Action {
@@ -50,6 +53,7 @@ impl Action {
             Self::Reopen => "reopen",
             Self::Answer => "answer",
             Self::UpdateCore => "update-core",
+            Self::Delegate => "delegate",
         }
     }
 
@@ -61,6 +65,7 @@ impl Action {
             Self::Reopen,
             Self::Answer,
             Self::UpdateCore,
+            Self::Delegate,
         ]
         .into_iter()
         .find(|action| action.as_str() == text)
@@ -87,7 +92,8 @@ pub struct Decision {
     /// without this key covers no gated signal.
     pub signals: Option<Vec<String>>,
     /// The run's signer key that the owner delegates for this run: `ssh-ed25519` and the
-    /// key's base64 text. For an approval only, and only with `signer_expires`.
+    /// key's base64 text. Optional for an approval and required for a delegation, always
+    /// with `signer_expires`.
     pub signer: Option<String>,
     /// The UTC time before which a statement signed by `signer` can certify.
     pub signer_expires: Option<String>,
@@ -441,7 +447,7 @@ impl Decision {
             .filter(|text| ticket_id(text))
             .ok_or_else(|| invalid("run is not a run id"))?;
         let action = text("action").and_then(Action::parse).ok_or_else(|| {
-            invalid("action is not approve, stop, archive, reopen, answer or update-core")
+            invalid("action is not approve, stop, archive, reopen, answer, update-core or delegate")
         })?;
         let question = text("question").ok_or_else(|| invalid("question is missing"))?;
         let digest = |key: &str| match value.get(key) {
@@ -502,8 +508,10 @@ impl Decision {
         if signer.is_some() != signer_expires.is_some() {
             return Err(invalid("signer and signerExpires do not come together"));
         }
-        if signer.is_some() && action != Action::Approve {
-            return Err(invalid("decision that is not an approval names a signer"));
+        if signer.is_some() && !matches!(action, Action::Approve | Action::Delegate) {
+            return Err(invalid(
+                "decision that is not an approval or a delegation names a signer",
+            ));
         }
         let tag = match value.get("tag") {
             None => None,
@@ -666,6 +674,19 @@ impl Decision {
                 }
                 if tag.is_none() || target.is_none() || binary.is_none() {
                     return Err(invalid("update-core does not name tag, target and binary"));
+                }
+                if question != action.as_str() {
+                    return Err(invalid("question is not the action"));
+                }
+            }
+            Action::Delegate => {
+                if plan.is_some() || checks.is_some() || reopen_fields {
+                    return Err(invalid(
+                        "delegation names a plan, checks, commit, round or items",
+                    ));
+                }
+                if signer.is_none() {
+                    return Err(invalid("delegation does not name signer and signerExpires"));
                 }
                 if question != action.as_str() {
                     return Err(invalid("question is not the action"));
@@ -1526,5 +1547,38 @@ mod tests {
         assert_eq!(seconds("2000-03-01T00:00:00Z"), Some(951_868_800));
         assert_eq!(seconds("2026-02-29T00:00:00Z"), None);
         assert_eq!(seconds("2026-13-01T00:00:00Z"), None);
+    }
+
+    fn delegation() -> Value {
+        json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"delegate",
+            "question":"delegate","signer":format!("ssh-ed25519 {}", "A".repeat(68)),
+            "signerExpires":"2026-12-08T00:00:00Z","nonce":"0123456789abcdef0123456789abcdef",
+            "issued":"2026-12-01T00:00:00Z","expires":"2026-12-08T00:00:00Z"})
+    }
+
+    #[test]
+    fn a_delegation_names_its_signer_and_nothing_of_a_plan() {
+        let bytes = delegation().to_string();
+        let decision = Decision::parse(bytes.as_bytes()).unwrap();
+        assert_eq!(decision.action, Action::Delegate);
+        assert_eq!(Decision::parse(&decision.to_bytes()).unwrap(), decision);
+        for (key, value) in [
+            ("question", json!("approval-aaaaaaaaaaaa")),
+            ("plan", json!(plan())),
+            ("signals", json!([])),
+            ("signerExpires", json!("2026-12-08T00:00:01Z")),
+            ("round", json!(1)),
+        ] {
+            let mut decision = delegation();
+            decision[key] = value;
+            assert!(
+                Decision::parse(decision.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
+        let mut unsigned = delegation();
+        unsigned.as_object_mut().unwrap().remove("signer");
+        unsigned.as_object_mut().unwrap().remove("signerExpires");
+        assert!(Decision::parse(unsigned.to_string().as_bytes()).is_err());
     }
 }

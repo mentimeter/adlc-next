@@ -146,6 +146,12 @@ impl World {
 
     /// [`World::started`] on `model`.
     fn started_on(&self, model: Model, gates: Value) -> (Model, String) {
+        let (model, run, _) = self.started_reply_on(model, gates);
+        (model, run)
+    }
+
+    /// [`World::started_on`], with the start reply.
+    fn started_reply_on(&self, model: Model, gates: Value) -> (Model, String, Value) {
         let mut model = model.with_env(vec![
             ("GIT_SSH_COMMAND", self.ssh.clone()),
             ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
@@ -174,7 +180,7 @@ impl World {
         ));
         assert_eq!(reply["ok"], true, "{reply}");
         let run = reply["run"].as_str().unwrap().to_owned();
-        (model, run)
+        (model, run, reply)
     }
 
     /// A run at `plan` whose agent ended its turn after every reminder, so the core
@@ -1829,4 +1835,133 @@ fn where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_d
     let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
     assert!(decision.get("signer").is_none(), "{decision}");
     assert!(decision.get("signerExpires").is_none(), "{decision}");
+}
+
+#[test]
+fn the_core_publishes_the_run_key_at_start_and_the_owner_delegates_it() {
+    let Some(mut world) = World::new("remote-delegate-start") else {
+        return;
+    };
+    // The agent's committer email, a@example.org, is outside this domain.
+    world.signing = json!({"mode":"git","emailDomain":"example.com"});
+    let (model, run, reply) =
+        world.started_reply_on(Model::builtin("remote-delegate-start"), json!({}));
+    // The run key exists before the run's first statement, and origin holds its public half.
+    let elsewhere = &reply["delegateElsewhere"];
+    assert_eq!(
+        elsewhere["command"],
+        format!("adlc-next delegate --remote --run {run}"),
+        "{reply}"
+    );
+    let signer = elsewhere["signer"].as_str().unwrap_or_default().to_string();
+    assert!(adlc_evidence::valid_signer_key(&signer), "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(&format!("adlc-next delegate --remote --run {run}")),
+        "{reply}"
+    );
+    assert!(
+        adlc_evidence::read_chain(&model.repo, &run)
+            .unwrap()
+            .is_empty()
+    );
+    let published = run_git(
+        &world.bare,
+        &[],
+        &[
+            "cat-file",
+            "blob",
+            &format!("refs/adlc/signer/{run}:signer.pub"),
+        ],
+    );
+    assert_eq!(published, signer);
+
+    // The owner signs the delegation in their own clone.
+    let clone = world.owner_clone("delegate-start");
+    let key = world.owner_key.to_str().unwrap();
+    let signed = world.owner(
+        &clone,
+        &["delegate", "--remote", "--run", &run, "--key", key],
+        "delegate",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    assert_eq!(signed["action"], "delegate", "{signed}");
+    let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
+    assert_eq!(decision["action"], "delegate", "{decision}");
+    assert_eq!(decision["question"], "delegate", "{decision}");
+    assert_eq!(decision["signer"], signer, "{decision}");
+    assert!(decision.get("plan").is_none(), "{decision}");
+    let seconds =
+        |name: &str| adlc_signals::remote::seconds(decision[name].as_str().unwrap()).unwrap();
+    let week = 7 * 24 * 60 * 60;
+    assert_eq!(
+        seconds("signerExpires") - seconds("issued"),
+        week,
+        "{decision}"
+    );
+    assert_eq!(seconds("expires") - seconds("issued"), week, "{decision}");
+}
+
+#[test]
+fn the_core_checks_that_a_delegation_names_the_run_key() {
+    let Some(mut world) = World::new("remote-delegate-check") else {
+        return;
+    };
+    world.signing = json!({"mode":"git","emailDomain":"example.com"});
+    // A run that waits for the owner, so the core reads its decisions.
+    let (mut model, run) = world.run_at_approval("remote-delegate-check");
+    let clone = world.owner_clone("delegate-check");
+    let key = world.owner_key.to_str().unwrap();
+    let signed = world.owner(
+        &clone,
+        &["delegate", "--remote", "--run", &run, "--key", key],
+        "delegate",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
+    // A listed key delegates another key than the run's.
+    let other = std::fs::read_to_string(world.agent_key.with_extension("pub")).unwrap();
+    let other = other.trim().rsplit_once(' ').unwrap().0.to_string();
+    let mut wrong = decision.clone();
+    wrong["signer"] = json!(other);
+    wrong["nonce"] = json!("44444444444444444444444444444444");
+    // The newest name is checked first.
+    world.push_signed(&run, &world.owner_key, &wrong, "20991231T235959Z");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["remote-signer", "applied"], "{reply}");
+    // A delegation approves no plan: the run still waits for the owner's approval.
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    assert_eq!(reply["waitingFor"], "owner", "{reply}");
+}
+
+#[test]
+fn where_the_base_turns_delegated_signers_off_the_owner_cannot_delegate() {
+    let Some(mut world) = World::new("remote-delegate-start-off") else {
+        return;
+    };
+    world.signing = json!({"mode":"git","emailDomain":"example.com","delegatedSigners":"off"});
+    let (_model, run, reply) =
+        world.started_reply_on(Model::builtin("remote-delegate-start-off"), json!({}));
+    assert!(reply.get("delegateElsewhere").is_none(), "{reply}");
+    let listed = run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/signer"]);
+    assert_eq!(listed, "");
+    let clone = world.owner_clone("delegate-start-off");
+    let key = world.owner_key.to_str().unwrap();
+    let refused = world.owner(
+        &clone,
+        &["delegate", "--remote", "--run", &run, "--key", key],
+        "delegate",
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("signing.delegatedSigners to off"),
+        "{refused}"
+    );
+    let decisions = run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/remote"]);
+    assert_eq!(decisions, "");
 }

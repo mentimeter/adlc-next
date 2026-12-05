@@ -148,6 +148,10 @@ fn delegated_signer_vectors_match_the_judgment() {
                 id: "remote-000000000000".into(),
                 key: d["key"].as_str().unwrap().into(),
                 expires: d["expires"].as_str().unwrap().into(),
+                from: d
+                    .get("from")
+                    .and_then(|from| from.as_str())
+                    .map(str::to_string),
             });
         // `signedBy`: the public key that signed the statement; absent, the delegated key.
         let signer = v["signedBy"]

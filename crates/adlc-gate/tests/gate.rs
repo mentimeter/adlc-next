@@ -6040,6 +6040,7 @@ fn a_waiver_never_certifies_under_a_delegated_run_signer_contract() {
         id: "remote-000000000000".into(),
         key: run_public,
         expires: "2026-12-16T00:00:00Z".into(),
+        from: None,
     };
     let domain = Domain::parse("example.org").unwrap();
     let run_signer = Signer::RunKey { key: run_key };
@@ -7833,4 +7834,631 @@ fn a_policy_refreeze_needs_its_decision_its_diff_and_a_test_from_the_base() {
             report.text
         );
     }
+}
+
+/// The owner's `delegate` decision record (contract §7.2, "Remote decisions"): `key`
+/// signs a decision for `repository` and `run` that delegates `signer` from `issued`
+/// until `until`. The decision itself also expires at `until`.
+fn delegate_record(
+    key: &std::path::Path,
+    repository: &str,
+    run: &str,
+    signer: &str,
+    (issued, until): (&str, &str),
+) -> serde_json::Value {
+    let decision = json!({"schema":"adlc.remote/1","repository":repository,"run":run,"action":"delegate",
+        "question":"delegate","signer":signer,"signerExpires":until,
+        "nonce":"fedcba9876543210fedcba9876543210","issued":issued,"expires":until});
+    let decision = format!("{decision}\n");
+    let path = key.with_file_name("delegate.json");
+    std::fs::write(&path, &decision).unwrap();
+    let _ = std::fs::remove_file(key.with_file_name("delegate.json.sig"));
+    assert!(
+        std::process::Command::new("ssh-keygen")
+            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
+            .arg(key)
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let signature = std::fs::read_to_string(key.with_file_name("delegate.json.sig")).unwrap();
+    json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
+        "decision":decision,"signature":signature})
+}
+
+/// The times of a delegated express or policy chain: the plan approval's time, the time
+/// of every later statement, and the gate's clock.
+struct RunTimes<'a> {
+    approval: &'a str,
+    later: &'a str,
+    now: &'a str,
+}
+
+/// The issue time of the owner's `delegate` decision in these fixtures.
+const DELEGATED_AT: &str = "2026-12-09T00:00:00Z";
+/// The end of that delegation.
+const DELEGATED_UNTIL: &str = "2026-12-16T00:00:00Z";
+
+/// Times within the delegation: the run signs after the owner, and the gate checks
+/// before the expiry.
+const WITHIN: RunTimes<'static> = RunTimes {
+    approval: "2026-12-09T01:00:00Z",
+    later: "2026-12-10T00:00:00Z",
+    now: "2026-12-11T00:00:00Z",
+};
+
+/// A chain that the run key `run_key` signed, as in a cloud container, whose plan the
+/// express lane (`approver` `express`) or the human gate policy (`policy`) approved. The
+/// certificate records `records` as its `signer-delegations` evidence. `config` is added
+/// to a base that allows express approvals and lists `owner_public` in
+/// `humanGates.grantKeys`.
+fn delegated_run_report(
+    approver: &str,
+    owner_public: &str,
+    run_key: &std::path::Path,
+    config: serde_json::Value,
+    records: &[serde_json::Value],
+    times: &RunTimes<'_>,
+) -> Report {
+    delegated_run_report_with(
+        approver,
+        owner_public,
+        run_key,
+        config,
+        records,
+        times,
+        None,
+    )
+}
+
+/// Like [`delegated_run_report`], with `policy` as the organisation policy file of the
+/// trusted base.
+fn delegated_run_report_with(
+    approver: &str,
+    owner_public: &str,
+    run_key: &std::path::Path,
+    config: serde_json::Value,
+    records: &[serde_json::Value],
+    times: &RunTimes<'_>,
+    policy_file: Option<&serde_json::Value>,
+) -> Report {
+    let mut base = json!({"signing":{"mode":"git","emailDomain":"example.org"},
+        "gate":{"allowExpress":true},"humanGates":{"level":"standard","grantKeys":[owner_public]}});
+    for (name, value) in config.as_object().unwrap() {
+        match (base.get_mut(name), value) {
+            (Some(serde_json::Value::Object(into)), serde_json::Value::Object(from)) => {
+                into.extend(from.clone())
+            }
+            _ => base[name] = value.clone(),
+        }
+    }
+    if policy_file.is_some() {
+        base["policy"] = json!(ORG_POLICY);
+    }
+    let mut f = Fixture::new(&base.to_string());
+    if let Some(policy) = policy_file {
+        // The organisation policy is part of the trusted base.
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        std::fs::create_dir_all(f.repo.0.join("policy")).unwrap();
+        let commit = f.repo.commit(ORG_POLICY, &policy.to_string());
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(
+            &f.repo.0,
+            &["rebase", "--quiet", "--onto", &commit, &f.base],
+        );
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.base = commit;
+    }
+    let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
+    f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
+    let plan = head_covered(&f.repo.0, spec).hash();
+    let checks = adlc_ticket::approval::checks_hash(&adlc_ticket::spec::parse(spec).unwrap());
+    let policy = approver == "policy";
+    let mut closing = vec![];
+    if !records.is_empty() {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            json!(records).to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = SIGNER_DELEGATIONS_EVIDENCE.into();
+        closing.push(entry);
+    }
+    if policy {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            gate_record(json!([approval_decision()]))
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        entry.name = "gate-record".into();
+        closing.push(entry);
+    }
+    let mut steps = vec!["plan-approval"];
+    steps.extend_from_slice(STEPS);
+    let run_signer = Signer::RunKey {
+        key: run_key.to_path_buf(),
+    };
+    reuse_object_reads(|| {
+        f.chain_steps_with(&steps, false, approver, &run_signer, |_, st| {
+            if policy {
+                st.predicate.signals = vec!["behavior-change".into(), "unclear-request".into()];
+            }
+            if st.predicate.step == "plan-approval" {
+                st.subject[0].digest = subject(&f.repo.0, &f.base, None).unwrap();
+                st.predicate.time = times.approval.into();
+                st.predicate.evidence = plan_and_checks(plan.clone(), checks.clone());
+                st.predicate
+                    .evidence
+                    .push(entry(APPROVAL_SCHEMA_EVIDENCE, "adlc.approval/3".into()));
+            } else {
+                st.predicate.time = times.later.into();
+            }
+            if st.predicate.step == "certificate" {
+                st.predicate.evidence.extend(closing.clone());
+            }
+        })
+    });
+    with_host_times(None, Some(times.now), || {
+        f.run(Mode::Enforce, &CloudHost, &Secret::new(String::new()))
+    })
+}
+
+/// One case of a delegated express or policy chain that stays evidence-only: its name,
+/// the base's extra config, the recorded decisions, the times, and a part of a violation
+/// when the record itself does not hold.
+type RefusalCase<'a> = (
+    &'a str,
+    serde_json::Value,
+    Vec<serde_json::Value>,
+    RunTimes<'a>,
+    Option<&'a str>,
+);
+
+/// Two SSH keys of these tests: the owner's key in `humanGates.grantKeys` and the run
+/// key. Each folder must live as long as its key.
+type Keys = (
+    Repo,
+    std::path::PathBuf,
+    String,
+    Repo,
+    std::path::PathBuf,
+    String,
+);
+
+fn owner_and_run_keys() -> Option<Keys> {
+    let (owner_folder, owner_key, owner_public) = grant_key()?;
+    let (run_folder, run_key, run_public) = grant_key()?;
+    // The public key line of the test key ends with a comment; a signer has none.
+    let run_public = run_public.rsplit_once(' ').unwrap().0.to_string();
+    Some((
+        owner_folder,
+        owner_key,
+        owner_public,
+        run_folder,
+        run_key,
+        run_public,
+    ))
+}
+
+#[test]
+fn an_express_or_policy_chain_under_the_owners_delegate_decision_certifies_contract() {
+    let Some((_of, owner_key, owner_public, _rf, run_key, run_public)) = owner_and_run_keys()
+    else {
+        return;
+    };
+    let record = delegate_record(
+        &owner_key,
+        "acme/app",
+        ID,
+        &run_public,
+        (DELEGATED_AT, DELEGATED_UNTIL),
+    );
+    let id = record["id"].as_str().unwrap().to_string();
+    for approver in ["express", "policy"] {
+        // Delegated run signers are on by default; `allowed` says the same.
+        for signing in [json!({}), json!({"signing":{"delegatedSigners":"allowed"}})] {
+            let report = delegated_run_report(
+                approver,
+                &owner_public,
+                &run_key,
+                signing.clone(),
+                std::slice::from_ref(&record),
+                &WITHIN,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Pass,
+                "{approver} {signing}: {}",
+                report.text
+            );
+            assert!(
+                report.text.contains(&format!(
+                    "Signed by a delegated run signer: {} statements under the owner's remote decision `{id}`.",
+                    STEPS.len() + 1
+                )),
+                "{approver} {signing}: {}",
+                report.text
+            );
+        }
+    }
+}
+
+#[test]
+fn an_express_or_policy_chain_without_a_holding_delegate_decision_stays_evidence_only_contract() {
+    let Some((_of, owner_key, owner_public, _rf, run_key, run_public)) = owner_and_run_keys()
+    else {
+        return;
+    };
+    let Some((_xf, other_owner_key, _, _yf, _, other_public)) = owner_and_run_keys() else {
+        return;
+    };
+    let holds = |signer: &str| {
+        delegate_record(
+            &owner_key,
+            "acme/app",
+            ID,
+            signer,
+            (DELEGATED_AT, DELEGATED_UNTIL),
+        )
+    };
+    // Each case: its name, the base's extra config, the recorded decisions, the times,
+    // and a part of a violation when the record itself does not hold.
+    let cases: Vec<RefusalCase<'_>> = vec![
+        // Without a delegation, nothing changes.
+        ("none", json!({}), vec![], WITHIN, None),
+        // With the opt-in off, the gate ignores the delegation.
+        (
+            "opt-in off",
+            json!({"signing":{"delegatedSigners":"off"}}),
+            vec![holds(&run_public)],
+            WITHIN,
+            None,
+        ),
+        // The owner delegated another key than the one that signed.
+        (
+            "wrong key",
+            json!({}),
+            vec![holds(&other_public)],
+            WITHIN,
+            None,
+        ),
+        // A key that humanGates.grantKeys does not list signed the decision.
+        (
+            "not an owner key",
+            json!({}),
+            vec![delegate_record(
+                &other_owner_key,
+                "acme/app",
+                ID,
+                &run_public,
+                (DELEGATED_AT, DELEGATED_UNTIL),
+            )],
+            WITHIN,
+            Some("does not verify with a key in humanGates.grantKeys"),
+        ),
+        // The decision is for another repository.
+        (
+            "other repository",
+            json!({}),
+            vec![delegate_record(
+                &owner_key,
+                "acme/other",
+                ID,
+                &run_public,
+                (DELEGATED_AT, DELEGATED_UNTIL),
+            )],
+            WITHIN,
+            Some("The decision is for acme/other, not for acme/app."),
+        ),
+        // The decision is for another run.
+        (
+            "other run",
+            json!({}),
+            vec![delegate_record(
+                &owner_key,
+                "acme/app",
+                OTHER_RUN,
+                &run_public,
+                (DELEGATED_AT, DELEGATED_UNTIL),
+            )],
+            WITHIN,
+            Some("for run T-01M9ZK3V7Q4X8N2B6D0R5WJ1YZ,"),
+        ),
+        // The run signed its plan approval before the owner signed the delegation.
+        (
+            "before the owner signed",
+            json!({}),
+            vec![holds(&run_public)],
+            RunTimes {
+                approval: "2026-12-08T23:59:59Z",
+                ..WITHIN
+            },
+            None,
+        ),
+        // The run signed every statement before the owner signed: the closing statement
+        // cannot record the decision either.
+        (
+            "all before the owner signed",
+            json!({}),
+            vec![holds(&run_public)],
+            RunTimes {
+                approval: "2026-12-08T00:00:00Z",
+                later: "2026-12-08T12:00:00Z",
+                now: "2026-12-11T00:00:00Z",
+            },
+            Some("The decision holds from 2026-12-09T00:00:00Z."),
+        ),
+        // The gate's clock is at the expiry.
+        (
+            "expired",
+            json!({}),
+            vec![holds(&run_public)],
+            RunTimes {
+                now: DELEGATED_UNTIL,
+                ..WITHIN
+            },
+            None,
+        ),
+    ];
+    for approver in ["express", "policy"] {
+        for (name, config, records, times, violation) in &cases {
+            let report = delegated_run_report(
+                approver,
+                &owner_public,
+                &run_key,
+                config.clone(),
+                records,
+                times,
+            );
+            assert_eq!(
+                report.verdict,
+                Verdict::Fail,
+                "{approver} {name}: {}",
+                report.text
+            );
+            assert!(
+                report.text.contains("Signatures: evidence-only."),
+                "{approver} {name}: {}",
+                report.text
+            );
+            // Only the plan approval is before the owner signed: the delegation certifies
+            // the later statements, and the mixed chain stays evidence-only.
+            let certified = if *name == "before the owner signed" {
+                format!(
+                    "Signed by a delegated run signer: {} statements",
+                    STEPS.len()
+                )
+            } else {
+                "Signed by a delegated run signer".to_string()
+            };
+            assert_eq!(
+                report.text.contains(&certified),
+                *name == "before the owner signed",
+                "{approver} {name}: {}",
+                report.text
+            );
+            match violation {
+                Some(needle) => {
+                    assert!(
+                        report.text.contains("The owner's delegation `remote-")
+                            && report.text.contains("does not hold"),
+                        "{approver} {name}: {}",
+                        report.text
+                    );
+                    assert!(
+                        report.text.contains(needle),
+                        "{approver} {name}: {}",
+                        report.text
+                    );
+                }
+                None => assert!(
+                    !report.text.contains("does not hold"),
+                    "{approver} {name}: {}",
+                    report.text
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+fn the_express_and_policy_checks_still_apply_under_a_delegate_decision_contract() {
+    let Some((_of, owner_key, owner_public, _rf, run_key, run_public)) = owner_and_run_keys()
+    else {
+        return;
+    };
+    let record = delegate_record(
+        &owner_key,
+        "acme/app",
+        ID,
+        &run_public,
+        (DELEGATED_AT, DELEGATED_UNTIL),
+    );
+    // A base that does not allow express approvals refuses the express approval.
+    let express = delegated_run_report(
+        "express",
+        &owner_public,
+        &run_key,
+        json!({"gate":{"allowExpress":false}}),
+        std::slice::from_ref(&record),
+        &WITHIN,
+    );
+    assert_eq!(express.verdict, Verdict::Fail, "{}", express.text);
+    assert!(
+        express
+            .text
+            .contains("Plan approval by the express lane is not accepted here (gate.allowExpress)"),
+        "{}",
+        express.text
+    );
+    // A base whose gate needs a person refuses the policy approval.
+    let policy = delegated_run_report(
+        "policy",
+        &owner_public,
+        &run_key,
+        json!({"humanGates":{"level":"strict"}}),
+        std::slice::from_ref(&record),
+        &WITHIN,
+    );
+    assert_eq!(policy.verdict, Verdict::Fail, "{}", policy.text);
+    assert!(
+        policy.text.contains(
+            "The human gate policy approved the plan, but the base policy needs a person"
+        ),
+        "{}",
+        policy.text
+    );
+}
+
+#[test]
+fn an_unreadable_or_forged_delegation_record_fails_contract() {
+    let Some((_of, owner_key, owner_public, _rf, run_key, run_public)) = owner_and_run_keys()
+    else {
+        return;
+    };
+    let mut forged = delegate_record(
+        &owner_key,
+        "acme/app",
+        ID,
+        &run_public,
+        (DELEGATED_AT, DELEGATED_UNTIL),
+    );
+    forged["id"] = json!("remote-000000000000");
+    let report = delegated_run_report(
+        "express",
+        &owner_public,
+        &run_key,
+        json!({}),
+        &[forged],
+        &WITHIN,
+    );
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("its id does not match the decision file."),
+        "{}",
+        report.text
+    );
+    // An approval decision is not a delegation, even when it names the run key.
+    let approval = delegating_record(
+        &owner_key,
+        &format!("sha256:{}", "1".repeat(64)),
+        &format!("sha256:{}", "2".repeat(64)),
+        Some((&run_public, DELEGATED_UNTIL)),
+        (
+            DELEGATED_AT,
+            "2026-12-11T00:00:00Z",
+            "0123456789abcdef0123456789abcdef",
+        ),
+    );
+    let report = delegated_run_report(
+        "express",
+        &owner_public,
+        &run_key,
+        json!({}),
+        &[approval],
+        &WITHIN,
+    );
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("The decision asks to approve"),
+        "{}",
+        report.text
+    );
+    assert!(
+        !report.text.contains("Signed by a delegated run signer"),
+        "{}",
+        report.text
+    );
+}
+
+#[test]
+fn the_organisation_policy_turns_a_delegate_decision_off_contract() {
+    let Some((_of, owner_key, owner_public, _rf, run_key, run_public)) = owner_and_run_keys()
+    else {
+        return;
+    };
+    let record = delegate_record(
+        &owner_key,
+        "acme/app",
+        ID,
+        &run_public,
+        (DELEGATED_AT, DELEGATED_UNTIL),
+    );
+    let report = |policy: serde_json::Value| {
+        delegated_run_report_with(
+            "express",
+            &owner_public,
+            &run_key,
+            json!({"signing":{"delegatedSigners":"allowed"}}),
+            std::slice::from_ref(&record),
+            &WITHIN,
+            Some(&policy),
+        )
+    };
+    // `off` in the organisation policy wins over `allowed` in the repository config.
+    let off = report(
+        json!({"signing":{"mode":"git","emailDomain":"example.org","delegatedSigners":"off"}}),
+    );
+    assert_eq!(off.verdict, Verdict::Fail, "{}", off.text);
+    assert!(
+        off.text.contains("Signatures: evidence-only."),
+        "{}",
+        off.text
+    );
+    assert!(
+        !off.text.contains("Signed by a delegated run signer"),
+        "{}",
+        off.text
+    );
+    // A policy that does not name the key keeps the default.
+    let on = report(json!({"signing":{"mode":"git","emailDomain":"example.org"}}));
+    assert_eq!(on.verdict, Verdict::Pass, "{}", on.text);
+}
+
+#[test]
+fn a_delegate_decision_never_counts_as_a_remote_plan_approval_contract() {
+    let Some((_folder, key, public)) = grant_key() else {
+        return;
+    };
+    let signer = public.rsplit_once(' ').unwrap().0.to_string();
+    // The plan approval carries the owner's delegate decision as its remote decision.
+    let report = remote_report(
+        "remote",
+        &public,
+        |_, _| {
+            delegate_record(
+                &key,
+                "acme/app",
+                ID,
+                &signer,
+                ("2026-12-09T00:00:00Z", "2026-12-16T00:00:00Z"),
+            )
+        },
+        &RepoHost,
+    );
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report.text.contains("The decision asks to delegate"),
+        "{}",
+        report.text
+    );
+    assert!(
+        report
+            .text
+            .contains("A person must approve the plan in a new run."),
+        "{}",
+        report.text
+    );
 }

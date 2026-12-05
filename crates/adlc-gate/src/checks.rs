@@ -320,6 +320,21 @@ pub(crate) fn check(
             &report_name,
             &mut violations,
         );
+        // The owner's `delegate` decisions, for a run without a person's remote plan
+        // approval (contract §10, "Delegated run signers").
+        if policy.delegated_signers {
+            delegations.extend(delegate_decisions(
+                reader,
+                top,
+                id,
+                &statements,
+                policy,
+                host,
+                clock,
+                &report_name,
+                &mut violations,
+            ));
+        }
         remote_reopens(
             reader,
             top,
@@ -1202,6 +1217,121 @@ fn remote_approvals(
                         id: record.id,
                         key,
                         expires,
+                        from: None,
+                    });
+                }
+            }
+            Err((_, reason)) => violations.push(fail(&reason)),
+        }
+    }
+    delegations
+}
+
+/// Checks each `delegate` decision that the run's latest closing statement records in its
+/// `signer-delegations` evidence: the record's id matches its file, the decision's
+/// signature verifies with a key in the trusted base's `humanGates.grantKeys`, and the
+/// decision binds to this repository, this run and the closing statement's time. Each
+/// decision counts once. A recorded decision that does not hold is a violation. Returns
+/// the delegations of the decisions that hold, each from its issue time.
+#[allow(clippy::too_many_arguments)]
+fn delegate_decisions(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    clock: &crate::times::Clock<'_>,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) -> Vec<adlc_evidence::Delegation> {
+    use adlc_signals::remote::{self, Action, Expected, RECORD_SCHEMA, Record};
+    let name = adlc_evidence::SIGNER_DELEGATIONS_EVIDENCE;
+    let Some(closing_at) = statements
+        .iter()
+        .rposition(|st| adlc_evidence::closing(&st.predicate.step))
+    else {
+        return vec![];
+    };
+    let closing = &statements[closing_at];
+    if !closing.predicate.evidence.iter().any(|e| e.name == name) {
+        return vec![];
+    }
+    let records = evidence_blob(reader, top, run, closing, name)
+        .and_then(|bytes| serde_json::from_slice::<Vec<Record>>(&bytes).ok())
+        .filter(|records| {
+            !records.is_empty()
+                && records.len() <= adlc_evidence::MAX_SIGNER_DELEGATIONS
+                && records.iter().all(|record| record.schema == RECORD_SCHEMA)
+        });
+    let Some(records) = records else {
+        violations.push(format!(
+            "Cannot read the {name} evidence of the closing statement; publish the run's evidence ref, or ask the owner to sign a new delegation with adlc-next delegate --remote in a new run."
+        ));
+        return vec![];
+    };
+    let Some(table) = policy.human_gates.as_ref() else {
+        violations.push("The run records the owner's delegation of its signer, but the trusted base has no humanGates section, so no owner key is listed. Ask the owner to sign a new delegation in a new run.".into());
+        return vec![];
+    };
+    // The run writes the closing statement's time, so it counts only within bounds that
+    // the run does not write (contract §10, "Statement times").
+    if let Err(reason) = clock.relies(statements, closing_at) {
+        violations.push(format!(
+            "The owner's delegation of the run's signer cannot be checked: {reason} Ask the owner to sign a new delegation in a new run."
+        ));
+        return vec![];
+    }
+    let repository = host.repository();
+    let mut used: Vec<String> = Vec::new();
+    let mut delegations = Vec::new();
+    for record in records {
+        let fail = |reason: &str| {
+            format!(
+                "The owner's delegation {} does not hold: {reason} Ask the owner to sign a new delegation with adlc-next delegate --remote in a new run.",
+                report_name(&record.id)
+            )
+        };
+        if remote::id(record.decision.as_bytes()) != record.id {
+            violations.push(fail("its id does not match the decision file."));
+            continue;
+        }
+        if used.contains(&record.id) {
+            violations.push(fail("the closing statement records it twice."));
+            continue;
+        }
+        used.push(record.id.clone());
+        let expected = Expected {
+            repository: repository.as_deref(),
+            run,
+            action: Action::Delegate,
+            question: Some(Action::Delegate.as_str()),
+            plan: None,
+            checks: None,
+            signals: None,
+            commit: None,
+            round: None,
+            items: None,
+            generation: None,
+            answers: None,
+            options: None,
+            at: &closing.predicate.time,
+        };
+        match remote::check(
+            top,
+            &table.grant_key_values,
+            record.decision.as_bytes(),
+            record.signature.as_bytes(),
+            &expected,
+        ) {
+            // The owner's signature covers the key, its expiry, the repository and the run.
+            Ok(decision) => {
+                if let (Some(key), Some(expires)) = (decision.signer, decision.signer_expires) {
+                    delegations.push(adlc_evidence::Delegation {
+                        id: record.id,
+                        key,
+                        expires,
+                        from: Some(decision.issued),
                     });
                 }
             }

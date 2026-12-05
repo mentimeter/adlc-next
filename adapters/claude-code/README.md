@@ -280,6 +280,11 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   - The record is weaker than `approve --remote`: it shows that the prompt was answered, not that a person answered
     it. A process in the container that the guard does not see could forge it.
   - See [plan approval through the prompt](../../docs/contract.md#plan-approval-through-the-prompt).
+- In a cloud container, when the express lane or the human gate policy approves the plan, no person's approval
+  carries the run's signer key. The start reply then gives `adlc-next delegate --remote --run <id>`. Run it in your
+  own clone right after the run starts, with a key in `humanGates.grantKeys`. The gate then certifies the run's
+  statements from then on for seven days. See
+  [delegated run signers](../../docs/contract.md#delegated-run-signers).
 - Re-freeze at build: when a frozen test is wrong, the agent asks you to let it change the test, then to accept the
   change. Claude Code has no confirmation page, so this works only when the run's trusted base sets
   `"humanGates": {"promptRefreeze": "allowed"}`. `promptApproval` does not cover it. Then:

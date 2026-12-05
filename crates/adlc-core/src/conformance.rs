@@ -237,6 +237,11 @@ fn signing_reply(input: &Value) -> Value {
                 id: "remote-000000000000".into(),
                 key: field("key"),
                 expires: field("expires"),
+                // A delegation from the owner's `delegate` decision names its issue time.
+                from: delegation
+                    .get("from")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             };
             let signer = input["signedBy"]
                 .as_str()
