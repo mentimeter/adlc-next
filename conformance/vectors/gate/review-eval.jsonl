@@ -1,0 +1,9 @@
+{"id":"review-eval.both-pass","section":"10","issue":1415,"note":"A run records an eval at review and at second-opinion.","review":"pass","secondOpinion":"pass","expect":{"verdict":"pass"}}
+{"id":"review-eval.both-warn","section":"10","issue":1415,"review":"warn","secondOpinion":"warn","expect":{"verdict":"pass"}}
+{"id":"review-eval.none","section":"10","issue":1415,"review":"none","secondOpinion":"none","expect":{"verdict":"fail","finding":"the latest passing second-opinion statement has no review-eval evidence"}}
+{"id":"review-eval.only-on-the-earlier-statement","section":"10","issue":1415,"note":"An eval on the review statement does not cover the later second-opinion statement.","review":"pass","secondOpinion":"none","expect":{"verdict":"fail","finding":"the latest passing second-opinion statement has no review-eval evidence"}}
+{"id":"review-eval.latest-blocked","section":"10","issue":1415,"review":"pass","secondOpinion":"block","expect":{"verdict":"fail","finding":"the latest passing second-opinion statement records a review eval that did not pass"}}
+{"id":"review-eval.latest-needs-owner","section":"10","issue":1415,"review":"pass","secondOpinion":"needs-owner","expect":{"verdict":"fail","finding":"the latest passing second-opinion statement records a review eval that did not pass"}}
+{"id":"review-eval.latest-partial","section":"10","issue":1415,"review":"warn","secondOpinion":"partial","expect":{"verdict":"fail","finding":"the latest passing second-opinion statement records a review eval that did not pass"}}
+{"id":"review-eval.earlier-blocked","section":"10","issue":1415,"note":"The latest eval decides, so an earlier blocked eval does not fail the check.","review":"block","secondOpinion":"pass","expect":{"verdict":"pass"}}
+{"id":"review-eval.earlier-missing","section":"10","issue":1415,"review":"none","secondOpinion":"warn","expect":{"verdict":"pass"}}

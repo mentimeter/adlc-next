@@ -922,6 +922,29 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "feedback/reopen-recover.jsonl",
+        id_prefix: "feedback.reopen-recover.",
+        fields: &[
+            req("call", Ty::OneOf(&["next", "done", "status", "reopen"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("opened", Ty::Bool),
+                    opt("refusal", Ty::NonEmptyStr),
+                    opt("nextIncludes", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("nextIncludes").is_some() && v["expect"].get("refusal").is_none() {
+                return Err("expect.nextIncludes needs expect.refusal".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "feedback/reopen-page.jsonl",
         id_prefix: "feedback.reopen-page.",
         fields: &[req("params", Ty::Obj), req("expect", Ty::Obj)],
@@ -993,6 +1016,31 @@ pub const SPECS: &[Spec] = &[
             ),
         ],
         check: publication,
+    },
+    Spec {
+        file: "gate/review-eval.jsonl",
+        id_prefix: "review-eval.",
+        fields: &[
+            req("review", REVIEW_EVAL),
+            req("secondOpinion", REVIEW_EVAL),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| gate_verdict(&v["expect"]),
+    },
+    Spec {
+        file: "gate/feedback-round.jsonl",
+        id_prefix: "feedback-round.",
+        fields: &[
+            req("rounds", Ty::Count),
+            req("lastRound", Ty::OneOf(&["certified", "checked", "signed"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v["rounds"].as_u64() == Some(0) {
+                return Err("rounds needs one or more feedback rounds".into());
+            }
+            gate_verdict(&v["expect"])
+        },
     },
     Spec {
         file: "gate/test-growth.jsonl",
@@ -3129,6 +3177,25 @@ fn publication(v: &Value) -> Result<(), String> {
         {
             return Err(format!("{name} must be a 40-character lowercase object id"));
         }
+    }
+    Ok(())
+}
+
+/// A review eval outcome on a statement, or `none` for no `review-eval` evidence.
+const REVIEW_EVAL: Ty = Ty::OneOf(&["pass", "warn", "block", "needs-owner", "partial", "none"]);
+
+/// The gate's verdict. A failing verdict names a text that its findings hold (§10).
+fn gate_verdict(expect: &Value) -> Result<(), String> {
+    check_fields(
+        expect,
+        &[
+            req("verdict", Ty::OneOf(&["pass", "fail"])),
+            opt("finding", Ty::NonEmptyStr),
+        ],
+        "expect",
+    )?;
+    if (expect["verdict"] == "fail") != expect.get("finding").is_some() {
+        return Err("expect.finding is required with verdict fail, and only then".into());
     }
     Ok(())
 }
