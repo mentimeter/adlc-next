@@ -42,6 +42,9 @@ pub enum Action {
     /// Delegate the run's signer key for a run without a person's remote plan approval,
     /// such as an express or policy run.
     Delegate,
+    /// Countersign the run's closing statement, the tip of its certificate chain, for the
+    /// gate (contract §10, "Owner countersignature"). The run never acts on it.
+    Countersign,
 }
 
 impl Action {
@@ -54,6 +57,7 @@ impl Action {
             Self::Answer => "answer",
             Self::UpdateCore => "update-core",
             Self::Delegate => "delegate",
+            Self::Countersign => "countersign",
         }
     }
 
@@ -66,6 +70,7 @@ impl Action {
             Self::Answer,
             Self::UpdateCore,
             Self::Delegate,
+            Self::Countersign,
         ]
         .into_iter()
         .find(|action| action.as_str() == text)
@@ -97,7 +102,8 @@ pub struct Decision {
     pub signer: Option<String>,
     /// The UTC time before which a statement signed by `signer` can certify.
     pub signer_expires: Option<String>,
-    /// The certified commit that the round starts from, for a reopen only.
+    /// For a reopen, the certified commit that the round starts from. For a countersign,
+    /// the commit of the run's closing statement at the tip of its certificate chain.
     pub commit: Option<String>,
     /// The number of the feedback round that the reopen opens, for a reopen only.
     pub round: Option<u64>,
@@ -230,6 +236,12 @@ pub fn approval_question(plan: &str) -> Option<String> {
 /// first 12 hex digits of the commit.
 pub fn reopen_question(commit: &str) -> Option<String> {
     adlc_evidence::object_id(commit).then(|| format!("reopen-{}", &commit[..12]))
+}
+
+/// The question id of the owner's countersignature of the closing statement commit
+/// `commit`: `countersign-` and the first 12 hex digits of the commit.
+pub fn countersign_question(commit: &str) -> Option<String> {
+    adlc_evidence::object_id(commit).then(|| format!("countersign-{}", &commit[..12]))
 }
 
 /// The answers that a remote answer decision may give.
@@ -391,7 +403,7 @@ pub fn seconds(time: &str) -> Option<u64> {
 
 fn invalid(what: &str) -> String {
     format!(
-        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive, reopen, answer or update and --remote."
+        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive, reopen, answer, update, delegate or countersign and --remote."
     )
 }
 
@@ -447,7 +459,9 @@ impl Decision {
             .filter(|text| ticket_id(text))
             .ok_or_else(|| invalid("run is not a run id"))?;
         let action = text("action").and_then(Action::parse).ok_or_else(|| {
-            invalid("action is not approve, stop, archive, reopen, answer, update-core or delegate")
+            invalid(
+                "action is not approve, stop, archive, reopen, answer, update-core, delegate or countersign",
+            )
         })?;
         let question = text("question").ok_or_else(|| invalid("question is missing"))?;
         let digest = |key: &str| match value.get(key) {
@@ -679,6 +693,19 @@ impl Decision {
                     return Err(invalid("question is not the action"));
                 }
             }
+            Action::Countersign => {
+                if plan.is_some() || checks.is_some() || round.is_some() || items.is_some() {
+                    return Err(invalid("countersign names a plan, checks, round or items"));
+                }
+                let Some(commit) = &commit else {
+                    return Err(invalid("countersign does not name commit"));
+                };
+                if countersign_question(commit).as_deref() != Some(question) {
+                    return Err(invalid(
+                        "question is not the countersign question of its commit",
+                    ));
+                }
+            }
             Action::Delegate => {
                 if plan.is_some() || checks.is_some() || reopen_fields {
                     return Err(invalid(
@@ -787,6 +814,10 @@ impl Decision {
             fields.push(("commit", quote(commit)));
             fields.push(("round", round.to_string()));
             fields.push(("items", Value::from(items.clone()).to_string()));
+        } else if self.action == Action::Countersign
+            && let Some(commit) = &self.commit
+        {
+            fields.push(("commit", quote(commit)));
         }
         if let (Some(generation), Some(answers), Some(answer)) =
             (&self.generation, self.answers, &self.answer)
@@ -967,14 +998,23 @@ impl Decision {
                 "The run's certificate is unknown, so no reopen holds. Finish the run, then sign a new reopen.".into(),
             ));
         }
+        // A countersign binds only to a known closing statement, as a reopen does.
+        if self.action == Action::Countersign && expected.commit.is_none() {
+            return Err((
+                Refused::Commit,
+                "The run's closing statement is unknown, so no countersignature holds. Finish the run, then countersign its certificate.".into(),
+            ));
+        }
         // A reopen names its certificate before its question, which the commit derives.
         if let Some(commit) = expected.commit
             && self.commit.as_deref() != Some(commit)
         {
-            return Err((
-                Refused::Commit,
-                "The run's certified commit is not the commit that the decision names. Read the run's current certificate and sign a new reopen.".into(),
-            ));
+            let next = if self.action == Action::Countersign {
+                "The run's closing statement is not the commit that the countersignature names. The run's chain changed after the owner signed: countersign its current certificate."
+            } else {
+                "The run's certified commit is not the commit that the decision names. Read the run's current certificate and sign a new reopen."
+            };
+            return Err((Refused::Commit, next.into()));
         }
         if let Some(round) = expected.round
             && self.round != Some(round)

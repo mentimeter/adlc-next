@@ -346,6 +346,8 @@ fn an_accepted_harness_answer_writes_one_spend_line_that_stats_counts() {
     );
     assert_eq!(f.spend_lines().len(), 1);
     let rows = adlc_core::stats::tally(&[adlc_core::stats::RunSpend {
+        // The builder has not written its cover record yet.
+        cover: adlc_core::stats::Cover::of(&f.state),
         run: "runs/r1".into(),
         file: f.state.join("spend.jsonl"),
         text: std::fs::read_to_string(f.state.join("spend.jsonl")).unwrap(),
@@ -356,6 +358,7 @@ fn an_accepted_harness_answer_writes_one_spend_line_that_stats_counts() {
     assert_eq!(rows[0].calls, 1);
     assert_eq!(rows[0].items, 2);
     assert!(!rows[0].cost_complete);
+    assert_eq!((rows[0].acted_on, rows[0].unrecorded), (None, 1));
 }
 
 #[test]
@@ -432,4 +435,122 @@ fn done_waits_for_the_harness_answer_to_be_committed() {
     );
     // After the step passed, nothing is required.
     premortem_step::require_committed_answer(&repo, &f.state, RUN).unwrap();
+}
+
+fn cover(entries: Vec<Value>) -> Value {
+    json!({"schema": premortem_step::COVER_SCHEMA, "items": entries})
+}
+
+#[test]
+fn a_cover_entry_text_is_short_and_holds_no_secret() {
+    let long = "x".repeat(premortem_step::MAX_ITEM_CHARS + 1);
+    let record = cover(vec![json!({"item":1,"status":"covered","by":long})]);
+    assert!(
+        premortem_step::covered(&record, 1)
+            .unwrap_err()
+            .contains("1 to 500 characters")
+    );
+    let most = "x".repeat(premortem_step::MAX_ITEM_CHARS);
+    let record = cover(vec![json!({"item":1,"status":"dismissed","reason":most})]);
+    assert_eq!(premortem_step::covered(&record, 1), Ok(0));
+    // Built at run time: no secret-shaped string is committed.
+    let token = ["gh", "p_", &"a".repeat(36)].concat();
+    let record = cover(vec![
+        json!({"item":1,"status":"covered","by":format!("tests/a.rs uses {token}")}),
+    ]);
+    assert!(
+        premortem_step::covered(&record, 1)
+            .unwrap_err()
+            .contains("copies a secret")
+    );
+}
+
+#[test]
+fn require_cover_fails_closed_and_keeps_a_checked_copy() {
+    let f = Fixture::new("cover");
+    // No accepted answer, or no item: nothing is required.
+    premortem_step::require_cover(&f.top, &f.state, RUN).unwrap();
+    std::fs::write(
+        f.state.join(ITEMS_FILE),
+        json!({"schema":"adlc.premortem/1","source":"not-run","reason":"r","items":[]}).to_string(),
+    )
+    .unwrap();
+    premortem_step::require_cover(&f.top, &f.state, RUN).unwrap();
+    assert_eq!(premortem_step::acted_on(&f.state), Ok(0));
+
+    std::fs::write(
+        f.state.join(ITEMS_FILE),
+        json!({"schema":"adlc.premortem/1","source":"provider","items":two_items()["items"]})
+            .to_string(),
+    )
+    .unwrap();
+    let path = f.top.join(format!(
+        ".adlc/changes/{RUN}/{}",
+        premortem_step::COVER_FILE
+    ));
+    let refusal = premortem_step::require_cover(&f.top, &f.state, RUN).unwrap_err();
+    assert_eq!(refusal.code, premortem_step::COVER_REFUSAL);
+    assert!(
+        refusal.message.contains("is missing"),
+        "{}",
+        refusal.message
+    );
+    assert!(refusal.next.contains("git add -- "), "{}", refusal.next);
+    assert!(premortem_step::acted_on(&f.state).is_err());
+
+    for bad in ["{", "[]"] {
+        std::fs::write(&path, bad).unwrap();
+        let refusal = premortem_step::require_cover(&f.top, &f.state, RUN).unwrap_err();
+        assert_eq!(refusal.code, premortem_step::COVER_REFUSAL, "{bad}");
+    }
+    std::fs::write(&path, " ".repeat(17 * 1024)).unwrap();
+    let refusal = premortem_step::require_cover(&f.top, &f.state, RUN).unwrap_err();
+    assert!(refusal.message.contains("exceeds"), "{}", refusal.message);
+    assert!(!f.state.join(premortem_step::COVER_FILE).exists());
+
+    let record = cover(vec![
+        json!({"item":1,"status":"covered","by":"tests/list.rs: empty_list_prints_nothing"}),
+        json!({"item":2,"status":"covered","by":"tests/list.rs: quiet_keeps_the_exit_code"}),
+    ]);
+    std::fs::write(&path, record.to_string()).unwrap();
+    premortem_step::require_cover(&f.top, &f.state, RUN).unwrap();
+    assert_eq!(premortem_step::acted_on(&f.state), Ok(2));
+
+    // Items that cannot be read refuse too.
+    std::fs::write(f.state.join(ITEMS_FILE), "not json").unwrap();
+    let refusal = premortem_step::require_cover(&f.top, &f.state, RUN).unwrap_err();
+    assert_eq!(refusal.code, premortem_step::COVER_REFUSAL);
+    assert!(premortem_step::acted_on(&f.state).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn require_cover_does_not_follow_a_link() {
+    let f = Fixture::new("cover-link");
+    std::fs::write(
+        f.state.join(ITEMS_FILE),
+        json!({"schema":"adlc.premortem/1","source":"provider","items":two_items()["items"]})
+            .to_string(),
+    )
+    .unwrap();
+    let real = f.top.join("cover.json");
+    let record = cover(vec![
+        json!({"item":1,"status":"covered","by":"tests/a.rs: one"}),
+        json!({"item":2,"status":"covered","by":"tests/a.rs: two"}),
+    ]);
+    std::fs::write(&real, record.to_string()).unwrap();
+    std::os::unix::fs::symlink(
+        &real,
+        f.top.join(format!(
+            ".adlc/changes/{RUN}/{}",
+            premortem_step::COVER_FILE
+        )),
+    )
+    .unwrap();
+    let refusal = premortem_step::require_cover(&f.top, &f.state, RUN).unwrap_err();
+    assert!(
+        refusal.message.contains("not a regular file"),
+        "{}",
+        refusal.message
+    );
 }

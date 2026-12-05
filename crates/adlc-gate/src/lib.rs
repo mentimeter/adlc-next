@@ -180,6 +180,7 @@ fn verify_scoped(
         grant,
         trust_root_opened,
         delegated,
+        countersigned,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -247,8 +248,13 @@ fn verify_scoped(
             (Some(id), count) => format!(", {count} under grant {}", report::name(id)),
             (None, count) => format!(", {count} under a grant"),
         };
+        // A proxy answer is never a person's, so the report names it apart.
+        let proxy = match record.counts.proxy {
+            0 => String::new(),
+            count => format!(", {count} answered by a proxy, not a person"),
+        };
         text.push_str(&format!(
-            "Human gates: {} decided by a person, {} by the policy{granted}.\n",
+            "Human gates: {} decided by a person, {} by the policy{granted}{proxy}.\n",
             record.counts.person, record.counts.policy
         ));
         for decision in &record.decisions {
@@ -282,6 +288,13 @@ fn verify_scoped(
             "Signed by a delegated run signer: {count} statement{} under the owner's remote decision {}. The key proves no person.\n",
             if *count == 1 { "" } else { "s" },
             report::name(id)
+        ));
+    }
+    if let Some((id, commit)) = &countersigned {
+        text.push_str(&format!(
+            "Countersigned by the owner: remote decision {} binds the closing statement {}.\n",
+            report::name(id),
+            report::name(commit)
         ));
     }
     if express_approved {

@@ -23,6 +23,7 @@ Each term has one meaning in these docs.
 | **Model approver** | The packet-only `approver` role. After the rules, it approves or escalates a human gate decision that a person's run grant opens. Any doubt means a person decides. See [the contract](contract.md#the-model-approver). |
 | **Remote decision** | A person's signed approval, stop, archive or reopen of one run, answer to one open handover question, or install of one release core on the run's machine, made in a clone on another machine. An owner key in `humanGates.grantKeys` signs it, and the run's core acts on it once. See [the contract](contract.md#remote-decisions). |
 | **Delegated run signer** | One key that the owner accepts for one run on an agent's machine, for a limited time. The core makes the key for the run. The owner's remote plan approval, or the owner's remote `delegate` decision for an express or policy run, names it. The gate then lets it certify that run's statements. It never stands for a person. See [the contract](contract.md#delegated-run-signers). |
+| **Owner countersignature** | The owner's remote decision that signs the closing statement of one run, after the run closes. It is an opt-in setting of the trusted base, `humanGates.ownerCountersign`. With it, the gate certifies only the exact chain that the owner countersigned, and only remote decisions count as a person's statements. See [the contract](contract.md#owner-countersignature). |
 | **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |
@@ -38,6 +39,7 @@ Each term has one meaning in these docs.
 | **Pack** | A folder of data that teaches the core a language or a set of rules. It holds no program code. |
 | **Planner** | An AI subagent that writes the ticket and the spec. |
 | **Policy** | The organisation's settings. A policy can set a value and lock it. |
+| **Proxy answer** | An answer that a relayed proxy, such as an advisor session, gives to a planner question in place of the owner. Only a dogfood repository that allows it takes one, and it never counts as a person's answer. See [the contract](contract.md#proxy-answers). |
 | **Refusal** | The core's answer when a check fails. It always comes with a next action. |
 | **Reviewer** | An AI role that looks for problems in a diff, with one focus, such as security or tests. |
 | **Rule pack** | Data that adds review rules, for example for accessibility. |

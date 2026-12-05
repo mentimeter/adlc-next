@@ -56,6 +56,7 @@ pub mod planning;
 pub mod premortem_step;
 mod prompt_approval;
 mod prompt_refreeze;
+pub mod proxy_answer;
 mod publication;
 pub mod pull_request_step;
 mod rebase;

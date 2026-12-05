@@ -1,0 +1,46 @@
+//! The contract states when the core takes a proxy answer, what it can never do, and how a
+//! run marks one.
+use adlc_conformance::vectors;
+use std::fs;
+
+#[test]
+fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
+    let contract = &fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let start = contract.find("#### Proxy answers").unwrap();
+    let end = start
+        + contract[start + 1..]
+            .find("\n#### ")
+            .expect("a section after Proxy answers");
+    let section = &contract[start..end];
+    for text in [
+        "The run's trusted base sets `humanGates.proxyAnswers` to `allowed`, and no file of the base sets it to `off`.",
+        "never from the working tree. Eval runs never take one.",
+        "The request is `answer` with `source: proxy` and `proxy`",
+        "The question is an open planner question at the `questions` step.",
+        "The recorded answer is not `stop`, by its text or by its number.",
+        "| The trusted base does not allow proxy answers | `proxy-answer-off` |",
+        "`proxy-answer-not-allowed`",
+        "So a proxy answer can never approve a plan, reopen a run, stop a run, grant, waive or delegate. It never makes a run\ncertify",
+        "Run state and the ticket record it `by: proxy`.",
+        "`status` lists it in `proxyAnswers`",
+        "The `gate-record` of the closing statement counts it in `proxy`, apart from `person`",
+        "The gate fails a run with a proxy answer when the trusted base does not allow proxy answers",
+    ] {
+        assert!(
+            section.contains(text),
+            "The Proxy answers section must say {text}"
+        );
+    }
+    // The setting is in the humanGates table, off by default, and a vector pins it.
+    assert!(contract.contains("| `proxyAnswers` | `off` or `allowed`."));
+    assert!(contract.contains("The `gates.proxy-answers-*` vectors pin `proxyAnswers`."));
+    let vectors =
+        fs::read_to_string(vectors::repo_root().join("conformance/vectors/signals/gates.jsonl"))
+            .unwrap();
+    for id in ["gates.proxy-answers-allowed", "gates.proxy-answers-invalid"] {
+        assert!(vectors.contains(&format!("\"id\":\"{id}\"")), "{id}");
+    }
+    // A proxy answer never counts as a person's at the gate.
+    assert!(contract.contains("`proxy` counts proxy answers (§12, \"Proxy answers\")."));
+    assert!(contract.contains("answered by a proxy, not a person"));
+}

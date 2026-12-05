@@ -761,6 +761,7 @@ impl Engine {
                 questions: Vec::new(),
                 answers: Vec::new(),
                 refused_replies: Vec::new(),
+                proxy_sources: Default::default(),
                 stopped_at: None,
                 stopped_step: None,
                 decision_record: None,

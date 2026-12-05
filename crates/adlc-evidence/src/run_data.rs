@@ -49,6 +49,7 @@ pub fn listed(file: &str) -> bool {
         "review-verdicts.json",
         "second-opinion-verdicts.json",
         "premortem.json",
+        "premortem-cover.json",
     ];
     if NAMES.contains(&file) {
         return true;
@@ -331,6 +332,7 @@ mod tests {
             "review-verdicts.json",
             "second-opinion-verdicts.json",
             "premortem.json",
+            "premortem-cover.json",
             "review-r5-second-opinion.json",
             "review-r6-security.json",
             "review-r255-tests.json",

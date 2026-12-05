@@ -401,6 +401,9 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The spend files of the runs, in order: each is a list of lines, as text.
             req("runs", Ty::List),
+            // The cover record of each run, in order: its covered items, or null when the run
+            // has items without a valid record. Without it, each run has no item.
+            opt("covers", Ty::List),
             // `rows` for a tally, or `bad` for a refusal.
             req("expect", Ty::Obj),
         ],
@@ -409,6 +412,15 @@ pub const SPECS: &[Spec] = &[
                 let lines = run.as_array().ok_or("each run is a list of lines")?;
                 if !lines.iter().all(Value::is_string) {
                     return Err("each spend line is a string".into());
+                }
+            }
+            if let Some(covers) = v.get("covers") {
+                let covers = covers.as_array().ok_or("covers is a list")?;
+                if covers.len() != v["runs"].as_array().map_or(0, Vec::len) {
+                    return Err("covers has one entry for each run".into());
+                }
+                if !covers.iter().all(|c| c.is_null() || c.is_u64()) {
+                    return Err("each cover is a count or null".into());
                 }
             }
             check_fields(
@@ -441,6 +453,10 @@ pub const SPECS: &[Spec] = &[
                                 req("costComplete", Ty::Bool),
                                 req("items", Ty::Count),
                                 req("unusable", Ty::Count),
+                                // The covered items, or null for no count.
+                                opt("actedOn", Ty::CountOrNull),
+                                // Runs with items and no valid cover record.
+                                opt("unrecorded", Ty::Count),
                             ],
                             "expect.rows[]",
                         )?;
@@ -453,6 +469,34 @@ pub const SPECS: &[Spec] = &[
                     "expect.bad",
                 ),
                 _ => Err("expect holds rows or bad, not both".into()),
+            }
+        },
+    },
+    Spec {
+        file: "run-state/premortem-cover.jsonl",
+        id_prefix: "premortem-cover.",
+        fields: &[
+            // The number of accepted premortem items.
+            req("items", Ty::Count),
+            // The builder's cover record.
+            req("record", Ty::Obj),
+            // `covered` for a valid record, or `error` for a refusal.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The covered items, which stats counts as acted on.
+                    opt("covered", Ty::Count),
+                    // A part of the reason that the record is not valid.
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            match (v["expect"].get("covered"), v["expect"].get("error")) {
+                (Some(_), None) | (None, Some(_)) => Ok(()),
+                _ => Err("expect holds covered or error, not both".into()),
             }
         },
     },
@@ -1041,6 +1085,26 @@ pub const SPECS: &[Spec] = &[
             }
             gate_verdict(&v["expect"])
         },
+    },
+    Spec {
+        file: "gate/countersign.jsonl",
+        id_prefix: "countersign.",
+        fields: &[
+            // Keys that the vector adds to the base config's humanGates section.
+            opt("baseConfig", Ty::Obj),
+            // The organisation policy file of the trusted base, as a JSON object.
+            opt("policy", Ty::Obj),
+            // The source of the person's plan approval. Absent: remote.
+            opt("approval", Ty::OneOf(&["remote", "terminal"])),
+            // A feedback round and its source. Absent: none.
+            opt("round", Ty::OneOf(&["none", "remote", "terminal"])),
+            // The gate mode. Absent: enforce.
+            opt("mode", Ty::OneOf(&["warn", "enforce"])),
+            // The owner's countersignature on origin. Absent: none.
+            opt("countersign", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: countersign,
     },
     Spec {
         file: "gate/test-growth.jsonl",
@@ -2175,6 +2239,7 @@ pub const SPECS: &[Spec] = &[
                             "answer",
                             "update-core",
                             "delegate",
+                            "countersign",
                         ]),
                     ),
                     opt("question", Ty::Str),
@@ -2440,6 +2505,8 @@ pub const SPECS: &[Spec] = &[
                     opt("configured", Ty::Bool),
                     opt("level", Ty::OneOf(&["strict", "standard", "autonomous"])),
                     opt("values", Ty::Obj),
+                    opt("remoteApprovalRequired", Ty::Bool),
+                    opt("ownerCountersignRequired", Ty::Bool),
                     opt("error", Ty::OneOf(&["config-invalid"])),
                 ],
                 "expect",
@@ -3249,6 +3316,46 @@ fn gate_verdict(expect: &Value) -> Result<(), String> {
         return Err("expect.finding is required with verdict fail, and only then".into());
     }
     Ok(())
+}
+
+/// The owner's countersignature of a `gate/countersign.jsonl` vector (§10, "Owner
+/// countersignature"). Each key changes one part of a countersignature that holds.
+fn countersign(v: &Value) -> Result<(), String> {
+    if let Some(countersign) = v.get("countersign") {
+        check_fields(
+            countersign,
+            &[
+                // The signing key: the listed owner key, or another key.
+                opt("key", Ty::OneOf(&["owner", "other"])),
+                // The SSH namespace of the signature.
+                opt("namespace", Ty::OneOf(&["remote", "grant"])),
+                opt("action", Ty::OneOf(&["countersign", "stop"])),
+                opt("run", Ty::OneOf(&["this", "other"])),
+                opt("repository", Ty::NonEmptyStr),
+                // The commit that the decision names, and the commit whose ref holds it.
+                opt(
+                    "commit",
+                    Ty::OneOf(&["tip", "parent", "previous-certificate"]),
+                ),
+                opt("ref", Ty::OneOf(&["tip", "previous-certificate"])),
+                opt("publication", Ty::OneOf(&["canonical", "mirror", "split"])),
+                opt("shape", Ty::OneOf(&["valid", "extra-file", "parent"])),
+                // A decision file with an unknown key.
+                opt("invalid", Ty::Bool),
+                opt("issued", Ty::NonEmptyStr),
+                opt("expires", Ty::NonEmptyStr),
+            ],
+            "countersign",
+        )?;
+        let previous = |key: &str| countersign[key] == "previous-certificate";
+        if (previous("commit") || previous("ref"))
+            && v["round"] != "remote"
+            && v["round"] != "terminal"
+        {
+            return Err("a previous certificate needs a feedback round".into());
+        }
+    }
+    gate_verdict(&v["expect"])
 }
 
 /// Changed tickets of a stacked pull request and the run the gate chooses (§10).

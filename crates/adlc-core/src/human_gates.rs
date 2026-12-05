@@ -596,6 +596,7 @@ pub(crate) fn record(repo: &Repo, st: &RunState) -> Option<adlc_signals::gates::
             person: count(&[AnswerBy::Owner, AnswerBy::Away]),
             policy: count(&[AnswerBy::Policy]) - granted,
             grant: granted,
+            proxy: count(&[AnswerBy::Proxy]),
         },
         decisions: decisions
             .into_iter()
@@ -2006,6 +2007,26 @@ mod tests {
         assert_eq!(record.counts.person, 1);
         assert_eq!(record.counts.policy, 0);
         assert!(record.decisions.is_empty());
+    }
+
+    #[test]
+    fn a_proxy_answer_counts_apart_and_never_as_a_person() {
+        let (_top, repo, mut st) = run(
+            "gate-record-proxy",
+            json!({"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}),
+        );
+        st.answers = vec![
+            answer("D1", "CSV", AnswerBy::Proxy, 10),
+            answer("D2", "Keep", AnswerBy::Owner, 20),
+        ];
+        let record = record(&repo, &st).unwrap();
+        assert_eq!(record.counts.person, 1);
+        assert_eq!(record.counts.proxy, 1);
+        assert_eq!(
+            serde_json::to_value(record.counts).unwrap(),
+            json!({"person":1,"policy":0,"proxy":1})
+        );
+        assert!(without_you(&repo, &st).is_none());
     }
 
     /// A grant key made at run time, outside the repository: its private key path and
