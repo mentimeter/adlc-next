@@ -473,12 +473,14 @@ pub(crate) fn decide_guarded(
         parts.remove(0);
         args["workdir"] = Value::String(ctx.root.clone());
     }
-    let last = parts.len().saturating_sub(1);
     let every_part_passes = parts.iter().enumerate().all(|(index, part)| {
-        // The verb changes the run's step, which an earlier part's decision reads. So it
-        // comes last, and only once.
-        if index == last
-            && let Some(verb) = agent_verb(part)
+        // The verb changes the run's step, which a later part's decision reads. So it
+        // comes once, and only parts that read no state of the run may follow it, such as
+        // `date` (contract section 8, "Agent verbs in a command list").
+        if let Some(verb) = agent_verb(part)
+            && parts[index + 1..]
+                .iter()
+                .all(|later| crate::shell::reads_no_state(later))
         {
             return agent_tool(verb) == Decision::Allow;
         }
@@ -1522,13 +1524,13 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
 }
 
 /// The next action for any denied core update, under a harness whose tool has the `confirm` action.
-pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine.";
+pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine. For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main. `start` reports a core whose build commit differs from the run's base. A run never rebuilds or replaces its own core.";
 
 /// The next action for any denied core update under Claude Code. Its `adlc_next` tool has no
 /// `confirm` action, so the text names only routes that exist there. Claude Code's own question
 /// prompt is not a route: a process that the guard does not see could forge its hooks, and an
 /// install runs code on this machine.
-pub const CORE_UPDATE_NEXT_CLAUDE_CODE: &str = "The adlc_next tool has no confirm action, and the agent cannot update the core. Ask the owner for one of these routes. In a local session, the owner runs `adlc-next update` in their own terminal. For a release build in a run, the owner runs the `adlc-next update --remote` command from the `updateElsewhere` field of `adlc-next status` on their own machine. Otherwise, the owner starts a new session in an environment that builds from main.";
+pub const CORE_UPDATE_NEXT_CLAUDE_CODE: &str = "The adlc_next tool has no confirm action, and the agent cannot update the core. Ask the owner for one of these routes. In a local session, the owner runs `adlc-next update` in their own terminal. For a release build in a run, the owner runs the `adlc-next update --remote` command from the `updateElsewhere` field of `adlc-next status` on their own machine. Otherwise, the owner starts a new session in an environment that builds from main. For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main. `start` reports a core whose build commit differs from the run's base. A run never rebuilds or replaces its own core.";
 
 /// The next action for a denied core update under `harness`.
 pub fn core_update_next(harness: &str) -> &'static str {
@@ -2327,22 +2329,27 @@ fn decide_unknown(
     if what == "shell command"
         && let Some(name) = args["command"].as_str().and_then(shell::inline_interpreter)
     {
+        let mut next = "Use write, edit or apply_patch for that path instead of inline code. These tools change a file that the step may write.".to_string();
+        if name.starts_with("python") {
+            next.push_str(INLINE_PYTHON_NEXT);
+        }
         return deny(
             format!(
                 "Cannot find what this shell command writes: the core does not read inline `{name}` code for the files it writes, and step `{}` {limit}.",
                 ctx.step
             ),
-            "Use write, edit or apply_patch for that path instead of inline code. These tools change a file that the step may write."
-                .into(),
+            next,
         );
     }
     let next = match args["command"].as_str().filter(|_| what == "shell command") {
-        Some(command) => writable_path_named(ctx, command).map(|path| {
-            format!(
-                "To change `{path}`, use {}, or a plain command that names its targets, such as `cmd > file`.",
-                file_tools(&ctx.harness)
-            )
-        }),
+        Some(command) => writable_path_named(ctx, command)
+            .map(|path| {
+                format!(
+                    "To change `{path}`, use {}, or a plain command that names its targets, such as `cmd > file`.",
+                    file_tools(&ctx.harness)
+                )
+            })
+            .or_else(|| scratchpad_output_next(ctx, command)),
         None => None,
     };
     deny(
@@ -2355,6 +2362,32 @@ fn decide_unknown(
                 .into()
         }),
     )
+}
+
+/// The next action for a refused shell line that saves its output in the harness's
+/// scratchpad, or `None`. The guard cannot see what the line's program writes, so the
+/// redirect does not make the line pass. The action names where the output may be
+/// saved instead: a file tool write in the scratchpad (contract section 8, "Agent
+/// notes"). It changes only the text of the denial.
+fn scratchpad_output_next(ctx: &StepContext, command: &str) -> Option<String> {
+    let raw = ctx.scratchpad.as_deref()?;
+    let path = written_words(command).into_iter().rev().find(|word| {
+        std::path::Path::new(word).is_absolute()
+            && !word.contains(['$', '`', '\\', '*', '?', '[', '{', '}', '='])
+            && !word.chars().any(char::is_control)
+            && scratchpad_write(
+                ctx,
+                &Target {
+                    raw: word.clone(),
+                    cwd: None,
+                },
+                false,
+            )
+    })?;
+    Some(format!(
+        "Saving output to `{path}` does not make this line pass, because the guard cannot see what its program writes. To save run output, run the command without saving it, then put the output in a new file in your scratchpad folder {raw} with {}.",
+        file_tools(&ctx.harness)
+    ))
 }
 
 /// The tools of `harness` that change a file.
@@ -2788,6 +2821,10 @@ fn repair_path(
 
 /// The next action for a write outside the repository. Agents often reach for a scratch folder
 /// such as the system temp folder, so the action names where notes may go instead.
+/// The part of the next action for refused inline Python that names the fixed read forms
+/// (contract section 8, "Inline interpreter writes").
+const INLINE_PYTHON_NEXT: &str = " To read JSON, use `jq` or `python3 -I -m json.tool <file>`; the guard does not read inline Python code.";
+
 /// When the harness names a usable scratchpad, the action names it first.
 fn outside_next(ctx: &StepContext) -> String {
     let scratchpad = ctx

@@ -376,7 +376,7 @@ fn a_nudge_blocks_the_stop_and_silence_lets_it_end() {
     );
     assert_eq!(
         sent,
-        [json!({"op":"turn-ended","session":"s-1","harness":"claude-code"})]
+        [json!({"op":"turn-ended","session":"s-1","harness":"claude-code","attended":false})]
     );
     assert_eq!(
         stdout(&output),
@@ -384,12 +384,14 @@ fn a_nudge_blocks_the_stop_and_silence_lets_it_end() {
     );
     let (_, sent) = run(
         "stop",
-        json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":true}),
+        json!({"session_id":"s-1","hook_event_name":"Stop","stop_hook_active":true,"permission_mode":"default"}),
         json!({"ok":true,"nudge":"Call done."}),
     );
     assert_eq!(
         sent,
-        [json!({"op":"turn-ended","session":"s-1","harness":"claude-code","stopHookActive":true})]
+        [
+            json!({"op":"turn-ended","session":"s-1","harness":"claude-code","attended":true,"stopHookActive":true})
+        ]
     );
     let (output, _) = run(
         "stop",
@@ -404,6 +406,49 @@ fn a_nudge_blocks_the_stop_and_silence_lets_it_end() {
     );
     assert!(sent.is_empty());
     assert_eq!(output, HookOutput::silent());
+}
+
+#[test]
+fn only_a_mode_that_waits_for_a_person_marks_the_prompt_and_the_stop_attended() {
+    for mode in ATTENDED_MODES {
+        assert!(attended(&json!({"permission_mode": mode})), "{mode}");
+    }
+    // Fail closed: a mode that can run with nobody there, an unknown or missing mode,
+    // or a non-text one.
+    for input in [
+        json!({"permission_mode":"auto"}),
+        json!({"permission_mode":"bypassPermissions"}),
+        json!({"permission_mode":"dontAsk"}),
+        json!({"permission_mode":"Default"}),
+        json!({"permission_mode":""}),
+        json!({"permission_mode":true}),
+        json!({}),
+    ] {
+        assert!(!attended(&input), "{input}");
+    }
+    let (_, sent) = run(
+        "stop",
+        json!({"session_id":"s-1","hook_event_name":"Stop","permission_mode":"auto"}),
+        json!({"ok":true,"nudge":null}),
+    );
+    assert_eq!(sent[0]["attended"], false);
+    let input = json!({"session_id":"s-1","hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+        "permission_mode":"acceptEdits",
+        "tool_input":{"questions":[]},"tool_response":{"questions":[],"answers":{}}});
+    let mut seen = Vec::new();
+    hook_with_learnings(
+        "post-tool-use",
+        &input.to_string(),
+        &mut |_| panic!("no core op"),
+        &mut |_, completed| {
+            seen.push(completed.clone());
+            None
+        },
+        None,
+        &mut || None,
+    );
+    assert_eq!(seen[0]["attended"], true);
+    assert_eq!(seen[0]["mode"], "acceptEdits");
 }
 
 #[test]
@@ -426,7 +471,7 @@ fn the_post_tool_use_hook_gives_only_a_completed_prompt_to_the_core() {
         seen,
         [(
             "s-1".to_string(),
-            json!({"tool":"AskUserQuestion","id":null,"questions":[],"shown":[],"answers":{}})
+            json!({"tool":"AskUserQuestion","id":null,"questions":[],"shown":[],"answers":{},"attended":false,"mode":null})
         )]
     );
     assert_eq!(

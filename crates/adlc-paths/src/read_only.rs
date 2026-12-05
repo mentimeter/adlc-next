@@ -14,8 +14,9 @@
 //! - read redirects, descriptor copies, and writes to the discard files.
 //!
 //! In the build steps, [`proven_in_build`] also accepts `which`, a bare `env`,
-//! `sleep` with literal durations, `( LIST )` subshells and `while` or `until`
-//! wait loops (contract section 8, "Read-only forms in build steps").
+//! `sleep` with literal durations, `( LIST )` subshells, `while` or `until`
+//! wait loops, `!` before a pipeline and `jq` reads with file globs (contract
+//! section 8, "Read-only forms in build steps").
 //!
 //! The proof never names paths. A line that it accepts writes nothing, so the
 //! caller treats it as a read.
@@ -261,6 +262,14 @@ impl Parser {
     }
 
     fn pipeline(&mut self) -> Proof<()> {
+        // `!` before a pipeline only inverts its exit status. Only the build forms accept
+        // it, for a wait loop such as `while ! test -s out.log; do sleep 1; done`.
+        if self.build {
+            match self.token()? {
+                Token::Word(word) if word.keyword("!") => {}
+                token => self.push_back(token),
+            }
+        }
         loop {
             self.command()?;
             match self.token()? {
@@ -332,7 +341,8 @@ impl Parser {
     /// `while LIST; do LIST; done` or `until LIST; do LIST; done`, only with the build
     /// forms. The condition and the body follow the same rules as any other list, so a
     /// wait loop that tests a file, sleeps and prints passes. The condition holds at least
-    /// one command. A redirect after `done` is refused, as for `for`.
+    /// one command. After `done`, only a redirect that writes no file may follow, such as
+    /// `2>/dev/null` or `2>&1`.
     fn condition_loop(&mut self) -> Proof<()> {
         if !self.build {
             return Err(());
@@ -345,7 +355,22 @@ impl Parser {
         self.list(Stop::Do)?;
         self.list(Stop::Done)?;
         self.depth -= 1;
-        Ok(())
+        loop {
+            match self.token()? {
+                Token::Redirect(kind) => {
+                    let Token::Word(target) = self.token()? else {
+                        return Err(());
+                    };
+                    if !safe_redirect(kind, &target) {
+                        return Err(());
+                    }
+                }
+                token => {
+                    self.push_back(token);
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// `( LIST )`, only with the build forms. A redirect after the `)` is refused.
@@ -796,14 +821,16 @@ fn test_reads_a_name(program: &Word, args: &[Word], assigned: bool) -> bool {
     })
 }
 
-/// `which` with literal words, `env` with no word but `-0` or `--null`, or `sleep` with
-/// one or more literal durations. None of them writes or runs another program.
+/// `which` with literal words, `env` with no word but `-0` or `--null`, `sleep` with one
+/// or more literal durations, or a `jq` read form with a file glob. None of them writes or
+/// runs another program.
 fn build_read(program: &Word, args: &[Word]) -> bool {
     if !(program.plain && program.literal()) {
         return false;
     }
     match program.text.as_str() {
         "which" => args.iter().all(Word::literal),
+        "jq" => jq_with_file_glob(args),
         "sleep" => {
             !args.is_empty()
                 && args
@@ -815,6 +842,25 @@ fn build_read(program: &Word, args: &[Word]) -> bool {
             .all(|word| word.literal() && matches!(word.text.as_str(), "-0" | "--null")),
         _ => false,
     }
+}
+
+/// A `jq` read form whose file operands may be globs, such as `jq .step output/*.json`.
+/// Each glob has a literal folder before its first wildcard or brace that does not start
+/// with `-`, so every word it becomes is a file name, not an option.
+fn jq_with_file_glob(args: &[Word]) -> bool {
+    let file_glob = |word: &Word| {
+        let prefix = word
+            .text
+            .split(['*', '?', '[', '{', '}'])
+            .next()
+            .unwrap_or_default();
+        word.glob && !word.dollar && !word.tilde && prefix.contains('/') && !prefix.starts_with('-')
+    };
+    let texts: Option<Vec<&str>> = args
+        .iter()
+        .map(|word| (word.literal() || file_glob(word)).then_some(word.text.as_str()))
+        .collect();
+    args.iter().any(|word| word.glob) && texts.is_some_and(|texts| reads_only("jq", &texts))
 }
 
 /// A plain number of seconds with an optional `s`, `m`, `h` or `d` suffix, such as `5`,
@@ -1066,6 +1112,38 @@ mod tests {
         }
         assert!(proven_in_build("(x=1; echo $x)"));
         assert!(!proven_in_build_without_assignments("(x=1; echo $x)"));
+    }
+
+    #[test]
+    fn negated_conditions_and_discards_after_done_need_the_build_proof() {
+        use super::proven_in_build;
+        for command in [
+            "while ! test -s out.log; do sleep 1; done; cat out.log",
+            "until [ -s out.log ]; do sleep 1; done 2>/dev/null; cat out.log",
+            "while ! [ -s a ]; do sleep 1; done 2>&1 | head",
+            "! grep -q x a",
+            "jq -r .x out/*.json",
+            "jq . out/{a,b}.json",
+        ] {
+            assert!(proven_in_build(command), "{command}");
+            assert!(!proven(command), "{command}");
+        }
+        for command in [
+            "! ! ls",
+            "ls | ! cat",
+            "while ! touch a; do sleep 1; done",
+            "until test -s a; do sleep 1; done > a",
+            "until test -s a; do sleep 1; done 2> e",
+            "until test -s a; do sleep 1; done x",
+            "jq . *.json",
+            "jq . -*/a.json",
+            "jq . {-i,a}/x",
+            "jq -i . out/*.json",
+            "jq .[] out/a.json",
+            "jq . ~/out/*.json",
+        ] {
+            assert!(!proven_in_build(command), "{command}");
+        }
     }
 
     #[test]

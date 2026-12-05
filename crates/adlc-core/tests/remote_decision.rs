@@ -1697,12 +1697,13 @@ fn decision_on_origin(world: &World, reference: &str) -> Value {
 }
 
 #[test]
-fn the_owners_remote_approval_delegates_the_run_signer_where_the_base_allows_it() {
+fn the_owners_remote_approval_delegates_the_run_signer_by_default() {
     let Some(mut world) = World::new("remote-delegate") else {
         return;
     };
-    // The agent's committer email, a@example.org, is outside this domain.
-    world.signing = json!({"mode":"git","emailDomain":"example.com","delegatedSigners":"allowed"});
+    // The agent's committer email, a@example.org, is outside this domain. The base does
+    // not name signing.delegatedSigners: delegated run signers are on by default.
+    world.signing = json!({"mode":"git","emailDomain":"example.com"});
     let (mut model, run) = world.run_at_approval("remote-delegate");
     let packet = model.one(Call::send("next"));
     let elsewhere = &packet["approveElsewhere"];
@@ -1771,7 +1772,7 @@ fn the_owners_remote_approval_delegates_the_run_signer_where_the_base_allows_it(
 }
 
 #[test]
-fn without_the_opt_in_no_run_key_exists_and_the_approval_delegates_nothing() {
+fn in_unsigned_mode_no_run_key_exists_and_the_approval_delegates_nothing() {
     let Some(mut world) = World::new("remote-no-delegate") else {
         return;
     };
@@ -1799,4 +1800,33 @@ fn without_the_opt_in_no_run_key_exists_and_the_approval_delegates_nothing() {
     assert!(decision.get("signerExpires").is_none(), "{decision}");
     let reply = model.one(Call::send("next"));
     assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+}
+
+#[test]
+fn where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_delegated() {
+    let Some(mut world) = World::new("remote-delegate-off") else {
+        return;
+    };
+    world.signing = json!({"mode":"git","emailDomain":"example.com","delegatedSigners":"off"});
+    let (mut model, run) = world.run_at_approval("remote-delegate-off");
+    let packet = model.one(Call::send("next"));
+    assert!(
+        packet["approveElsewhere"].get("signer").is_none(),
+        "{packet}"
+    );
+    let listed = run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/signer"]);
+    assert_eq!(listed, "");
+    let clone = world.owner_clone("delegate-off");
+    let key = world.owner_key.to_str().unwrap();
+    let signed = world.owner(
+        &clone,
+        &[
+            "approve", "--remote", "feature", "--run", &run, "--key", key,
+        ],
+        "approve",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    let decision = decision_on_origin(&world, signed["ref"].as_str().unwrap());
+    assert!(decision.get("signer").is_none(), "{decision}");
+    assert!(decision.get("signerExpires").is_none(), "{decision}");
 }

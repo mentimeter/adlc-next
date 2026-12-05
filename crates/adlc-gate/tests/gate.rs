@@ -1,4 +1,5 @@
 mod support;
+use adlc_conformance::{schema, vectors};
 use adlc_evidence::*;
 use adlc_gate::*;
 use repo::{Repo, git, git_bytes};
@@ -5698,11 +5699,22 @@ fn delegated_report(
         &[one_approval(signer)],
         later,
         now,
+        &Extra::default(),
     )
+}
+
+/// What a delegated chain adds to the base and to its certificate.
+#[derive(Default)]
+struct Extra {
+    /// The organisation policy file of the trusted base.
+    policy: Option<serde_json::Value>,
+    /// Evidence entries of the certificate: a name and its JSON record.
+    closing: Vec<(&'static str, serde_json::Value)>,
 }
 
 /// Like [`delegated_report`], with one plan approval statement for each of `approvals`,
 /// in order, before the other steps.
+#[allow(clippy::too_many_arguments)]
 fn delegated_chain_report(
     owner_key: &std::path::Path,
     owner_public: &str,
@@ -5711,15 +5723,46 @@ fn delegated_chain_report(
     approvals: &[Approval<'_>],
     later: &str,
     now: &str,
+    extra: &Extra,
 ) -> Report {
     let mut settings = json!({"mode":"git","emailDomain":"example.org"});
     for (name, value) in signing.as_object().unwrap() {
         settings[name] = value.clone();
     }
-    let config =
-        json!({"signing":settings,"humanGates":{"level":"strict","grantKeys":[owner_public]}})
-            .to_string();
-    let mut f = Fixture::new(&config);
+    let mut config =
+        json!({"signing":settings,"humanGates":{"level":"strict","grantKeys":[owner_public]}});
+    if extra.policy.is_some() {
+        config["policy"] = json!(ORG_POLICY);
+    }
+    let mut f = Fixture::new(&config.to_string());
+    if let Some(policy) = &extra.policy {
+        // The organisation policy is part of the trusted base.
+        git(
+            &f.repo.0,
+            &["checkout", "--quiet", "-b", "synthetic-base", &f.base],
+        );
+        std::fs::create_dir_all(f.repo.0.join("policy")).unwrap();
+        let base = f.repo.commit(ORG_POLICY, &policy.to_string());
+        git(&f.repo.0, &["checkout", "--quiet", "main"]);
+        git(&f.repo.0, &["rebase", "--quiet", "--onto", &base, &f.base]);
+        f.first = git(&f.repo.0, &["rev-parse", "HEAD^"]);
+        f.base = base;
+    }
+    let closing: Vec<EvidenceRef> = extra
+        .closing
+        .iter()
+        .map(|(name, value)| {
+            let mut entry = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                value.to_string().as_bytes(),
+            )
+            .unwrap();
+            entry.name = (*name).into();
+            entry
+        })
+        .collect();
     let spec = "# Synthetic change\n\n## Intent\nChange behavior.\n\n## Done when\n- Behavior is correct.\n\n## Out of scope\n- Nothing else.\n\n---\n\n## Appendix\n### Checks\nCheck 1: cargo test\n";
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), spec);
     let plan = head_covered(&f.repo.0, spec).hash();
@@ -5764,6 +5807,9 @@ fn delegated_chain_report(
             } else {
                 st.predicate.time = later.into();
             }
+            if st.predicate.step == "certificate" {
+                st.predicate.evidence.extend(closing.clone());
+            }
         })
     });
     with_host_times(None, Some(now), || {
@@ -5781,23 +5827,26 @@ fn a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract() {
     };
     // The public key line of the test key ends with a comment; a signer has none.
     let run_public = run_public.rsplit_once(' ').unwrap().0;
-    let report = delegated_report(
-        &owner_key,
-        &owner_public,
-        &run_key,
-        json!({"delegatedSigners":"allowed"}),
-        Some((run_public, "2026-12-16T00:00:00Z")),
-        "2026-12-10T01:00:00Z",
-        "2026-12-15T23:59:59Z",
-    );
-    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
-    assert!(
-        report
-            .text
-            .contains("Signed by a delegated run signer: 7 statements under the owner's remote decision `remote-"),
-        "{}",
-        report.text
-    );
+    // Delegated run signers are on by default; `allowed` says the same.
+    for signing in [json!({}), json!({"delegatedSigners":"allowed"})] {
+        let report = delegated_report(
+            &owner_key,
+            &owner_public,
+            &run_key,
+            signing.clone(),
+            Some((run_public, "2026-12-16T00:00:00Z")),
+            "2026-12-10T01:00:00Z",
+            "2026-12-15T23:59:59Z",
+        );
+        assert_eq!(report.verdict, Verdict::Pass, "{signing}: {}", report.text);
+        assert!(
+            report
+                .text
+                .contains("Signed by a delegated run signer: 7 statements under the owner's remote decision `remote-"),
+            "{signing}: {}",
+            report.text
+        );
+    }
 }
 
 #[test]
@@ -5819,14 +5868,7 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
     // Each case: the base's extra signing settings, what the decision delegates, the time
     // of the statements after the approval, and the gate's clock.
     let cases = [
-        // Without the opt-in, nothing changes.
-        (
-            "no opt-in",
-            json!({}),
-            Some((run_public, until)),
-            soon,
-            before,
-        ),
+        // With the opt-in off, nothing changes.
         (
             "opt-in off",
             json!({"delegatedSigners":"off"}),
@@ -5893,6 +5935,158 @@ fn a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract() {
 }
 
 #[test]
+fn the_organisation_policy_turns_delegated_signers_off_over_the_repository_contract() {
+    let Some((_folder, owner_key, owner_public)) = grant_key() else {
+        return;
+    };
+    let Some((_run_folder, run_key, run_public)) = grant_key() else {
+        return;
+    };
+    let run_public = run_public.rsplit_once(' ').unwrap().0;
+    let report = |signing: serde_json::Value, policy: serde_json::Value| {
+        delegated_chain_report(
+            &owner_key,
+            &owner_public,
+            &run_key,
+            signing,
+            &[one_approval(Some((run_public, "2026-12-16T00:00:00Z")))],
+            "2026-12-10T01:00:00Z",
+            "2026-12-15T23:59:59Z",
+            &Extra {
+                policy: Some(policy),
+                ..Extra::default()
+            },
+        )
+    };
+    // `off` in the organisation policy wins over `allowed` in the repository config.
+    let off = report(
+        json!({"delegatedSigners":"allowed"}),
+        json!({"signing":{"mode":"git","emailDomain":"example.org","delegatedSigners":"off"}}),
+    );
+    assert_eq!(off.verdict, Verdict::Fail, "{}", off.text);
+    assert!(
+        off.text.contains("Signatures: evidence-only."),
+        "{}",
+        off.text
+    );
+    assert!(
+        !off.text.contains("Signed by a delegated run signer"),
+        "{}",
+        off.text
+    );
+    // A policy that does not name the key keeps the default.
+    let on = report(
+        json!({}),
+        json!({"signing":{"mode":"git","emailDomain":"example.org"}}),
+    );
+    assert_eq!(on.verdict, Verdict::Pass, "{}", on.text);
+}
+
+#[test]
+fn a_terminal_grant_signed_by_the_delegated_run_key_never_holds_contract() {
+    let Some((_folder, owner_key, owner_public)) = grant_key() else {
+        return;
+    };
+    let Some((_run_folder, run_key, run_public)) = grant_key() else {
+        return;
+    };
+    let run_public = run_public.rsplit_once(' ').unwrap().0;
+    // A terminal grant with a person's trailers, signed by the run key.
+    let folder = Repo::empty();
+    let text = terminal_grant_file(&["planApproval.unclear-request"]).to_string();
+    let id = adlc_signals::grants::id(text.as_bytes());
+    let run_signer = Signer::RunKey {
+        key: run_key.clone(),
+    };
+    let commit = write_grant(&folder.0, &id, text.as_bytes(), &run_signer, false).unwrap();
+    assert!(adlc_evidence::signed_by(&folder.0, &commit, run_public));
+    let raw =
+        String::from_utf8(git_bytes(&folder.0, &["cat-file", "commit", &commit], b"")).unwrap();
+    let grant =
+        json!({"schema":"adlc.run-grant/1","id":id,"grant":text,"signature":"","commit":raw});
+    let report = delegated_chain_report(
+        &owner_key,
+        &owner_public,
+        &run_key,
+        json!({}),
+        &[one_approval(Some((run_public, "2026-12-16T00:00:00Z")))],
+        "2026-12-10T01:00:00Z",
+        "2026-12-15T23:59:59Z",
+        &Extra {
+            closing: vec![("run-grant", grant)],
+            ..Extra::default()
+        },
+    );
+    // The delegation certifies the run's statements, but the grant is judged by the host
+    // and the domain only, so it does not hold.
+    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains(&format!("The run's grant `{id}` does not hold")),
+        "{}",
+        report.text
+    );
+    assert!(report.text.contains("allowed person"), "{}", report.text);
+}
+
+#[test]
+fn a_waiver_never_certifies_under_a_delegated_run_signer_contract() {
+    let Some((_run_folder, run_key, run_public)) = grant_key() else {
+        return;
+    };
+    let run_public = run_public.rsplit_once(' ').unwrap().0.to_string();
+    let delegation = Delegation {
+        id: "remote-000000000000".into(),
+        key: run_public,
+        expires: "2026-12-16T00:00:00Z".into(),
+    };
+    let domain = Domain::parse("example.org").unwrap();
+    let run_signer = Signer::RunKey { key: run_key };
+    // A person's waiver and a policy waiver, each signed by the delegated run key, with
+    // every approval and policy waiver that the gate can allow.
+    for approver in ["person", "policy-waiver"] {
+        let f = Fixture::standard();
+        let mut steps = vec!["plan-approval"];
+        steps.extend(not_run_review_steps(&[WAIVER_STEP]));
+        reuse_object_reads(|| {
+            f.chain_steps_with(&steps, false, approver, &run_signer, |_, st| {
+                st.predicate.time = "2026-12-10T01:00:00Z".into();
+                not_run_review(&f, st);
+            })
+        });
+        let entries = read_chain(&f.repo.0, ID).unwrap();
+        let report = check_chain_entries_delegated(
+            &f.repo.0,
+            ID,
+            &Verify::Host(&CloudHost, &domain),
+            &entries,
+            Allowed {
+                express: true,
+                policy: true,
+                policy_waiver: true,
+            },
+            std::slice::from_ref(&delegation),
+            "2026-12-11T00:00:00Z",
+        )
+        .unwrap();
+        let commits = &report.signatures.commits;
+        let waiver_at = steps.iter().position(|step| *step == WAIVER_STEP).unwrap();
+        assert_eq!(
+            commits[waiver_at].outcome,
+            Outcome::EvidenceOnly {
+                reason: "delegated-signer-waiver".into()
+            },
+            "{approver}"
+        );
+        assert_eq!(commits[waiver_at].delegation, None, "{approver}");
+        // The run's own statements still certify under the delegation.
+        let build_at = steps.iter().position(|step| *step == "build").unwrap();
+        assert_eq!(commits[build_at].outcome, Outcome::Certified, "{approver}");
+    }
+}
+
+#[test]
 fn a_newer_delegation_of_the_run_signer_holds_after_an_older_one_expires_contract() {
     let Some((_folder, owner_key, owner_public)) = grant_key() else {
         return;
@@ -5937,6 +6131,7 @@ fn a_newer_delegation_of_the_run_signer_holds_after_an_older_one_expires_contrac
             &approvals,
             "2026-12-12T02:00:00Z",
             now,
+            &Extra::default(),
         )
     };
     // The gate's clock is after the older expiry and before the newer one.
@@ -6081,11 +6276,12 @@ fn reopen_report(
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
 ) -> Report {
-    reopen_report_until(approver, Some(public), rounds, items, remote, host, true)
+    reopen_report_until(approver, Some(public), rounds, items, remote, host, 0)
 }
 
-/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. When
-/// `certified` is false, the last round stops before its certificate.
+/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. The
+/// chain leaves out its last `trim` statements: with 1, the last round stops before its
+/// certificate.
 fn reopen_report_until(
     approver: &str,
     public: Option<&str>,
@@ -6093,7 +6289,7 @@ fn reopen_report_until(
     items: &[&str],
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
-    certified_last: bool,
+    trim: usize,
 ) -> Report {
     let mut gates = json!({"level":"strict"});
     if let Some(public) = public {
@@ -6132,9 +6328,8 @@ fn reopen_report_until(
         steps.push(FEEDBACK_ROUND_STEP);
         steps.extend_from_slice(&STEPS[1..]);
     }
-    if !certified_last {
-        assert_eq!(steps.pop(), Some("certificate"));
-    }
+    assert!(trim < STEPS.len(), "a trim keeps the feedback round");
+    steps.truncate(steps.len() - trim);
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |index, st| {
             if st.predicate.step == "plan-approval" {
@@ -6161,14 +6356,64 @@ fn reopen_report_until(
 #[test]
 fn a_feedback_round_without_its_own_certificate_fails_contract() {
     let items = ["review-comment-61"];
-    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, true);
+    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, 0);
     assert_eq!(closed.verdict, Verdict::Pass, "{}", closed.text);
-    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, false);
+    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, 1);
     assert_eq!(open.verdict, Verdict::Fail, "{}", open.text);
     assert!(
         open.text.contains("feedback round has no certificate"),
         "{}",
         open.text
+    );
+}
+
+/// Checks each vector of `file` with `report`, which runs the gate on the vector's chain.
+fn gate_vectors(file: &str, text: &str, report: impl Fn(&vectors::Case) -> Report) {
+    let cases = vectors::parse(file, text).expect("read the gate vectors");
+    assert!(!cases.is_empty());
+    let mut failures = Vec::new();
+    for case in cases {
+        schema::check_vector(file, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let report = report(&case);
+        let expect = case.get("expect");
+        let verdict = match report.verdict {
+            Verdict::Pass => "pass",
+            Verdict::Fail => "fail",
+            _ => "other",
+        };
+        if verdict != expect["verdict"] {
+            failures.push(format!("{}: verdict {verdict}: {}", case.at(), report.text));
+        }
+        if let Some(finding) = expect["finding"].as_str()
+            && !report.text.contains(finding)
+        {
+            failures.push(format!("{}: no {finding:?}: {}", case.at(), report.text));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Section 10: the gate judges only the last certificate. The vectors pin a feedback
+/// round with its certificate, with its steps but no certificate, and with only its
+/// signed statement.
+#[test]
+fn feedback_round_vectors_pass() {
+    gate_vectors(
+        "gate/feedback-round.jsonl",
+        include_str!("../../../conformance/vectors/gate/feedback-round.jsonl"),
+        |case| {
+            let trim = match case.str("lastRound") {
+                "certified" => 0,
+                "checked" => 1,
+                // Only the signed feedback-round statement: none of the round's steps.
+                "signed" => STEPS.len() - 1,
+                other => panic!("{}: lastRound {other}", case.at()),
+            };
+            let rounds = case.get("rounds").as_u64().unwrap();
+            let items = ["review-comment-61"];
+            reopen_report_until("person", None, rounds, &items, |_, _| None, &RepoHost, trim)
+        },
     );
 }
 
@@ -6717,6 +6962,23 @@ fn only_the_latest_review_eval_counts_contract() {
     // The latest eval decides, so an earlier blocked eval does not fail the check.
     let later = team_rules_chain_with(Some(eval_report("block")), Some(eval_report("pass")), None);
     assert_eq!(later.verdict, Verdict::Pass, "{}", later.text);
+}
+
+/// Section 10: the review eval vectors. Each names the eval outcome on the review and
+/// on the later second-opinion statement, or `none` for no eval.
+#[test]
+fn review_eval_vectors_pass() {
+    gate_vectors(
+        "gate/review-eval.jsonl",
+        include_str!("../../../conformance/vectors/gate/review-eval.jsonl"),
+        |case| {
+            let report = |key| match case.str(key) {
+                "none" => None,
+                outcome => Some(eval_report(outcome)),
+            };
+            team_rules_chain_with(report("review"), report("secondOpinion"), None)
+        },
+    );
 }
 
 #[test]

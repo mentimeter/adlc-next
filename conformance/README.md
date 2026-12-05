@@ -45,8 +45,11 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Pull request feedback | `cargo test -p adlc-core --test feedback feedback_vectors_pass` |
 | Feedback round item choice | `cargo test -p adlc-core --test feedback reopen_vectors_pass` |
 | Feedback round page request | `cargo test -p adlc-core --test feedback reopen_page_vectors_pass` |
+| Feedback round recovery | `cargo test -p adlc-core --test run_passes_gate reopen_recover_vectors_pass` |
 | Stacked pull requests | `cargo test -p adlc-gate --test stack stack_vectors_pass` |
 | Certificate ref or branch mirror | `cargo test -p adlc-gate --test publication publication_source_vectors_pass` |
+| Feedback round certificate at the gate | `cargo test -p adlc-gate --test gate feedback_round_vectors_pass` |
+| Review eval of a team rule change | `cargo test -p adlc-gate --test gate review_eval_vectors_pass` |
 | Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
 | Step table | `cargo test -p adlc-core --test step_table_vectors` |
 | Spend lines | `cargo test -p adlc-core --test premortem spend_line_vectors_pass` |
@@ -97,7 +100,8 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/review/`](vectors/review) | Reviewer choice by path and size, base settings and validation | 5, 12 |
 | [`vectors/signals/`](vectors/signals) | Signal rules, their steps, `why` replies, optional pull-request tail order | 5, 6, 7.2 |
 | [`vectors/existing-work/`](vectors/existing-work) | Entry, owner, intent, config-only and base-proof decisions | 6, 7.2 |
-| [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts | 6 |
+| [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts, and feedback round recovery | 6 |
+| [`vectors/gate/`](vectors/gate) | Stacked pull requests, the certificate ref, test growth, feedback round certificates and review evals | 10 |
 | [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval, owner waits, eval stop replies, decision links | 3, 4, 7.2, 7.5 |
 | [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding, spend lines, `stats` rows and the decision record | 7.1, 7.4, 13 |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
@@ -163,6 +167,8 @@ hold the expected reply fields.
   - An input is the vector without `section`, `issue`, `note` and its expected answer.
   - For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of the test repository.
   - `mutate` also gets `"pack": "rust"` or `"pack": "typescript"`.
+  - The `mutate` reply has `stages`: the wall time of each stage of the call, in milliseconds.
+    [`StageTimes`](../crates/adlc-packs/src/mutation.rs) names the stages.
 - **`adlc-next serve`** ([contract 7.3](../docs/contract.md#73-modes-of-the-binary)). It runs in a new Git repository
   with no run. The runner sends one request and reads one reply at a time. Requests are
   `{ "id", "session", "op", … }`.
@@ -251,6 +257,20 @@ The rules are in [contract 6](../docs/contract.md#6-steps). These fields are spe
 - In the [reopen page vectors](vectors/feedback/reopen-page.jsonl), `params` is the `params` of a `confirm` request of
   kind `reopen`. `expect.run` and `expect.items` are the accepted run and item ids, and `expect.error` is the refusal
   code instead.
+- In the [reopen recovery vectors](vectors/feedback/reopen-recover.jsonl), a reopen signs its round and then fails a
+  local write. `call` is the one call that follows. `expect.opened` says whether the run opened for the round, once.
+  `expect.refusal` is the call's refusal code, and `expect.nextIncludes` is text that its next action holds.
+
+### Gate verdicts
+
+The rules are in [contract 10](../docs/contract.md#10-the-pull-request-gate). In these vectors, `expect.verdict` is
+`pass` or `fail`, and `expect.finding` is text that a failing report holds.
+
+- In the [review eval vectors](vectors/gate/review-eval.jsonl), a pull request changes team rules. `review` and
+  `secondOpinion` are the eval outcomes on those two statements, in chain order, or `none` for no eval.
+- In the [feedback round vectors](vectors/gate/feedback-round.jsonl), `rounds` is the number of feedback rounds.
+  `lastRound` is how far the last round got: `certified`, `checked` (its steps but no certificate) or `signed` (only
+  its `feedback-round` statement).
 
 ### Patch id
 
