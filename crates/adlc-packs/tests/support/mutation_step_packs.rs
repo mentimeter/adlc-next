@@ -1036,6 +1036,45 @@ fn mutation_step_reports_unmatched_source_in_result_and_summary() {
 }
 
 #[test]
+fn survivors_are_printed_as_found_and_match_the_refusal() {
+    let scenario = Scenario::new(true);
+    crate::mutation::REPORTED_SURVIVORS.with(|lines| lines.borrow_mut().clear());
+    let Verdict::NotReady { message, .. } = scenario.check(true) else {
+        panic!("the survivors need tests or explanations");
+    };
+    let printed = crate::mutation::REPORTED_SURVIVORS.with(|lines| lines.take());
+    let report = scenario.report();
+    let survivors = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "survived")
+        .collect::<Vec<_>>();
+    assert!(survivors.len() >= 2, "{report}");
+    let expected = survivors
+        .iter()
+        .map(|m| {
+            let text = |key: &str| m[key].as_str().unwrap();
+            let entry = format!(
+                "{} ({} → {})",
+                text("id"),
+                text("original"),
+                text("replacement")
+            );
+            assert!(
+                message.contains(&entry),
+                "the refusal lists `{entry}`: {message}"
+            );
+            format!("Mutant survived at {}:{}: {entry}", text("file"), m["line"])
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        printed, expected,
+        "one line per survivor, in the order found"
+    );
+}
+
+#[test]
 fn mixed_step_reports_unmatched_source_and_requires_supported_survivor_notes() {
     let scenario = Scenario::new(true);
     let Verdict::NotReady { message, .. } = scenario.check(true) else {

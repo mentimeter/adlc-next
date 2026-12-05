@@ -282,6 +282,70 @@ fn no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit() {
 }
 
 #[test]
+fn each_survivor_is_reported_when_it_is_decided_before_the_pass_ends() {
+    let (s, mut mutants, _, mut runner) = setup("reported-survivors");
+    mutants.truncate(2);
+    runner.result = RunResult::Passed;
+    let state = s.path.join("state");
+    // For each reported mutant: its id, and the outcomes that `result.json` held at that moment.
+    let mut reported = Vec::new();
+    adlc_mutator::run_reporting(
+        &s.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(3600),
+        Duration::from_secs(1),
+        &mut runner,
+        &mut |mutant| {
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(state.join("result.json")).unwrap()).unwrap();
+            let outcomes = saved["mutants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["outcome"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            reported.push((mutant.id.clone(), mutant.outcome.clone(), outcomes));
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        reported,
+        [
+            (
+                mutants[0].id.clone(),
+                "survived".to_owned(),
+                vec!["survived".to_owned(), "pending".to_owned()]
+            ),
+            (
+                mutants[1].id.clone(),
+                "survived".to_owned(),
+                vec!["survived".to_owned(), "survived".to_owned()]
+            ),
+        ],
+        "the first survivor is reported while the second mutant is still pending"
+    );
+}
+#[test]
+fn a_cut_mutant_is_not_reported() {
+    let (s, mut mutants, _, mut runner) = setup("reported-cut");
+    mutants.truncate(1);
+    runner.result = RunResult::Cut;
+    let mut reported = 0;
+    adlc_mutator::run_reporting(
+        &s.path,
+        &s.path.join("state"),
+        &mut mutants,
+        Instant::now() + Duration::from_secs(3600),
+        Duration::from_secs(1),
+        &mut runner,
+        &mut |_| reported += 1,
+    )
+    .unwrap();
+    assert_eq!(mutants[0].outcome, "pending");
+    assert_eq!(reported, 0);
+}
+#[test]
 fn unviable_is_not_killed() {
     let (s, mut mutants, _, mut runner) = setup("unviable");
     mutants.truncate(1);
