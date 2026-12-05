@@ -270,8 +270,24 @@ pub fn run(
     timeout: Duration,
     runner: &mut impl Runner,
 ) -> Result<(), MutatorError> {
+    run_reporting(top, state, mutants, deadline, timeout, runner, &mut |_| {})
+}
+
+/// Runs the mutants as [`run`] does, and calls `decided` with each mutant as soon as it has an
+/// outcome and `result.json` holds it. A cut mutant stays pending and is not reported.
+pub fn run_reporting(
+    top: &Path,
+    state: &Path,
+    mutants: &mut [Mutant],
+    deadline: Instant,
+    timeout: Duration,
+    runner: &mut impl Runner,
+    decided: &mut dyn FnMut(&Mutant),
+) -> Result<(), MutatorError> {
     let mut times = ResetTimes::default();
-    let result = run_inner(top, state, mutants, deadline, timeout, runner, &mut times);
+    let result = run_inner(
+        top, state, mutants, deadline, timeout, runner, decided, &mut times,
+    );
     result.and(times.finish())
 }
 fn align_line_endings(mutant: &mut Mutant, source: &[u8]) -> Result<(), MutatorError> {
@@ -307,6 +323,8 @@ fn align_line_endings(mutant: &mut Mutant, source: &[u8]) -> Result<(), MutatorE
     mutant.end = start + mutant.original.len();
     Ok(())
 }
+// The loop needs each input; a struct for them would only rename the arguments.
+#[allow(clippy::too_many_arguments)]
 fn run_inner(
     top: &Path,
     state: &Path,
@@ -314,6 +332,7 @@ fn run_inner(
     deadline: Instant,
     timeout: Duration,
     runner: &mut impl Runner,
+    decided: &mut dyn FnMut(&Mutant),
     times: &mut ResetTimes,
 ) -> Result<(), MutatorError> {
     recover(top, state)?;
@@ -452,6 +471,7 @@ fn run_inner(
         if cut {
             break;
         }
+        decided(&mutants[index]);
         finished_here = true;
     }
     Ok(())

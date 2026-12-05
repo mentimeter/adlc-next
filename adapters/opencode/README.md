@@ -53,6 +53,14 @@ If the core cannot start, stops, or sends an invalid reply:
   runs of other worktrees, because the plugin cannot check their state without the core.
 - The plugin tries again on a later call, at least five seconds after the failure.
 
+The error names the cause, so you can tell the failures apart:
+
+| The error starts with | What happened |
+|---|---|
+| `adlc-next did not answer after its time limit` | The core is running but sent no reply in time. The plugin stopped it. |
+| `adlc-next exited` | The core crashed or exited. The error gives the exit code or signal when the plugin can read it. |
+| `adlc-next sent a reply that is not JSON or breaks the protocol` | The core sent a line that the plugin cannot use. The plugin stopped it. |
+
 Run `adlc-next doctor` if the problem continues.
 
 ### How the plugin finds the binary

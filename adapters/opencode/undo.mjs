@@ -10,8 +10,15 @@ import { createInterface } from "node:readline";
 // An OpenChamber tool that shows a page in the chat, with or without a client prefix.
 const RENDER = /^(?:[a-z0-9_-]+_)?openchamber_render$/i;
 const INSTALL = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
-const RECOVER = "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call status before retrying start or "
-  + "answer, and next before retrying done, approve or confirm.";
+// The advice after each cause of a stopped core.
+const RECOVER = " Run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before retrying done, "
+  + "approve or confirm.";
+// The causes of a stopped core: no reply in time, an exit, or a reply that breaks the protocol.
+const DEAD = "adlc-next did not answer after its time limit, so the plugin stopped it.";
+const BAD = "adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.";
+function gone(code, signal) {
+  return `adlc-next ${signal ? "exited by signal " + signal : code != null ? "exited with code " + code : "exited or closed its output"}.`;
+}
 const LOST = "OpenCode did not return the session within 5 s, so adlc-next did not check or run this call. Retry it; if this repeats, "
   + "restart OpenCode.";
 
@@ -87,9 +94,9 @@ function coreConnection(bin, opts, wakes, notices, signal) {
   const start = () => {
     const pending = new Map(), c = core = { pending };
     let child, lines, timer, stall, late, spawned = false;
-    const stop = c.stop = () => {
+    const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode)) => {
       if (c !== core || c.failure) return;
-      c.failure = new Error(spawned ? RECOVER : INSTALL);
+      c.failure = new Error(spawned ? why + RECOVER : INSTALL);
       c.failedAt = Date.now();
       for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
       wakes.clear();
@@ -112,9 +119,10 @@ function coreConnection(bin, opts, wakes, notices, signal) {
       child.once("error", done);
     });
     lines = createInterface({ input: child.stdout });
-    lines.on("close", stop);
-    child.on("error", stop).on("exit", stop);
-    child.stdin.on("error", stop);
+    // Output can close just before the exit event, so wait 1 s for the exit code before naming the cause.
+    lines.on("close", () => c.failure || (child.exitCode ?? child.signalCode) != null ? stop() : setTimeout(stop, 1000));
+    child.on("error", () => stop()).on("exit", (code, signal) => stop(gone(code, signal)));
+    child.stdin.on("error", () => stop());
     // Time the first waiting request. A late request keeps its place; the core gets 60 s more to answer it.
     c.arm = () => {
       clearTimeout(timer);
@@ -122,7 +130,7 @@ function coreConnection(bin, opts, wakes, notices, signal) {
       if (p && late === undefined) {
         timer = setTimeout(() => {
           late = id;
-          stall = setTimeout(stop, 60000);
+          stall = setTimeout(stop, 60000, DEAD);
           if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p.op)), { late: true }));
         }, p.timeout);
       }
@@ -131,14 +139,14 @@ function coreConnection(bin, opts, wakes, notices, signal) {
       if (c !== core || c.failure) return;
       try {
         const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value;
-        if (!p || (late != null && r.id !== late)) return stop();
+        if (!p || (late != null && r.id !== late)) return stop(BAD);
         if ("replyTimeoutMs" in r || "phase" in r || "stage" in r) {
-          if (!budget(r, p, head)) return stop();
+          if (!budget(r, p, head)) return stop(BAD);
           p.budgetPhase = "phase" in r ? 2 : 1;
           p.timeout = r.replyTimeoutMs;
           if (late != null) {
             clearTimeout(stall);
-            stall = setTimeout(stop, r.replyTimeoutMs);
+            stall = setTimeout(stop, r.replyTimeoutMs, DEAD);
           } else c.arm();
           return;
         }
@@ -154,7 +162,7 @@ function coreConnection(bin, opts, wakes, notices, signal) {
         } catch {}
         p.resolve(r);
       } catch {
-        stop();
+        stop(BAD);
       }
     });
   };
