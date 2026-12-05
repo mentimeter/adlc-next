@@ -279,7 +279,7 @@ const PROGRAM_NAMES: &[&str] = &[
 /// verb word, literal or formed. Words split at blanks and shell operators, with quotes
 /// and backslashes removed.
 fn expanded_agent_verb(command: &str) -> Option<&'static str> {
-    let parts: Vec<String> = adlc_paths::shell::code_parts(command)
+    let parts: Vec<String> = adlc_paths::shell::code_parts(&leading_assignment_output(command))
         .into_iter()
         .map(|part| part.to_ascii_lowercase())
         .collect();
@@ -310,6 +310,27 @@ fn expanded_agent_verb(command: &str) -> Option<&'static str> {
         (true, false, None, Some(verb)) => Some(verb),
         _ => None,
     }
+}
+
+/// `command` without the `$` of a command substitution that starts the value of an
+/// assignment at the start of the line, such as `s=$(date +%s); adlc-next doctor`. The shell
+/// puts that output in the variable and does not split it into words, so it forms no program
+/// name or verb. The line then reads as `s=X; …`. The words inside the substitution still
+/// count, and so does any later `$`, such as `$s`. Only the first word of the line is read
+/// this way: no quote or backslash can come before it, so it is always an assignment.
+fn leading_assignment_output(command: &str) -> String {
+    let joined = command.replace("\\\n", "");
+    let rest = joined.trim_start_matches([' ', '\t', '\n']);
+    let start = joined.len() - rest.len();
+    let name = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let named = name > 0 && !rest.starts_with(|c: char| c.is_ascii_digit());
+    if named && rest[name..].starts_with("=$(") {
+        let dollar = start + name + 1;
+        return format!("{}{}", &joined[..dollar], &joined[dollar + 1..]);
+    }
+    joined
 }
 
 /// The words of lower-case `text` for [`names_agent_verb`], split at every character
