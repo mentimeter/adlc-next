@@ -2377,8 +2377,9 @@ fn other_repo_verb_denial(repo: &Repo, tool: &str, args: &Value, harness: &str) 
         "adlc_next" => (vec![PathBuf::from(workdir?)], None),
         "bash" if harness == "claude-code" => {
             let command = args["command"].as_str()?;
-            let verb = adlc_paths::shell::agent_verb_pipeline(command)
-                .or_else(|| crate::claude_code::names_agent_verb(command))?;
+            let (verb, named) = adlc_paths::shell::agent_verb_pipeline(command)
+                .map(|verb| (verb, true))
+                .or_else(|| crate::claude_code::agent_verb_reading(command))?;
             let start = workdir.map_or_else(|| repo.top.clone(), PathBuf::from);
             match adlc_paths::shell::line_folders(
                 command,
@@ -2386,6 +2387,23 @@ fn other_repo_verb_denial(repo: &Repo, tool: &str, args: &Value, harness: &str) 
                 crate::claude_code::names_verb_part,
             ) {
                 Ok(folders) => (folders, Some(verb)),
+                Err(why) if !named => {
+                    // No word of the line is the verb, and no command with the program
+                    // word has an expansion. So the refusal names the unread line, not a verb.
+                    return Some(json!({
+                        "ok": true,
+                        "decision": "deny",
+                        "reason": format!(
+                            "This shell line names the adlc-next program, and the guard cannot prove the folder it runs in: {why}. No word of the line is an adlc-next verb, but an expansion in it, such as `$x` or `$( )`, could form one. The guard looks for runs only in the project's repository at {}, so it would not guard a run in another repository.",
+                            repo.top.display()
+                        ),
+                        "next": format!(
+                            "Run the adlc-next command as a command of its own, with each word written out, from a folder of {}, after a plain `cd {}` if needed. Put the expansions in a separate command. To work in another repository, start Claude Code in that repository.",
+                            repo.top.display(),
+                            repo.top.display()
+                        ),
+                    }));
+                }
                 Err(why) => {
                     return Some(json!({
                         "ok": true,

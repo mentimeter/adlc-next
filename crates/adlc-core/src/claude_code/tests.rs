@@ -1713,3 +1713,38 @@ fn the_mcp_server_loads_at_start_from_the_project_or_from_the_user_file_outside_
         McpAtStart::Missing(why) if why.contains("the user's config file")
     ));
 }
+
+#[test]
+fn a_verb_that_only_an_expansion_could_form_is_not_read_as_a_word_of_the_line() {
+    // A build line whose only adlc-next call has no verb. Its `$( )` and `$(( ))` could
+    // form a verb, so the guard still checks it, but no word of the line is a verb and no
+    // expansion is in the command that names the program.
+    for command in [
+        "cd /src/x && T0=$(date +%s); B=$(git rev-parse HEAD) cargo build --release 2>&1 | tail -3; echo \"build secs $(( $(date +%s)-T0 ))\"; ls target/release/adlc-next && target/release/adlc-next --version",
+        "echo \"$(( 1+1 ))\"; adlc-next --version",
+        "1s=$(date); adlc-next doctor",
+    ] {
+        let (_, named) = agent_verb_reading(command).expect(command);
+        assert!(!named, "{command}");
+    }
+    // A verb word, an expansion in the program's command or a formed program name keeps
+    // the verb in the refusal.
+    for (command, verb) in [
+        ("echo \"$(( 1+1 ))\"; adlc-next start x", "start"),
+        ("T0=$(date +%s); adlc-next done", "done"),
+        ("${x}-next start x", "start"),
+        ("${x}-next $verb", "start"),
+        ("adlc-next status", "status"),
+        ("git status && adlc-next next", "next"),
+        ("adlc-next $verb", "start"),
+        ("adlc-next $(printf st)art", "start"),
+        ("s=$(printf st)art; adlc-next $s", "start"),
+        ("adlc-next --run ';'s=$(printf ' st%s' art)", "start"),
+        ("adlc-next --run \\;s=$(printf ' st%s' art)", "start"),
+        ("adlc-next --run \";\"s=$(printf ' st%s' art)", "start"),
+        ("adlc-next --run \\\ns=$(printf ' st%s' art)", "start"),
+        ("echo; adlc-next doctor s=$(printf ' st%s' art)", "start"),
+    ] {
+        assert_eq!(agent_verb_reading(command), Some((verb, true)), "{command}");
+    }
+}

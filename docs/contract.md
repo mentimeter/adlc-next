@@ -11727,6 +11727,11 @@ backslash before a line break). The words of any other program are data. So `cd`
 commit message, a pull request title, `echo` text or a search pattern passes in the project's repository. A wrapper
 that keeps the folder, such as `timeout`, `npx`, `nohup`, `time`, `command` or an assignment, passes too.
 
+A line that the core denies with "cannot prove the folder it runs in" may have no word that is an agent verb. Only an
+expansion, such as `$x` or `$( )`, could then form the verb. The denial names no verb in this case: it says "No word of
+the line is an adlc-next verb", and it names why the core cannot prove the folder. The
+`claude-code.unread-line-names-no-verb` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this.
+
 This hook rule is an early second layer. The barrier is the command line check of a project verb below, which reads
 where the verb runs and not the shell line. Known limit of this layer: it reads only the text of the line, so it cannot
 see a program that changes its folder in a way the line does not show. Two examples are a script file that runs `cd`, and
