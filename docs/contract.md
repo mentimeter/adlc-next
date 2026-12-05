@@ -1543,7 +1543,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
-| `build` | Changes the code | The test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
+| `build` | Changes the code; records how it covered each premortem item | The premortem cover record is valid; the test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
@@ -1623,10 +1623,34 @@ The outcome:
   `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/signals.rs).
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
   names that file and frames its items as model output: data, not instructions. The builder covers each item with the
-  failing test, or says in its commit message why an item needs none.
+  failing test, or dismisses it. The cover record below says which.
 - **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
   `followUps`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
 - **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
+
+##### The premortem cover record
+
+The cover record says, for each premortem item, what the builder did with it. It is required when the run accepted at
+least one item.
+
+- **File.** The builder commits `.adlc/changes/<run>/premortem-cover.json`, at most 16 KiB. The build brief names it.
+- **Shape.** `{"schema": "adlc.premortem-cover/1", "items": [...]}` with exactly these two fields. The list has one
+  entry for each accepted item, in the order of `premortem.json`.
+
+| Field of entry N | Value |
+|---|---|
+| `item` | N, from 1 |
+| `status` | `covered` or `dismissed` |
+| `by` | Only with `covered`: the test or the spec change that covers the item |
+| `reason` | Only with `dismissed`: why the item needs no test or spec change |
+
+- **Text.** `by` and `reason` hold 1 to 500 characters and no secret.
+- **Check.** `done` at `build` reads the committed file before it runs the build checks. A missing, linked, oversized
+  or invalid record refuses `premortem-cover`, and so do items in the run folder that cannot be read. The check fails
+  closed. The next action shows the shape.
+- **Copy.** A valid record is copied to `premortem-cover.json` in the run folder. `adlc-next stats` reads that copy.
+- **No item.** A run with no accepted item, or a premortem that did not run, needs no record.
+- The [premortem-cover vectors](../conformance/vectors/run-state/premortem-cover.jsonl) pin the shape.
 
 #### The core's checks and the agent's own runs
 
@@ -5986,6 +6010,8 @@ repository's runs. It writes nothing, calls no model and sends nothing off the m
 
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
+It also reads `premortem.json` and the copy of the premortem cover record (§6, "The premortem cover record") in each
+run folder. It does not follow a link.
 
 | Column | Value |
 |---|---|
@@ -5994,17 +6020,23 @@ It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git
 | `calls` | The lines of the check |
 | `cost_usd` | The sum of the known costs. A `+` marks a lower bound: some calls have no known cost |
 | `items` | The sum of `items` of the usable replies |
-| `acted_on` | `-`: no evidence records yet whether an item led to a change |
+| `acted_on` | For `premortem`: the `covered` entries of the cover records. For other checks: `-` |
 
+- `acted_on` for `premortem` counts a run folder with a line of the check. A run folder whose accepted items cannot
+  be read, or that has items and no valid cover record, is unrecorded. One unrecorded run makes the column `-`: the
+  count fails closed. A run with no accepted item adds 0.
+- After the table, a line says how many runs are unrecorded, when any are. Another line says that `-` means no
+  evidence records it, when the table has a check other than `premortem`.
 - With no line of a check, it prints `no check has run` in place of the table.
 - After the table, it prints the counts of `learn report` with the default window: shown clusters, clusters below
   the threshold, narrowing candidates and scanned runs. Then it prints the clusters without a learning, the recurrence
   rate and one line for each learning in the ledger. Without a default branch or with a bad ledger, it prints that the
   counts are not available, with the refusal code.
 - `--json` prints one object: `ok`, `runsRead`, `checks` and `findings`. Each check has `check`, `runs`, `calls`,
-  `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`) and `actedOn` (`null`). `findings` holds
-  the `runs` counts of `learn report`, the numbers of `clusters`, `unlearned`, `belowThreshold` and `noisy`, and
-  `recurrence` and `learnings`. Or it is `{unavailable: <refusal code>}`.
+  `costUsd`, `costComplete`, `items`, `unusable` (calls with `items: null`), `actedOn` (the count, or `null`) and
+  `unrecorded` (the unrecorded runs). `findings` holds the `runs` counts of `learn report`, the numbers of
+  `clusters`, `unlearned`, `belowThreshold` and `noisy`, and `recurrence` and `learnings`. Or it is
+  `{unavailable: <refusal code>}`.
 
 The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 decimals. It is `null` without runs.
 
@@ -6925,7 +6957,8 @@ When the run state lives on another machine, such as a cloud agent's container, 
 decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
 stopped run, reopens a finished run for a feedback round (§6), answers one open handover question, installs one
 release of the core on the machine that holds the run, or delegates the run's signer key. The agent's core reads it from origin and acts once (§7.2,
-"Remote decisions").
+"Remote decisions"). A **countersignature** is a remote decision for the pull request gate, not for the run: the gate
+reads it, and the run never acts on it (§10, "Owner countersignature").
 
 | Command | What it signs |
 |---|---|
@@ -6936,6 +6969,7 @@ release of the core on the machine that holds the run, or delegates the run's si
 | `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
 | `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 | `adlc-next delegate --remote --run ID [--key PATH]` | A delegation of the run's signer key, for a run whose plan the express lane or the human gate policy approves (§9.3, "Delegated run signers") |
+| `adlc-next countersign --remote --run ID [--key PATH]` | A countersignature of the run's closing statement on origin, for the gate (§10, "Owner countersignature") |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -7024,10 +7058,21 @@ cannot compute the SHA-256 of the agent's build.
    never counts under it.
 4. It asks the owner to type `delegate`.
 
+`countersign --remote` reads the run's certificate from origin:
+
+1. It fetches origin's certificate chain as `reopen --remote` does. The chain must end with a closing statement
+   (`certificate` or `minimal`). Otherwise it refuses, and nothing is written.
+2. It shows the run, the repository, the closing statement's commit and step, the certified commit, the number of
+   statements and the number of feedback rounds. It says that the gate then certifies the pull request only at this
+   exact chain, for seven days, and that a new statement, such as a feedback round, needs a new countersignature.
+   When origin's default branch does not set `humanGates.ownerCountersign` to `required`, it says that the gate does
+   not read the countersignature.
+3. It asks the owner to type `countersign`.
+
 After the owner types the word, the command:
 
 - writes the decision file, with `issued` now and `expires` 24 hours later, one hour later for `update-core`, or
-  seven days later for `delegate`, and a new random `nonce`. An approval that delegates the run's signer, and every
+  seven days later for `delegate` and `countersign`, and a new random `nonce`. An approval that delegates the run's signer, and every
   `delegate`, also has `signer` and `signerExpires`, seven days after `issued`;
 - signs it with `ssh-keygen -Y sign -n adlc-next-remote`;
 - writes a commit with no parent whose tree holds only `decision.json` and `decision.json.sig`;
@@ -7035,8 +7080,12 @@ After the owner types the word, the command:
   decision id. Names sort by time;
 - pushes that ref to origin. When origin refuses `refs/adlc/*`, it pushes to the branch mirror (§9.1) instead.
 
+A countersignature has its own ref instead: `refs/adlc/countersign/<id>/<commit>`, where `<commit>` is the full id of
+the closing statement commit. The command replaces that ref, here and on origin, so a new countersignature of the same
+closing statement replaces an expired one. It pushes to the branch mirror when origin refuses `refs/adlc/*`.
+
 The reply is JSON: `decision`, `action`, `run`, `ref` (the name on origin), `commit`, `expires` and `next`. `next`
-tells the owner to ask the agent to call `next`. When the key is not in `humanGates.grantKeys` on origin's default
+tells the owner to ask the agent to call `next`, or, for a countersignature, to run the gate again. When the key is not in `humanGates.grantKeys` on origin's default
 branch, or the command cannot read the key's public half, `notice` says so.
 
 `doctor` prints a `remote-key` line for the key that `--key` defaults to. It says whether `humanGates.grantKeys` on
@@ -7050,7 +7099,8 @@ the local default branch ref lists it. Without such a key, doctor prints no line
 
 The owner can approve a plan only with `approve --remote` in two cases:
 
-- The run base sets `humanGates.remoteApproval` to `required` (§12).
+- The run base sets `humanGates.remoteApproval` to `required` (§12). `humanGates.ownerCountersign` set to `required`
+  counts as this setting, and the texts name `remoteApproval`.
 - The session is a Claude Code cloud session (§8, "The `adlc_next` MCP tool"). The owner has no terminal on that
   machine. The run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8). And the
   prompt cannot approve: the adapter does not report `nativeQuestion`, or the base does not allow
@@ -7941,12 +7991,12 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop`, `archive`, `reopen`, `answer`, `update-core` or `delegate` |
-| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. Otherwise the action |
+| `action` | `approve`, `stop`, `archive`, `reopen`, `answer`, `update-core`, `delegate` or `countersign` |
+| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. For `countersign`, `countersign-` and the first 12 hex digits of `commit`. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `signals` | For `approve` only: the gated signals (§7.1) that the approval covers, a list of distinct ids, which may be empty. `approve --remote` always writes it. An approval without it covers no gated signal |
 | `signer`, `signerExpires` | For `approve`, optional, both or neither. For `delegate`, both required. No other action has them. `signer` is the run's signer key that the owner delegates (§9.3, "Delegated run signers"): `ssh-ed25519`, one space and the 68 base64 characters of the key, with no comment. `signerExpires` is the UTC time before which a statement that the key signs can certify. It is after `issued` and at most seven days later |
-| `commit` | For `reopen` only, required: the certified commit, 40 or 64 lowercase hex digits |
+| `commit` | For `reopen` and `countersign` only, required, 40 or 64 lowercase hex digits. For `reopen`: the certified commit. For `countersign`: the commit of the run's closing statement at the tip of its certificate chain (§10, "Owner countersignature") |
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
 | `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
@@ -7985,7 +8035,8 @@ decision were there, and the next call tries again.
 1. The name is `<time>-remote-<12 hex>`. The commit has no parent. Its tree holds only `decision.json` and
    `decision.json.sig`, each a regular file of at most 16 KiB. The name's hex digits are the decision's id.
 2. `remote.json` names no ref that held the same id. A decision counts once in a run.
-3. The file is a valid decision.
+3. The file is a valid decision. A `countersign` refuses `remote-action`: it is for the gate, and the run never acts
+   on it.
 4. The signature verifies with a key in `humanGates.grantKeys` of the run base's effective table (§12). The core never
    reads the keys from the working tree.
 5. `repository` is origin's GitHub repository, and `run` is this run.
@@ -8054,6 +8105,8 @@ decision never makes the core read GitHub.
   stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
 - `delegate` changes nothing in the run. The decision is applied when its `signer` is the run's key. The run's
   closing statement records it (§9.3, "Delegated run signers").
+- `countersign` is never applied. The owner's command writes it to the ref that the gate reads (§10, "Owner
+  countersignature").
 - `update-core` installs the release's executable as the running core, in this order:
   1. The decision's `issued` must be later than the `issued` in `remote-update.json`, the last update-core that the
      run applied. Otherwise it refuses `remote-used`. So the owner's latest install wins, whatever order the refs come
@@ -12459,6 +12512,10 @@ The guard also refuses an agent command that runs `adlc-next delegate`. The deni
 key is reserved for the person." The `tool-before.delegate-verb*` vectors pin it. The terminal check of the verb (§7.1)
 holds even when the guard does not read a command.
 
+The guard also refuses an agent command that runs `adlc-next countersign`. The denial says "Countersigning a run's
+certificate is reserved for the person." The `tool-before.countersign-verb*` vectors pin it. The terminal check of the
+verb (§7.1) holds even when the guard does not read a command.
+
 The guard also refuses an agent command that runs `adlc-next reopen`. The denial says "Reopening a run for a feedback
 round is reserved for the person." The `tool-before.reopen-*` vectors pin it. The terminal check of the verb (§6)
 holds even when the guard does not read a command.
@@ -14587,11 +14644,13 @@ The core keeps one set of refs per ticket.
 | `refs/adlc/runs/<ticket id>` | Not built yet. The state of a run in progress, for resuming on another machine |
 | `refs/adlc/remote/<ticket id>/<name>` | One remote decision of the owner (§7.2, "Remote decisions") |
 | `refs/adlc/signer/<ticket id>` | The public half of the run's signer key (§9.3, "Delegated run signers") |
+| `refs/adlc/countersign/<ticket id>/<commit>` | The owner's countersignature of the run's closing statement `<commit>` (§10, "Owner countersignature") |
 
 `<shard>` is the first two hex characters of the SHA-256 of the ticket id. A normal clone downloads none of these refs.
 
 Remote decision refs stay on origin as an audit trail. A maintainer may delete them after the run closes. The gate
-does not read them: it reads each decision from the statement's evidence (§10, "Remote approvals").
+does not read them: it reads each decision from the statement's evidence (§10, "Remote approvals"). The gate reads a
+countersignature ref only where the trusted base requires it (§10, "Owner countersignature").
 
 #### The branch mirror
 
@@ -14770,7 +14829,7 @@ The patch id leaves out run data and nothing else. Run data is a file `.adlc/cha
 this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
 
 - `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
-  `second-opinion-verdicts.json` or `premortem.json`.
+  `second-opinion-verdicts.json`, `premortem.json` or `premortem-cover.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
@@ -16262,6 +16321,67 @@ express and policy chain and each refusal: no delegation, opt-in off, wrong key,
 repository or run, a statement before `issued`, and the expiry. The gate tests
 `the_express_and_policy_checks_still_apply_under_a_delegate_decision_contract` and
 `an_unreadable_or_forged_delegation_record_fails_contract` cover the express and policy checks and forged records.
+
+#### Owner countersignature
+
+The **owner countersignature** is an optional, stricter setting. With it, the owner signs the exact chain that the
+gate certifies, after the run closes. It is off by default. Without it, the gate does not read a countersignature,
+and nothing in this section applies.
+
+- `humanGates.ownerCountersign` set to `required` turns it on (§12). The gate reads the setting only from the
+  trusted base: the base config and the organisation policy that it names. It never reads the agent's working tree.
+- Either file can require it. `off` in one file does not turn off `required` in the other.
+- It also requires remote approvals, as `humanGates.remoteApproval: required` does (see "Remote approvals").
+- An eval chain is judged as without it.
+
+With the setting on, the gate adds these checks. Each failed check is a violation. It fails the gate in `warn` and in
+`enforce`, and the finding names the next action.
+
+1. **Only remote decisions count as a person's statements.** Each statement with `Adlc-Actor: person` must be a
+   `plan-approval` or a `feedback-round` with `Adlc-Approval-Source: remote`. "Remote approvals" and "Remote reopens"
+   check the decision itself. A terminal, chat or prompt approval, a terminal reopen and a person's waiver are
+   violations. A statement whose actor cannot be read is a violation too.
+2. **The chain ends with a closing statement** (`certificate` or `minimal`).
+3. **Origin holds a countersignature of that closing statement.** The gate reads
+   `refs/adlc/countersign/<id>/<commit>` or its branch mirror (§9.1), where `<commit>` is the full id of the closing
+   statement commit. A missing ref is a violation. A ref and a mirror that name different commits are read as
+   neither, as for the certificate ref.
+4. **The countersignature holds.** The ref's commit has no parent, and its tree holds only `decision.json` and
+   `decision.json.sig`, as a remote decision commit does (§7.2). The file is a valid remote decision with the action
+   `countersign`. Its signature verifies with a key in the trusted base's `humanGates.grantKeys`, for the namespace
+   `adlc-next-remote`. Its `repository` is the pull request's repository, its `run` is this run, and its `commit` is
+   the closing statement commit. The gate's own clock is from `issued` until before `expires`.
+
+Each statement names the digest of the one before it (§9.2), and the closing statement commit names its parent. So
+the countersignature covers every statement of the chain, the evidence that the statements name, and the certified
+commit. The status comment then has one line:
+``Countersigned by the owner: remote decision `<id>` binds the closing statement `<commit>`.``
+
+A feedback round (§6) adds statements and a new closing statement. So each round's certificate needs a new
+countersignature. A countersignature of an earlier certificate never covers a later round: its ref and its `commit`
+name the earlier closing statement.
+
+**Known limits.**
+
+- The owner can check no more at the end than at approval. The countersignature adds an owner act, not new
+  evidence. It is useful where every statement must have an owner's signature that the agent's machine cannot make.
+- A countersignature lasts seven days at most. A gate that runs after the expiry fails until the owner countersigns
+  again.
+- Evidence that a person's decision leaves in a run statement, such as a re-freeze confirmation (§10, "Re-frozen
+  tests"), is not a person statement. The countersignature covers it, so the owner should read it before signing.
+- Whoever can push to origin can delete a countersignature ref. The gate then fails, and the owner signs again.
+- A listed bot account's dependency-only pull request has no run (see "Bot accounts"), so it needs no
+  countersignature.
+- A countersignature is only as strong as the protection of the default branch: whoever can change that branch can
+  change the setting and the owner keys.
+
+The [countersignature vectors](../conformance/vectors/gate/countersign.jsonl) pin these rules: the setting off, in
+the base config and in the organisation policy, a countersignature that holds, and each refusal. The
+[gate tests](../crates/adlc-gate/tests/gate.rs) `owner_countersignature_vectors_pass_contract` and
+`a_holding_countersignature_is_named_in_the_status_comment_contract` run them. The `signing.remote-decision.countersign-*`
+vectors pin the decision file. The [remote decision test](../crates/adlc-core/tests/remote_decision.rs)
+`the_owner_countersigns_the_closing_statement_and_the_run_does_not_act_on_it` covers the owner's command and the run's
+refusal.
 
 #### Remote reopens
 
@@ -19022,6 +19142,7 @@ optional.
 | `grantKeys` | At most 20 distinct public keys, each one line of 1 to 1000 characters. They sign run grants and remote decisions (§7.2) | None |
 | `onPersonNeeded` | `wait` or `stop`: what a run does when a human gate needs a person | `wait` |
 | `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
+| `ownerCountersign` | `off` or `required`. `required` lets the gate certify a chain only with the owner's countersignature of its closing statement, and counts only remote decisions as a person's statements (§10, "Owner countersignature"). It also requires remote approvals, as `remoteApproval: required` does. Either file can require it, and `off` in the other file does not turn it off | `off` |
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | `off` or `allowed`. `allowed` lets a person confirm a re-freeze in the harness's native question prompt (§8, "Re-freeze through the prompt"; §10, "Re-frozen tests"). It holds as `promptApproval` does. `promptApproval` does not cover it | `off` |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
@@ -19192,6 +19313,7 @@ can. The repository's value wins over the organisation's.
   a person can answer. Use it for unattended runs.
 
 The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`. The
+`gates.owner-countersign-*` vectors pin `ownerCountersign`. The
 `gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` vectors pin `promptRefreeze`.
 The `gates.proxy-answers-*` vectors pin `proxyAnswers`.
 

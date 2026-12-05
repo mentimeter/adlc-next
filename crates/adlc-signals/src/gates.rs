@@ -145,6 +145,10 @@ pub struct HumanGates {
     /// `remoteApproval: "required"`: every person plan approval must come from a remote
     /// decision that an owner key signed (contract §10, "Remote approvals").
     pub remote_approval_required: Option<bool>,
+    /// `ownerCountersign: "required"` or `"off"`: whether the gate certifies a chain only
+    /// with the owner's countersignature of its closing statement (contract §10, "Owner
+    /// countersignature").
+    pub owner_countersign: Option<bool>,
     /// `promptApproval: "allowed"` or `"off"`: whether a person may approve a plan through
     /// the harness's native question prompt (contract §10, "Prompt approvals").
     pub prompt_approval: Option<bool>,
@@ -235,7 +239,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, promptApproval, promptRefreeze and proxyAnswers",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze and proxyAnswers",
             )
         })?;
         let names = gate_names();
@@ -302,6 +306,13 @@ impl HumanGates {
                         _ => return Err(fix("remoteApproval", "optional or required")),
                     })
                 }
+                "ownerCountersign" => {
+                    gates.owner_countersign = Some(match value.as_str() {
+                        Some("off") => false,
+                        Some("required") => true,
+                        _ => return Err(fix("ownerCountersign", "off or required")),
+                    })
+                }
                 "promptApproval" => {
                     gates.prompt_approval = Some(match value.as_str() {
                         Some("off") => false,
@@ -352,7 +363,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, promptApproval, promptRefreeze and proxyAnswers."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze and proxyAnswers."
                         ),
                     });
                 }
@@ -656,6 +667,14 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub remote_approval_required: bool,
+    /// Whether the gate needs the owner's countersignature of the run's closing statement.
+    /// Either file can require it, and neither can turn it off when the other requires it.
+    /// It also requires remote approvals.
+    #[serde(
+        rename = "ownerCountersignRequired",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub owner_countersign_required: bool,
     /// Whether a person may approve a plan through the native question prompt. It needs
     /// `allowed` in one file and `off` in neither, so the organisation can forbid it.
     #[serde(
@@ -771,10 +790,16 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .and_then(|g| g.on_person_needed)
             .or_else(|| organisation.and_then(|g| g.on_person_needed))
             .unwrap_or_default(),
+        // The owner's countersignature counts only remote decisions as a person's
+        // statements, so it requires remote approvals too.
         remote_approval_required: repository
             .into_iter()
             .chain(organisation)
-            .any(|g| g.remote_approval_required == Some(true)),
+            .any(|g| g.remote_approval_required == Some(true) || g.owner_countersign == Some(true)),
+        owner_countersign_required: repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.owner_countersign == Some(true)),
         prompt_approval_allowed: repository
             .into_iter()
             .chain(organisation)
@@ -1013,6 +1038,9 @@ impl Effective {
         }
         if self.remote_approval_required {
             lines.push("human-gates remoteApproval: required".into());
+        }
+        if self.owner_countersign_required {
+            lines.push("human-gates ownerCountersign: required".into());
         }
         if self.prompt_approval_allowed {
             lines.push("human-gates promptApproval: allowed".into());

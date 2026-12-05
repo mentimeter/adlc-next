@@ -75,6 +75,9 @@ pub(crate) struct Checked {
     /// Each delegation of a run signer that certified a statement: the id of its remote
     /// decision and the number of statements (contract §10, "Delegated run signers").
     pub delegated: Vec<(String, usize)>,
+    /// The owner's countersignature that holds for the closing statement: the id of its
+    /// decision and the closing statement commit (contract §10, "Owner countersignature").
+    pub countersigned: Option<(String, String)>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -297,6 +300,7 @@ pub(crate) fn check(
     // A remote approval counts only when its owner's signed decision holds against the
     // trusted base (contract §10, "Remote approvals").
     let mut delegations = Vec::new();
+    let mut countersigned = None;
     if !eval {
         // A prompt approval counts only where the trusted base allows it (contract §10,
         // "Prompt approvals").
@@ -336,6 +340,20 @@ pub(crate) fn check(
             ));
         }
         remote_reopens(
+            reader,
+            top,
+            id,
+            &statements,
+            &entries,
+            policy,
+            host,
+            clock,
+            &report_name,
+            &mut violations,
+        );
+        // Where the trusted base requires it, the owner countersigns the closing statement
+        // (contract §10, "Owner countersignature").
+        countersigned = owner_countersignature(
             reader,
             top,
             id,
@@ -943,6 +961,7 @@ pub(crate) fn check(
         checks_not_frozen,
         waived,
         delegated,
+        countersigned,
     })
 }
 
@@ -1225,6 +1244,132 @@ fn remote_approvals(
         }
     }
     delegations
+}
+
+/// Where the trusted base sets `humanGates.ownerCountersign` to `required`, checks the
+/// chain against the owner's countersignature (contract §10, "Owner countersignature"):
+///
+/// - Every statement with the actor `person` is a plan approval or a feedback round whose
+///   source is `remote`. The checks of "Remote approvals" and "Remote reopens" judge its
+///   decision.
+/// - The chain ends with a closing statement, and origin holds a `countersign` decision for
+///   that exact commit, this run and this repository. An owner key in the trusted base's
+///   `humanGates.grantKeys` signed it, and it holds at the gate's clock.
+///
+/// Any doubt is a violation. Returns the decision's id and the closing statement commit
+/// when the countersignature holds. With the setting off, it checks nothing.
+#[allow(clippy::too_many_arguments)]
+fn owner_countersignature(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    entries: &[(String, Vec<u8>)],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    clock: &crate::times::Clock<'_>,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) -> Option<(String, String)> {
+    use adlc_signals::remote::{self, Action, Expected};
+    let table = policy
+        .human_gates
+        .as_ref()
+        .filter(|table| table.owner_countersign_required)?;
+    // Only the owner's remote decisions count as a person's statements.
+    for (statement, (sha, _)) in statements.iter().zip(entries) {
+        let step = statement.predicate.step.as_str();
+        match adlc_evidence::actor(top, sha) {
+            Ok(actor) if actor != "person" => continue,
+            Ok(_) => {}
+            Err(_) => {
+                violations.push(format!(
+                    "Cannot read the actor of {}. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), so the gate checks every person statement. Publish the run's certificate ref again, or start a new run.",
+                    report_name(sha)
+                ));
+                continue;
+            }
+        }
+        let remote = matches!(
+            adlc_evidence::approval_source(top, sha),
+            Ok(Some(adlc_evidence::ApprovalSource::Remote))
+        );
+        if !(remote && (step == "plan-approval" || step == adlc_evidence::FEEDBACK_ROUND_STEP)) {
+            violations.push(format!(
+                "The person statement {} ({step}) is not the owner's remote decision. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), and then only a remote plan approval or a remote reopen counts as a person's statement. A person must decide with adlc-next approve --remote or reopen --remote in a new run.",
+                report_name(sha)
+            ));
+        }
+    }
+    let fail = |reason: &str| {
+        format!(
+            "The owner's countersignature of run {run} does not hold: {reason} The trusted base requires it (humanGates.ownerCountersign). Ask the owner to run adlc-next countersign --remote --run {run} in their own clone, then run the gate again."
+        )
+    };
+    let Some((tip, _)) = entries.last().filter(|_| {
+        statements
+            .last()
+            .is_some_and(|last| adlc_evidence::closing(&last.predicate.step))
+    }) else {
+        violations.push(fail(
+            "the run's chain does not end with a closing statement.",
+        ));
+        return None;
+    };
+    let found = match reader.countersignature(top, run, tip) {
+        Ok(found) => found,
+        Err(error) => {
+            violations.push(fail(&format!("{} {}", error.message, error.next)));
+            return None;
+        }
+    };
+    if !found {
+        violations.push(fail(&format!(
+            "origin holds no countersignature of the closing statement {}.",
+            report_name(tip)
+        )));
+        return None;
+    }
+    let decision = adlc_evidence::countersign_ref(run, tip)
+        .map_err(|error| format!("{} {}", error.message, error.next))
+        .and_then(|reference| {
+            git::resolve(top, &reference)
+                .map_err(|error| format!("{} {}", error.message, error.next))
+        })
+        .and_then(|commit| adlc_evidence::read_remote_decision(top, &commit));
+    let (bytes, signature) = match decision {
+        Ok(files) => files,
+        Err(reason) => {
+            violations.push(fail(&reason));
+            return None;
+        }
+    };
+    let question = remote::countersign_question(tip);
+    let repository = host.repository();
+    let expected = Expected {
+        repository: repository.as_deref(),
+        run,
+        action: Action::Countersign,
+        question: Some(question.as_deref().unwrap_or("(invalid commit)")),
+        plan: None,
+        checks: None,
+        signals: None,
+        commit: Some(tip),
+        round: None,
+        items: None,
+        generation: None,
+        answers: None,
+        options: None,
+        // The owner signs after the run closes, so the gate's own clock decides.
+        at: clock.now(),
+    };
+    match remote::check(top, &table.grant_key_values, &bytes, &signature, &expected) {
+        Ok(_) => Some((remote::id(&bytes), tip.clone())),
+        Err((_, reason)) => {
+            violations.push(fail(&reason));
+            None
+        }
+    }
 }
 
 /// Checks each `delegate` decision that the run's latest closing statement records in its

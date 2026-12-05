@@ -508,6 +508,14 @@ fn apply(
         Ok(decision) => decision,
         Err(reason) => return refused(Refused::Invalid, reason),
     };
+    // A countersignature is for the gate. The run never acts on it, wherever its ref is
+    // (contract §10, "Owner countersignature").
+    if decision.action == Action::Countersign {
+        return refused(
+            Refused::Action,
+            "A countersignature is for the pull request gate, and the run does not act on it. The owner pushes it with adlc-next countersign --remote, which writes the ref that the gate reads.".into(),
+        );
+    }
     let st = match state::load(&repo.common_dir, run) {
         Ok(st) => st,
         Err(error) => return Err((error.code, format!("{} {}", error.message, error.next))),
@@ -679,6 +687,11 @@ fn apply(
             }
             Ok((Action::Delegate, false))
         }
+        Action::Countersign => refused(
+            Refused::Action,
+            "A countersignature is for the pull request gate, and the run does not act on it."
+                .into(),
+        ),
         Action::Stop => {
             if st.status != RunStatus::Open {
                 return refused(
@@ -1212,7 +1225,7 @@ fn check_items(items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `adlc-next approve|stop|archive|reopen|answer|update|delegate --remote`: signs a
+/// `adlc-next approve|stop|archive|reopen|answer|update|delegate|countersign --remote`: signs a
 /// decision for a run on another machine and pushes it to origin. The person types the action's word first.
 pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
@@ -1409,6 +1422,61 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
                 "Run: {run}\nRepository: {repository}\nAction: delegate the run's signer key for seven days.\nRun signer key: {key}\n\nThe gate lets this key certify the run's statements that the run signs from now on, until the delegation expires, including a plan approval by the express lane or the human gate policy. The gate's own checks of those approvals still apply. The key is on the agent's machine. It proves no person: whoever holds it, the agent included, can sign run, express and policy statements of this run until the delegation expires, seven days after you sign. A person's decision under this key counts only with your own signed remote decision. A waiver never counts under it."
             ))
         }
+        Action::Countersign => {
+            // The owner signs the exact chain that origin holds: its tip must be the
+            // run's closing statement (contract §10, "Owner countersignature").
+            let entries = adlc_evidence::fetch_origin_chain(top, run).map_err(evidence)?;
+            let not_closed = || {
+                usage(
+                    format!("Run {run} on origin does not end with a certificate."),
+                    "Countersign only a finished run whose certificate the agent pushed to origin.",
+                )
+            };
+            let (tip, bytes) = entries.last().ok_or_else(not_closed)?;
+            let statement: adlc_evidence::Statement =
+                serde_json::from_slice(bytes).map_err(|_| not_closed())?;
+            let step = statement.predicate.step.clone();
+            if !adlc_evidence::closing(&step) {
+                return Err(not_closed());
+            }
+            let certified = statement
+                .subject
+                .first()
+                .map(|subject| subject.digest.git_commit.clone())
+                .unwrap_or_default();
+            let rounds = entries
+                .iter()
+                .filter_map(|(_, bytes)| {
+                    serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok()
+                })
+                .filter(|st| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+                .count();
+            decision.question = remote::countersign_question(tip).ok_or_else(|| {
+                usage(
+                    "The run's certificate on origin names no full commit id.",
+                    "Ask the agent to check the run's certificate refs, then retry.",
+                )
+            })?;
+            decision.commit = Some(tip.clone());
+            let required = match &origin_default {
+                Ok((_, default_tip)) => adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+                    .is_ok_and(|policy| {
+                        policy
+                            .human_gates
+                            .is_some_and(|table| table.owner_countersign_required)
+                    }),
+                Err(_) => false,
+            };
+            let note = if required {
+                ""
+            } else {
+                "\nNote: origin's default branch does not set humanGates.ownerCountersign to required, so the gate does not read this countersignature."
+            };
+            escaped(&format!(
+                "Run: {run}\nRepository: {repository}\nAction: countersign the run's closing statement.\nClosing statement: {tip} ({step})\nCertified commit: {certified}\nStatements in the chain: {}\nFeedback rounds: {rounds}\n\nThe gate then certifies the pull request only at this exact chain, for seven days. Each statement names the one before it, so your signature covers every statement of the chain, the evidence that they name and the certified commit. Check the pull request at the certified commit, and the run's status, before you sign. A new statement, such as a feedback round, needs a new countersignature.{note}",
+                entries.len()
+            ))
+        }
         Action::Stop => format!(
             "Run: {run}\nRepository: {repository}\nAction: stop the run.\nThe agent's core stops the run at its next call for it. A stop does not end an agent that is already running."
         ),
@@ -1559,7 +1627,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
     };
     // A delegation holds as long as the key that it delegates, so that a closing statement
     // can record it until then.
-    let lifetime = if request.action == Action::Delegate {
+    let lifetime = if matches!(request.action, Action::Delegate | Action::Countersign) {
         remote::MAX_LIFETIME_SECONDS
     } else {
         lifetime
@@ -1586,10 +1654,21 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         .filter(|c| *c != '-' && *c != ':')
         .collect();
     let name = format!("{stamp}-{id}");
-    let reference = adlc_evidence::remote_decision_ref(run, &name).map_err(evidence)?;
-    let commit = adlc_evidence::write_remote_decision(top, &reference, &bytes, &signature)
-        .map_err(evidence)?;
-    let pushed = adlc_evidence::push_remote_decision(top, &reference).map_err(evidence)?;
+    // A countersignature goes to the ref that the gate reads for the closing statement.
+    // Every other decision goes to the run's decision refs, which the agent's core reads.
+    let (commit, pushed) = match (request.action, decision.commit.as_deref()) {
+        (Action::Countersign, Some(closing)) => {
+            adlc_evidence::publish_countersignature(top, run, closing, &bytes, &signature)
+                .map_err(evidence)?
+        }
+        _ => {
+            let reference = adlc_evidence::remote_decision_ref(run, &name).map_err(evidence)?;
+            let commit = adlc_evidence::write_remote_decision(top, &reference, &bytes, &signature)
+                .map_err(evidence)?;
+            let pushed = adlc_evidence::push_remote_decision(top, &reference).map_err(evidence)?;
+            (commit, pushed)
+        }
+    };
     let mut reply = json!({
         "ok": true,
         "decision": id,
@@ -1598,7 +1677,11 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         "ref": pushed,
         "commit": commit,
         "expires": decision.expires,
-        "next": format!("Tell the agent to call adlc_next with action next for run {run}. Its core reads this decision from origin."),
+        "next": if request.action == Action::Countersign {
+            "Run the pull request gate again. It reads this countersignature from origin.".to_string()
+        } else {
+            format!("Tell the agent to call adlc_next with action next for run {run}. Its core reads this decision from origin.")
+        },
     });
     let listed = match &origin_default {
         Ok((default, tip)) => public_key(&key)

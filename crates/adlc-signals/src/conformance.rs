@@ -249,6 +249,8 @@ pub fn gates_reply(v: &Value) -> Value {
         "configured": table.configured,
         "level": table.level,
         "values": values,
+        "remoteApprovalRequired": table.remote_approval_required,
+        "ownerCountersignRequired": table.owner_countersign_required,
     })
 }
 /// Which human gate a grant opens (contract §12, "Run grants"). Without `grant`, the run

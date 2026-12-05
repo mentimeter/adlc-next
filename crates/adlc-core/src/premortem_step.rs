@@ -427,6 +427,181 @@ pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
     (!items.is_empty()).then(|| format!("{lead} {}", items.join(" ")))
 }
 
+/// The builder's cover record: one entry for each accepted item. The committed file is
+/// `.adlc/changes/<run>/premortem-cover.json`; the core keeps a checked copy in the run folder.
+pub const COVER_FILE: &str = "premortem-cover.json";
+/// The schema id of a cover record.
+pub const COVER_SCHEMA: &str = "adlc.premortem-cover/1";
+/// The refusal code of a missing or invalid cover record at `build`.
+pub const COVER_REFUSAL: &str = "premortem-cover";
+/// The longest cover record that the core reads, in bytes.
+const COVER_LIMIT: usize = 16 * 1024;
+
+pub(crate) fn cover_path(run: &str) -> String {
+    format!(".adlc/changes/{run}/{COVER_FILE}")
+}
+
+/// The accepted items in the run folder. `Ok(None)` when no answer was accepted; `Err` when the
+/// file is not a regular file or does not hold valid items.
+pub fn accepted_items(dir: &Path) -> Result<Option<Vec<Value>>, String> {
+    let path = dir.join(ITEMS_FILE);
+    match std::fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot read {} ({e}).", path.display())),
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!("{} is not a regular file.", path.display()));
+        }
+        Ok(_) => {}
+    }
+    let saved: Value = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| format!("{} is not valid JSON.", path.display()))?;
+    items(&json!({"items": saved["items"].clone()}))
+        .map(Some)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The number of covered items in a cover record for `count` items, or why it is not valid.
+///
+/// The record is `{schema, items}`. Entry N is for item N, in order, and has `item` (N, from 1),
+/// `status` and one text: `by` (the test or spec change) for `covered`, or `reason` for
+/// `dismissed`.
+pub fn covered(record: &Value, count: usize) -> Result<u64, String> {
+    let object = record
+        .as_object()
+        .filter(|o| o.len() == 2 && o.get("schema") == Some(&json!(COVER_SCHEMA)))
+        .ok_or(format!(
+            "The record must be an object with exactly schema \"{COVER_SCHEMA}\" and items."
+        ))?;
+    let entries = object
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or("The record's items must be an array.")?;
+    if entries.len() != count {
+        return Err(format!(
+            "The record has {} entries; the premortem has {count} items. Write one entry for each item.",
+            entries.len()
+        ));
+    }
+    let mut covered = 0;
+    for (index, entry) in entries.iter().enumerate() {
+        let number = index + 1;
+        let fields = entry.as_object().filter(|o| o.len() == 3).ok_or(format!(
+            "Entry {number} must have exactly item, status and by (covered) or reason (dismissed)."
+        ))?;
+        if fields.get("item").and_then(Value::as_u64) != Some(number as u64) {
+            return Err(format!("Entry {number} must have item {number}."));
+        }
+        let text = match fields.get("status").and_then(Value::as_str) {
+            Some("covered") => {
+                covered += 1;
+                fields.get("by")
+            }
+            Some("dismissed") => fields.get("reason"),
+            _ => None,
+        }
+        .and_then(Value::as_str)
+        .ok_or(format!(
+            "Entry {number} must have status covered with by, or status dismissed with reason."
+        ))?;
+        if text.trim().is_empty() || text.chars().count() > MAX_ITEM_CHARS {
+            return Err(format!(
+                "Entry {number}'s text must hold 1 to {MAX_ITEM_CHARS} characters."
+            ));
+        }
+        if adlc_review::scrub::evidence_text(text) != text {
+            return Err(format!(
+                "Entry {number} copies a secret. Leave secrets out of the record."
+            ));
+        }
+    }
+    Ok(covered)
+}
+
+/// Reads a cover record file, at most [`COVER_LIMIT`] bytes, without following a link.
+fn read_cover(path: &Path) -> Result<Option<Value>, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Cannot read it ({e}).")),
+        Ok(meta) if !meta.is_file() => return Err("It is not a regular file.".into()),
+        Ok(meta) if meta.len() > COVER_LIMIT as u64 => {
+            return Err(format!("It exceeds {} KiB.", COVER_LIMIT / 1024));
+        }
+        Ok(_) => {}
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("Cannot read it ({e})."))?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|_| "It is not valid JSON.".into())
+}
+
+/// The covered items of a run folder, for `stats`. `Ok(0)` when the run accepted no item.
+/// `Err` when the run has items and its cover record is missing or not valid.
+pub fn acted_on(dir: &Path) -> Result<u64, String> {
+    let items = accepted_items(dir)?.ok_or("The run has no accepted premortem answer.")?;
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let path = dir.join(COVER_FILE);
+    let record = read_cover(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .ok_or_else(|| format!("{} is missing.", path.display()))?;
+    covered(&record, items.len()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// At `build`, a run with premortem items needs the builder's committed cover record. A valid
+/// record is copied to the run folder for `stats`. A missing or invalid record refuses
+/// [`COVER_REFUSAL`]: the check fails closed.
+pub fn require_cover(
+    top: &Path,
+    state_dir: &Path,
+    run: &str,
+) -> Result<(), crate::refusal::Refusal> {
+    let refuse =
+        |message: String, next: String| crate::refusal::Refusal::new(COVER_REFUSAL, message, next);
+    let items = match accepted_items(state_dir) {
+        Ok(Some(items)) => items,
+        Ok(None) => return Ok(()),
+        Err(message) => {
+            return Err(refuse(
+                format!("The premortem items cannot be read: {message}"),
+                "Restore the run folder from a known good copy, then call done.".into(),
+            ));
+        }
+    };
+    if items.is_empty() {
+        return Ok(());
+    }
+    let path = cover_path(run);
+    let next = format!(
+        "Write {path} with one entry for each item of `{}`, in order: {{\"schema\":\"{COVER_SCHEMA}\",\"items\":[{{\"item\":1,\"status\":\"covered\",\"by\":\"<the test or spec change that covers it>\"}},{{\"item\":2,\"status\":\"dismissed\",\"reason\":\"<why it needs none>\"}}]}}. Commit it with `git add -- {path}` and then `git commit -m \"Premortem cover\" -- {path}`, each run from the repository root, then call done.",
+        state_dir.join(ITEMS_FILE).display()
+    );
+    let record = match read_cover(&top.join(&path)) {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return Err(refuse(
+                format!(
+                    "The premortem raised {} items, and {path} is missing. The builder records each item as covered or dismissed.",
+                    items.len()
+                ),
+                next,
+            ));
+        }
+        Err(error) => return Err(refuse(format!("{path}: {error}"), next)),
+    };
+    if let Err(error) = covered(&record, items.len()) {
+        return Err(refuse(format!("{path}: {error}"), next));
+    }
+    crate::state::save_json_atomic(state_dir, COVER_FILE, &record).map_err(|e| {
+        refuse(
+            format!("Cannot save {COVER_FILE} in the run folder ({e})."),
+            "Make the run folder writable, then call done.".into(),
+        )
+    })
+}
+
 /// The harness handoff while the step waits for a subagent's answer.
 pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     if !ctx.state_dir.join(HARNESS_MARKER).is_file() || ctx.state_dir.join(ITEMS_FILE).is_file() {
