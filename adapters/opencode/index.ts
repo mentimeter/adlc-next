@@ -2,8 +2,11 @@ import { coreBinary, observe, runEntry, sessionTitles, undoReports } from "./und
 import { spawn } from "node:child_process"; import { createHash } from "node:crypto"; import {createInterface} from "node:readline"; export default { id:
   "adlc-next", async setup(ctx) { const install =
   "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call."; const recover =
-  "adlc-next stopped or sent an invalid reply. Run adlc-next doctor or restart OpenCode. Call status before retrying start or "+
-  "answer, and next before retrying done, approve or confirm.", miss=op=>(/^(start|answer)$/.test(op)?unsure:slow)(op), unsure=op=>"adlc-next missed "+
+  " Run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before retrying done, approve or confirm.",
+  gone=(code,signal)=>`adlc-next ${signal?"exited by signal "+signal:code!=null?"exited with code "+code:"exited or closed its output"}.`,
+  dead="adlc-next did not answer after its time limit, so the plugin stopped it.",
+  bad="adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.",
+  miss=op=>(/^(start|answer)$/.test(op)?unsure:slow)(op), unsure=op=>"adlc-next missed "+
   `the ${op} time limit and is still running, so the ${op} may still take effect. Do not repeat it: call adlc_next with action status to check it.`; const
   lost="OpenCode did not return the session within 5 s, so adlc-next did not check or run this call. Retry it; if this repeats, restart OpenCode.",
   look=sessionID=>new Promise((ok,no)=>{AbortSignal.timeout(5000).onabort=()=>no(new Error(lost));ctx.session.get({sessionID}).then(ok,no)}); const
@@ -14,19 +17,23 @@ import { spawn } from "node:child_process"; import { createHash } from "node:cry
   callID=e=>JSON.stringify([e.sessionID,e.messageID,e.id,e.tool]), tracked=e=>!["adlc_next", "execute"].includes(e.tool); const prune = () => { for (const [id,
   c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(id); }; const finish = e => { if (!tracked(e)) return; const id = callID(e), c =
   calls.get(id); if (c && --c.count === 0) calls.delete(id); }; const abort = new AbortController(); let serial = 0, core; const start = () => { const pending =
-  new Map(), c = core = { pending }; let child, lines, timer, stall, late, spawned = false; const stop = c.stop = () => { if (c !== core || c.failure) return;
-  c.failure = new Error(spawned ? recover : install); c.failedAt = Date.now(); for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
+  new Map(), c = core = { pending }; let child, lines, timer, stall, late, spawned = false;
+  const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode)) => { if (c !== core || c.failure) return;
+  c.failure = new Error(spawned ? why + recover : install); c.failedAt = Date.now(); for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
   wakes.clear(); for (const p of pending.values()) p.reject(c.failure); pending.clear(); lines?.close(); child?.kill(); }; try { child = c.child = spawn(bin(),
   ["serve"], opts); } catch { stop(); return; } c.ready = new Promise(done => { child.once("spawn", () => { spawned = true; done(); }); child.once("error",
-  done); }); lines = createInterface({ input: child.stdout }); lines.on("close", stop); child.on("error", stop).on("exit", stop); child.stdin.on("error", stop);
+  done); }); lines = createInterface({ input: child.stdout }); lines.on("close", () => c.failure || (child.exitCode ??
+  child.signalCode) != null ? stop() : setTimeout(stop, 1000)); child.on("error", () => stop()).on("exit", (code, signal) => stop(gone(code, signal)));
+  child.stdin.on("error", () => stop());
   c.arm = () => { clearTimeout(timer); const [id, p] = pending.entries().next().value ?? []; if (p && late === undefined) timer =
-  setTimeout(()=>{late=id;stall=setTimeout(stop,60000);if(!/^(done|approve|confirm|turn-ended)$/.test(p.op))p.reject(Object.assign(new Error(miss(p.op)), {
+  setTimeout(()=>{late=id;stall=setTimeout(stop,60000,dead);if(!/^(done|approve|confirm|turn-ended)$/.test(p.op))p.reject(Object.assign(new Error(miss(p.op)), {
   late:true })); },p.timeout); }; lines.on("line",line=>{ if(c!==core||c.failure)return; try { const r=JSON.parse(line),p=pending.get(r?.id),head=r?.id===
-  pending.keys().next().value; if(!p||(late!=null&&r.id!==late))return stop(); if("replyTimeoutMs" in r||"phase" in r||"stage" in r){const ms=r.replyTimeoutMs,
-  phase="phase" in r,stage="stage" in r; if(!head||!Number.isInteger(ms)||ms<=0||ms>2147483647||p.budgetPhase===2||(phase?(stage||r.phase!=="publication"||
-  !p.canPublish):(stage?!["git","issue","judge"].includes(r.stage):p.budgetPhase!==0)))return stop();p.budgetPhase=phase?2:1;p.timeout=ms;if(late!=null){
-  clearTimeout(stall);stall=setTimeout(stop,ms);}else c.arm();return;}if(late!=null){clearTimeout(stall);late=undefined;}notices.clear();pending.delete(r.id);
-  if(head)c.arm();try{p.after?.(r)}catch{}p.resolve(r);}catch{stop();}});};start();const connection=async()=>{
+  pending.keys().next().value; if(!p||(late!=null&&r.id!==late))return stop(bad); if("replyTimeoutMs" in r||"phase" in r||"stage" in r){
+  const ms=r.replyTimeoutMs,phase="phase" in r,stage="stage" in r; if(!head||!Number.isInteger(ms)||ms<=0||ms>2147483647||p.budgetPhase===2||
+  (phase?(stage||r.phase!=="publication"||!p.canPublish):(stage?!["git","issue","judge"].includes(r.stage):p.budgetPhase!==0)))return stop(bad);
+  p.budgetPhase=phase?2:1;p.timeout=ms;if(late!=null){
+  clearTimeout(stall);stall=setTimeout(stop,ms,dead);}else c.arm();return;}if(late!=null){clearTimeout(stall);late=undefined;}notices.clear();
+  pending.delete(r.id);if(head)c.arm();try{p.after?.(r)}catch{}p.resolve(r);}catch{stop(bad);}});};start();const connection=async()=>{
   if(core.failure&&!abort.signal.aborted&&Date.now()-core.failedAt>=5000)start();const c=core;await c.ready;return c;};const ask=async(session,op,args={},c,
   after)=>{c??=await connection();if(c.failure)throw c.failure;const id=++serial,{pending}=c;return new Promise((resolve,reject)=>{pending.set(id,{op,after,
   resolve,reject,budgetPhase:0,timeout:10000,canPublish:/^(start|done)$/.test(op)});if(pending.size===1)c.arm();c.child.stdin.write(JSON.stringify({...args,id,
