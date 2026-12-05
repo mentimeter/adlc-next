@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener},
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
@@ -185,6 +185,7 @@ struct IssueTools(adlc_conformance::fixture::Scratch);
 impl IssueTools {
     fn new() -> Self {
         use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::path::PathBuf;
 
         // Only these tools are on PATH, so a failed fixture lookup cannot run a real gh.
         let dir = adlc_conformance::fixture::Scratch::temp("issue-tools");

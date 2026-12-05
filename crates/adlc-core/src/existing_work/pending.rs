@@ -154,6 +154,7 @@ fn folder(repo: &Repo, session: &str) -> Result<(PathBuf, String), Refusal> {
     ] {
         let parent = dir.clone();
         dir.push(name);
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {

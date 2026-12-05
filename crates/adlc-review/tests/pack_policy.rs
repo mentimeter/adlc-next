@@ -18,6 +18,7 @@ fn vector_repo(v: &Value) -> Option<Repo> {
     for (path, text) in v["base"].as_object().into_iter().flatten() {
         repo.write(path, text.as_str().unwrap());
     }
+    #[cfg_attr(not(unix), allow(clippy::never_loop))]
     for (path, target) in v["baseSymlinks"].as_object().into_iter().flatten() {
         #[cfg(unix)]
         {

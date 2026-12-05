@@ -41,6 +41,7 @@ impl Scratch {
                 .unwrap_or_default()
                 .as_nanos();
             let path = temp.join(format!("adlc-ssh-{}-{stamp}-{attempt}", std::process::id()));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

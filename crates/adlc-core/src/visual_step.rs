@@ -220,6 +220,7 @@ pub(crate) fn sentence(dir: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 mod tests {
     use super::*;
     use crate::testutil::{git, temp_repo};

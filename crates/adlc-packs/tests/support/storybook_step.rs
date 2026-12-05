@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 const BUTTON: &str = "export const Button = () => <button>Save</button>;\n";
 const STORY: &str = "import { Button } from './Button';\nexport default { component: Button };\n";
+#[cfg_attr(not(unix), allow(dead_code))]
 const BROKEN: &str = "import { Button } from './Button';\nBROKEN\n";
 
 /// A scenario whose base holds `files` and the `packs` value, with the language pack checks

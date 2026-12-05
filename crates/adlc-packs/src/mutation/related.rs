@@ -822,6 +822,7 @@ fn with_dependents(
 
 /// The related command for each file whose related baseline passed.
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare(
     top: &Path,

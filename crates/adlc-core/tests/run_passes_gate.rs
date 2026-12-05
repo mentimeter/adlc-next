@@ -1,3 +1,5 @@
+// Several helpers serve only the Unix tests in this file.
+#![cfg_attr(not(unix), allow(dead_code))]
 #[path = "support/existing_steps.rs"]
 mod existing_steps;
 #[path = "../../adlc-evidence/tests/support/repo.rs"]
@@ -6250,6 +6252,7 @@ fn git_in(dir: &std::path::Path, args: &[&str], input: Option<&[u8]>) -> String 
 
 /// The owner's keys, a synthetic ssh program that serves origin from the run's bare
 /// repository, and the owner's own clone. Keys are made at run time; none is committed.
+#[cfg(unix)]
 struct Owner {
     dir: adlc_conformance::fixture::Scratch,
     key: std::path::PathBuf,
@@ -6259,6 +6262,7 @@ struct Owner {
 
 const GITHUB_ORIGIN: &str = "ssh://git@github.com/example/project.git";
 
+#[cfg(unix)]
 impl Owner {
     /// `None` without ssh-keygen or script outside CI.
     fn new() -> Option<Self> {

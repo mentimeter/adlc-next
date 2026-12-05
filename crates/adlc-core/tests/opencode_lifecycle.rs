@@ -724,6 +724,7 @@ esac
     }
 }
 
+#[cfg(unix)]
 fn check_disabled_update(bed: &Bed, installed: &Path, shim: &str, output: std::process::Output) {
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8_lossy(&output.stdout).to_lowercase();

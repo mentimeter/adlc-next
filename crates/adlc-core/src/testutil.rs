@@ -1,5 +1,6 @@
 //! Helpers for the unit tests: unique folders and throwaway git repositories.
 
+#[cfg(unix)]
 use std::process::Command;
 
 pub use adlc_conformance::fixture::Scratch;

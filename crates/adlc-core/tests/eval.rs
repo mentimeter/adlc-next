@@ -1218,6 +1218,7 @@ fn serve_refuses_to_start_with_a_bad_eval_config() {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
 }
+#[cfg(unix)]
 #[test]
 fn serve_names_a_missing_ssh_keygen_without_usage_text() {
     let repo = support::scratch_repo("eval-no-ssh-keygen");
@@ -3196,6 +3197,7 @@ fn signers_files(pid: u32) -> Vec<PathBuf> {
         .collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn start_removes_only_stale_signer_files() {
     if adlc_conformance::test_env::skip_without_ssh_keygen("start_removes_only_stale_signer_files")

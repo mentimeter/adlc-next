@@ -548,6 +548,7 @@ fn a_recorded_claude_code_session_without_the_harness_marker_is_refused() {
     let head = planted("head");
     fs::create_dir(head.join(".git")).unwrap();
     fs::write(head.join(".git/HEAD"), "").unwrap();
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut forms = vec![empty, head];
     #[cfg(unix)]
     {

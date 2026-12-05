@@ -1620,9 +1620,9 @@ mod opencode_data {
             );
         }
         let target = register(&dir, port, pid(), None);
-        let link = dir.join("link.json");
         #[cfg(unix)]
         {
+            let link = dir.join("link.json");
             std::os::unix::fs::symlink(&target, &link).unwrap();
             assert_eq!(opencode::load_at(&link, &ids), None);
             let fifo = dir.join("fifo.json");
