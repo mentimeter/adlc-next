@@ -55,11 +55,19 @@ impl Engine {
             return reply;
         }
         // Only the core's own routes record an answer's `source`, such as `prompt` for the
-        // native question hook. An agent request with one would pass for that route in the log.
-        if op == "answer" && obj.contains_key("source") {
-            return Err(bad_request(
-                "An `answer` request cannot set `source`: only the core records where an answer came from.",
-                "Send the answer again without `source`.",
+        // native question hook. The one exception is `proxy` (contract §12, "Proxy answers"),
+        // which the core checks against the run's trusted base before it records anything.
+        if crate::proxy_answer::request(op, obj)?.is_some()
+            && obj
+                .get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|id| {
+                    id.starts_with(crate::worktree::choice::PREFIX)
+                        || id.starts_with("existing-work-choice-")
+                })
+        {
+            return Err(crate::proxy_answer::not_allowed(
+                "choose where or whether a run starts",
             ));
         }
         if !OPS.contains(&op) {

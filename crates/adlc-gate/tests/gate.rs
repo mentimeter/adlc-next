@@ -4548,6 +4548,50 @@ fn a_person_approval_with_a_gate_record_shows_counts() {
     );
 }
 
+/// Section 12, "Proxy answers": a proxy answer counts only where the trusted base allows
+/// it, the report names it apart from a person's, and it never stands for a person.
+#[test]
+fn a_proxy_answer_counts_only_where_the_base_allows_it_contract() {
+    let record = json!({"schema":"adlc.gate-record/1","counts":{"person":1,"policy":0,"proxy":1},"decisions":[]});
+    let allowed = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"allowed"}}"#;
+    let report = policy_report(allowed, "person", Some(record.clone()), Mode::Enforce);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report.text.contains(
+            "Human gates: 1 decided by a person, 0 by the policy, 1 answered by a proxy, not a person.\n"
+        ),
+        "{}",
+        report.text
+    );
+    let off = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","proxyAnswers":"off"}}"#;
+    for config in [POLICY_SIGNED, off] {
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let report = policy_report(config, "person", Some(record.clone()), mode);
+            assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
+            assert!(
+                report.text.contains("- A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.\n"),
+                "{}",
+                report.text
+            );
+        }
+    }
+    // A record without a proxy answer keeps its report line.
+    let report = policy_report(
+        allowed,
+        "person",
+        Some(gate_record(json!([]))),
+        Mode::Enforce,
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(
+        report
+            .text
+            .contains("Human gates: 1 decided by a person, 0 by the policy.\n"),
+        "{}",
+        report.text
+    );
+}
+
 #[test]
 fn a_paths_cap_names_the_changed_path_and_the_gate() {
     let config = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"standard","paths":[{"paths":["src.rs"],"gate":"person"}]}}"#;

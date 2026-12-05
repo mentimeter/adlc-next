@@ -247,8 +247,13 @@ fn verify_scoped(
             (Some(id), count) => format!(", {count} under grant {}", report::name(id)),
             (None, count) => format!(", {count} under a grant"),
         };
+        // A proxy answer is never a person's, so the report names it apart.
+        let proxy = match record.counts.proxy {
+            0 => String::new(),
+            count => format!(", {count} answered by a proxy, not a person"),
+        };
         text.push_str(&format!(
-            "Human gates: {} decided by a person, {} by the policy{granted}.\n",
+            "Human gates: {} decided by a person, {} by the policy{granted}{proxy}.\n",
             record.counts.person, record.counts.policy
         ));
         for decision in &record.decisions {

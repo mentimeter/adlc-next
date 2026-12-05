@@ -77,6 +77,13 @@ fn entry(st: &RunState, answer: &Answer, retries: u32, refused: Vec<Value>) -> V
     entry.insert("id".into(), json!(id));
     entry.insert("kind".into(), json!(kind(st, id)));
     entry.insert("source".into(), json!(answer.by.as_str()));
+    if let Some(proxy) = st
+        .proxy_sources
+        .get(id)
+        .filter(|_| answer.by == AnswerBy::Proxy)
+    {
+        entry.insert("proxy".into(), json!(proxy));
+    }
     if let Some(question) = st.planning_questions.get(id) {
         entry.insert("question".into(), json!(question.text));
         if !question.options.is_empty() {

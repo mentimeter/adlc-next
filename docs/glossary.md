@@ -38,6 +38,7 @@ Each term has one meaning in these docs.
 | **Pack** | A folder of data that teaches the core a language or a set of rules. It holds no program code. |
 | **Planner** | An AI subagent that writes the ticket and the spec. |
 | **Policy** | The organisation's settings. A policy can set a value and lock it. |
+| **Proxy answer** | An answer that a relayed proxy, such as an advisor session, gives to a planner question in place of the owner. Only a dogfood repository that allows it takes one, and it never counts as a person's answer. See [the contract](contract.md#proxy-answers). |
 | **Refusal** | The core's answer when a check fails. It always comes with a next action. |
 | **Reviewer** | An AI role that looks for problems in a diff, with one focus, such as security or tests. |
 | **Rule pack** | Data that adds review rules, for example for accessibility. |

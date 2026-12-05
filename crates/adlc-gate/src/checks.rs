@@ -1574,6 +1574,24 @@ fn human_gate_record(
         .filter(|decision| decision["by"] == "policy")
         .filter_map(|decision| decision["id"].as_str())
         .collect();
+    // A proxy answer counts only where the trusted base allows it (contract §12, "Proxy
+    // answers"). It is never a person's answer.
+    let by_proxy = ticket["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|decision| decision["by"] == "proxy");
+    if (by_proxy
+        || record
+            .as_ref()
+            .is_some_and(|record| record.counts.proxy > 0))
+        && !policy
+            .human_gates
+            .as_ref()
+            .is_some_and(|table| table.proxy_answers_allowed)
+    {
+        violations.push("A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.".into());
+    }
     let Some(record) = record else {
         if policy_approved || !by_policy.is_empty() {
             violations.push("The human gate policy decided for this run, but its closing statement has no gate-record; a person must decide in a new run.".into());
