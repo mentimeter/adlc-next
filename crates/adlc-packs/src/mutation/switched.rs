@@ -158,13 +158,22 @@ fn units(form: &manifest::Switch, output: &str) -> Vec<Vec<String>> {
     found
 }
 
-/// The records of a reach file: each mutant number with the program that reached it. `None`
-/// when the file holds a line without a number, or no whole last line, so a part of it may
-/// be lost.
-fn reached(path: &Path) -> Option<BTreeSet<(u64, String)>> {
+/// One line of a reach record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Line {
+    number: u64,
+    /// The name of the thread that reached the switch. Empty for a thread without a name.
+    test: String,
+    program: String,
+}
+
+/// The lines of a reach file. A line is `<number>\t<thread name>\t<program>`, or, without a
+/// tab, `<number> <program>` with no thread name. `None` when the file holds a line without
+/// a number, or no whole last line, so a part of it may be lost.
+fn lines(path: &Path) -> Option<Vec<Line>> {
     let text = match fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes).ok()?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(BTreeSet::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
         Err(_) => return None,
     };
     if !text.is_empty() && !text.ends_with('\n') {
@@ -172,10 +181,46 @@ fn reached(path: &Path) -> Option<BTreeSet<(u64, String)>> {
     }
     text.lines()
         .map(|line| {
-            let (number, program) = line.split_once(' ').unwrap_or((line, ""));
-            Some((number.parse::<u64>().ok()?, program.to_owned()))
+            let (number, test, program) = match line.split_once('\t') {
+                Some((number, rest)) => {
+                    let (test, program) = rest.split_once('\t')?;
+                    (number, test, program)
+                }
+                None => {
+                    let (number, program) = line.split_once(' ').unwrap_or((line, ""));
+                    (number, "", program)
+                }
+            };
+            Some(Line {
+                number: number.parse::<u64>().ok()?,
+                test: test.to_owned(),
+                program: program.to_owned(),
+            })
         })
         .collect()
+}
+
+/// The records of a reach file: each mutant number with the program that reached it. `None`
+/// as for [`lines`].
+fn reached(path: &Path) -> Option<BTreeSet<(u64, String)>> {
+    Some(
+        lines(path)?
+            .into_iter()
+            .map(|line| (line.number, line.program))
+            .collect(),
+    )
+}
+
+/// True when `name` is a test that `passed` names. A test runner names the thread of each
+/// test after the test, and a passed-test line may add words after the name, such as
+/// ` - should panic`. `main` is the first thread of any program, so it never names a test.
+pub(crate) fn names_test(name: &str, passed: &BTreeSet<String>) -> bool {
+    !name.is_empty()
+        && name != "main"
+        && passed.iter().any(|test| {
+            test.strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        })
 }
 
 fn numbers_of(records: &BTreeSet<(u64, String)>) -> BTreeSet<u64> {
@@ -1041,9 +1086,78 @@ fn stages(
             save_record(ctx.state, record)?;
             advanced = true;
         }
+        if !record["commands"][command]["testMap"].is_object() {
+            // The test map: for each mutant, the single tests that reached it in the runs of
+            // the units. It runs nothing, and reads the records of the reach map again.
+            let map = test_map(
+                &layout,
+                &listed,
+                &record["commands"][command]["reach"],
+                stop,
+            );
+            record["commands"][command]["testMap"] = map;
+            save_record(ctx.state, record)?;
+        }
     }
     record["status"] = json!("ready");
     Ok(Stages::Done)
+}
+
+/// The test map of one full command. A mutant is in `tests` when every line of every unit's
+/// record for it names a test that passed in that unit. Any other line puts it in
+/// `unattributed`: a thread without a test's name, such as a thread or a program that a
+/// test starts. `select` holds the pack's words that run named tests alone, and is `null`
+/// when they cannot name a test. `complete` is false when a unit did not pass alone or its
+/// record cannot be read whole. Then no mutant is decided by single tests.
+fn test_map(
+    layout: &Layout,
+    listed: &[Vec<String>],
+    reach: &Value,
+    stop: &manifest::StopAt,
+) -> Value {
+    let mut tests = BTreeMap::<u64, BTreeSet<String>>::new();
+    let mut unattributed = BTreeSet::new();
+    let units = reach["units"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut complete = units.len() == listed.len();
+    for unit in units {
+        let token = listed
+            .iter()
+            .position(|select| json!(select) == unit["select"])
+            .map(|index| (index + 1).to_string());
+        let passed = serde_json::from_value::<BTreeSet<String>>(unit["passedTests"].clone()).ok();
+        let (Some(token), Some(passed), true) = (token, passed, unit["passed"] == true) else {
+            complete = false;
+            continue;
+        };
+        let Some(lines) = lines(&layout.reach(&token)) else {
+            complete = false;
+            continue;
+        };
+        for line in lines {
+            if names_test(&line.test, &passed) {
+                tests.entry(line.number).or_default().insert(line.test);
+            } else {
+                unattributed.insert(line.number);
+            }
+        }
+    }
+    for number in &unattributed {
+        tests.remove(number);
+    }
+    let select = stop
+        .alone
+        .iter()
+        .any(|word| word == "{test}")
+        .then(|| stop.alone.clone());
+    json!({
+        "complete": complete,
+        "select": select,
+        "tests": tests
+            .into_iter()
+            .map(|(number, names)| (number.to_string(), names))
+            .collect::<BTreeMap<_, _>>(),
+        "unattributed": unattributed,
+    })
 }
 
 /// How the switched build decides one mutant.
@@ -1053,13 +1167,45 @@ pub(crate) struct Plan {
     pub number: u64,
     /// The full command of the mutant's file.
     pub full: String,
-    /// The reach record. Its command runs only the test units that reach the mutant.
+    /// The command that the words of one test follow to run it alone: the units that reach
+    /// the mutant when its record is complete, or else the full command.
+    pub alone: String,
+    /// The single tests that `reach.command` runs. Empty when it runs whole units.
+    pub tests: Vec<String>,
+    /// The reach record. Its command runs only the tests, or the units, that reach the mutant.
     pub reach: Reach,
 }
+
+/// The longest command that runs single tests. A longer one runs the units instead, so that
+/// no system limit on the length of a command line can cut it.
+pub(crate) const MAX_TESTS_COMMAND: usize = 32 * 1024;
 
 /// The numbers that a reach list holds.
 fn ids(value: &Value) -> Option<BTreeSet<u64>> {
     value.as_array()?.iter().map(Value::as_u64).collect()
+}
+
+/// The words that run the tests of `number` alone, after the command of its units, and those
+/// tests. `None` when the test map does not name every test that reached the mutant.
+fn by_tests(map: &Value, number: u64) -> Option<(String, Vec<String>)> {
+    if map["complete"] != true || ids(&map["unattributed"])?.contains(&number) {
+        return None;
+    }
+    let tests = serde_json::from_value::<Vec<String>>(map["tests"][number.to_string()].clone())
+        .ok()
+        .filter(|tests| !tests.is_empty())?;
+    let select = serde_json::from_value::<Vec<String>>(map["select"].clone()).ok()?;
+    let mut words = Vec::new();
+    for word in &select {
+        if word == "{test}" {
+            for test in &tests {
+                words.push(related::literal(test)?);
+            }
+        } else {
+            words.push(related::literal(word)?);
+        }
+    }
+    Some((words.join(" "), tests))
 }
 
 /// The plan of each pending mutant that stands behind a switch of a ready build.
@@ -1100,21 +1246,35 @@ pub(crate) fn plans(
                 && ids(&saved["reach"]["unattributed"]).is_some_and(|none| !none.contains(&number))
                 && ids(&saved["reach"]["outside"])
                     .is_some_and(|outside| !outside.contains(&number));
-            let reaching = if complete && count > 0 {
+            let units_command = if complete && count > 0 {
                 Some(coverage::with_words(command, keep, &words)?)
             } else {
                 None
+            };
+            // With a complete record, the mutant runs only the single tests that reached it,
+            // when the test map names each of them. Otherwise it runs the units.
+            let single = units_command.as_ref().and_then(|units| {
+                let (select, tests) = by_tests(&saved["testMap"], number)?;
+                let command = format!("{units} {select}");
+                (command.len() <= MAX_TESTS_COMMAND).then_some((command, tests))
+            });
+            let (reaching, tests) = match single {
+                Some((command, tests)) => (Some(command), tests),
+                None => (units_command.clone(), Vec::new()),
             };
             Some((
                 mutant.id.clone(),
                 Plan {
                     number,
                     full: command.to_owned(),
+                    alone: units_command.unwrap_or_else(|| command.to_owned()),
                     reach: Reach {
                         units: count,
+                        tests: (!tests.is_empty()).then_some(tests.len()),
                         complete,
                         command: reaching,
                     },
+                    tests,
                 },
             ))
         })
@@ -1334,21 +1494,23 @@ impl Build {
 
 impl CommandRunner<'_> {
     /// One test command on the switched copy. `stop` names the full command whose baseline
-    /// gives the tests that may stop the run.
+    /// gives the tests that may stop the run, and the command that `command` holds before the
+    /// pack's words that run single tests. The pack's line form must hold for that command.
     fn run_on_copy(
         &mut self,
         file: &str,
         command: &str,
         timeout: Duration,
-        stop: Option<&str>,
-    ) -> Result<(command::Ran, Option<String>), MutatorError> {
+        stop: Option<(&str, &str)>,
+    ) -> Result<(command::Ran, command::Watched), MutatorError> {
         let build = self.switched.as_ref().expect("switched build");
         let watch = self
             .packs
             .iter()
             .find(|pack| pack.owns(file))
-            .and_then(|pack| stop_at(std::slice::from_ref(pack), command))
-            .zip(stop.and_then(|full| build.passed.get(full)))
+            .zip(stop)
+            .and_then(|(pack, (_, before))| stop_at(std::slice::from_ref(pack), before))
+            .zip(stop.and_then(|(full, _)| build.passed.get(full)))
             .map(|(stop, passed)| command::Watch::Stop(stop.clone(), passed.clone()));
         let env = build
             .env
@@ -1364,7 +1526,6 @@ impl CommandRunner<'_> {
         };
         let copy = build.layout.copy.clone();
         command::run_test_watched_with_env(&copy, command, &limits, watch, &env)
-            .map(|(ran, watched)| (ran, watched.stopped))
             .map_err(|error| crate::setup::program(error, None, "Test command", false))
             .map_err(|error| self.capture_error(error))
     }
@@ -1412,15 +1573,28 @@ impl CommandRunner<'_> {
             match decide(&seen) {
                 Decision::Run => {
                     set(&plan.number.to_string())?;
-                    let ran = self.run_on_copy(&mutant.file, &command, left, Some(&plan.full));
+                    // A run of single tests adds only the pack's words that run one test
+                    // alone, so the pack's lines hold as for the command of the units.
+                    let before = if plan.tests.is_empty() {
+                        command.as_str()
+                    } else {
+                        plan.alone.as_str()
+                    };
+                    let ran =
+                        self.run_on_copy(&mutant.file, &command, left, Some((&plan.full, before)));
                     set(OFF)?;
-                    let (ran, stopped) = ran?;
-                    seen.run = Some(match (ran.exit, stopped) {
+                    let (ran, watched) = ran?;
+                    // A run of single tests proves nothing unless each of them passed in it.
+                    let each_ran = plan
+                        .tests
+                        .iter()
+                        .all(|test| names_test(test, &watched.passed));
+                    seen.run = Some(match (ran.exit, watched.stopped) {
                         (_, Some(stopped)) => {
                             line = Some(stopped);
                             SwitchRun::FailedBaselineTest
                         }
-                        (Exit::Code(0), None) => SwitchRun::Passed,
+                        (Exit::Code(0), None) if each_ran => SwitchRun::Passed,
                         (Exit::TimedOut, None) => {
                             // Only a run with the full limit says that the mutant hangs.
                             seen.cut = timeout < limit;
@@ -1437,13 +1611,13 @@ impl CommandRunner<'_> {
                         continue;
                     }
                     set(&plan.number.to_string())?;
-                    let failed = self.failed_alone_on_copy(&mutant.file, &command, line, left);
+                    let failed = self.failed_alone_on_copy(&mutant.file, &plan.alone, line, left);
                     set(OFF)?;
                     seen.fails_alone_on = Some(failed?);
                 }
                 Decision::AloneOff => {
                     let line = line.as_deref().expect("stopped line");
-                    let Some((alone, passed)) = self.alone(&mutant.file, &command, line) else {
+                    let Some((alone, passed)) = self.alone(&mutant.file, &plan.alone, line) else {
                         seen.passes_alone_off = Some(false);
                         continue;
                     };
@@ -1538,6 +1712,12 @@ pub(crate) fn summary(result: &Value) -> String {
             .filter(|mutant| mutant["path"] == path)
             .count()
     };
+    let single = result["mutants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|mutant| mutant["path"] == "switch" && mutant["reach"]["tests"].is_u64())
+        .count();
     let mut text = format!(
         " Switched build: {} decided by the tests that reach the mutant, {} by the whole command on the switched build, {} the classic way, {} ms to build and measure.",
         count("switch"),
@@ -1545,6 +1725,11 @@ pub(crate) fn summary(result: &Value) -> String {
         count("classic"),
         record["ms"].as_u64().unwrap_or(0)
     );
+    if single > 0 {
+        text.push_str(&format!(
+            " {single} of them ran only the single tests that reach the mutant."
+        ));
+    }
     if let Some(note) = record["note"].as_str() {
         text.push_str(&format!(" Switched build not used: {note}"));
     }

@@ -894,6 +894,7 @@ fn a_switched_mutant_is_decided_without_a_write_to_the_source() {
                     DecidedBy::Switch,
                     Some(Reach {
                         units: 2,
+                        tests: None,
                         complete: true,
                         command: Some("run two".into()),
                     }),

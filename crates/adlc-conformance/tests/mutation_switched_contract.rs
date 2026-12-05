@@ -70,6 +70,13 @@ fn switched_contract_matches_the_rust_pack() {
         );
         assert!(template.contains("\"{dir}/reach/{unit}\""), "{template}");
         assert!(template.contains("\"none\""), "{template}");
+        // In record mode, each thread writes its name once, so the core can name the test.
+        assert!(
+            template.contains("::std::thread::current()")
+                && template.contains("::std::thread_local!")
+                && template.contains("format!(\"{id}\\t{}\\t{}\\n\""),
+            "{template}"
+        );
         assert!(template.contains("::std::process::abort()"), "{template}");
         assert!(!template.contains('\n'));
         for placeholder in ["{id}", "{mutated}", "{original}"] {
@@ -145,6 +152,16 @@ fn switched_contract_states_each_verdict_rule() {
         "the core takes no sample of the mutants.",
         "Each attempted mutant of a file with a switch form records `path`, the path that decided it",
         "The mutants of a switched build run one after the other, never in worker copies.",
+        "Each thread that reaches it appends one line to a reach record, once: the mutant's number, the name of the thread and the path of the program, with a tab between them.",
+        "A line of a unit's record **names a test** when its thread name is the name of a test that passed in that unit's run.",
+        "The name `main` never names a test, because it is the name of the first thread of any program.",
+        "A mutant is in `tests`, with the names of its tests, when every line of every unit's record for it names a test.",
+        "The units of such a mutant still run, when its reach record is complete.",
+        "Then no mutant runs single tests.",
+        "When the test map names every test that reached the mutant, the command of its units runs only those tests.",
+        "so a test whose name starts another name runs alone.",
+        "This run proves a survivor only when it shows the passed-test line of each of those tests. Otherwise the classic path decides.",
+        "A test that a kill needs runs alone after the command of the units, as before.",
     ] {
         assert!(section.contains(rule), "contract must state: {rule}");
     }
@@ -154,6 +171,8 @@ fn switched_contract_states_each_verdict_rule() {
         "**The switch and the tests.**",
         "That can add a survivor, never a kill.",
         "**Tests that cannot run alone.**",
+        "**Tests that need another test.**",
+        "**Thread names.**",
         "**Files outside Git.**",
     ] {
         assert!(limits.contains(limit), "contract must state: {limit}");
@@ -194,6 +213,9 @@ fn switched_contract_names_its_checks() {
                 "rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build",
                 "rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides",
                 "rust_tests_that_need_a_git_clone_pass_on_the_copy",
+                "rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs",
+                "rust_test_that_panics_in_setup_keeps_its_reach",
+                "rust_test_whose_name_starts_another_name_runs_alone",
                 "rust_switched_path_never_writes_the_source",
             ][..],
         ),
@@ -217,6 +239,13 @@ fn switched_contract_names_its_checks() {
                 "a_run_that_proves_nothing_goes_the_classic_way",
                 "the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs",
                 "a_saved_outcome_of_the_switched_build_needs_that_build",
+                "each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run",
+                "a_test_whose_name_starts_another_name_runs_alone_by_its_exact_name",
+                "a_test_that_starts_a_child_or_a_thread_keeps_its_reach_and_its_units_run",
+                "a_test_that_panics_in_setup_keeps_its_reach",
+                "an_incomplete_record_runs_the_whole_command_and_no_single_test",
+                "a_run_of_single_tests_without_their_result_lines_proves_nothing",
+                "the_test_map_is_a_stage_of_its_own",
             ][..],
         ),
         (

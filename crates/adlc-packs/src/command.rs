@@ -220,6 +220,11 @@ impl Capture {
                                 .is_some_and(|name| passed.contains(name))
                         {
                             self.watched.stopped = Some(line.to_owned());
+                        } else if let Some(name) = at.passed_name(line)
+                            && self.watched.passed.len() < WATCHED_NAMES
+                        {
+                            // The caller can check that each test it named did run.
+                            self.watched.passed.insert(name.to_owned());
                         }
                     }
                 }
@@ -349,7 +354,8 @@ const WATCHED_NAMES: usize = 200_000;
 pub(crate) enum Watch {
     /// Keep the names of passed tests and note any failed-test line. Never stops the run.
     Collect(crate::manifest::StopAt),
-    /// Stop at the first failed-test line that names one of these tests.
+    /// Stop at the first failed-test line that names one of these tests. Keep the names of
+    /// passed tests, up to the same bound as `Collect`.
     Stop(
         crate::manifest::StopAt,
         std::sync::Arc<std::collections::BTreeSet<String>>,

@@ -18,6 +18,9 @@ const RELATED: &str = "cargo test -p base";
 /// | `sized` | no test. A switch in its array length does not compile |
 /// | `cleared` | a program that `tests/child.rs` starts with a cleared environment |
 /// | `ordered` | `tests/order.rs`, in a test that fails when it runs alone |
+/// | `spawned` | a thread that a test of `tests/spawn.rs` starts |
+/// | `guarded` | `tests/setup.rs`, in a test that must panic and does so in its setup |
+/// | `exact` | `adds` in `tests/exact.rs`, which checks nothing. `adds_more` beside it is slow |
 fn workspace(
     name: &str,
     source: &str,
@@ -89,6 +92,21 @@ pub fn cleared(n: u32) -> u32 {
 pub fn ordered(n: u32) -> u32 {
     n + 7
 }
+
+pub fn spawned(n: u32) -> u32 {
+    n * 3
+}
+
+pub fn guarded(n: u32) -> u32 {
+    if n > 2 {
+        panic!(\"too big\");
+    }
+    n
+}
+
+pub fn exact(n: u32) -> u32 {
+    n + 11
+}
 ";
 const FEE: std::ops::RangeInclusive<u64> = 1..=6;
 const UNUSED: std::ops::RangeInclusive<u64> = 8..=13;
@@ -97,6 +115,11 @@ const LIMIT: std::ops::RangeInclusive<u64> = 22..=22;
 const SIZED: std::ops::RangeInclusive<u64> = 25..=25;
 const CLEARED: std::ops::RangeInclusive<u64> = 29..=31;
 const ORDERED: std::ops::RangeInclusive<u64> = 33..=35;
+const SPAWNED: std::ops::RangeInclusive<u64> = 37..=39;
+const GUARDED: std::ops::RangeInclusive<u64> = 41..=46;
+const EXACT: std::ops::RangeInclusive<u64> = 48..=50;
+/// How long `adds_more` takes. A mutant run that is shorter did not run it.
+const SLOW_MS: u64 = 4000;
 
 const FEES: &str = "#[test]\nfn heavy() {\n    assert_eq!(base::fee(31), 9);\n    assert_eq!(base::fee(30), 4);\n}\n";
 const WEAK: &str = "#[test]\nfn calls() {\n    let _ = base::rate(3);\n}\n";
@@ -143,6 +166,29 @@ fn needs_first() {
 }
 ";
 
+const SPAWN: &str = "#[test]
+fn in_thread() {
+    assert_eq!(std::thread::spawn(|| base::spawned(2)).join().unwrap(), 6);
+}
+";
+const SETUP: &str = "#[test]
+#[should_panic(expected = \"too big\")]
+fn rejects_big() {
+    base::guarded(3);
+}
+";
+/// `adds` is a prefix of `adds_more`, so only an exact filter runs `adds` alone.
+const EXACT_TESTS: &str = "#[test]
+fn adds() {
+    let _ = base::exact(20);
+}
+
+#[test]
+fn adds_more() {
+    std::thread::sleep(std::time::Duration::from_millis(4000));
+}
+";
+
 fn mutate(top: &Path) -> Value {
     let result = mutate_reply(
         &json!({"repo":top,"pack":"rust","testCommand":"cargo test","switched":true,
@@ -164,6 +210,9 @@ fn result() -> &'static Value {
                 ("weak.rs", WEAK),
                 ("child.rs", CHILD),
                 ("order.rs", ORDER),
+                ("spawn.rs", SPAWN),
+                ("setup.rs", SETUP),
+                ("exact.rs", EXACT_TESTS),
             ],
         );
         let result = mutate(&scratch.path);
@@ -201,8 +250,11 @@ fn rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them() {
         [
             vec!["--lib".to_owned()],
             vec!["--test".to_owned(), "child".to_owned()],
+            vec!["--test".to_owned(), "exact".to_owned()],
             vec!["--test".to_owned(), "fees".to_owned()],
             vec!["--test".to_owned(), "order".to_owned()],
+            vec!["--test".to_owned(), "setup".to_owned()],
+            vec!["--test".to_owned(), "spawn".to_owned()],
             vec!["--test".to_owned(), "weak".to_owned()],
         ]
     );
@@ -215,14 +267,15 @@ fn rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them() {
             .all(|unit| unit["passed"] == true),
         "{saved}"
     );
-    // Each mutant of `fee` ran only `tests/fees.rs`, with the switch on, and that test
-    // killed it. No mutant of `fee` was written into the source.
+    // Each mutant of `fee` ran only the test `heavy` of `tests/fees.rs`, with the switch on,
+    // and that test killed it. No mutant of `fee` was written into the source.
     for mutant in on_lines(result, FEE) {
         assert_eq!(mutant["outcome"], "killed", "{mutant}");
         assert_eq!(mutant["path"], "switch", "{mutant}");
         assert_eq!(
             mutant["reach"],
-            json!({"units":1,"complete":true,"command":"cargo test -p base --test fees"}),
+            json!({"units":1,"tests":1,"complete":true,
+                "command":"cargo test -p base --test fees -- --exact heavy"}),
             "{mutant}"
         );
         assert_eq!(mutant["stoppedAt"], "test heavy ... FAILED", "{mutant}");
@@ -323,7 +376,8 @@ fn rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_bui
         // with the switch off, so the switched build proves nothing.
         assert_eq!(
             mutant["reach"],
-            json!({"units":1,"complete":true,"command":"cargo test -p base --test order"}),
+            json!({"units":1,"tests":1,"complete":true,
+                "command":"cargo test -p base --test order -- --exact needs_first"}),
             "{mutant}"
         );
         assert!(has_switch(result, mutant));
@@ -357,6 +411,67 @@ fn rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_
         assert_eq!(mutant["command"], RELATED, "{mutant}");
         assert_eq!(mutant["tests"], "related", "{mutant}");
         assert_eq!(mutant["stoppedAt"], "test parent ... FAILED", "{mutant}");
+    }
+}
+
+#[test]
+fn rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs() {
+    let result = result();
+    let map = &result["switched"]["commands"][RELATED]["testMap"];
+    for mutant in on_lines(result, SPAWNED) {
+        // The thread has no test's name, so no single test stands for its reach. The record
+        // of the unit is complete, so the unit runs.
+        let number = &result["switched"]["numbers"][mutant["id"].as_str().unwrap()];
+        assert!(
+            map["unattributed"].as_array().unwrap().contains(number),
+            "{map}"
+        );
+        assert_eq!(
+            mutant["reach"],
+            json!({"units":1,"complete":true,"command":"cargo test -p base --test spawn"}),
+            "{mutant}"
+        );
+        assert_eq!(mutant["outcome"], "killed", "{mutant}");
+        assert_eq!(mutant["path"], "switch", "{mutant}");
+    }
+}
+
+#[test]
+fn rust_test_that_panics_in_setup_keeps_its_reach() {
+    let result = result();
+    let mutants = on_lines(result, GUARDED);
+    for mutant in mutants.iter().filter(|mutant| has_switch(result, mutant)) {
+        // The test panics on purpose, after it reached the switch. Its record names it.
+        assert_eq!(
+            mutant["reach"],
+            json!({"units":1,"tests":1,"complete":true,
+                "command":"cargo test -p base --test setup -- --exact rejects_big"}),
+            "{mutant}"
+        );
+    }
+    // `n >= 2` still panics with 3, so the single test lets that mutant survive.
+    assert!(
+        mutants.iter().any(|mutant| mutant["outcome"] == "survived"
+            && mutant["path"] == "switch"
+            && mutant["reach"]["tests"] == 1),
+        "{mutants:?}"
+    );
+}
+
+#[test]
+fn rust_test_whose_name_starts_another_name_runs_alone() {
+    let result = result();
+    for mutant in on_lines(result, EXACT) {
+        assert_eq!(
+            mutant["reach"],
+            json!({"units":1,"tests":1,"complete":true,
+                "command":"cargo test -p base --test exact -- --exact adds"}),
+            "{mutant}"
+        );
+        assert_eq!(mutant["outcome"], "survived", "{mutant}");
+        assert_eq!(mutant["path"], "switch", "{mutant}");
+        // `adds_more` did not run with the mutant: it takes longer than the whole run.
+        assert!(mutant["ms"].as_u64().unwrap() < SLOW_MS, "{mutant}");
     }
 }
 

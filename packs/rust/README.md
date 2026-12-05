@@ -30,6 +30,8 @@ mutant costs one test run. [`rules.json`](rules.json) holds the text of the swit
   mutant runs the classic way: the core writes it into your source, rebuilds and restores the source.
 - A mutant that does not compile behind a switch also runs the classic way. An example is a number in an array
   length.
+- Each mutant runs only the tests that reached it, by their exact names (`-- --exact`). A test that reached the mutant
+  only from a thread or a program that it started runs its whole test target instead.
 - A crate without the standard library has no switch, because the switch reads a file.
 - [Switched build](../../docs/contract.md#mutation-switched-build) in the contract gives the rules.
 
