@@ -48,6 +48,19 @@ pub const PROJECT_ENV: &str = "ADLC_NEXT_PROJECT";
 pub const PROJECT_VERBS: &[&str] = &["start", "next", "done", "answer", "rebase"];
 /// The built-in Claude Code subagent type.
 pub const DEFAULT_AGENT: &str = "general-purpose";
+/// The Claude Code permission modes in which `AskUserQuestion` waits for a person.
+/// In any other mode, a missing or unknown one included, the prompt can return
+/// without a person, so the core records nothing from it (contract §8, "Owner
+/// questions under Claude Code"). `auto` is not one of them: a session in it can
+/// run with nobody there, and the prompt then returns a pick at once.
+pub const ATTENDED_MODES: &[&str] = &["default", "acceptEdits", "plan"];
+
+/// Whether the hook input's permission mode shows that a person answers the prompt.
+pub fn attended(input: &serde_json::Value) -> bool {
+    input["permission_mode"]
+        .as_str()
+        .is_some_and(|mode| ATTENDED_MODES.contains(&mode))
+}
 
 #[cfg(test)]
 mod tests;

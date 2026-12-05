@@ -292,6 +292,22 @@ fn check(
     session: &str,
     completed: &Value,
 ) -> Result<(Code, Value), String> {
+    let checked = bound(repo, st, session, completed)?;
+    // Fail closed: a prompt that can return without a person never acts.
+    match crate::native_question::unattended_reason(completed) {
+        Some(reason) => Err(reason),
+        None => Ok(checked),
+    }
+}
+
+/// The checks of [`check`] that bind the prompt to the pending request, without the
+/// check that a person could answer it.
+fn bound(
+    repo: &Repo,
+    st: &RunState,
+    session: &str,
+    completed: &Value,
+) -> Result<(Code, Value), String> {
     if !allowed_by_base(repo, st) {
         return Err("The trusted base does not allow a re-freeze through the prompt (humanGates.promptRefreeze).".into());
     }
@@ -408,11 +424,24 @@ fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String 
     }
 }
 
+/// The text for a re-freeze prompt that no person may have answered, for `reason`.
+/// The agent does not ask through the prompt again in this session.
+fn unattended(repo: &Repo, st: &RunState, reason: &str) -> String {
+    remember_refusal(repo, st, reason);
+    format!(
+        "adlc-next changed nothing from this prompt: {reason} Do not request the re-freeze through the prompt again in this session. Tell the owner in chat that the re-freeze needs their own answer in a prompt that Claude Code shows to them, and end your turn."
+    )
+}
+
 /// Handles one completed re-freeze prompt of `session`. Returns the text for the agent.
 pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> String {
-    if let Err(reason) = check(repo, st, session, completed) {
+    // A forged or stale prompt keeps its own reason.
+    if let Err(reason) = bound(repo, st, session, completed) {
         remember_refusal(repo, st, &reason);
         return format!("adlc-next changed nothing from this prompt: {reason} {AGAIN}");
+    }
+    if let Some(reason) = crate::native_question::unattended_reason(completed) {
+        return unattended(repo, st, &reason);
     }
     let text = completed["questions"][0]["question"]
         .as_str()

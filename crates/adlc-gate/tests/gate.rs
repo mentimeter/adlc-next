@@ -1,4 +1,5 @@
 mod support;
+use adlc_conformance::{schema, vectors};
 use adlc_evidence::*;
 use adlc_gate::*;
 use repo::{Repo, git, git_bytes};
@@ -6275,11 +6276,12 @@ fn reopen_report(
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
 ) -> Report {
-    reopen_report_until(approver, Some(public), rounds, items, remote, host, true)
+    reopen_report_until(approver, Some(public), rounds, items, remote, host, 0)
 }
 
-/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. When
-/// `certified` is false, the last round stops before its certificate.
+/// [`reopen_report`], with a base that lists no grant key when `public` is `None`. The
+/// chain leaves out its last `trim` statements: with 1, the last round stops before its
+/// certificate.
 fn reopen_report_until(
     approver: &str,
     public: Option<&str>,
@@ -6287,7 +6289,7 @@ fn reopen_report_until(
     items: &[&str],
     remote: impl Fn(u64, &str) -> Option<serde_json::Value>,
     host: &dyn HostVerifier,
-    certified_last: bool,
+    trim: usize,
 ) -> Report {
     let mut gates = json!({"level":"strict"});
     if let Some(public) = public {
@@ -6326,9 +6328,8 @@ fn reopen_report_until(
         steps.push(FEEDBACK_ROUND_STEP);
         steps.extend_from_slice(&STEPS[1..]);
     }
-    if !certified_last {
-        assert_eq!(steps.pop(), Some("certificate"));
-    }
+    assert!(trim < STEPS.len(), "a trim keeps the feedback round");
+    steps.truncate(steps.len() - trim);
     reuse_object_reads(|| {
         f.chain_steps_by(&steps, true, approver, |index, st| {
             if st.predicate.step == "plan-approval" {
@@ -6355,14 +6356,64 @@ fn reopen_report_until(
 #[test]
 fn a_feedback_round_without_its_own_certificate_fails_contract() {
     let items = ["review-comment-61"];
-    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, true);
+    let closed = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, 0);
     assert_eq!(closed.verdict, Verdict::Pass, "{}", closed.text);
-    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, false);
+    let open = reopen_report_until("person", None, 1, &items, |_, _| None, &RepoHost, 1);
     assert_eq!(open.verdict, Verdict::Fail, "{}", open.text);
     assert!(
         open.text.contains("feedback round has no certificate"),
         "{}",
         open.text
+    );
+}
+
+/// Checks each vector of `file` with `report`, which runs the gate on the vector's chain.
+fn gate_vectors(file: &str, text: &str, report: impl Fn(&vectors::Case) -> Report) {
+    let cases = vectors::parse(file, text).expect("read the gate vectors");
+    assert!(!cases.is_empty());
+    let mut failures = Vec::new();
+    for case in cases {
+        schema::check_vector(file, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let report = report(&case);
+        let expect = case.get("expect");
+        let verdict = match report.verdict {
+            Verdict::Pass => "pass",
+            Verdict::Fail => "fail",
+            _ => "other",
+        };
+        if verdict != expect["verdict"] {
+            failures.push(format!("{}: verdict {verdict}: {}", case.at(), report.text));
+        }
+        if let Some(finding) = expect["finding"].as_str()
+            && !report.text.contains(finding)
+        {
+            failures.push(format!("{}: no {finding:?}: {}", case.at(), report.text));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Section 10: the gate judges only the last certificate. The vectors pin a feedback
+/// round with its certificate, with its steps but no certificate, and with only its
+/// signed statement.
+#[test]
+fn feedback_round_vectors_pass() {
+    gate_vectors(
+        "gate/feedback-round.jsonl",
+        include_str!("../../../conformance/vectors/gate/feedback-round.jsonl"),
+        |case| {
+            let trim = match case.str("lastRound") {
+                "certified" => 0,
+                "checked" => 1,
+                // Only the signed feedback-round statement: none of the round's steps.
+                "signed" => STEPS.len() - 1,
+                other => panic!("{}: lastRound {other}", case.at()),
+            };
+            let rounds = case.get("rounds").as_u64().unwrap();
+            let items = ["review-comment-61"];
+            reopen_report_until("person", None, rounds, &items, |_, _| None, &RepoHost, trim)
+        },
     );
 }
 
@@ -6911,6 +6962,23 @@ fn only_the_latest_review_eval_counts_contract() {
     // The latest eval decides, so an earlier blocked eval does not fail the check.
     let later = team_rules_chain_with(Some(eval_report("block")), Some(eval_report("pass")), None);
     assert_eq!(later.verdict, Verdict::Pass, "{}", later.text);
+}
+
+/// Section 10: the review eval vectors. Each names the eval outcome on the review and
+/// on the later second-opinion statement, or `none` for no eval.
+#[test]
+fn review_eval_vectors_pass() {
+    gate_vectors(
+        "gate/review-eval.jsonl",
+        include_str!("../../../conformance/vectors/gate/review-eval.jsonl"),
+        |case| {
+            let report = |key| match case.str(key) {
+                "none" => None,
+                outcome => Some(eval_report(outcome)),
+            };
+            team_rules_chain_with(report("review"), report("secondOpinion"), None)
+        },
+    );
 }
 
 #[test]

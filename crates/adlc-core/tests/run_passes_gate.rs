@@ -1706,12 +1706,17 @@ fn ask_pre(call: &str, questions: &Value) -> Value {
 
 /// The text that the PostToolUse hook gives the agent for the person's `answer`.
 fn ask_post(run: &Run, call: &str, questions: &Value, answer: &str) -> String {
+    ask_post_in(run, call, questions, answer, "default")
+}
+
+/// As [`ask_post`], from a session in Claude Code permission mode `mode`.
+fn ask_post_in(run: &Run, call: &str, questions: &Value, answer: &str, mode: &str) -> String {
     let text = questions[0]["question"].as_str().unwrap();
     let reply = claude_hook(
         run,
         "post-tool-use",
         json!({"session_id":RUN_SESSION,"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
-            "tool_use_id":call,"tool_input":{"questions":questions},
+            "permission_mode":mode,"tool_use_id":call,"tool_input":{"questions":questions},
             "tool_response":{"questions":questions,"answers":{text: answer}}}),
     );
     reply["hookSpecificOutput"]["additionalContext"]
@@ -1915,6 +1920,22 @@ fn refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_
     let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
     let questions = unlock["nativeQuestion"]["args"]["questions"].clone();
     claude_hook(&run, "pre-tool-use", ask_pre("call-2", &questions));
+    // A prompt that no person may have answered changes nothing and keeps the code.
+    let unattended = ask_post_in(
+        &run,
+        "call-2",
+        &questions,
+        "Stop the run",
+        "bypassPermissions",
+    );
+    assert!(
+        unattended.contains("changed nothing from this prompt")
+            && unattended.contains("Do not request the re-freeze through the prompt again"),
+        "{unattended}"
+    );
+    let st: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
+    assert_eq!(st["status"], "open", "{st}");
     let stopped = ask_post(&run, "call-2", &questions, "Stop the run");
     assert!(stopped.contains("stopped the run"), "{stopped}");
     let st: Value =
@@ -5863,15 +5884,10 @@ fn reopen(
     )
 }
 
-/// A reopen whose local writes fail after its statement is signed leaves a finished run
-/// whose chain ends with the round. The next call completes the round from the
-/// statement's round evidence, once.
+/// A finished run whose reopen failed after its statement was signed: the chain ends with
+/// the round, and the run is still finished. Returns the run and its certified commit.
 #[cfg(unix)]
-#[test]
-fn a_reopen_stopped_after_signing_completes_at_the_next_call() {
-    if fixture::isolated("a_reopen_stopped_after_signing_completes_at_the_next_call") {
-        return;
-    }
+fn stopped_reopen() -> (Run, String) {
     let (run, _) = scoped_review_fixed();
     for next in ["static-checks", "mutation"] {
         assert_eq!(run.call(&["done"])["step"], next);
@@ -5896,6 +5912,20 @@ fn a_reopen_stopped_after_signing_completes_at_the_next_call() {
         adlc_evidence::FEEDBACK_ROUND_STEP
     );
     std::fs::remove_dir_all(&blocked).unwrap();
+    assert_eq!(run.state()["status"], "finished");
+    (run, certified)
+}
+
+/// A reopen whose local writes fail after its statement is signed leaves a finished run
+/// whose chain ends with the round. The next call completes the round from the
+/// statement's round evidence, once.
+#[cfg(unix)]
+#[test]
+fn a_reopen_stopped_after_signing_completes_at_the_next_call() {
+    if fixture::isolated("a_reopen_stopped_after_signing_completes_at_the_next_call") {
+        return;
+    }
+    let (run, certified) = stopped_reopen();
 
     // The next call reopens the run from the signed round.
     let packet = run.call(&["next"]);
@@ -5925,6 +5955,96 @@ fn a_reopen_stopped_after_signing_completes_at_the_next_call() {
     );
     let again = reopen(&run, &certified, &["review-comment-61"], true).unwrap_err();
     assert_eq!(again.code, "run-open");
+}
+
+/// Section 6: the reopen recovery vectors. Each stops a reopen after it signs, then makes
+/// one call. `next`, `done` and `status` complete the round once; a second reopen refuses
+/// and names `next`.
+#[cfg(unix)]
+#[test]
+fn reopen_recover_vectors_pass() {
+    if fixture::isolated("reopen_recover_vectors_pass") {
+        return;
+    }
+    const FILE: &str = "feedback/reopen-recover.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../conformance/vectors/feedback/reopen-recover.jsonl"),
+    )
+    .expect("read the reopen recovery vectors");
+    assert!(!cases.is_empty());
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let expect = case.get("expect");
+        let (run, certified) = stopped_reopen();
+        let refusal = match case.str("call") {
+            "reopen" => reopen(&run, &certified, &["review-comment-61"], true)
+                .err()
+                .map(|refusal| (refusal.code.to_owned(), refusal.next)),
+            call => {
+                let reply = run.call(&[call]);
+                reply["refusal"]["code"].as_str().map(|code| {
+                    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+                    (code.to_owned(), next.to_owned())
+                })
+            }
+        };
+        match (expect["refusal"].as_str(), &refusal) {
+            (Some(code), Some((actual, next))) => {
+                if code != actual {
+                    failures.push(format!("{}: refusal {actual}, not {code}", case.at()));
+                }
+                if let Some(text) = expect["nextIncludes"].as_str()
+                    && !next.contains(text)
+                {
+                    failures.push(format!("{}: next {next:?} has no {text:?}", case.at()));
+                }
+            }
+            (None, None) => {}
+            (expected, actual) => {
+                failures.push(format!(
+                    "{}: refusal {actual:?}, not {expected:?}",
+                    case.at()
+                ));
+            }
+        }
+        // The chain holds the one signed round: no call signs another.
+        let rounds = run
+            .chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+            .count();
+        if rounds != 1 {
+            failures.push(format!(
+                "{}: {rounds} feedback rounds in the chain",
+                case.at()
+            ));
+        }
+        // The round opened once: the run is open, with one round record and one event.
+        let opened = run.state()["status"] == "open";
+        let recorded = run.dir().join(adlc_core::reopen::ROUND_FILE).exists();
+        let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+        let events = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["event"] == "feedback-round" && event["recovered"] == true)
+            .count();
+        let actual = (opened, recorded, events);
+        let wanted = if expect["opened"] == true {
+            (true, true, 1)
+        } else {
+            (false, false, 0)
+        };
+        if actual != wanted {
+            failures.push(format!(
+                "{}: (open, round file, recovered events) {actual:?}, not {wanted:?}",
+                case.at()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// A person reopens a certified run for a feedback round. The round builds, checks and

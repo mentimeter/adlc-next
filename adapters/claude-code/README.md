@@ -259,6 +259,10 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   your answer to the core. The agent does not type it.
 - The core records an answer only when the prompt shows the core's exact question and options, and the question is
   still open. Otherwise it records nothing, and the agent asks again.
+- The prompt counts only in a permission mode where it waits for you: `default`, `acceptEdits` or `plan`. In any
+  other mode, such as `auto` or `bypassPermissions`, the prompt can return without you. The core then records
+  nothing, signs nothing and does not ask through the prompt again. The agent asks you in the chat, and you answer
+  there in your own words. For plan approval, use `adlc-next approve --remote` or the approval page.
 - A question that the prompt cannot show, such as a free-text question or one with more than four options, comes in
   the chat.
 - Plan approval: by default, the prompt only tells you that the plan waits. It approves nothing. Approve with

@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Duration;
 
 pub fn run(test: &str, bin: &Path, cwd: &Path, actions: &[Value]) -> Option<Vec<Value>> {
-    if crate::test_env::skip_without_program(test, "node", &["--version"], "Install Node 24.") {
+    if crate::test_env::skip_without_node(test) {
         return None;
     }
     let driver = crate::vectors::repo_root().join("adapters/opencode/test/drive.mjs");

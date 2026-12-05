@@ -394,6 +394,14 @@ pub(crate) fn certified_in(entries: &[(String, Vec<u8>)]) -> Result<(String, u64
             "This run took the minimal path, so it has no build step to reopen.",
             "Start a new run for the change that the feedback asks for.",
         )),
+        // A reopen stopped after it signed its round: `next` completes that round (§6).
+        Some(st) if st.predicate.step == FEEDBACK_ROUND_STEP => Err(for_owner(
+            "not-certified",
+            format!(
+                "The run's statement chain ends with feedback round {rounds}, which is not complete yet."
+            ),
+            "Run adlc-next next on the run's branch. It completes that round and opens the run again; do not reopen it again.",
+        )),
         _ => Err(for_owner(
             "not-certified",
             "The run's statement chain does not end with a certificate.",
