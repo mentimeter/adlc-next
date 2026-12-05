@@ -529,6 +529,17 @@ pub(crate) fn copy(
             fs::copy(&from, &to)?;
         }
     }
+    link_shared(&top, tree, modules)
+}
+
+/// Gives each shared folder in `tree` its own folder of links to the entries of the same
+/// folder in `top`, with its own empty cache folders. A folder that `tree` already has
+/// stays as it is.
+pub(crate) fn link_shared(
+    top: &Path,
+    tree: &Path,
+    modules: &[SharedFolder],
+) -> std::io::Result<()> {
     for folder in modules {
         let own = tree.join(&folder.at);
         if fs::symlink_metadata(&own).is_ok() {

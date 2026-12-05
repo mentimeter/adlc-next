@@ -3037,7 +3037,7 @@ The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutati
 A pack can build every mutant of the change at once. Each mutant is behind a **switch**: code that runs the
 replacement when that mutant is active, and the original otherwise. A mutant is then one test run with the switch
 set, without a rebuild. A pack turns this on with `switch` in a related form and a switch template for each rule. The
-Rust pack does.
+Rust and TypeScript packs do.
 
 The switched build never writes into the builder's tree. The **classic path** does: the core writes one mutant into the
 source, runs the full command and restores the source (see "Mutation: restoring the source"). Anything that the
@@ -3062,6 +3062,9 @@ state is in the Git folder (§13), so the copy is no part of the checkout.
   untracked, so a switched file shows no change that an unswitched file does not show. A `.git` that is not a folder
   is removed first, so the copy never names the repository of the checkout.
 - A file that already holds the same bytes is not written again. So a later build does not start over.
+- The installed folders that the pack's `mutation.parallel.shared` names, such as `node_modules`, are folders of links
+  to the builder's folders, as in a worker copy (see "Mutation: parallel workers"). Each of their cache folders is the
+  copy's own, and empty.
 - When the copy cannot be made, the switched build is not used. This holds also when Git does not list a mutated
   file, or when the path of the state folder holds a quote, a backslash, a brace, `$` or a control character. Such a
   character cannot stand in the text of a switch.
@@ -3078,6 +3081,16 @@ switch as its test.
 - With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
   variable.
 - With any other value, the switch is off and nothing is recorded.
+
+The template of the TypeScript pack reads the same file, with the same values:
+
+- It reads `active` once in each JavaScript realm, such as the realm of one test file, and keeps the value in a global
+  with the switch name.
+- It reads the file and appends its records with `node:fs`, which it gets from `process.getBuiltinModule`. Without
+  `node:fs`, the switch throws an error, so the run fails.
+- It reads the variable from `process.env`. A record line holds only the mutant's number, because every test process
+  is the same program.
+- A process that cannot write its record stops with `process.abort()`.
 
 **The switch name.** The name of the variable and of the folder that holds `active` is `ADLC_SWITCH_` and 16 random
 hexadecimal digits. The core chooses it for each cache key, after the tests are frozen and after the new-test lint
@@ -3103,11 +3116,14 @@ before the stages. So a `done` call that the step budget cuts in a stage does no
 - A new cache key gets a new name and a new copy, and keeps the build folder. So a call after new tests builds only
   what changed. The core removes the `switched` folder when the mutation step passes.
 
-**A mutant that does not compile behind a switch.** When the build fails, the core runs the pack's `syntaxCheck` on
-the copy, with the form's `check.args`. Each output line with `check.error` after `<file>:<line>:<column>` is an
-error. The core drops every mutant whose switch holds a reported line, writes the copy again without their switches
-and repeats the check. A dropped mutant is recorded in `dropped` and runs the classic path, so the full command decides
-it.
+**A mutant that does not compile behind a switch.** When the build fails, the core runs the check command on the copy,
+with the form's `check.args`. The check command is the form's `check.command`, or else the pack's `syntaxCheck`. Each
+output line with `check.error` after `<file>:<line>:<column>` or `<file>(<line>,<column>)` is an error. The core drops
+every mutant whose switch holds a reported line, writes the copy again without their switches and repeats the check.
+A dropped mutant is recorded in `dropped` and runs the classic path, so the full command decides it.
+
+- A switched file has many switches on one line. For a form with `files`, when switches hold the reported column, only
+  the innermost of them holds the error. Otherwise every switch on the reported line holds it.
 
 - The core runs at most 4 syntax checks for one cache key.
 - When the copy still does not pass, or no switch holds a reported line, or the copy passes the check and still does
@@ -3131,7 +3147,7 @@ it.
   holds the names from the runs that made the baseline.
 - When the baseline does not pass, the switched build is not used and every mutant runs the classic path.
 
-The pack needs `mutation.stopAt` and `syntaxCheck` for a switched build.
+The pack needs `syntaxCheck` for a switched build, and `mutation.stopAt` for a form without `files`.
 
 **The reach map.** The reach map says which test units reached each mutant in the baseline. A unit is a test program,
 as for covering tests. The map replaces the coverage measurement for the mutants that have a switch in a ready build.
@@ -3186,8 +3202,29 @@ mutant.
 The step summary names how many mutants each path decided, the time of the stages and, when the switched build is
 not used, the reason from `note`.
 
-The mutants of a switched build run one after the other, never in worker copies. The TypeScript pack has no switch
-form, so its mutants run as before.
+The mutants of a switched build run one after the other, never in worker copies.
+
+**A form with test files.** A runner that loads the source when a test runs needs no build. The TypeScript forms of
+Vitest and Jest name their test files with `files`, and these rules replace the build and the failed-test line:
+
+- **The check.** The runner does not check the types, so the check runs before any test runs on the copy. The
+  TypeScript check is `tsc --noEmit --pretty false`. So a mutant that does not type-check behind its switch is dropped
+  and runs the classic path.
+- **The units.** The full command runs once with the switch off and the record `0`. Each test file in its whole,
+  passing report is a unit. A file of a named project is no unit. When the run does not pass, the switched build is not
+  used. The run is also the baseline of the whole command, and `listed` holds its passed test files.
+- **A unit's command.** The form's `files` words stand in place of the form's `args`, after the same words as the full
+  command and before its kept options. `{files}` stands for the test files, one word each. A form with `files` also
+  switches when the full command runs a package script (see "Mutation: related tests").
+- **A failed test.** A run fails for a test file when the run exits with a failure, its output is a complete vitest
+  or Jest report of a failed test (see "Mutation: outcomes"), the report names that file in a failed test, and that
+  file passed in the switched baseline. Run alone, the report must name only that file.
+- **A passed test.** A test file passes alone with the switch off when its run in the reach map passed and its whole
+  report listed it. Otherwise the file runs alone with the switch off, and that run must pass and list it.
+- When the run with the switch on was that file alone, it is also the run of that file alone with the switch on.
+- **The order.** When the record is complete and more than one test file reaches the mutant, the file that reaches the
+  fewest mutants runs alone first. When it passes, the other reaching files run in one command. The mutant survives
+  only when both runs pass. A kill needs the rules above.
 
 The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The checks are:
 
@@ -3218,8 +3255,20 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   [`switched.rs`](../crates/adlc-mutator/tests/switched.rs).
 - `a_switched_mutant_is_decided_without_a_write_to_the_source` in
   [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
-- `switched_contract_matches_the_rust_pack`, `switched_contract_states_each_verdict_rule` and
-  `switched_contract_names_its_checks` in
+- `typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them`,
+  `typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way` and
+  `typescript_switched_and_classic_paths_give_the_same_verdicts` in
+  [`mutation_switched_typescript.rs`](../crates/adlc-packs/tests/mutation_switched_typescript.rs). A stand-in for the
+  runner runs each test file in its own Node process, so the switches run as real TypeScript.
+- `a_builtin_form_with_files_reads_its_words_and_its_check_command`,
+  `a_switch_form_needs_a_package_or_its_test_files`, `a_form_with_files_runs_the_named_files_in_place_of_its_args`,
+  `the_check_reads_both_error_forms_and_the_innermost_switch_at_the_column_holds_the_error` and
+  `the_units_of_a_form_with_files_are_the_test_files_of_a_whole_report` in
+  [`switched_files_tests.rs`](../crates/adlc-packs/src/mutation/switched_files_tests.rs), and
+  `failed_and_passed_files_read_whole_vitest_and_jest_reports` in
+  [`test_report.rs`](../crates/adlc-packs/src/mutation/test_report.rs).
+- `switched_contract_matches_the_rust_pack`, `switched_contract_matches_the_typescript_pack`,
+  `switched_contract_states_each_verdict_rule` and `switched_contract_names_its_checks` in
   [`mutation_switched_contract.rs`](../crates/adlc-conformance/tests/mutation_switched_contract.rs).
 
 #### Mutation: covering tests
@@ -3473,14 +3522,18 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
   - `merge` and `report` hold the two commands. `merge` contains `{profile}` and `{raw}` once. `report` contains
     `{profile}`, `{objects}` and `{sources}` once. A placeholder is its own word and never the program.
   - `fix` says how to get the programs.
-- `mutation.related[].switch`, for a form with `package` only. See "Mutation: switched build".
+- `mutation.related[].switch`, for a form with `package` or `files`. See "Mutation: switched build".
   - `env` lists `name` and `value` pairs for every command on the switched copy. In a value, `{dir}` stands for the
     `switched` folder of the mutation state.
   - `list` holds the words that make the full command build and list the units, as for `coverage`.
   - `units` lists a `kind` and its `select` words. In `select`, `{name}` stands for the unit's name.
+  - A form without `files` needs `env`, `list` and `units`.
   - `rest` is optional. It holds the words that make the full command run only the tests that are no unit.
-  - `check` has `args` and `error`. `args` are the words that the core adds to `syntaxCheck` on the copy. `error` is the
-    text after `<file>:<line>:<column>` in the output line of an error.
+  - `files` is optional. It holds the words that run the named test files in place of the form's `args`. It contains
+    `{files}` once, as its own word.
+  - `check` has `args` and `error`, and an optional `command`. `args` are the words that the core adds to the check
+    command on the copy. That command is `command`, or else `syntaxCheck`. `error` is the text after
+    `<file>:<line>:<column>` or `<file>(<line>,<column>)` in the output line of an error.
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
   folder.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.

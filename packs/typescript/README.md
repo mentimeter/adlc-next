@@ -30,7 +30,7 @@ The security lint needs no Node and no lint tool. It runs inside the core.
 |---|---|
 | `test-first` | The type check and the security lint on changed tests |
 | `static-checks` | The type check and the security lint |
-| `mutation` | The syntax check on the unmutated code, and on each mutant that fails the tests |
+| `mutation` | The type check on the switched copy, the syntax check on the unmutated code, and on each mutant that fails the tests the classic way |
 
 - The default type check is `tsc --noEmit` on the whole project. So it can check relations across files.
 - The syntax check adds `--noCheck`. So a type-only failure in a mutant still counts as killed.
@@ -112,6 +112,24 @@ Rule facts that the data cannot show:
 - The `??` rule skips a target that holds more than one `??`, also across lines.
 - A subexpression with one `??` inside a chain can still mutate. The parentheses keep the other `??` valid.
 - Every shipped query compiles on both grammars. A grammar-specific query must list `grammars`.
+
+### Mutation with switches
+
+For a `vitest run` or `jest` command, the pack writes every mutant of a change once into a private copy of the source.
+Each mutant is behind a switch, and each test file is a unit. [`rules.json`](rules.json) holds the text of the switch.
+
+- The copy is in the run's state folder. Its `node_modules` folders are links to yours, so your source files stay as
+  they are.
+- `tsc --noEmit` checks the copy before a test runs on it. A mutant that does not type-check behind its switch runs
+  the classic way: the core writes it into your source, runs the tests and restores the source.
+- A run of the whole command lists the test files. Then each test file runs alone once, to find the mutants that it
+  reaches.
+- A mutant then runs only the test files that reach it. A mutant that no test file reaches survives without a run.
+- A kill needs a whole Vitest or Jest report that names the failed test file. That file must also fail alone with the
+  switch on and pass alone with the switch off.
+- The switch reads `node:fs` through `process.getBuiltinModule`, so a test that runs in a browser cannot use it. Then
+  each mutant runs the classic way.
+- [Switched build](../../docs/contract.md#mutation-switched-build) in the contract gives the rules.
 
 ### The grammars
 

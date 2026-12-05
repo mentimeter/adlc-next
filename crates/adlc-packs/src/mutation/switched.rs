@@ -110,22 +110,91 @@ fn plain_dir(path: &Path) -> Option<String> {
         .then_some(text)
 }
 
-/// The full command of a file's mutants, its kept options and the file's switch form, as
-/// for covering tests.
-fn base<'a>(
-    prepared: &'a related::Prepared,
-    selected: &'a str,
-    file: &str,
-) -> Option<(&'a str, &'a [String], &'a manifest::Switch)> {
-    let form = prepared.switch.get(file)?;
-    match prepared.related.get(file) {
-        Some(command) => Some((command, &prepared.plans.get(file)?.keep, form)),
-        None => Some((selected, &[], form)),
+/// The full command of a file's mutants, with what selects its test units.
+#[derive(Debug, Clone)]
+pub(crate) struct Full<'a> {
+    pub command: &'a str,
+    /// The kept options at the end of the command.
+    pub keep: &'a [String],
+    /// The words before the form's arguments, when the mutant has a related plan.
+    pub prefix: Option<&'a [String]>,
+    pub form: &'a manifest::Switch,
+}
+
+impl Full<'_> {
+    /// The command that runs only the units that `words` select. With the form's `files`,
+    /// `words` are test files and replace the form's arguments. Otherwise they follow the
+    /// full command, before its kept options.
+    pub(crate) fn select(&self, words: &[String]) -> Option<String> {
+        let Some(files) = &self.form.files else {
+            return coverage::with_words(self.command, self.keep, words);
+        };
+        if words.is_empty() || words.iter().any(|word| word.starts_with('-')) {
+            return None;
+        }
+        let mut command = self.prefix?.to_vec();
+        for word in files {
+            if word == "{files}" {
+                for file in words {
+                    command.push(related::literal(file)?);
+                }
+            } else {
+                command.push(related::literal(word)?);
+            }
+        }
+        command.extend(self.keep.iter().cloned());
+        Some(command.join(" "))
+    }
+
+    /// The command that builds and lists the units.
+    fn list(&self) -> Option<String> {
+        if self.form.list.is_empty() {
+            return Some(self.command.to_owned());
+        }
+        coverage::with_words(self.command, self.keep, &self.form.list)
     }
 }
 
-/// The test units that the list command printed, as the words that select each.
-fn units(form: &manifest::Switch, output: &str) -> Vec<Vec<String>> {
+/// The full command of a file's mutants, as for covering tests. A form with `files` needs
+/// the file's related plan.
+fn base<'a>(prepared: &'a related::Prepared, selected: &'a str, file: &str) -> Option<Full<'a>> {
+    let form = prepared.switch.get(file)?;
+    let full = match prepared.related.get(file) {
+        Some(command) => {
+            let plan = prepared.plans.get(file)?;
+            Full {
+                command,
+                keep: &plan.keep,
+                prefix: Some(&plan.prefix),
+                form,
+            }
+        }
+        None => Full {
+            command: selected,
+            keep: &[],
+            prefix: None,
+            form,
+        },
+    };
+    (full.form.files.is_none() || full.prefix.is_some()).then_some(full)
+}
+
+/// The test units that the list command printed, as the words that select each. With the
+/// form's `files`, each test file of the runner's whole, passing report is a unit.
+pub(crate) fn units(form: &manifest::Switch, output: &str) -> Vec<Vec<String>> {
+    if form.files.is_some() {
+        return test_report::passed_files(output)
+            .into_iter()
+            .flatten()
+            .filter(|file| {
+                // A file of a named project cannot be run by its path alone.
+                file.project.is_none()
+                    && !file.file.starts_with('-')
+                    && !file.file.contains(['\0', '\r', '\n'])
+            })
+            .map(|file| vec![file.file])
+            .collect();
+    }
     let mut found: Vec<Vec<String>> = Vec::new();
     for line in output.lines() {
         let Ok(value) = serde_json::from_str::<Value>(line.trim()) else {
@@ -156,6 +225,28 @@ fn units(form: &manifest::Switch, output: &str) -> Vec<Vec<String>> {
         }
     }
     found
+}
+
+/// The names of the tests that a passed run reports: with the form's `files`, the test
+/// files of the runner's whole report, and otherwise the passed-test lines.
+fn passed_names(
+    form: &manifest::Switch,
+    ran: &command::Ran,
+    watched: command::Watched,
+) -> Option<BTreeSet<String>> {
+    if !ran.passed() {
+        return None;
+    }
+    if form.files.is_some() {
+        return test_report::passed_files(&ran.tail).map(|files| {
+            files
+                .into_iter()
+                .filter(|file| file.project.is_none())
+                .map(|file| file.file)
+                .collect()
+        });
+    }
+    (!watched.failed).then_some(watched.passed)
 }
 
 /// The records of a reach file: each mutant number with the program that reached it. `None`
@@ -214,33 +305,103 @@ fn output_start(output: &str) -> String {
         .collect()
 }
 
+/// The file, line and column of an error's place: `<file>:<line>:<column>` or
+/// `<file>(<line>,<column>)`.
+fn place(head: &str) -> Option<(&str, usize, usize)> {
+    if let Some((file, at)) = head
+        .strip_suffix(')')
+        .and_then(|head| str::rsplit_once(head, '('))
+    {
+        let (number, column) = at.split_once(',')?;
+        return Some((file, number.parse().ok()?, column.parse().ok()?));
+    }
+    let mut parts = str::rsplitn(head, 3, ':');
+    let column = parts.next()?.parse::<usize>().ok()?;
+    let number = parts.next()?.parse::<usize>().ok()?;
+    Some((parts.next()?, number, column))
+}
+
 /// The files and lines of the errors in the output of the syntax check. A line counts when
-/// `marker` follows `<file>:<line>:<column>`.
+/// `marker` follows `<file>:<line>:<column>` or `<file>(<line>,<column>)`.
+#[cfg(test)]
 pub(crate) fn error_lines(output: &str, marker: &str, copy: &Path) -> BTreeSet<(String, usize)> {
+    error_places(output, marker, copy)
+        .into_iter()
+        .map(|(file, line, _)| (file, line))
+        .collect()
+}
+
+/// The files, lines and columns of the errors in the output of the syntax check. A line
+/// counts when `marker` follows `<file>:<line>:<column>` or `<file>(<line>,<column>)`.
+pub(crate) fn error_places(
+    output: &str,
+    marker: &str,
+    copy: &Path,
+) -> BTreeSet<(String, usize, usize)> {
     let plain = without_colour(output);
     plain
         .lines()
         .filter_map(|line| {
             let (head, _) = line.trim_start().split_once(marker)?;
-            let mut parts = str::rsplitn(head, 3, ':');
-            parts.next()?.parse::<usize>().ok()?;
-            let number = parts.next()?.parse::<usize>().ok()?;
-            let file = parts.next()?.replace('\\', "/");
+            let (file, number, column) = place(head)?;
+            let file = file.replace('\\', "/");
             let file = Path::new(&file)
                 .strip_prefix(copy)
                 .ok()
                 .and_then(Path::to_str)
                 .map_or(file.clone(), str::to_owned);
-            Some((file.strip_prefix("./").unwrap_or(&file).to_owned(), number))
+            Some((
+                file.strip_prefix("./").unwrap_or(&file).to_owned(),
+                number,
+                column,
+            ))
         })
         .collect()
+}
+
+/// The switches that an error at `line` and `column` belongs to: the innermost switch that
+/// holds the place, or else every switch on that line. Column 0 is outside every switch.
+pub(crate) fn switches_at(
+    sites: &[adlc_mutator::Site],
+    line: usize,
+    column: usize,
+) -> Vec<&adlc_mutator::Site> {
+    let on_line = sites
+        .iter()
+        .filter(|site| (site.lines.0..=site.lines.1).contains(&line))
+        .collect::<Vec<_>>();
+    if column == 0 {
+        return on_line;
+    }
+    let holds = |site: &&&adlc_mutator::Site| {
+        (line > site.lines.0 || column >= site.columns.0)
+            && (line < site.lines.1 || column < site.columns.1)
+    };
+    // Nested switches lie inside each other, so the innermost one starts last.
+    match on_line
+        .iter()
+        .filter(holds)
+        .max_by_key(|site| (site.lines.0, site.columns.0))
+    {
+        Some(innermost) => vec![innermost],
+        None => on_line,
+    }
 }
 
 /// Makes `copy` hold the Git-visible files of `top`, without the run data: in `.adlc/`, only
 /// the files that Git tracks, such as the repository settings. A file that already has the
 /// same bytes keeps its time, so a later build does not start over.
-fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>) -> Result<(), String> {
+fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>, packs: &[Pack]) -> Result<(), String> {
     let listed = changes::visible_paths(top).map_err(|e| e.message)?;
+    // The installed folders of the packs are links to the builder's, as in a
+    // worker copy.
+    let paths = listed
+        .split(|b| *b == 0)
+        .filter_map(|p| std::str::from_utf8(p).ok())
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let shared = parallel::shared_folders(top, &paths, packs);
     let tracked = changes::tracked_paths(top).map_err(|e| e.message)?;
     let tracked = tracked
         .split(|b| *b == 0)
@@ -292,9 +453,14 @@ fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>) -> Result<(), Strin
     if let Some(missing) = skip.iter().find(|file| !wanted.contains(**file)) {
         return Err(format!("Git does not list the mutated file `{missing}`"));
     }
-    remove_others(copy, copy, &wanted)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    let kept = shared
+        .iter()
+        .map(|folder| folder.at.clone())
+        .collect::<BTreeSet<_>>();
+    remove_others(copy, copy, &wanted, &kept).map_err(|e| e.to_string())?;
+    let top = top.canonicalize().map_err(|e| e.to_string())?;
+    parallel::link_shared(&top, copy, &shared)
+        .map_err(|e| format!("cannot link the installed folders: {e}"))
 }
 
 /// Makes `copy` a Git repository of its own, so the tests run inside a clone, as on the
@@ -350,7 +516,13 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Removes every file of `dir` that `wanted` does not name, and each folder left empty.
-fn remove_others(copy: &Path, dir: &Path, wanted: &BTreeSet<String>) -> std::io::Result<bool> {
+/// The folders in `kept` stay as they are.
+fn remove_others(
+    copy: &Path,
+    dir: &Path,
+    wanted: &BTreeSet<String>,
+    kept: &BTreeSet<String>,
+) -> std::io::Result<bool> {
     let mut empty = true;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -360,8 +532,17 @@ fn remove_others(copy: &Path, dir: &Path, wanted: &BTreeSet<String>) -> std::io:
             empty = false;
             continue;
         }
+        let relative = path
+            .strip_prefix(copy)
+            .ok()
+            .and_then(Path::to_str)
+            .map(|name| name.replace('\\', "/"));
+        if relative.is_some_and(|name| kept.contains(&name)) {
+            empty = false;
+            continue;
+        }
         if entry.file_type()?.is_dir() {
-            if remove_others(copy, &path, wanted)? {
+            if remove_others(copy, &path, wanted, kept)? {
                 fs::remove_dir(&path)?;
             } else {
                 empty = false;
@@ -490,13 +671,13 @@ pub(crate) fn prepare(
     render: &mut Render<'_>,
 ) -> Result<Stages, PackError> {
     // The mutated files of each full command.
-    let mut commands = BTreeMap::<&str, (&[String], &manifest::Switch, BTreeSet<&str>)>::new();
+    let mut commands = Commands::new();
     for mutant in mutants {
-        if let Some((command, keep, form)) = base(prepared, ctx.selected, &mutant.file) {
+        if let Some(full) = base(prepared, ctx.selected, &mutant.file) {
             commands
-                .entry(command)
-                .or_insert_with(|| (keep, form, BTreeSet::new()))
-                .2
+                .entry(full.command)
+                .or_insert_with(|| (full, BTreeSet::new()))
+                .1
                 .insert(&mutant.file);
         }
     }
@@ -532,7 +713,7 @@ pub(crate) fn prepare(
     result
 }
 
-type Commands<'a> = BTreeMap<&'a str, (&'a [String], &'a manifest::Switch, BTreeSet<&'a str>)>;
+type Commands<'a> = BTreeMap<&'a str, (Full<'a>, BTreeSet<&'a str>)>;
 
 fn stages(
     ctx: &Prepare<'_>,
@@ -543,15 +724,17 @@ fn stages(
 ) -> Result<Stages, PackError> {
     let files = commands
         .values()
-        .flat_map(|(_, _, files)| files.iter().copied())
+        .flat_map(|(_, files)| files.iter().copied())
         .collect::<BTreeSet<_>>();
-    // A kill needs the line of a failed test, and a broken build needs the syntax check.
-    for (command, (_, _, files)) in commands {
+    // A kill needs the line of a failed test, or the report of a failed test file, and a
+    // broken build needs the syntax check.
+    for (command, (full, files)) in commands {
         for file in files {
             let pack = ctx.packs.iter().find(|pack| pack.owns(file));
             if pack.is_none_or(|pack| {
                 pack.syntax_check.is_none()
-                    || stop_at(std::slice::from_ref(pack), command).is_none()
+                    || (full.form.files.is_none()
+                        && stop_at(std::slice::from_ref(pack), command).is_none())
             }) {
                 unavailable(
                     record,
@@ -618,7 +801,7 @@ fn stages(
         let texts = rendered(ctx.top, mutants, &files, &dropped(record), &vars, render)?;
         let made = fs::create_dir_all(layout.switch.join("reach"))
             .map_err(|e| e.to_string())
-            .and_then(|()| sync_copy(ctx.top, &layout.copy, &files))
+            .and_then(|()| sync_copy(ctx.top, &layout.copy, &files, ctx.packs))
             .and_then(|()| write_rendered(&layout.copy, &texts))
             .and_then(|()| init_repository(ctx.top, &layout.copy));
         if let Err(note) = made {
@@ -649,7 +832,8 @@ fn stages(
             .map(|(name, value)| (name.clone(), value.replace("{dir}", &dir)))
             .collect::<Vec<_>>()
     };
-    for (command, (keep, form, command_files)) in commands {
+    for (command, (full, command_files)) in commands {
+        let (keep, form) = (full.keep, full.form);
         let env_text = env_text(form);
         let env = |token: Option<&'_ str>| -> Vec<(String, String)> {
             let mut env = env_text.clone();
@@ -678,21 +862,175 @@ fn stages(
                 )
             })
         };
+        let pack = command_files
+            .iter()
+            .find_map(|file| ctx.packs.iter().find(|pack| pack.owns(file)))
+            .expect("checked pack");
+        // A form with files reads the report of each test file. Any other form reads the
+        // lines of the failed and passed tests.
+        let stop = form
+            .files
+            .is_none()
+            .then(|| stop_at(std::slice::from_ref(pack), command).expect("checked stopAt"));
+        let collect = || stop.cloned().map(command::Watch::Collect);
+        // Drops the mutants on the lines of each error, until the copy checks clean.
+        // `Some` is how the stages end.
+        let check_copy = |record: &mut Value,
+                          render: &mut Render<'_>,
+                          advanced: &mut bool|
+         -> Result<Option<Stages>, PackError> {
+            let syntax = form
+                .check_command
+                .as_deref()
+                .or(pack.syntax_check.as_deref())
+                .expect("checked syntaxCheck");
+            let Some(extra) = form
+                .check_args
+                .iter()
+                .map(|word| related::literal(word))
+                .collect::<Option<Vec<_>>>()
+            else {
+                unavailable(record, "the check words of the switch form are not plain.");
+                return Ok(Some(Stages::Done));
+            };
+            let check = format!("{syntax} {}", extra.join(" "));
+            loop {
+                let checks = record["checks"].as_u64().unwrap_or(0);
+                if checks >= MAX_CHECKS {
+                    unavailable(
+                        record,
+                        format!(
+                            "the switched copy still does not build after {checks} syntax checks."
+                        ),
+                    );
+                    return Ok(Some(Stages::Done));
+                }
+                if left().is_zero() {
+                    return cut("the syntax check of the switched copy", *advanced).map(Some);
+                }
+                let env = env(None);
+                let env = env
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), std::ffi::OsStr::new(value)))
+                    .collect::<Vec<_>>();
+                let ran = crate::trace::without_causes(|| {
+                    command::run_with_env(
+                        &layout.copy,
+                        &check,
+                        &Limits {
+                            kind: Kind::Syntax,
+                            ..limits("switched-check", left())
+                        },
+                        &env,
+                    )
+                });
+                let Ok(ran) = ran else {
+                    unavailable(
+                        record,
+                        "the syntax check of the switched copy cannot start.",
+                    );
+                    return Ok(Some(Stages::Done));
+                };
+                if ran.exit == Exit::TimedOut {
+                    return cut("the syntax check of the switched copy", *advanced).map(Some);
+                }
+                record["checks"] = json!(checks + 1);
+                if ran.passed() {
+                    return Ok(None);
+                }
+                let texts = rendered(ctx.top, mutants, &files, &dropped(record), &vars, render)?;
+                let errors = error_places(&ran.tail, &form.check_error, &layout.copy);
+                let mut found = Vec::new();
+                for (file, line, column) in &errors {
+                    let sites = texts.get(file).map_or(&[][..], |text| &text.sites);
+                    // The check of a form with files names the place of each type error. A
+                    // build error blames each switch on its line.
+                    let column = form.files.as_ref().map_or(0, |_| *column);
+                    for site in switches_at(sites, *line, column) {
+                        if !found.iter().any(|(id, _)| *id == site.id) {
+                            found.push((site.id.clone(), format!("{file}:{line}")));
+                        }
+                    }
+                }
+                if found.is_empty() {
+                    unavailable(
+                        record,
+                        format!(
+                            "the switched copy does not pass the syntax check, and no switch is on a reported line. The check printed:\n{}",
+                            output_start(&ran.tail)
+                        ),
+                    );
+                    return Ok(Some(Stages::Done));
+                }
+                for (id, at) in found {
+                    record["dropped"][id] = json!(format!(
+                        "does not compile behind a switch (switched copy {at})"
+                    ));
+                }
+                let texts = rendered(ctx.top, mutants, &files, &dropped(record), &vars, render)?;
+                record["numbers"] = numbers(&texts);
+                save_record(ctx.state, record)?;
+                if let Err(note) = write_rendered(&layout.copy, &texts) {
+                    unavailable(
+                        record,
+                        format!("the private copy of the source failed: {note}."),
+                    );
+                    return Ok(Some(Stages::Done));
+                }
+                *advanced = true;
+            }
+        };
+        // The check reads the whole copy, so one passed check serves every command.
+        let check_text = form
+            .check_command
+            .as_deref()
+            .or(pack.syntax_check.as_deref())
+            .unwrap_or_default();
+        let passed_check = record["checked"]
+            .as_array()
+            .is_some_and(|checked| checked.iter().any(|done| done == check_text));
+        if form.files.is_some() && !passed_check {
+            // The runner of a form with files does not check the types, so the check runs
+            // before the tests.
+            if let Some(stages) = check_copy(record, render, &mut advanced)? {
+                return Ok(stages);
+            }
+            let mut checked = record["checked"].as_array().cloned().unwrap_or_default();
+            checked.push(json!(check_text));
+            record["checked"] = json!(checked);
+            save_record(ctx.state, record)?;
+            advanced = true;
+        }
         if record["commands"][command]["units"].as_array().is_none() {
             // The build. A copy that does not build loses the switches on the reported lines.
-            let Some(list) = coverage::with_words(command, keep, &form.list) else {
+            let Some(list) = full.list() else {
                 unavailable(record, format!("`{command}` cannot take the list words."));
                 return Ok(Stages::Done);
             };
-            let mut checked = false;
+            let mut checked = form.files.is_some();
             let found = loop {
                 if left().is_zero() {
                     return cut("the build", advanced);
                 }
                 let timeout = left();
-                let ran = run(&list, "switched-build", timeout, None, None);
+                // A form with files lists its units in a run of the whole command with the
+                // record `0`. That run is also the baseline of the whole command.
+                let token = form.files.as_ref().map(|_| "0");
+                if token.is_some() {
+                    let _ = fs::remove_file(layout.reach("0"));
+                    layout.set_active(RECORD)?;
+                }
+                let began = Instant::now();
+                let ran = run(&list, "switched-build", timeout, token, None);
+                layout.set_active(OFF)?;
                 match ran {
                     Ok((ran, _)) if ran.passed() && ran.tail.len() + 3 < OUTPUT => {
+                        if form.files.is_some() {
+                            record["commands"][command]["listed"] = json!({
+                                "ms": began.elapsed().as_millis(),
+                                "passedTests": passed_names(form, &ran, command::Watched::default()),
+                            });
+                        }
                         break units(form, &ran.tail);
                     }
                     Ok((ran, _)) if ran.exit == Exit::TimedOut => {
@@ -715,108 +1053,19 @@ fn stages(
                 if checked {
                     unavailable(
                         record,
-                        "the switched copy passes the syntax check but does not build.",
+                        if form.files.is_some() {
+                            format!(
+                                "`{command}` does not pass on the switched copy with the switch off."
+                            )
+                        } else {
+                            "the switched copy passes the syntax check but does not build."
+                                .to_owned()
+                        },
                     );
                     return Ok(Stages::Done);
                 }
-                // Drop the mutants on the lines of each error, until the copy checks clean.
-                let pack = command_files
-                    .iter()
-                    .find_map(|file| ctx.packs.iter().find(|pack| pack.owns(file)))
-                    .expect("checked pack");
-                let syntax = pack.syntax_check.as_deref().expect("checked syntaxCheck");
-                let Some(extra) = form
-                    .check_args
-                    .iter()
-                    .map(|word| related::literal(word))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    unavailable(record, "the check words of the switch form are not plain.");
-                    return Ok(Stages::Done);
-                };
-                let check = format!("{syntax} {}", extra.join(" "));
-                loop {
-                    let checks = record["checks"].as_u64().unwrap_or(0);
-                    if checks >= MAX_CHECKS {
-                        unavailable(
-                            record,
-                            format!(
-                                "the switched copy still does not build after {checks} syntax checks."
-                            ),
-                        );
-                        return Ok(Stages::Done);
-                    }
-                    if left().is_zero() {
-                        return cut("the syntax check of the switched copy", advanced);
-                    }
-                    let env = env(None);
-                    let env = env
-                        .iter()
-                        .map(|(name, value)| (name.as_str(), std::ffi::OsStr::new(value)))
-                        .collect::<Vec<_>>();
-                    let ran = crate::trace::without_causes(|| {
-                        command::run_with_env(
-                            &layout.copy,
-                            &check,
-                            &Limits {
-                                kind: Kind::Syntax,
-                                ..limits("switched-check", left())
-                            },
-                            &env,
-                        )
-                    });
-                    let Ok(ran) = ran else {
-                        unavailable(
-                            record,
-                            "the syntax check of the switched copy cannot start.",
-                        );
-                        return Ok(Stages::Done);
-                    };
-                    if ran.exit == Exit::TimedOut {
-                        return cut("the syntax check of the switched copy", advanced);
-                    }
-                    record["checks"] = json!(checks + 1);
-                    if ran.passed() {
-                        break;
-                    }
-                    let texts =
-                        rendered(ctx.top, mutants, &files, &dropped(record), &vars, render)?;
-                    let errors = error_lines(&ran.tail, &form.check_error, &layout.copy);
-                    let mut found = Vec::new();
-                    for (file, line) in &errors {
-                        for site in texts.get(file).into_iter().flat_map(|text| &text.sites) {
-                            if (site.lines.0..=site.lines.1).contains(line) {
-                                found.push((site.id.clone(), format!("{file}:{line}")));
-                            }
-                        }
-                    }
-                    if found.is_empty() {
-                        unavailable(
-                            record,
-                            format!(
-                                "the switched copy does not pass the syntax check, and no switch is on a reported line. The check printed:\n{}",
-                                output_start(&ran.tail)
-                            ),
-                        );
-                        return Ok(Stages::Done);
-                    }
-                    for (id, at) in found {
-                        record["dropped"][id] = json!(format!(
-                            "does not compile behind a switch (switched copy {at})"
-                        ));
-                    }
-                    let texts =
-                        rendered(ctx.top, mutants, &files, &dropped(record), &vars, render)?;
-                    record["numbers"] = numbers(&texts);
-                    save_record(ctx.state, record)?;
-                    if let Err(note) = write_rendered(&layout.copy, &texts) {
-                        unavailable(
-                            record,
-                            format!("the private copy of the source failed: {note}."),
-                        );
-                        return Ok(Stages::Done);
-                    }
-                    advanced = true;
+                if let Some(stages) = check_copy(record, render, &mut advanced)? {
+                    return Ok(stages);
                 }
                 checked = true;
             };
@@ -832,11 +1081,6 @@ fn stages(
             save_record(ctx.state, record)?;
             advanced = true;
         }
-        let pack = command_files
-            .iter()
-            .find_map(|file| ctx.packs.iter().find(|pack| pack.owns(file)))
-            .expect("checked pack");
-        let stop = stop_at(std::slice::from_ref(pack), command).expect("checked stopAt");
         let listed = serde_json::from_value::<Vec<Vec<String>>>(
             record["commands"][command]["units"].clone(),
         )
@@ -858,22 +1102,16 @@ fn stages(
                     continue;
                 }
                 let token = (index + 1).to_string();
-                let unit_command = coverage::with_words(command, keep, select);
+                let unit_command = full.select(select);
                 if left().is_zero() {
                     return cut("the reach map", advanced);
                 }
                 let began = Instant::now();
                 let _ = fs::remove_file(layout.reach(&token));
                 layout.set_active(RECORD)?;
-                let ran = unit_command.as_deref().map(|unit| {
-                    run(
-                        unit,
-                        "switched-reach",
-                        left(),
-                        Some(&token),
-                        Some(command::Watch::Collect(stop.clone())),
-                    )
-                });
+                let ran = unit_command
+                    .as_deref()
+                    .map(|unit| run(unit, "switched-reach", left(), Some(&token), collect()));
                 layout.set_active(OFF)?;
                 if matches!(&ran, Some(Ok((ran, _))) if ran.exit == Exit::TimedOut)
                     && left().is_zero()
@@ -882,9 +1120,7 @@ fn stages(
                     return cut("the reach map", advanced);
                 }
                 let names = match ran {
-                    Some(Ok((ran, watched))) if ran.passed() && !watched.failed => {
-                        Some(watched.passed)
-                    }
+                    Some(Ok((ran, watched))) => passed_names(form, &ran, watched),
                     _ => None,
                 };
                 let ids = reached(&layout.reach(&token))
@@ -920,19 +1156,13 @@ fn stages(
                 let began = Instant::now();
                 let _ = fs::remove_file(layout.reach("0"));
                 layout.set_active(RECORD)?;
-                let ran = run(
-                    rest,
-                    "switched-reach",
-                    left(),
-                    Some("0"),
-                    Some(command::Watch::Collect(stop.clone())),
-                );
+                let ran = run(rest, "switched-reach", left(), Some("0"), collect());
                 layout.set_active(OFF)?;
                 if matches!(&ran, Ok((ran, _)) if ran.exit == Exit::TimedOut) && left().is_zero() {
                     return cut("the reach map", advanced);
                 }
                 let names = match ran {
-                    Ok((ran, watched)) if ran.passed() && !watched.failed => Some(watched.passed),
+                    Ok((ran, watched)) => passed_names(form, &ran, watched),
                     _ => None,
                 };
                 record["commands"][command]["reach"]["rest"] = json!({
@@ -964,6 +1194,13 @@ fn stages(
                     passed.extend(names(unit));
                 }
                 passed.extend(names(&reach["rest"]));
+            } else if record["commands"][command]["listed"]["passedTests"].is_array() {
+                // The run that listed the test files was the whole command with the record
+                // `0` and the switch off.
+                let listed = &record["commands"][command]["listed"];
+                passed = names(listed);
+                ms = listed["ms"].as_u64().map_or(0, u128::from);
+                whole = true;
             } else {
                 if left().is_zero() {
                     return cut("the baseline", advanced);
@@ -971,13 +1208,7 @@ fn stages(
                 let _ = fs::remove_file(layout.reach("0"));
                 layout.set_active(RECORD)?;
                 let began = Instant::now();
-                let ran = run(
-                    command,
-                    "switched-baseline",
-                    left(),
-                    Some("0"),
-                    Some(command::Watch::Collect(stop.clone())),
-                );
+                let ran = run(command, "switched-baseline", left(), Some("0"), collect());
                 layout.set_active(OFF)?;
                 match ran {
                     Ok((ran, _)) if ran.exit == Exit::TimedOut => {
@@ -997,8 +1228,8 @@ fn stages(
                         }
                         return cut("the baseline", advanced);
                     }
-                    Ok((ran, watched)) if ran.passed() && !watched.failed => {
-                        passed = watched.passed;
+                    Ok((ran, watched)) => {
+                        passed = passed_names(form, &ran, watched).unwrap_or_default();
                     }
                     _ => {}
                 }
@@ -1055,6 +1286,10 @@ pub(crate) struct Plan {
     pub full: String,
     /// The reach record. Its command runs only the test units that reach the mutant.
     pub reach: Reach,
+    /// With a complete record and more than one test file that reaches the mutant: the file
+    /// that reaches the fewest mutants, the command that runs it alone, and the command of
+    /// the other reaching files. That file runs first.
+    pub first: Option<(String, String, String)>,
 }
 
 /// The numbers that a reach list holds.
@@ -1078,7 +1313,8 @@ pub(crate) fn plans(
         .filter(|mutant| mutant.outcome == "pending")
         .filter_map(|mutant| {
             let number = number_of(record, &mutant.id)?;
-            let (command, keep, _) = base(prepared, selected, &mutant.file)?;
+            let full = base(prepared, selected, &mutant.file)?;
+            let command = full.command;
             let saved = &record["commands"][command];
             if saved["baseline"]["passed"] != true {
                 return None;
@@ -1086,12 +1322,16 @@ pub(crate) fn plans(
             let units = saved["reach"]["units"].as_array()?;
             let mut words = Vec::new();
             let mut count = 0;
+            // Each reaching unit, by how many mutants it reaches.
+            let mut reaching = Vec::new();
             for unit in units {
-                if ids(&unit["reached"]).is_some_and(|ids| ids.contains(&number)) {
+                let reached = ids(&unit["reached"]).unwrap_or_default();
+                if reached.contains(&number) {
                     count += 1;
-                    words.extend(
-                        serde_json::from_value::<Vec<String>>(unit["select"].clone()).ok()?,
-                    );
+                    let select =
+                        serde_json::from_value::<Vec<String>>(unit["select"].clone()).ok()?;
+                    reaching.push((reached.len(), select.clone()));
+                    words.extend(select);
                 }
             }
             // The record is complete for this mutant when every unit passed alone, no process
@@ -1100,8 +1340,22 @@ pub(crate) fn plans(
                 && ids(&saved["reach"]["unattributed"]).is_some_and(|none| !none.contains(&number))
                 && ids(&saved["reach"]["outside"])
                     .is_some_and(|outside| !outside.contains(&number));
+            // A test file that reaches few mutants is the likeliest to fail for this one.
+            reaching.sort_by_key(|(reached, _)| *reached);
+            let first = match reaching.as_slice() {
+                [(_, first), others @ ..]
+                    if complete && full.form.files.is_some() && !others.is_empty() =>
+                {
+                    let others = others
+                        .iter()
+                        .flat_map(|(_, select)| select.iter().cloned())
+                        .collect::<Vec<_>>();
+                    Some((first.join(" "), full.select(first)?, full.select(&others)?))
+                }
+                _ => None,
+            };
             let reaching = if complete && count > 0 {
-                Some(coverage::with_words(command, keep, &words)?)
+                Some(full.select(&words)?)
             } else {
                 None
             };
@@ -1115,6 +1369,7 @@ pub(crate) fn plans(
                         complete,
                         command: reaching,
                     },
+                    first,
                 },
             ))
         })
@@ -1269,6 +1524,9 @@ pub(crate) struct Build {
     pub passed: BTreeMap<String, std::sync::Arc<BTreeSet<String>>>,
     /// For each alone command, whether its test passes alone with the switch off.
     pub proofs: BTreeMap<String, bool>,
+    /// For each full command whose form names its test files: the words before the form's
+    /// arguments, the kept options and the form.
+    pub by_file: BTreeMap<String, (Vec<String>, Vec<String>, manifest::Switch)>,
     /// The path and reach record of the mutant that ran last.
     pub last: Option<(DecidedBy, Option<Reach>)>,
 }
@@ -1314,6 +1572,46 @@ impl Build {
                 Some((command.clone(), std::sync::Arc::new(names)))
             })
             .collect();
+        let by_file = mutants
+            .iter()
+            .filter_map(|mutant| base(prepared, selected, &mutant.file))
+            .filter(|full| full.form.files.is_some())
+            .filter_map(|full| {
+                Some((
+                    full.command.to_owned(),
+                    (full.prefix?.to_vec(), full.keep.to_vec(), full.form.clone()),
+                ))
+            })
+            .collect::<BTreeMap<_, _>>();
+        // A test file that passed alone with the switch off in the reach map needs no new
+        // proof of that.
+        let mut proofs = BTreeMap::new();
+        for (command, (prefix, keep, form)) in &by_file {
+            let full = Full {
+                command,
+                keep,
+                prefix: Some(prefix),
+                form,
+            };
+            for unit in record["commands"][command]["reach"]["units"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|unit| unit["passed"] == true)
+            {
+                let (Ok(select), Ok(names)) = (
+                    serde_json::from_value::<Vec<String>>(unit["select"].clone()),
+                    serde_json::from_value::<BTreeSet<String>>(unit["passedTests"].clone()),
+                ) else {
+                    continue;
+                };
+                if let ([file], Some(alone)) = (select.as_slice(), full.select(&select))
+                    && names.contains(file)
+                {
+                    proofs.insert(alone, true);
+                }
+            }
+        }
         // A build whose folders are gone decides nothing.
         let present = layout.copy.is_dir() && layout.switch.join("reach").is_dir();
         Some(Self {
@@ -1326,7 +1624,8 @@ impl Build {
             env,
             files,
             passed,
-            proofs: BTreeMap::new(),
+            proofs,
+            by_file,
             last: None,
         })
     }
@@ -1378,6 +1677,7 @@ impl CommandRunner<'_> {
     ) -> Result<Option<RunResult>, MutatorError> {
         self.decided_by = None;
         self.stopped_at = None;
+        self.killing_file = None;
         self.rechecks.subset = None;
         let Some(build) = self.switched.as_mut() else {
             return Ok(None);
@@ -1387,6 +1687,8 @@ impl CommandRunner<'_> {
             return Ok(None);
         };
         build.last = Some((DecidedBy::Classic, Some(plan.reach.clone())));
+        // The form names its test files: a kill is read from the report of one test file.
+        let by_file = build.by_file.contains_key(&plan.full);
         let layout = build.layout.clone();
         let limit = self.rechecks.limit;
         let started = Instant::now();
@@ -1410,6 +1712,49 @@ impl CommandRunner<'_> {
         let decision = loop {
             let left = timeout.saturating_sub(started.elapsed());
             match decide(&seen) {
+                Decision::Run if by_file => {
+                    // The likeliest test file runs alone first, then the other reaching files.
+                    let runs = match &plan.first {
+                        Some((_, alone, others)) => vec![alone.clone(), others.clone()],
+                        None => vec![command.clone()],
+                    };
+                    let mut result = SwitchRun::Passed;
+                    for run in &runs {
+                        let left = timeout.saturating_sub(started.elapsed());
+                        set(&plan.number.to_string())?;
+                        let ran = self.run_on_copy(&mutant.file, run, left, None);
+                        set(OFF)?;
+                        let (ran, _) = ran?;
+                        result = match ran.exit {
+                            Exit::Code(0) => SwitchRun::Passed,
+                            Exit::TimedOut => {
+                                // Only a run with the full limit says that the mutant hangs.
+                                seen.cut = timeout < limit;
+                                SwitchRun::TimedOut
+                            }
+                            Exit::Code(_) => {
+                                match self.failed_baseline_file(&plan.full, &ran.tail) {
+                                    Some(file) => {
+                                        // A run of that test file alone is the run alone with
+                                        // the switch on.
+                                        if self.alone_file(&plan.full, &file).as_ref() == Some(run)
+                                        {
+                                            seen.fails_alone_on = Some(true);
+                                        }
+                                        line = Some(file);
+                                        SwitchRun::FailedBaselineTest
+                                    }
+                                    None => SwitchRun::FailedOther,
+                                }
+                            }
+                            Exit::Signal => SwitchRun::FailedOther,
+                        };
+                        if result != SwitchRun::Passed {
+                            break;
+                        }
+                    }
+                    seen.run = Some(result);
+                }
                 Decision::Run => {
                     set(&plan.number.to_string())?;
                     let ran = self.run_on_copy(&mutant.file, &command, left, Some(&plan.full));
@@ -1437,13 +1782,23 @@ impl CommandRunner<'_> {
                         continue;
                     }
                     set(&plan.number.to_string())?;
-                    let failed = self.failed_alone_on_copy(&mutant.file, &command, line, left);
+                    let failed = if by_file {
+                        self.file_failed_alone_on_copy(&mutant.file, &plan.full, line, left)
+                    } else {
+                        self.failed_alone_on_copy(&mutant.file, &command, line, left)
+                    };
                     set(OFF)?;
                     seen.fails_alone_on = Some(failed?);
                 }
                 Decision::AloneOff => {
                     let line = line.as_deref().expect("stopped line");
-                    let Some((alone, passed)) = self.alone(&mutant.file, &command, line) else {
+                    let alone = if by_file {
+                        self.alone_file(&plan.full, line).map(|alone| (alone, None))
+                    } else {
+                        self.alone(&mutant.file, &command, line)
+                            .map(|(alone, passed)| (alone, Some(passed)))
+                    };
+                    let Some((alone, passed)) = alone else {
                         seen.passes_alone_off = Some(false);
                         continue;
                     };
@@ -1467,10 +1822,19 @@ impl CommandRunner<'_> {
                                 continue;
                             }
                             let proven = ran.exit == Exit::Code(0)
-                                && ran
-                                    .tail
-                                    .lines()
-                                    .any(|out| out.strip_suffix('\r').unwrap_or(out) == passed);
+                                && match &passed {
+                                    Some(passed) => ran
+                                        .tail
+                                        .lines()
+                                        .any(|out| out.strip_suffix('\r').unwrap_or(out) == passed),
+                                    None => {
+                                        test_report::passed_files(&ran.tail).is_some_and(|files| {
+                                            files.iter().any(|file| {
+                                                file.project.is_none() && file.file == *line
+                                            })
+                                        })
+                                    }
+                                };
                             if let Some(build) = self.switched.as_mut() {
                                 build.proofs.insert(alone, proven);
                             }
@@ -1492,6 +1856,14 @@ impl CommandRunner<'_> {
             Some(result)
         };
         Ok(match decision {
+            Decision::Killed if by_file => {
+                // The kill names the failed test file, as a kill on the classic path does.
+                self.killing_file = line.map(|file| adlc_mutator::TestFile {
+                    file,
+                    project: None,
+                });
+                record(RunResult::Failed, self)
+            }
             Decision::Killed => {
                 self.stopped_at = line;
                 record(RunResult::Failed, self)
@@ -1500,6 +1872,52 @@ impl CommandRunner<'_> {
             Decision::Pending => Some(RunResult::Cut),
             _ => None,
         })
+    }
+
+    /// The command that runs the test file `file` of the full command `full` alone.
+    fn alone_file(&self, full: &str, file: &str) -> Option<String> {
+        let (prefix, keep, form) = self.switched.as_ref()?.by_file.get(full)?;
+        Full {
+            command: full,
+            keep,
+            prefix: Some(prefix),
+            form,
+        }
+        .select(&[file.to_owned()])
+    }
+
+    /// The first test file that a verified failed-test report names and that passed in the
+    /// switched baseline of `full`.
+    fn failed_baseline_file(&self, full: &str, output: &str) -> Option<String> {
+        let passed = self.switched.as_ref()?.passed.get(full)?;
+        if !test_report::reports_failed_test(output) {
+            return None;
+        }
+        test_report::failed_files(output)?
+            .into_iter()
+            .find(|file| file.project.is_none() && passed.contains(&file.file))
+            .map(|file| file.file)
+    }
+
+    /// Runs the test file `file` alone on the switched copy. True only when the run exits
+    /// with a failure and its report names that file as the failed one.
+    fn file_failed_alone_on_copy(
+        &mut self,
+        mutant_file: &str,
+        full: &str,
+        file: &str,
+        timeout: Duration,
+    ) -> Result<bool, MutatorError> {
+        let Some(alone) = self.alone_file(full, file) else {
+            return Ok(false);
+        };
+        let (ran, _) = self.run_on_copy(mutant_file, &alone, timeout, None)?;
+        // The run of one file names only that file.
+        Ok(matches!(ran.exit, Exit::Code(code) if code != 0)
+            && test_report::reports_failed_test(&ran.tail)
+            && test_report::failed_files(&ran.tail).is_some_and(|files| {
+                files.len() == 1 && files.iter().all(|f| f.project.is_none() && f.file == file)
+            }))
     }
 
     /// Runs the test that `line` names alone on the switched copy. True only when the run

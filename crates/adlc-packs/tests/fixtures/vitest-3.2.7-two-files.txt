@@ -1,0 +1,59 @@
+
+ RUN  v3.2.7 /synthetic/vitest
+
+ ✓ tests/cart.test.ts (5 tests) 3ms
+ ❯ tests/discount.test.ts (1 test | 1 failed) 7ms
+   × discount steps 5ms
+     → expected 5 to be 10 // Object.is equality
+ ❯ tests/line.test.ts (3 tests | 1 failed) 14ms
+   ✓ line totals > multiplies unit price and quantity 1ms
+   ✓ line totals > an empty line costs nothing 0ms
+   × line totals > applies the bulk discount 5ms
+     → expected 1900 to be 1800 // Object.is equality
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/discount.test.ts > discount steps
+AssertionError: expected 5 to be 10 // Object.is equality
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 10[39m
+[31m+ 5[39m
+
+ ❯ tests/discount.test.ts:9:28
+      7|   expect(bulkDiscount(6)).toBe(5);
+      8|   expect(bulkDiscount(19)).toBe(5);
+      9|   expect(bulkDiscount(20)).toBe(10);
+       |                            ^
+     10|   expect(bulkDiscount(99)).toBe(10);
+     11|   expect(bulkDiscount(100)).toBe(15);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/line.test.ts > line totals > applies the bulk discount
+AssertionError: expected 1900 to be 1800 // Object.is equality
+
+[32m- Expected[39m
+[31m+ Received[39m
+
+[32m- 1800[39m
+[31m+ 1900[39m
+
+ ❯ tests/line.test.ts:13:70
+     11|   });
+     12|   test("applies the bulk discount", () => {
+     13|     expect(discounted({ sku: "A-1", unitCents: 100, quantity: 20 })).t…
+       |                                                                      ^
+     14|     expect(discounted({ sku: "A-1", unitCents: 333, quantity: 6 })).to…
+     15|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  2 failed | 1 passed (3)
+      Tests  2 failed | 7 passed (9)
+   Start at  00:00:00
+   Duration  0ms (transform 0ms, setup 0ms, collect 0ms, tests 0ms, environment 0ms, prepare 0ms)
+
