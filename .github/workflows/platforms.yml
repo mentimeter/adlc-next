@@ -133,8 +133,7 @@ jobs:
       matrix:
         slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-latest
-    # TEMPORARY for the batch proof: no Windows cache exists, so a cold build needs more time.
-    timeout-minutes: 80
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,8 +158,7 @@ jobs:
       group: ci-platforms-windows-conformance-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') && (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')) && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     runs-on: windows-latest
-    # TEMPORARY for the batch proof: no Windows cache exists, so a cold build needs more time.
-    timeout-minutes: 80
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,43 +169,6 @@ jobs:
       - name: conformance (ADLC_NEXT_BIN)
         shell: bash
         run: bash scripts/ci-conformance.sh
-
-  # TEMPORARY: loop jobs that prove the Windows fixes of one batch. Manual runs only.
-  # Remove this job before the pull request merges.
-  windows-loops:
-    name: on request / loop (windows-latest, ${{ matrix.name }})
-    if: github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: new-tests
-            run: |
-              cargo nextest run --locked --profile ci -p adlc-packs -p adlc-review --lib -E 'test(/job::tests|gate_tests|lint_ignore/)'
-              cargo nextest run --locked --profile ci -p adlc-packs --lib -E 'test(=mutation_step_tests::mutation_lint_and_following_work_stay_before_hard_deadline)' --stress-count 20 --no-fail-fast
-              cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 10 --no-fail-fast
-          - name: main-deadline
-            ref: main
-            run: |
-              cargo nextest run --locked --profile ci -p adlc-packs --lib -E 'test(=mutation_step_tests::mutation_lint_and_following_work_stay_before_hard_deadline)' --stress-count 20 --no-fail-fast
-    concurrency:
-      group: ci-platforms-windows-loops-${{ matrix.name }}-${{ github.run_id }}
-      cancel-in-progress: true
-    runs-on: windows-latest
-    timeout-minutes: 75
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ matrix.ref }}
-
-      - uses: ./.github/actions/rust-setup
-
-      - name: loop
-        shell: bash
-        env:
-          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
-        run: ${{ matrix.run }}
 
   windows:
     name: on request / rust (windows-latest)
