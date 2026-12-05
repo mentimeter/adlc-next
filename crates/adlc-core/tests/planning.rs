@@ -5657,57 +5657,23 @@ fn a_replan_after_a_refused_approval_keeps_answered_questions_bound() {
         "change",
     );
     let followup = reply["questions"][0]["id"].as_str().unwrap().to_string();
-    let reply = answer(&mut model, &followup, "Ask about the header row too.");
+    let reply = answer(&mut model, &followup, "Save the rows instead.");
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
-    // The re-plan rewords the answered D1: refused, with no approval.
-    let reworded = edited_questions(|q| q[0]["text"] = json!("Which format should we drop?"));
-    write(&mut model, &run, "questions.json", &reworded);
-    let reply = model.one(Call::send("done"));
-    assert_changed_question(&reply, "D1", "questions.json");
-    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
-    // The re-plan keeps D1 as shown and asks the new concern under a new id.
-    let added = edited_questions(|q| {
-        q.as_array_mut().unwrap().push(json!({"id":"D3","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}));
-    });
-    write(&mut model, &run, "questions.json", &added);
-    write(
-        &mut model,
-        &run,
-        "spec.md",
-        &SPEC.replace("Rows are exported.", "Rows are saved."),
-    );
-    let reply = model.one(Call::send("done"));
-    assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    let asked: Vec<_> = reply["questions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|q| q["id"].clone())
-        .collect();
-    assert_eq!(asked, vec![json!("D3")], "{reply}");
-    assert_eq!(reply["questions"][0]["text"], "Add a header row?");
-    assert_eq!(answer(&mut model, "D3", "Yes")["ok"], true);
-    // The answered D1 stays bound after the new answer too.
-    write(
-        &mut model,
-        &run,
-        "questions.json",
-        &edited_questions(|q| {
-            q[0]["options"] = json!(["TSV", "CSV"]);
-            q.as_array_mut().unwrap().push(json!({"id":"D3","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}));
-        }),
-    );
-    assert_changed_question(&model.one(Call::send("done")), "D1", "questions.json");
-    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
-    // Restored, with D3 recorded and linked, the run shows a new approval request.
-    write(&mut model, &run, "questions.json", &added);
-    let mut value = ticket(&model, &run);
-    let decisions = value["decisions"].as_array_mut().unwrap();
-    let d3 = decisions.iter_mut().find(|d| d["id"] == "D3").unwrap();
-    assert_eq!(d3["question"], "Add a header row?");
-    assert_eq!(d3["answer"], "Yes");
-    d3["noChange"] = json!(true);
-    save_ticket(&mut model, &run, &value);
+    let replanned = SPEC.replace("Rows are exported.", "Rows are saved.");
+    write(&mut model, &run, "spec.md", &replanned);
+    // The re-plan rewords or reorders the answered D1: refused, with no approval.
+    type Edit = fn(&mut Value);
+    let edits: [Edit; 2] = [
+        |q| q[0]["text"] = json!("Which format should we drop?"),
+        |q| q[0]["options"] = json!(["TSV", "CSV"]),
+    ];
+    for edit in edits {
+        write(&mut model, &run, "questions.json", &edited_questions(edit));
+        assert_changed_question(&model.one(Call::send("done")), "D1", "questions.json");
+        assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    }
+    // With D1 as shown, the re-plan gets a new approval request.
+    write(&mut model, &run, "questions.json", SHOWN_QUESTIONS);
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     let id = reply["questions"][0]["id"].as_str().unwrap();

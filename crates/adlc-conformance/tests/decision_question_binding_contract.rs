@@ -15,8 +15,6 @@ fn contract_binds_answered_decisions_to_the_source_and_the_shown_question() {
         "The core refuses a difference at `done` in the `questions` and `plan-approval` steps, and before it records a",
         "plan approval. The refusal names the decision and the file.",
         "the planner restores the shown question and adds a new question with a new id.",
-        "At the `plan-approval` step, the core asks each `questions.json` question that has no answer before it shows a",
-        "new approval request. So a question that a re-plan adds is asked as at the `questions` step.",
     ] {
         assert!(contract.contains(text), "The contract must say {text}");
     }

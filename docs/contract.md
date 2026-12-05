@@ -110,8 +110,6 @@ published JSON Schema.
   - The core refuses a difference at `done` in the `questions` and `plan-approval` steps, and before it records a
     plan approval. The refusal names the decision and the file.
   - To ask something different, the planner restores the shown question and adds a new question with a new id.
-  - At the `plan-approval` step, the core asks each `questions.json` question that has no answer before it shows a
-    new approval request. So a question that a re-plan adds is asked as at the `questions` step.
 - `tests.skipReason` is filled when no failing test is required. Examples: styling, copy, config, a dependency bump,
   generated files.
 - The ticket holds no approvals, results or timings. They are statements (§9).
