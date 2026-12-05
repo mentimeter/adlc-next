@@ -43,11 +43,26 @@ fn script(path: &Path, body: &str) {
 /// `main`, and `thread` makes `gamma` reach 6 from a thread without a name. `should-panic`
 /// makes `beta` a test that must panic, which reaches 11 too. `quiet-alpha` makes `alpha`
 /// print no result line when it runs by an exact name with a switch on.
+///
+/// While workers run, the active file holds `workers` and the runner reads its worker's
+/// value from the variable. `stray` makes it ignore that variable, as a program with a
+/// cleared environment and no parent with the variable would. `survivor` makes `alpha`
+/// reach 2, which never fails. `load-fails` makes `alpha` fail in a worker's run among the
+/// others whenever a switch is on. `write-copy` makes such a run write a file into the copy.
+/// The file `raw` logs `<file>|<active>|<threads>|<words>`.
 const RUNNER: &str = r#"control="CONTROL"
 dir=$(sed -n '1s/^\/\/ dir=\([^ ]*\) name=.*/\1/p' source.rs)
 name=$(sed -n '1s/^\/\/ dir=[^ ]* name=\(.*\)$/\1/p' source.rs)
 active=""; unit=""
 if [ -n "$dir" ]; then active=$(cat "$dir/active"); eval "unit=\${$name-none}"; fi
+raw="$active"
+if [ "$raw" = workers ]; then
+  eval "found=\${${name}_ON+x}"
+  if [ -f "$control/stray" ] || [ -z "$found" ]; then active=""; printf 'x\n' >> "$dir/stray"
+  else eval "active=\${${name}_ON}"; fi
+fi
+if [ -n "$dir" ]; then printf '%s|%s|%s|%s\n' "$raw" "$active" "${TEST_THREADS-}" "$*" >> "$control/raw"; fi
+if [ "$raw" = workers ] && [ -f "$control/write-copy" ]; then : > written-by-a-test; fi
 named=$(env | grep -c '^ADLC_SWITCH_')
 printf '%s|%s|%s|%s\n' "$active" "$unit" "$named" "$*" >> "$control/calls"
 # The unit that the unit file names during this call. Two calls at once leave `overlap`.
@@ -107,6 +122,7 @@ t() {
 }
 alpha=0; beta=0; gamma=0
 if [ "$active" = 1 ]; then alpha=1; fi
+if [ "$raw" = workers ] && [ -n "$active" ] && [ "$active" != 0 ] && [ -f "$control/load-fails" ]; then alpha=1; fi
 if [ "$active" = 3 ] && [ -z "$exact" ]; then alpha=1; fi
 if [ "$active" = 4 ]; then beta=1; fi
 if [ "$active" = 6 ]; then gamma=1; fi
@@ -114,7 +130,9 @@ if [ "$exact" = gamma ] && [ -n "$dir" ] && [ -z "$active" ] && [ -f "$control/g
 if [ "$active" = 2 ] && [ -f "$control/cleared" ]; then alpha=1; fi
 alpha_two=0
 if [ "$active" = 5 ]; then alpha_two=1; fi
-if [ -f "$control/prefix" ]; then t alpha $one $alpha 1 3 5 6; else t alpha $one $alpha 1 3 6; fi
+if [ -f "$control/prefix" ]; then t alpha $one $alpha 1 3 5 6
+elif [ -f "$control/survivor" ]; then t alpha $one $alpha 1 2 3 6
+else t alpha $one $alpha 1 3 6; fi
 if [ -f "$control/prefix" ]; then t alpha_two $one $alpha_two; fi
 if [ -f "$control/should-panic" ]; then t beta $one $beta 4 11; else t beta $one $beta 4; fi
 t gamma $two $gamma 4 6 7 8
@@ -297,6 +315,110 @@ impl World {
     }
 }
 
+impl World {
+    /// Runs the mutants with the given numbers in `workers` workers of the switched build,
+    /// then the sequential loop. Returns the mutants and how many the workers decided.
+    fn run_workers(
+        &self,
+        record: &Value,
+        numbers: &[usize],
+        workers: usize,
+        budget: Duration,
+    ) -> (Vec<Value>, usize) {
+        let limit = Duration::from_secs(30);
+        let mut mutants = self.mutants.clone();
+        for (index, mutant) in mutants.iter_mut().enumerate() {
+            if !numbers.contains(&(index + 1)) {
+                mutant.outcome = "invalid".into();
+            }
+        }
+        let prepared = prepared();
+        let deadline = Instant::now() + budget;
+        let build = Build::new(&self.state, &prepared, SELECTED, &mutants, KEY, record).unwrap();
+        let packs = std::slice::from_ref(&self.pack);
+        let logs = self.state.join("logs");
+        let decided = switched_workers::run(
+            &switched_workers::Batch {
+                top: &self.top,
+                state: &self.state.join("loop"),
+                logs: &logs,
+                command: SELECTED,
+                related: &prepared.related,
+                packs,
+                deadline,
+                timeout: limit,
+                workers,
+                cores: 4,
+            },
+            &build,
+            &mut mutants,
+        )
+        .unwrap();
+        // The workers leave the switch off for the sequential loop.
+        assert_eq!(
+            fs::read_to_string(build.layout.switch.join("active")).unwrap(),
+            ""
+        );
+        let mut runner = CommandRunner {
+            switched: Some(build),
+            top: &self.top,
+            command: SELECTED,
+            related: prepared.related.clone(),
+            packs,
+            log: None,
+            setup_error: None,
+            killing_file: None,
+            syntax_check: None,
+            rechecks: Rechecks {
+                limit,
+                deadline: Some(deadline),
+                ..Default::default()
+            },
+            decided_by: None,
+            stopped_at: None,
+            passed_tests: BTreeMap::new(),
+        };
+        adlc_mutator::run(
+            &self.top,
+            &self.state.join("loop"),
+            &mut mutants,
+            deadline,
+            limit,
+            &mut runner,
+        )
+        .unwrap();
+        let mutants = numbers
+            .iter()
+            .map(|number| serde_json::to_value(&mutants[number - 1]).unwrap())
+            .collect();
+        (mutants, decided)
+    }
+
+    /// The runs on the copy so far, as `(<active file>, <active>, <threads>, <words>)`.
+    fn raw(&self) -> Vec<(String, String, String, String)> {
+        fs::read_to_string(self.control.join("raw"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                let mut parts = line.splitn(4, '|').map(str::to_owned);
+                let mut part = || parts.next().unwrap();
+                (part(), part(), part(), part())
+            })
+            .collect()
+    }
+}
+
+/// The verdict of each mutant, without its time.
+fn verdicts(mutants: &[Value]) -> Vec<Value> {
+    mutants
+        .iter()
+        .map(|m| {
+            json!({"id": m["id"], "outcome": m["outcome"], "path": m["path"], "reach": m["reach"],
+                "stoppedAt": m["stoppedAt"], "command": m["command"]})
+        })
+        .collect()
+}
+
 fn words(text: &str) -> Vec<String> {
     text.split(' ').map(str::to_owned).collect()
 }
@@ -311,6 +433,9 @@ fn form() -> manifest::Switch {
         check_error: ": error".into(),
         check_command: None,
         files: None,
+        workers: Some(manifest::SwitchWorkers {
+            threads: Some("TEST_THREADS".into()),
+        }),
     }
 }
 
@@ -1586,6 +1711,162 @@ fn the_test_map_is_a_stage_of_its_own() {
     assert!(names_test("alpha", &passed) && names_test("beta", &passed));
     assert!(!names_test("alp", &passed) && !names_test("bet", &passed));
     assert!(!names_test("", &passed) && !names_test("main", &["main".to_owned()].into()));
+}
+
+#[test]
+fn switched_workers_decide_the_same_verdicts_as_one_worker() {
+    let world = World::new("switched-workers-same");
+    world.set("by-test");
+    world.set("survivor");
+    let record = world.ready();
+    let numbers = [1, 2, 4, 6, 7];
+    let one = world.run(
+        &record,
+        &numbers,
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+    );
+    let _ = fs::remove_file(world.control.join("raw"));
+    let (workers, decided) = world.run_workers(&record, &numbers, 2, Duration::from_secs(60));
+    assert_eq!(verdicts(&workers), verdicts(&one));
+    // 1, 4 and 6 are kills and 2 survives on the switched build. 7 goes the classic way,
+    // after the workers.
+    let outcomes = workers[..4]
+        .iter()
+        .map(|m| m["outcome"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(outcomes, ["killed", "survived", "killed", "killed"]);
+    assert_eq!(workers[4]["path"], "classic", "{}", workers[4]);
+    assert_eq!(decided, 4);
+    let raw = world.raw();
+    // Among the others, each worker reads its own value from the variable, with half of the
+    // cores for its test threads.
+    for number in ["1", "2", "4", "6"] {
+        assert!(
+            raw.iter()
+                .any(|(file, active, threads, _)| file == "workers"
+                    && active == number
+                    && threads == "2"),
+            "{raw:?}"
+        );
+    }
+    // A kill counts after the same run alone, where the active file holds the mutant and no
+    // cap applies, as in the sequential loop. A survivor needs no such run.
+    for number in ["1", "4", "6"] {
+        assert!(
+            raw.iter().any(|(file, active, threads, _)| file == number
+                && active == number
+                && threads.is_empty()),
+            "{raw:?}"
+        );
+    }
+    assert!(!raw.iter().any(|(file, ..)| file == "2"), "{raw:?}");
+}
+
+#[test]
+fn a_switched_kill_under_load_counts_only_when_it_fails_again_alone() {
+    let world = World::new("switched-workers-load");
+    world.set("by-test");
+    world.set("survivor");
+    let record = world.ready();
+    let numbers = [1, 2, 4];
+    let one = world.run(
+        &record,
+        &numbers,
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+    );
+    // Among the others, `alpha` fails with any mutant, so mutant 2 looks killed there.
+    world.set("load-fails");
+    let _ = fs::remove_file(world.control.join("raw"));
+    let (workers, _) = world.run_workers(&record, &numbers, 2, Duration::from_secs(60));
+    assert_eq!(verdicts(&workers), verdicts(&one));
+    assert_eq!(workers[1]["outcome"], "survived", "{}", workers[1]);
+    let raw = world.raw();
+    assert!(
+        raw.iter()
+            .any(|(file, active, ..)| file == "workers" && active == "2"),
+        "{raw:?}"
+    );
+    // The run alone did not fail, so the worker kept nothing, and the mutant ran again.
+    assert!(raw.iter().any(|(file, ..)| file == "2"), "{raw:?}");
+}
+
+#[test]
+fn a_process_without_its_workers_value_makes_each_mutant_run_alone() {
+    let world = World::new("switched-workers-stray");
+    world.set("by-test");
+    world.set("survivor");
+    let record = world.ready();
+    let numbers = [1, 2, 4, 6];
+    let one = world.run(
+        &record,
+        &numbers,
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+    );
+    // A program that a test starts finds no worker's value. It runs the original code and
+    // says so in the stray file.
+    world.set("stray");
+    let _ = fs::remove_file(world.control.join("raw"));
+    let (workers, decided) = world.run_workers(&record, &numbers, 2, Duration::from_secs(60));
+    assert_eq!(verdicts(&workers), verdicts(&one));
+    assert_eq!(decided, 4);
+    let raw = world.raw();
+    // Each verdict comes from a run alone, with the mutant in the active file. The survivor
+    // too: a run among the others proved nothing.
+    for number in ["1", "2", "4", "6"] {
+        assert!(
+            raw.iter()
+                .any(|(file, active, ..)| file == number && active == number),
+            "{raw:?}"
+        );
+    }
+    assert!(
+        raw.iter()
+            .any(|(file, active, ..)| file == "workers" && active.is_empty())
+    );
+}
+
+#[test]
+fn workers_share_the_cores_and_need_two_mutants() {
+    // The setting, the eligible mutants and the cores each limit the workers; the cores are
+    // shared among them for the test threads.
+    assert_eq!(switched_workers::sizes(8, 10, 4), (4, 1));
+    assert_eq!(switched_workers::sizes(2, 10, 8), (2, 4));
+    assert_eq!(switched_workers::sizes(4, 3, 16), (3, 5));
+    assert_eq!(switched_workers::sizes(4, 1, 16), (1, 16));
+    assert_eq!(config::auto_workers(1), 1);
+    assert_eq!(config::auto_workers(4), 2);
+    assert_eq!(config::auto_workers(64), 8);
+    // One eligible mutant runs no worker: the sequential loop decides it.
+    let world = World::new("switched-workers-one");
+    let record = world.ready();
+    let (_, decided) = world.run_workers(&record, &[1], 4, Duration::from_secs(60));
+    assert_eq!(decided, 0);
+    assert!(!world.raw().iter().any(|(file, ..)| file == "workers"));
+}
+
+#[test]
+fn a_test_that_writes_into_the_shared_copy_discards_the_workers_verdicts() {
+    let world = World::new("switched-workers-write");
+    world.set("by-test");
+    let record = world.ready();
+    let numbers = [1, 4, 6];
+    let one = world.run(
+        &record,
+        &numbers,
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+    );
+    world.set("write-copy");
+    let _ = fs::remove_file(world.control.join("raw"));
+    let (workers, decided) = world.run_workers(&record, &numbers, 2, Duration::from_secs(60));
+    // A run among the others wrote into the copy, so the workers keep nothing and the
+    // sequential loop decides every mutant again.
+    assert!(world.state.join("switched/src/written-by-a-test").is_file());
+    assert_eq!(decided, 0);
+    assert_eq!(verdicts(&workers), verdicts(&one));
 }
 
 /// The calls of the runner with the unit that the unit file named during each, as

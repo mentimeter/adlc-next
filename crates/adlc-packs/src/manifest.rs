@@ -134,6 +134,15 @@ pub struct Switch {
     /// for the files, one word each. With them, each test file is a unit, the runner's report
     /// names the units, and the check runs before the tests.
     pub files: Option<Vec<String>>,
+    /// Present when the switch reads a worker's own value, so that several mutants of the
+    /// build can run at the same time (contract, "Mutation: parallel workers").
+    pub workers: Option<SwitchWorkers>,
+}
+/// How mutants of one switched build run at the same time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchWorkers {
+    /// The variable that caps the threads of the test runner of each worker.
+    pub threads: Option<String>,
 }
 /// How the core measures which test units run each line, so a mutant can first run only the
 /// units that cover its line (contract, "Mutation: covering tests").
@@ -718,6 +727,9 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                             .get("files")
                             .map(|files| word_list(&format!("{field}/files"), files))
                             .transpose()?,
+                        workers: switch.get("workers").map(|workers| SwitchWorkers {
+                            threads: workers["threads"].as_str().map(str::to_owned),
+                        }),
                     };
                     let files_ok = found.files.as_ref().is_none_or(|words| {
                         words.iter().filter(|word| *word == "{files}").count() == 1
@@ -749,9 +761,18 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         })
                         || found.check_error.trim().is_empty()
                         || found.check_error.contains(['\0', '\r', '\n'])
+                        || found.workers.as_ref().is_some_and(|workers| {
+                            found.files.is_some()
+                                || workers.threads.as_deref().is_some_and(|name| {
+                                    !name.starts_with(|c: char| c.is_ascii_uppercase())
+                                        || !name.chars().all(|c| {
+                                            c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+                                        })
+                                })
+                        })
                     {
                         return Err(error(format!(
-                            "/mutation/{field}: only a form with package or files has switch. env values may contain {{dir}}. A units entry may contain {{name}} once, as its own word, and files contains {{files}} once, as its own word. A form without files needs env, list and units. check needs args and a one-line error text, and its command is one line. No other word has a placeholder."
+                            "/mutation/{field}: only a form with package or files has switch. env values may contain {{dir}}. A units entry may contain {{name}} once, as its own word, and files contains {{files}} once, as its own word. A form without files needs env, list and units. check needs args and a one-line error text, and its command is one line. Only a form without files has workers, and its threads names a variable in capital letters, digits and underscores. No other word has a placeholder."
                         )));
                     }
                     Ok(found)
