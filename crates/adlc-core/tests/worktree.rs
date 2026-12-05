@@ -969,3 +969,37 @@ fn carrying_copies_the_same_files_whatever_the_global_attributes() {
     assert_eq!(files(path), expected, "the copy is byte for byte");
     no_scratch_left(&f);
 }
+
+#[test]
+fn the_repository_eol_rule_still_applies_whatever_the_global_attributes() {
+    let scratch = adlc_conformance::target_scratch!("worktree-attributes-repository");
+    if adlc_conformance::test_env::in_global_attributes_children(&scratch) {
+        return;
+    }
+    let f = Fixture::new("worktree-attributes-repository-child");
+    std::fs::write(f.main.join(".gitattributes"), "*.txt text eol=crlf\n").unwrap();
+    std::fs::write(f.main.join("notes.txt"), "one\ntwo\n").unwrap();
+    git(&f.main, &["add", ".gitattributes", "notes.txt"]);
+    git(&f.main, &["commit", "--quiet", "-m", "Line endings"]);
+    git(&f.main, &["push", "--quiet", "origin", "HEAD:main"]);
+    git(&f.main, &["fetch", "--quiet", "origin"]);
+    // A new worktree writes the repository's rule, as the trusted reader reads it.
+    let new = f.hand_off(WorktreeMode::New, NOW);
+    let written = files(&new.path);
+    assert_eq!(written["notes.txt"], b"one\r\ntwo\r\n");
+    assert_eq!(written["README.md"], b"Synthetic project\n");
+    // The carried copy keeps the rule too, and its check reads the same rule.
+    git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
+    std::fs::write(f.main.join("notes.txt"), "one\r\ntwo\r\nthree\r\n").unwrap();
+    let before = state(&f.main);
+    let carried = match carry(&f) {
+        Decision::HandOff(hand_off) => hand_off,
+        other => panic!("expected a hand-off, got {other:?}"),
+    };
+    assert!(carried.carried);
+    assert_eq!(state(&carried.path), before);
+    assert_eq!(
+        files(&carried.path)["notes.txt"],
+        b"one\r\ntwo\r\nthree\r\n"
+    );
+}

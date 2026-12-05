@@ -5774,9 +5774,11 @@ starts here and the text names the failure.
 
 Worktree writes read no global or system git attributes file. The trusted reader reads neither file, and the core
 compares the worktree's files with it. So a person's `eol` or `binary` attribute cannot make a worktree file differ
-from its blob on one computer only. The `.gitattributes` files of the repository still apply.
-`a_new_worktree_has_the_same_files_whatever_the_global_attributes` and
-`carrying_copies_the_same_files_whatever_the_global_attributes` in
+from its blob on one computer only. The `.gitattributes` files of the repository and the clone's `info/attributes`
+file still apply, to the writes and to the trusted reader alike.
+`a_new_worktree_has_the_same_files_whatever_the_global_attributes`,
+`carrying_copies_the_same_files_whatever_the_global_attributes` and
+`the_repository_eol_rule_still_applies_whatever_the_global_attributes` in
 [`worktree.rs`](../crates/adlc-core/tests/worktree.rs) pin this.
 
 **Continuing this branch.** The core moves the branch and its uncommitted changes to a managed worktree. The session
