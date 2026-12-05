@@ -98,7 +98,7 @@ pub use remote::{
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};
-pub use settings::{Settings, signing_settings};
+pub use settings::{Settings, delegated_signers_allowed, signing_settings};
 pub use sha::digest as sha256;
 pub use sha::lower_hex;
 pub use sha::shard;

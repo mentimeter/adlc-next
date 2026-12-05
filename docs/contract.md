@@ -15928,7 +15928,9 @@ Otherwise the statement keeps the outcome that rules 1 to 4 give.
 - The status comment has one line for each delegation that certified a statement:
   ``Signed by a delegated run signer: <n> statements under the owner's remote decision `<id>`. The key proves no person.``
 
-The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.jsonl) pin the table. The
+The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.jsonl) pin these rules. They also pin
+a statement that another key than the delegated one signed, and the opt-in in the trusted base config and in the
+organisation policy. The
 [gate tests](../crates/adlc-gate/tests/gate.rs)
 `a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract` and
 `a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract` cover a certified chain and the chains
