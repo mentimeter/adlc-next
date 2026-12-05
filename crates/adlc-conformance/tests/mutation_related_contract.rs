@@ -244,7 +244,11 @@ fn related_unavailable_contract_names_every_reason() {
         + contract[start..]
             .find("#### Mutation: switched build")
             .unwrap();
-    let section = &contract[start..end];
+    // A line break in a sentence does not hide it.
+    let section = contract[start..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     for text in [
         "`relatedUnavailable`",
         "`related unavailable: <reason>`",
