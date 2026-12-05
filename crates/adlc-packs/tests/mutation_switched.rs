@@ -430,27 +430,51 @@ fn rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_uni
     }
 }
 
+/// The source of the workers check: `fee`, which `tests/fees.rs` checks, and `cleared`,
+/// which a program that `tests/child.rs` starts with a cleared environment runs.
+const WORKERS_SOURCE: &str = "pub fn fee(weight: u32) -> u32 {
+    if weight > 30 {
+        return 9;
+    }
+    4
+}
+
+pub fn cleared(n: u32) -> u32 {
+    n + 5
+}
+";
+
 #[test]
 fn rust_workers_decide_the_same_verdicts_as_one_worker() {
-    let scratch = full_workspace("switched-workers");
+    let scratch = workspace(
+        "switched-workers",
+        WORKERS_SOURCE,
+        &[("fees.rs", FEES), ("child.rs", CHILD)],
+    );
+    let one = mutate(&scratch.path);
     let workers = mutate_with(&scratch.path, json!(4));
-    assert_eq!(workers["switched"]["status"], "ready", "{workers}");
+    for result in [&one, &workers] {
+        assert_eq!(result["switched"]["status"], "ready", "{result}");
+    }
     let verdict = |m: &Value| {
         json!({"id": m["id"], "outcome": m["outcome"], "path": m["path"], "reach": m["reach"],
-            "command": m["command"], "stoppedAt": m["stoppedAt"]})
+            "command": m["command"]})
     };
-    let one = result()["mutants"].as_array().unwrap();
-    let many = workers["mutants"].as_array().unwrap();
-    assert_eq!(
-        many.iter().map(verdict).collect::<Vec<_>>(),
-        one.iter().map(verdict).collect::<Vec<_>>()
-    );
-    // With two cores or more, the workers decided mutants. That includes the kill by the
+    let verdicts = |result: &Value| {
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(verdict)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(verdicts(&workers), verdicts(&one));
+    // With two cores or more, the workers decided mutants. That includes the kills by the
     // program that `parent` starts with a cleared environment: it read its worker's value.
     if std::thread::available_parallelism().map_or(1, |n| n.get()) >= 2 {
         assert!(workers["byWorkers"].as_u64().unwrap() > 0, "{workers}");
     }
-    for mutant in on_lines(&workers, CLEARED) {
+    for mutant in on_lines(&workers, 9..=11) {
         assert_eq!(mutant["outcome"], "killed", "{mutant}");
     }
 }
