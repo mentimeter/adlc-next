@@ -455,27 +455,16 @@ pub(crate) fn switches_at(
     }
 }
 
-/// Makes `copy` hold the Git-visible files of `top`, without the run data: in `.adlc/`, only
-/// the files that Git tracks, such as the repository settings. A file that already has the
-/// same bytes keeps its time, so a later build does not start over.
-fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>, packs: &[Pack]) -> Result<(), String> {
+/// The Git-visible files of `top`, without the run data: in `.adlc/`, only the files that
+/// Git tracks, such as the repository settings. Folders and unsafe paths are left out.
+fn visible_files(top: &Path) -> Result<Vec<(String, fs::Metadata)>, String> {
     let listed = changes::visible_paths(top).map_err(|e| e.message)?;
-    // The installed folders of the packs are links to the builder's, as in a
-    // worker copy.
-    let paths = listed
-        .split(|b| *b == 0)
-        .filter_map(|p| std::str::from_utf8(p).ok())
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let shared = parallel::shared_folders(top, &paths, packs);
     let tracked = changes::tracked_paths(top).map_err(|e| e.message)?;
     let tracked = tracked
         .split(|b| *b == 0)
         .filter(|p| p.starts_with(b".adlc/"))
         .collect::<BTreeSet<_>>();
-    let mut wanted = BTreeSet::new();
-    fs::create_dir_all(copy).map_err(|e| e.to_string())?;
+    let mut files = Vec::new();
     for path in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let run_data = path.starts_with(b".adlc/") && !tracked.contains(path);
         let path = std::str::from_utf8(path).map_err(|_| "a path is not UTF-8".to_owned())?;
@@ -485,14 +474,43 @@ fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>, packs: &[Pack]) -> 
         {
             continue;
         }
-        let from = top.join(path);
-        let to = copy.join(path);
-        let Ok(meta) = fs::symlink_metadata(&from) else {
+        let Ok(meta) = fs::symlink_metadata(top.join(path)) else {
             continue;
         };
         if meta.is_dir() {
             continue;
         }
+        files.push((path.to_owned(), meta));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// Makes `copy` hold the Git-visible files of `top`, without the run data. A file that
+/// already has the same bytes keeps its time, so a later build does not start over. `true`
+/// when a file of `top` had to be written, linked or given new permissions. Removing a file
+/// that `top` does not list is no change.
+fn sync_copy(
+    top: &Path,
+    copy: &Path,
+    skip: &BTreeSet<&str>,
+    packs: &[Pack],
+) -> Result<bool, String> {
+    let files = visible_files(top)?;
+    // The installed folders of the packs are links to the builder's, as in a
+    // worker copy.
+    let paths = files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
+    let shared = parallel::shared_folders(top, &paths, packs);
+    let mut wanted = BTreeSet::new();
+    let mut changed = false;
+    fs::create_dir_all(copy).map_err(|e| e.to_string())?;
+    for (path, meta) in &files {
+        let path = path.as_str();
+        let from = top.join(path);
+        let to = copy.join(path);
         wanted.insert(path.to_owned());
         if skip.contains(path) {
             continue;
@@ -506,6 +524,7 @@ fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>, packs: &[Pack]) -> 
                 continue;
             }
             let _ = fs::remove_file(&to);
+            changed = true;
             #[cfg(unix)]
             std::os::unix::fs::symlink(&target, &to).map_err(|e| e.to_string())?;
             #[cfg(not(unix))]
@@ -514,8 +533,13 @@ fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>, packs: &[Pack]) -> 
             continue;
         }
         let bytes = fs::read(&from).map_err(|e| format!("cannot read `{path}`: {e}"))?;
-        write_if_changed(&to, &bytes).map_err(|e| format!("cannot copy `{path}`: {e}"))?;
-        fs::set_permissions(&to, meta.permissions()).map_err(|e| e.to_string())?;
+        changed |=
+            write_if_changed(&to, &bytes).map_err(|e| format!("cannot copy `{path}`: {e}"))?;
+        if fs::metadata(&to).map(|now| now.permissions()).ok().as_ref() != Some(&meta.permissions())
+        {
+            changed = true;
+            fs::set_permissions(&to, meta.permissions()).map_err(|e| e.to_string())?;
+        }
     }
     if let Some(missing) = skip.iter().find(|file| !wanted.contains(**file)) {
         return Err(format!("Git does not list the mutated file `{missing}`"));
@@ -527,7 +551,8 @@ fn sync_copy(top: &Path, copy: &Path, skip: &BTreeSet<&str>, packs: &[Pack]) -> 
     remove_others(copy, copy, &wanted, &kept).map_err(|e| e.to_string())?;
     let top = top.canonicalize().map_err(|e| e.to_string())?;
     parallel::link_shared(&top, copy, &shared)
-        .map_err(|e| format!("cannot link the installed folders: {e}"))
+        .map_err(|e| format!("cannot link the installed folders: {e}"))?;
+    Ok(changed)
 }
 
 /// Makes `copy` a Git repository of its own, so the tests run inside a clone, as on the
@@ -571,15 +596,17 @@ fn init_repository(top: &Path, copy: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// `true` when the file had other bytes, or was no file, and is written now.
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
     let same = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
         && fs::read(path).is_ok_and(|old| old == bytes);
     if same {
-        return Ok(());
+        return Ok(false);
     }
     // Replace a link, never the file that it names.
     let _ = fs::remove_file(path);
-    fs::write(path, bytes)
+    fs::write(path, bytes)?;
+    Ok(true)
 }
 
 /// Removes every file of `dir` that `wanted` does not name, and each folder left empty.
@@ -700,19 +727,21 @@ fn rendered(
     Ok(out)
 }
 
+/// `true` when a switched file had other bytes and is written now.
 fn write_rendered(
     copy: &Path,
     rendered: &BTreeMap<String, adlc_mutator::Switched>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut changed = false;
     for (file, switched) in rendered {
         let path = copy.join(file);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        write_if_changed(&path, &switched.bytes)
+        changed |= write_if_changed(&path, &switched.bytes)
             .map_err(|e| format!("cannot write `{file}`: {e}"))?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 fn numbers(rendered: &BTreeMap<String, adlc_mutator::Switched>) -> Value {
@@ -725,6 +754,145 @@ fn numbers(rendered: &BTreeMap<String, adlc_mutator::Switched>) -> Value {
                 .map(|site| (site.id.clone(), site.number)))
             .collect::<BTreeMap<_, _>>()
     )
+}
+
+/// The switch values of the rendered text in the input digest. No build uses them.
+const INPUT_VARS: SwitchVars<'static> = SwitchVars {
+    name: "ADLC_SWITCH_INPUTS",
+    dir: "/adlc-switched-inputs",
+};
+
+fn digest_part(hash: &mut Sha256, part: &[u8]) {
+    hash.update((part.len() as u64).to_le_bytes());
+    hash.update(part);
+}
+
+/// The digest of the Git-visible files of `top`: each path with its kind, its executable
+/// bit, and its bytes or link target.
+fn tree_digest(top: &Path, packs: &[Pack]) -> Result<String, String> {
+    let files = visible_files(top)?;
+    let mut hash = Sha256::new();
+    for (path, meta) in &files {
+        digest_part(&mut hash, path.as_bytes());
+        if meta.file_type().is_symlink() {
+            let target = fs::read_link(top.join(path)).map_err(|e| e.to_string())?;
+            digest_part(&mut hash, b"link");
+            digest_part(&mut hash, target.to_string_lossy().as_bytes());
+            continue;
+        }
+        #[cfg(unix)]
+        let executable = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let executable = false;
+        digest_part(&mut hash, if executable { b"exec" } else { b"file" });
+        let bytes = fs::read(top.join(path)).map_err(|e| format!("cannot read `{path}`: {e}"))?;
+        digest_part(&mut hash, &bytes);
+    }
+    // The installed folders that the copy links to.
+    let paths = files.into_iter().map(|(path, _)| path).collect::<Vec<_>>();
+    for folder in parallel::shared_folders(top, &paths, packs) {
+        digest_part(&mut hash, b"shared");
+        digest_part(&mut hash, folder.at.as_bytes());
+    }
+    Ok(adlc_evidence::lower_hex(&hash.finalize()))
+}
+
+/// The digest of every input of the stages: the core's version, the selected command, each
+/// full command with its switch form, the switched text of each mutated file, and the
+/// Git-visible files, which hold the test sources. A record with another digest is never
+/// reused. `None` when a file cannot be read: then no record is reused.
+fn inputs_digest(
+    ctx: &Prepare<'_>,
+    commands: &Commands<'_>,
+    files: &BTreeSet<&str>,
+    mutants: &[Mutant],
+    render: &mut Render<'_>,
+) -> Result<Option<String>, PackError> {
+    let Ok(tree) = tree_digest(ctx.top, ctx.packs) else {
+        return Ok(None);
+    };
+    let mut hash = Sha256::new();
+    digest_part(&mut hash, crate::binary_version().as_bytes());
+    digest_part(&mut hash, ctx.selected.as_bytes());
+    for (command, (full, command_files)) in commands {
+        digest_part(&mut hash, command.as_bytes());
+        digest_part(&mut hash, format!("{:?}", full.keep).as_bytes());
+        digest_part(&mut hash, format!("{:?}", full.prefix).as_bytes());
+        digest_part(&mut hash, format!("{:?}", full.form).as_bytes());
+        digest_part(&mut hash, format!("{command_files:?}").as_bytes());
+    }
+    for (file, switched) in rendered(
+        ctx.top,
+        mutants,
+        files,
+        &BTreeSet::new(),
+        &INPUT_VARS,
+        render,
+    )? {
+        digest_part(&mut hash, file.as_bytes());
+        digest_part(&mut hash, &switched.bytes);
+        for site in &switched.sites {
+            digest_part(&mut hash, format!("{}={}", site.id, site.number).as_bytes());
+        }
+    }
+    digest_part(&mut hash, tree.as_bytes());
+    Ok(Some(adlc_evidence::lower_hex(&hash.finalize())))
+}
+
+fn dropped_of(record: &Value) -> BTreeSet<String> {
+    record["dropped"]
+        .as_object()
+        .into_iter()
+        .flat_map(|dropped| dropped.keys().cloned())
+        .collect()
+}
+
+/// A valid saved switch name.
+fn saved_name(record: &Value) -> Option<&str> {
+    record["name"].as_str().filter(|name| {
+        name.starts_with(NAME_PREFIX)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    })
+}
+
+/// Checks that the copy of a saved record still holds the files of the builder's tree and
+/// the switched text, and sets the switch off. Files that a test run left in the copy go.
+/// `false` when a file had to be written again, or the copy is not as the record describes
+/// it: then the record is not reused.
+fn restored(
+    ctx: &Prepare<'_>,
+    files: &BTreeSet<&str>,
+    mutants: &[Mutant],
+    record: &Value,
+    render: &mut Render<'_>,
+) -> Result<bool, PackError> {
+    let Some(name) = saved_name(record) else {
+        return Ok(false);
+    };
+    let layout = Layout::new(ctx.state, name);
+    let Some(switch_dir) = plain_dir(&layout.switch) else {
+        return Ok(false);
+    };
+    let vars = SwitchVars {
+        name,
+        dir: &switch_dir,
+    };
+    let texts = rendered(ctx.top, mutants, files, &dropped_of(record), &vars, render)?;
+    if numbers(&texts) != record["numbers"] {
+        return Ok(false);
+    }
+    // A copy that differs from the record in a file of the tree, or in a switched file, is
+    // not the copy that the stages measured.
+    let same = sync_copy(ctx.top, &layout.copy, files, ctx.packs)
+        .and_then(|copied| Ok(!copied && !write_rendered(&layout.copy, &texts)?));
+    if same != Ok(true) || !layout.switch.is_dir() {
+        return Ok(false);
+    }
+    layout.set_unit("")?;
+    layout.set_active(OFF)?;
+    Ok(true)
 }
 
 /// Runs the stages of the switched build that are left for `ctx.key`: the copy, the build,
@@ -758,14 +926,30 @@ pub(crate) fn prepare(
             && mutant.wrap.is_some()
             && base(prepared, ctx.selected, &mutant.file).is_some()
     });
-    if !wanted && record["key"] != ctx.key {
-        *record = json!({"key": ctx.key, "status": "unavailable",
+    let files = commands
+        .values()
+        .flat_map(|(_, files)| files.iter().copied())
+        .collect::<BTreeSet<_>>();
+    // A saved name that is no switch name is never used, and nothing of its record is.
+    if record["key"] == ctx.key && record["name"].is_string() && saved_name(record).is_none() {
+        unavailable(record, "the saved switch name is not valid.");
+        save_record(ctx.state, record)?;
+        return Ok(Stages::Done);
+    }
+    // A record is reused only for the same key and the same inputs.
+    let inputs = inputs_digest(ctx, &commands, &files, mutants, render)?;
+    let same = record["key"] == ctx.key
+        && inputs
+            .as_deref()
+            .is_some_and(|inputs| record["inputs"] == inputs);
+    if !wanted && !same {
+        *record = json!({"key": ctx.key, "inputs": inputs, "status": "unavailable",
             "note": "no pending mutant of this change can stand behind a switch.", "ms": 0});
         save_record(ctx.state, record)?;
         return Ok(Stages::Done);
     }
-    if record["key"] != ctx.key {
-        *record = json!({"key": ctx.key, "status": "building", "ms": 0});
+    if !same || (record["copied"] == true && !restored(ctx, &files, mutants, record, render)?) {
+        *record = json!({"key": ctx.key, "inputs": inputs, "status": "building", "ms": 0});
     }
     if record["status"] != "building" {
         return Ok(Stages::Done);
@@ -816,15 +1000,10 @@ fn stages(
         record["name"] = json!(random_name());
         save_record(ctx.state, record)?;
     }
-    let name = record["name"].as_str().expect("saved name").to_owned();
-    if !name.starts_with(NAME_PREFIX)
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    {
+    let Some(name) = saved_name(record).map(str::to_owned) else {
         unavailable(record, "the saved switch name is not valid.");
         return Ok(Stages::Done);
-    }
+    };
     let layout = Layout::new(ctx.state, &name);
     let (Some(dir), Some(switch_dir)) = (plain_dir(&layout.dir), plain_dir(&layout.switch)) else {
         unavailable(
@@ -837,13 +1016,7 @@ fn stages(
         name: &name,
         dir: &switch_dir,
     };
-    let dropped = |record: &Value| -> BTreeSet<String> {
-        record["dropped"]
-            .as_object()
-            .into_iter()
-            .flat_map(|dropped| dropped.keys().cloned())
-            .collect()
-    };
+    let dropped = dropped_of;
     let left = || time_left(ctx.deadline);
     let mut advanced = false;
     let cut = |stage: &str, advanced: bool| {
@@ -869,8 +1042,8 @@ fn stages(
         let made = fs::create_dir_all(layout.switch.join("reach"))
             .map_err(|e| e.to_string())
             .and_then(|()| sync_copy(ctx.top, &layout.copy, &files, ctx.packs))
-            .and_then(|()| write_rendered(&layout.copy, &texts))
-            .and_then(|()| init_repository(ctx.top, &layout.copy));
+            .and_then(|_| write_rendered(&layout.copy, &texts))
+            .and_then(|_| init_repository(ctx.top, &layout.copy));
         if let Err(note) = made {
             unavailable(
                 record,

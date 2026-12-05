@@ -1019,13 +1019,12 @@ pub fn mutate_reply(input: &Value) -> Value {
         let mut build = None;
         if input["switched"] == true {
             let mut engine = builtin(id)?;
-            // The folder is new for each reply, so no stage is reused. It lies beside the
-            // repository, so the reply leaves no file in it.
+            // The folder lies beside the repository, so the reply leaves no file in it. It
+            // stays after the reply: a later reply reuses its stages only when every input
+            // of them is the same (contract, "Mutation: switched build").
             let folder = one_off_switched(top)?;
-            let cleanup = Instant::now();
-            let _ = fs::remove_dir_all(&folder);
-            stages.cleanup += cleanup.elapsed();
             let switched_started = Instant::now();
+            switched_record = switched::load_record(&folder, "one-off");
             let prepared_stages = switched::prepare(
                 &switched::Prepare {
                     top,
@@ -1120,11 +1119,6 @@ pub fn mutate_reply(input: &Value) -> Value {
         stages.mutants = mutants_started.elapsed();
         stages.recheck = runner.rechecks.proof_time;
         ran.map_err(|error| runner.into_pack_error(error))?;
-        if input["switched"] == true {
-            let cleanup = Instant::now();
-            let _ = fs::remove_dir_all(one_off_switched(top)?);
-            stages.cleanup += cleanup.elapsed();
-        }
         stages.total = started.elapsed();
         Ok(
             json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record,"byWorkers":by_workers,"stages":stages.to_json()}),
