@@ -13,6 +13,15 @@ pub const RULE_OFF_PREFIX: &str = "rule-off:";
 /// The name of the finding fingerprints entry in a closing statement (§9.2).
 pub const FINDINGS: &str = "findings";
 
+/// The closing-evidence names that a normal run keeps: a run that is neither
+/// existing-work nor eval. The close drops every other name the core passes.
+const NORMAL_RUN_EVIDENCE: &[&str] = &[
+    "gate-record",
+    FINDINGS,
+    "run-grant",
+    crate::SIGNER_DELEGATIONS_EVIDENCE,
+];
+
 /// Closes a run and reports a log event. Publication failures leave local refs intact.
 pub fn close_run(req: &CloseRun<'_>) -> CloseReport {
     close_run_with_evidence(req, &[])
@@ -182,8 +191,7 @@ fn close(
     let evidence = evidence
         .iter()
         .filter(|entry| {
-            entry.name != "usage"
-                && (keep_other || entry.name == "gate-record" || entry.name == FINDINGS)
+            entry.name != "usage" && (keep_other || NORMAL_RUN_EVIDENCE.contains(&&*entry.name))
         })
         .chain(evidence.iter().filter(|entry| entry.name == "usage"))
         .cloned()
@@ -313,6 +321,79 @@ mod tests {
         assert_eq!(
             st.predicate.evidence[0].digest,
             crate::sha::digest(br#"{"pack":"synthetic"}"#)
+        );
+    }
+
+    #[test]
+    fn a_normal_run_keeps_only_the_listed_closing_evidence() {
+        let repo = Repo::new();
+        let ticket = "T-00000000000000000000000003";
+        let head = git(&repo.0, &["rev-parse", "HEAD"]);
+        let names = [
+            "gate-record",
+            FINDINGS,
+            "run-grant",
+            crate::SIGNER_DELEGATIONS_EVIDENCE,
+            "existing-work-proof",
+            "synthetic-unknown",
+        ];
+        let evidence: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let mut entry = crate::evidence::put_evidence(
+                    &repo.0,
+                    ticket,
+                    crate::EvidenceKind::TestOutput,
+                    format!("{{\"name\":\"{name}\"}}").as_bytes(),
+                )
+                .unwrap();
+                entry.name = (*name).into();
+                entry
+            })
+            .collect();
+        let kept = |signals: &[String], signer: &crate::Signer, run: &str| {
+            let req = CloseRun {
+                repo: &repo.0,
+                ticket: run,
+                branch: None,
+                signals,
+                signer,
+                namespace: crate::Namespace::Adlc,
+            };
+            let commit = close(&req, &head, &evidence, &[], None).unwrap();
+            let st = statement::decode(
+                &commit,
+                git(&repo.0, &["show", &format!("{commit}:statement.json")]).as_bytes(),
+            )
+            .unwrap();
+            st.predicate
+                .evidence
+                .into_iter()
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        };
+        // A normal run keeps the listed names and drops every other name.
+        assert_eq!(
+            kept(
+                &["behavior-change".into()],
+                &crate::Signer::Unsigned,
+                ticket
+            ),
+            [
+                "gate-record",
+                FINDINGS,
+                "run-grant",
+                crate::SIGNER_DELEGATIONS_EVIDENCE
+            ]
+        );
+        // An existing-work run keeps every name.
+        assert_eq!(
+            kept(
+                &["existing-work".into()],
+                &crate::Signer::Unsigned,
+                "T-00000000000000000000000004"
+            ),
+            names
         );
     }
 

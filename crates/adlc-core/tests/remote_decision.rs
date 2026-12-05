@@ -152,12 +152,24 @@ impl World {
 
     /// [`World::started_on`], with the start reply.
     fn started_reply_on(&self, model: Model, gates: Value) -> (Model, String, Value) {
-        let mut model = model.with_env(vec![
+        self.started_reply_with(model, gates, vec![])
+    }
+
+    /// [`World::started_reply_on`], where the core also has each variable of `extra`.
+    fn started_reply_with(
+        &self,
+        model: Model,
+        gates: Value,
+        extra: Vec<(&'static str, String)>,
+    ) -> (Model, String, Value) {
+        let mut env = vec![
             ("GIT_SSH_COMMAND", self.ssh.clone()),
             ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
             ("GIT_CONFIG_NOSYSTEM", "1".into()),
             ("GIT_CONFIG_COUNT", "0".into()),
-        ]);
+        ];
+        env.extend(extra);
+        let mut model = model.with_env(env);
         let repo = model.repo.clone();
         let env = self.env();
         run_git(&repo, &[], &["remote", "add", "origin", ORIGIN]);
@@ -1964,4 +1976,106 @@ fn where_the_base_turns_delegated_signers_off_the_owner_cannot_delegate() {
     );
     let decisions = run_git(&world.bare, &[], &["for-each-ref", "refs/adlc/remote"]);
     assert_eq!(decisions, "");
+}
+
+/// Writes the note of each step of the `stubs` table and calls done, so the core writes
+/// the closing statement. Returns the evidence names of that statement.
+fn close_stubs(model: &mut Model, run: &str) -> Vec<String> {
+    let mut last = Value::Null;
+    for step in ["stub-one", "stub-two", "stub-three"] {
+        model.replay(vec![Call::write(
+            support::model::note_path(run, step),
+            "finished\n",
+        )]);
+        last = model.one(Call::send("done"));
+        assert_eq!(last["ok"], true, "{last}");
+    }
+    assert!(last["step"].is_null(), "{last}");
+    let (_, bytes) = adlc_evidence::read_chain(&model.repo, run)
+        .unwrap()
+        .pop()
+        .expect("a closing statement");
+    let st: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(st["predicate"]["step"], "minimal", "{st}");
+    st["predicate"]["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A normal run under a launch grant closes with its `run-grant` evidence (contract §9.2),
+/// so the gate can check the grant.
+#[test]
+fn a_granted_run_records_its_grant_in_the_closing_statement() {
+    let Some(world) = World::new("close-granted") else {
+        return;
+    };
+    let grant = world.dir.path.join("grant.json");
+    std::fs::write(
+        &grant,
+        json!({"schema":"adlc.grant/1","repository":"acme/app",
+            "scope":["planApproval.sensitive-code"],"expires":"2999-01-01T00:00:00Z"})
+        .to_string(),
+    )
+    .unwrap();
+    let signed = std::process::Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-Y",
+            "sign",
+            "-n",
+            adlc_evidence::GRANT_NAMESPACE,
+            "-f",
+        ])
+        .arg(&world.owner_key)
+        .arg(&grant)
+        .status()
+        .unwrap();
+    assert!(signed.success());
+    let (mut model, run, reply) = world.started_reply_with(
+        Model::new("close-granted"),
+        json!({"planApproval.sensitive-code":"grant"}),
+        vec![("ADLC_NEXT_GRANT", grant.to_str().unwrap().to_string())],
+    );
+    let status = model.one(Call::send("status"));
+    assert!(status["grant"]["id"].is_string(), "{reply}\n{status}");
+    let names = close_stubs(&mut model, &run);
+    assert!(names.iter().any(|name| name == "run-grant"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|name| name == adlc_evidence::SIGNER_DELEGATIONS_EVIDENCE),
+        "{names:?}"
+    );
+}
+
+/// A normal run under the owner's delegate decision closes with its `signer-delegations`
+/// evidence (contract §9.3), so the gate can check the delegation.
+#[test]
+fn a_delegated_run_records_its_delegation_in_the_closing_statement() {
+    let Some(mut world) = World::new("close-delegated") else {
+        return;
+    };
+    // The agent's committer email, a@example.org, is outside this domain: the run key signs.
+    world.signing = json!({"mode":"git","emailDomain":"example.com"});
+    let (mut model, run, reply) = world.started_reply_on(Model::new("close-delegated"), json!({}));
+    assert!(reply["delegateElsewhere"]["signer"].is_string(), "{reply}");
+    let clone = world.owner_clone("close-delegated");
+    let key = world.owner_key.to_str().unwrap();
+    let signed = world.owner(
+        &clone,
+        &["delegate", "--remote", "--run", &run, "--key", key],
+        "delegate",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    let names = close_stubs(&mut model, &run);
+    assert!(
+        names
+            .iter()
+            .any(|name| name == adlc_evidence::SIGNER_DELEGATIONS_EVIDENCE),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|name| name == "run-grant"), "{names:?}");
 }
