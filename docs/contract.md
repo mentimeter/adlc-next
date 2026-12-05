@@ -2302,6 +2302,11 @@ run starts, so the owner hears it before any build work. It only reports: it ski
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
   and the failed Cargo test targets. The targets are read as in "A test outside the change fails". `failed` is
   `null` when a failed run named no target that the core can read. The full log is `base-tests.log` beside it.
+- The record also holds `packages`: the package of each failed target that Cargo named with `-p`. The notices name
+  such a target as Cargo does, `-p <package> --test <target>`, so the reader sees which crate failed.
+- The record also holds `needs_node`: the Node major version from a `needs Node <n> or newer` line in the log of a
+  failed run, or `null`. The notices then say that the cause can be the Node version on this machine and not the
+  code, and name the version.
 - `start` copies that record into the run folder when its tree is the tree of the run base. Any other record stays
   out of the run.
 - When the copied run did not pass, `start` adds a notice. It names the command, how long it took, and the failed
@@ -2309,8 +2314,9 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 - The `build` handover of "A test outside the change fails" reads the run folder's copy. It says which failed targets
   also failed in the base test run, and which did not. When the base test run named no target or stopped, it says
   that the core cannot tell. With no copy, it says that no base test run is recorded and names the doctor flag.
-- A record with a target name that is not letters, digits, `_` and `-`, or with an object id that is not hex, counts
-  as no record. The gate does not read the record, and no check reads it to pass or skip.
+- A record with a target or package name that is not letters, digits, `_` and `-`, or with an object id that is not
+  hex, counts as no record. A record without `packages` or `needs_node` reads as one with none. The gate does not
+  read the record, and no check reads it to pass or skip.
 
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
 `report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it` in
@@ -4899,7 +4905,7 @@ project's test suite, so doctor says so before it starts:
 |---|---|
 | `` base-tests: running `<command>` once on HEAD (<commit>), as build runs it. It stops at the build step limit of <limit>. `` | Before the command starts. When an earlier base test run is recorded, the line adds `The last base test run here took <duration>.` |
 | `base-tests: ok (passed in <duration> on <commit>; …)` | The command passed. |
-| `` base-tests: failed in <duration> on <commit>: test targets `<a>`, `<b>` already fail before any change. … Fix: … `` | The command failed and named its failed test targets. The fix is to fix those tests on the base branch in a separate pull request, or to fix the machine or its setup. |
+| `` base-tests: failed in <duration> on <commit>: test targets `<a>`, `<b>` already fail before any change. … Fix: … `` | The command failed and named its failed test targets. A target that Cargo named with its package reads `` `-p <package> --test <target>` ``. The fix is to fix those tests on the base branch in a separate pull request, or to fix the machine or its setup. When the log says that a test needs Node `<n>` or newer, the line says that the cause can be the Node version on this machine, and the fix is to install Node `<n>` or newer. |
 | `base-tests: failed in <duration> on <commit> with exit code <n>, and the output named no failed test target that the core can read. Check: read the log <path>` | The command failed and named no target. |
 | `base-tests: stopped in <duration> on <commit>: … A build step has the same limit. …` | The command hit its time limit or ended by a signal. |
 | `base-tests: not run: <why>. Fix: <fix>, then run adlc-next doctor --run-base-tests again` | No test command is set, `HEAD` has no commit, the checkout has uncommitted changes to tracked files, or the command cannot start. |
