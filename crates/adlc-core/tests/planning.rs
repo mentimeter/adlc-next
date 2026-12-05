@@ -1079,7 +1079,12 @@ fn a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits()
 
     // The exact prompt, in a mode where it can return without a person, or with no
     // mode at all, records no owner answer.
-    for mode in [json!("bypassPermissions"), json!("dontAsk"), Value::Null] {
+    for mode in [
+        json!("auto"),
+        json!("bypassPermissions"),
+        json!("dontAsk"),
+        Value::Null,
+    ] {
         let mut input = completed_prompt(&asked, picks.clone());
         match &mode {
             Value::Null => {
@@ -1126,6 +1131,7 @@ fn a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits()
     let before = run_state(&model, &run);
     for _ in 0..5 {
         assert_eq!(model.hook("stop", &stop_input("bypassPermissions")), "");
+        assert_eq!(model.hook("stop", &stop_input("auto")), "");
         assert_eq!(model.hook("stop", &json!({"session_id":"s-1"})), "");
     }
     let after = run_state(&model, &run);

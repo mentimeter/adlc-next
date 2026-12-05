@@ -33,6 +33,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   if (mode === "exit" || (mode === "exit-on-bash" && r.tool === "bash")) process.exit(0);
+  if (mode === "crash") process.exit(101);
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;
   if (mode === "phase-without-budget" && r.op === "start") sendBudget(r.id, undefined, "publication");

@@ -433,6 +433,8 @@ fn worker(
                 shared.stop = true;
                 return;
             }
+            // Only a decided mutant is reported; the sequential loop reports the others.
+            super::report_survivor(&shared.mutants[index]);
         }
     }
 }

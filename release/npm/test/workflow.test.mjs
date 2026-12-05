@@ -17,10 +17,21 @@ function job(name) {
   return lines.slice(start, next === -1 ? undefined : next).join('\n');
 }
 
+const stage = 'release > Stage the verified archives';
+const finalPublish = 'release > Publish the draft after the release checks';
+
+// `step` names a job, or a step inside a job as `job > step name`.
+// A bare job name runs the first `run` script of that job.
 function runScript(t, step, env, transform = (script) => script) {
+  const [jobName, stepName] = step.split(' > ');
   const lines = workflow.split('\n');
-  const start = lines.findIndex((line) => line === `  ${step}:`);
-  assert.notEqual(start, -1, `missing workflow step ${step}`);
+  let start = lines.findIndex((line) => line === `  ${jobName}:`);
+  assert.notEqual(start, -1, `missing workflow job ${jobName}`);
+  if (stepName !== undefined) {
+    const end = lines.findIndex((line, index) => index > start && /^  [\w-]+:$/.test(line));
+    start = lines.findIndex((line, index) => index > start && (end === -1 || index < end) && line === `      - name: ${stepName}`);
+    assert.notEqual(start, -1, `missing workflow step ${step}`);
+  }
   const run = lines.findIndex((line, index) => index > start && line === '        run: |');
   assert.notEqual(run, -1);
   const script = [];
@@ -70,7 +81,7 @@ if (command === 'gh' && args[1] === 'view') {
     encoding: 'utf8',
     env: { ...process.env, ...env, PATH: `${bin}:${process.env.PATH}`, WORKFLOW_LOG: log, GITHUB_OUTPUT: join(temp, 'output'), RUNNER_TEMP: temp },
   });
-  return { ...result, output: result.status === 0 && step === 'plan' ? readFileSync(join(temp, 'output'), 'utf8') : '', calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) };
+  return { ...result, output: result.status === 0 && jobName === 'plan' ? readFileSync(join(temp, 'output'), 'utf8') : '', calls: readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) };
 }
 
 for (const version of ['0.1.0-alpha.1', '1.2.3']) {
@@ -180,7 +191,7 @@ test('plan exposes the prerelease output', () => {
 
 for (const version of ['1.2.3', '1.2.3-rc.1']) {
   test(`stages ${version} as a draft with the right prerelease flag`, (t) => {
-    const result = runScript(t, 'release', { V: version, EXISTING_DRAFT: 'missing' });
+    const result = runScript(t, stage, { V: version, EXISTING_DRAFT: 'missing' });
     assert.equal(result.status, 0, result.stderr);
     const create = result.calls.find((call) => call[0] === 'gh' && call[2] === 'create');
     assert.ok(create);
@@ -192,14 +203,14 @@ for (const version of ['1.2.3', '1.2.3-rc.1']) {
 
 for (const [label, failure] of [['checksum', { FAIL_SUMS: 'SHA256SUMS' }], ['archive verifier', { FAIL_VERIFY: 'true' }]]) {
   test(`a failing ${label} prevents all release operations`, (t) => {
-    const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'missing', ...failure });
+    const result = runScript(t, stage, { V: '1.2.3', EXISTING_DRAFT: 'missing', ...failure });
     assert.notEqual(result.status, 0);
     assert.ok(!result.calls.some((call) => call[0] === 'gh'));
   });
 }
 
 test('an existing draft with a raw or extra asset is not staged', (t) => {
-  const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'true', EXTRA_ASSET: 'adlc-next-1.2.3-aarch64-apple-darwin' });
+  const result = runScript(t, stage, { V: '1.2.3', EXISTING_DRAFT: 'true', EXTRA_ASSET: 'adlc-next-1.2.3-aarch64-apple-darwin' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Unexpected asset/);
   assert.ok(!result.calls.some((call) => ['create', 'upload'].includes(call[2])));
@@ -207,11 +218,11 @@ test('an existing draft with a raw or extra asset is not staged', (t) => {
 
 test('a newly created draft with an extra asset fails the post-upload asset check', (t) => {
   const env = { V: '1.2.3', EXISTING_DRAFT: 'missing', EXTRA_ASSET: 'raw-binary' };
-  const result = runScript(t, 'release', env);
+  const result = runScript(t, stage, env);
   assert.notEqual(result.status, 0);
   assert.ok(result.calls.some((call) => call[0] === 'gh' && call[2] === 'create'));
   assert.ok(result.calls.some((call) => call[0] === 'gh' && call[2] === 'view' && call.includes('assets')));
-  const control = runScript(t, 'release', env, (script) => {
+  const control = runScript(t, stage, env, (script) => {
     const guard = 'test "$actual" = "$expected"';
     assert.equal(script.split(guard).length, 2);
     return script.replace(guard, ':');
@@ -220,21 +231,21 @@ test('a newly created draft with an extra asset fails the post-upload asset chec
 });
 
 test('an existing draft gets its assets replaced on rerun', (t) => {
-  const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'true' });
+  const result = runScript(t, stage, { V: '1.2.3', EXISTING_DRAFT: 'true' });
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.calls.some((call) => call[0] === 'gh' && call[2] === 'upload' && call.includes('--clobber')));
   assert.ok(!result.calls.some((call) => call[2] === 'create'));
 });
 
 test('a published release is not overwritten', (t) => {
-  const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'false' });
+  const result = runScript(t, stage, { V: '1.2.3', EXISTING_DRAFT: 'false' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /new version/i);
   assert.ok(!result.calls.some((call) => ['create', 'upload'].includes(call[2])));
 });
 
 test('a release lookup error stops without creating a release', (t) => {
-  const result = runScript(t, 'release', { V: '1.2.3', EXISTING_DRAFT: 'error' });
+  const result = runScript(t, stage, { V: '1.2.3', EXISTING_DRAFT: 'error' });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /access denied/);
   assert.match(result.stderr, /Check.*(?:access|GitHub).*re-run/i);
@@ -248,26 +259,78 @@ test('plan refuses a tag outside main before enabling publication', (t) => {
   assert.deepEqual(result.calls.find((call) => call[0] === 'git'), ['git', 'merge-base', '--is-ancestor', 'HEAD', 'origin/main']);
 });
 
-test('release approval and final publication surround npm trusted publishing', () => {
-  for (const name of ['release', 'npm-publish', 'publish-release']) {
+function jobNames() {
+  return [...workflow.matchAll(/^  ([\w-]+):$/gm)].map((match) => match[1])
+    .filter((name) => workflow.indexOf(`\n  ${name}:\n`) > workflow.indexOf('\njobs:\n'));
+}
+
+// The steps of one job, as text, in order.
+function steps(name) {
+  return job(name).split(/\n {6}- /).slice(1);
+}
+
+test('one job holds the release environment and every write permission', () => {
+  const names = jobNames();
+  assert.deepEqual(names, ['plan', 'node-tests', 'build', 'checksums', 'archives', 'npm-pack', 'npm-install', 'release']);
+  assert.equal(workflow.match(/^\s*environment:/gm).length, 1);
+  assert.match(workflow, /^permissions: \{\}$/m);
+  for (const name of names) {
     const text = job(name);
-    assert.match(text, /^    environment: release$/m);
-    if (name !== 'publish-release') {
-      const condition = "needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
-      const expected = name === 'npm-publish' ? `${condition} && needs.plan.outputs.prerelease == 'false'` : condition;
-      assert.ok(text.includes(`\n    if: ${expected}\n`));
+    const permissions = text.match(/^    permissions:\n((?: {6}.+\n)+)/m)?.[1];
+    assert.ok(permissions, `job ${name} must set its own permissions`);
+    if (name === 'release') {
+      assert.match(text, /^    environment: release$/m);
+      assert.equal(permissions, '      contents: write\n      id-token: write\n');
+    } else {
+      assert.doesNotMatch(text, /environment:/);
+      assert.equal(permissions, '      contents: read\n', `job ${name} must be read-only`);
     }
-    assert.match(text, name === 'npm-publish'
-      ? /    permissions:\n      contents: read\n      id-token: write\n    timeout/
-      : /    permissions:\n      contents: write\n    timeout/);
   }
+  // Only the release job passes a token to a step.
+  for (const name of names.filter((name) => name !== 'release')) assert.doesNotMatch(job(name), /github\.token|GH_TOKEN|secrets\./);
+  // npm publishing uses trusted publishing, never a stored token.
+  assert.doesNotMatch(workflow, /secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|^\s+registry-url:/m);
+});
+
+test('the release job runs only for a planned tag push on main', () => {
+  const text = job('release');
+  assert.match(text, /^    needs: \[plan, npm-install, checksums, archives\]$/m);
+  const condition = "needs.plan.outputs.publish == 'true' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
+  assert.ok(text.includes(`\n    if: ${condition}\n`));
   assert.match(job('plan'), /fetch-depth: 0/);
-  assert.match(job('npm-publish'), /needs: \[plan, npm-install, release\]/);
-  assert.match(job('publish-release'), /needs: \[plan, release, npm-publish\]/);
-  assert.match(job('publish-release'), /gh release edit "v\$V" --draft=false/);
-  assert.match(job('npm-publish'), /actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/);
-  assert.match(job('npm-publish'), /ref: \$\{\{ github.sha \}\}/);
-  assert.match(job('npm-publish'), /persist-credentials: false/);
+});
+
+test('the release job stages the draft, publishes npm, then publishes the draft, each only after the last succeeded', () => {
+  const list = steps('release');
+  const index = (pattern) => {
+    const found = list.findIndex((step) => pattern.test(step));
+    assert.notEqual(found, -1, `missing step ${pattern}`);
+    return found;
+  };
+  const checkout = index(/^uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1/);
+  const tarballs = index(/name: npm-tarballs\n {10}path: tarballs/);
+  const staging = index(/^name: Stage the verified archives\n/);
+  const npm = index(/^name: Publish platform packages, then the launcher\n/);
+  const expected = index(/name: archives\n {10}path: expected-archives/);
+  const publish = index(/^name: Publish the draft after the release checks\n/);
+  assert.ok(checkout < staging && tarballs < npm && staging < npm && npm < expected && expected < publish);
+  assert.equal(publish, list.length - 1);
+  assert.match(list[checkout], /ref: \$\{\{ github.sha \}\}/);
+  assert.match(list[checkout], /persist-credentials: false/);
+  // npm publishing is skipped for pre-releases. Every other step runs only when all steps before it succeeded.
+  assert.match(list[npm], /^ {8}if: needs\.plan\.outputs\.prerelease == 'false'$/m);
+  assert.match(list[npm], /node release\/npm\/pack\.mjs publish "\$V" tarballs/);
+  for (const [i, step] of list.entries()) {
+    if (i !== npm) assert.doesNotMatch(step, /^ {8}if:/m, step);
+  }
+  assert.doesNotMatch(job('release'), /continue-on-error|always\(\)|cancelled\(\)|failure\(\)/);
+  // The npm step gets no GitHub token. Only the two release steps do.
+  assert.doesNotMatch(list[npm], /GH_TOKEN|github\.token/);
+  assert.deepEqual(list.map((step, i) => /GH_TOKEN: \$\{\{ github\.token \}\}/.test(step) ? i : -1).filter((i) => i >= 0), [staging, publish]);
+  // Node downloads do not get the job token, which can write releases.
+  const node = index(/^uses: actions\/setup-node@/);
+  assert.match(list[node], /^ {10}token: ''$/m);
+  assert.match(list[publish], /gh release edit "v\$V" --draft=false/);
   assert.doesNotMatch(workflow, /npm-publish-script/);
 });
 
@@ -278,14 +341,14 @@ for (const [label, failure] of [
   ['unexpected asset', { EXTRA_ASSET: 'raw-binary' }],
 ]) {
   test(`final publication refuses a failing ${label}`, (t) => {
-    const result = runScript(t, 'publish-release', { V: '1.2.3', ...failure });
+    const result = runScript(t, finalPublish, { V: '1.2.3', ...failure });
     assert.notEqual(result.status, 0);
     assert.ok(!result.calls.some((call) => call[0] === 'gh' && call[2] === 'edit'));
   });
 }
 
 test('final publication verifies the exact downloaded release before publishing', (t) => {
-  const result = runScript(t, 'publish-release', { V: '1.2.3' });
+  const result = runScript(t, finalPublish, { V: '1.2.3' });
   assert.equal(result.status, 0, result.stderr);
   const edit = result.calls.findIndex((call) => call[0] === 'gh' && call[2] === 'edit');
   const download = result.calls.findIndex((call) => call[0] === 'gh' && call[2] === 'download');
@@ -293,32 +356,5 @@ test('final publication verifies the exact downloaded release before publishing'
   const checksum = result.calls.findIndex((call) => call[0] === 'sha256sum');
   const comparison = result.calls.findIndex((call) => call[0] === 'cmp');
   assert.ok(download >= 0 && verify > download && checksum > verify && comparison > checksum && edit > comparison);
-  assert.match(job('publish-release'), /name: archives/);
-});
-
-test('final publication requires successful staging and npm success or a prerelease skip', () => {
-  // This test checks the rule, not the GitHub runner.
-  const condition = job('publish-release').match(/^    if: (.+)$/m)?.[1];
-  assert.ok(condition);
-  assert.ok(condition.startsWith('${{ !cancelled() &&'));
-  const expression = condition.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('needs.npm-publish', 'needs["npm-publish"]');
-  const evaluate = new Function('needs', 'github', 'cancelled', 'startsWith', `return (${expression});`);
-  const results = ['success', 'failure', 'skipped', 'cancelled'];
-  for (const plan of results) for (const release of results) for (const npm of results) {
-    for (const prerelease of ['true', 'false']) for (const publish of ['true', 'false']) {
-      for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
-        for (const ref of ['refs/tags/v1.2.3', 'refs/tags/other', 'refs/heads/main']) {
-          for (const cancelled of [true, false]) {
-            const needs = { plan: { result: plan, outputs: { publish, prerelease } }, release: { result: release }, 'npm-publish': { result: npm } };
-            const github = { event_name: event, ref };
-            const expected = !cancelled && plan === 'success' && release === 'success'
-              && (npm === 'success' || (npm === 'skipped' && prerelease === 'true'))
-              && publish === 'true' && event === 'push' && ref.startsWith('refs/tags/v');
-            assert.equal(evaluate(needs, github, () => cancelled, (value, prefix) => value.startsWith(prefix)), expected,
-              JSON.stringify({ needs, github, cancelled }));
-          }
-        }
-      }
-    }
-  }
+  assert.match(steps('release').slice(0, -1).at(-1), /name: archives\n {10}path: expected-archives/);
 });

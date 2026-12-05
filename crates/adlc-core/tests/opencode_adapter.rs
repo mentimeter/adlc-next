@@ -179,6 +179,34 @@ fn opencode_plugin_phased_budgets() {
 }
 
 #[test]
+fn opencode_plugin_failure_causes() {
+    let test = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../adapters/opencode/test/failure-cause.test.mjs");
+    let output = match std::process::Command::new("node")
+        .arg("--test")
+        .arg(test)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_failure_causes",
+                "the program `node`",
+                "Install Node 24.",
+            );
+            return;
+        }
+        Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn opencode_plugin_usage_reporting() {
     let test =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/usage.test.mjs");
@@ -718,6 +746,27 @@ fn opencode_done_waits_for_the_turns_other_calls() {
 fn opencode_core_that_exits_blocks_writes() {
     broken_core("exit");
 }
+#[test]
+fn opencode_core_that_crashes_names_its_exit_code() {
+    broken_core("crash");
+}
+#[test]
+fn opencode_start_that_misses_its_limit_says_the_core_is_still_running() {
+    let Some(r) = fake_scaled_with(
+        "silent-start",
+        0.01,
+        json!({}),
+        &[json!({"args":{"action":"start","request":"Edit README.md"},"deadline":3000})],
+    ) else {
+        return;
+    };
+    let message = r[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("missed the start time limit and is still running"),
+        "{r:?}"
+    );
+    assert_failure_cause(message, None);
+}
 
 fn fake(mode: &str, actions: &[Value]) -> Option<Vec<Value>> {
     fake_scaled(mode, 1.0, actions)
@@ -1048,11 +1097,40 @@ fn broken_core(mode: &str) {
         let later = r[4]["message"].as_str().unwrap();
         assert!(first.contains("still running"), "{r:?}");
         assert!(later.contains("stopped"), "{r:?}");
+        assert_failure_cause(first, None);
+        assert_failure_cause(later, Some(TIMEOUT));
+    } else {
+        let cause = match mode {
+            "exit" | "crash" => EXITED,
+            _ => BAD_REPLY,
+        };
+        for i in [1, 4] {
+            assert_failure_cause(r[i]["message"].as_str().unwrap(), Some(cause));
+        }
+    }
+    if mode == "crash" {
+        let message = r[1]["message"].as_str().unwrap();
+        assert!(message.contains("exited with code 101"), "{message}");
     }
     if matches!(mode, "unknown-id" | "null-id") {
         assert!(
             r[2].as_u64().unwrap() - r[0].as_u64().unwrap() < 10000,
             "bad reply id was handled by the request timeout, not the id check: {r:?}"
+        );
+    }
+}
+
+const TIMEOUT: &str = "did not answer after its time limit";
+const EXITED: &str = "adlc-next exited";
+const BAD_REPLY: &str = "sent a reply that is not JSON or breaks the protocol";
+
+/// Each way the core fails has its own message. `None` is a missed limit while the core still runs.
+fn assert_failure_cause(message: &str, cause: Option<&str>) {
+    for known in [TIMEOUT, EXITED, BAD_REPLY] {
+        assert_eq!(
+            message.contains(known),
+            cause == Some(known),
+            "expected only {cause:?}: {message}"
         );
     }
 }
@@ -1119,12 +1197,14 @@ fn opencode_broken_core_allows_tools_without_a_run() {
             .all(|(_, r)| r[..6].iter().all(|reply| reply["decision"] == "allow")),
         "{replies:?}"
     );
-    for (_, r) in replies {
+    for (mode, r) in replies {
         let notices = r[6].as_array().unwrap();
         assert_eq!(notices.len(), 2, "{r:?}");
+        let cause = if mode == "exit" { EXITED } else { BAD_REPLY };
         for (notice, session) in notices.iter().zip(["s-1", "s-2"]) {
             assert_outage_notice(notice, session);
             assert_recovery_message(&json!({"message":notice["text"]}));
+            assert_failure_cause(notice["text"].as_str().unwrap(), Some(cause));
         }
     }
 }
@@ -2061,6 +2141,7 @@ fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
             .contains("next before retrying done"),
         "{r:?}"
     );
+    assert_failure_cause(r[0]["message"].as_str().unwrap(), Some(TIMEOUT));
     assert_eq!(r[1], json!([10000, 0, 10000, 60000]), "{r:?}");
 }
 

@@ -39,9 +39,10 @@ The registry binds only to loopback and has no outside dependencies.
 - While the repository is private, a pull request runs the workflow only when release files change. It builds only the
   Linux targets and skips npm packing. Run it by hand on the branch to check all three targets.
 - The workflow uses npm trusted publishing, not a stored npm token.
-- The `release`, `npm-publish` and `publish-release` jobs need approval of the `release` environment.
-- Approval stages a draft GitHub Release. For stable versions, npm publishing runs next. A last approved job publishes
-  the draft only after npm succeeds.
+- Only the `release` job uses the `release` environment, so a release needs one approval.
+- Only the `release` job can write. The jobs before it build and check the artifacts with read-only access.
+- After approval, the `release` job stages a draft GitHub Release. For stable versions, it then publishes to npm. It
+  publishes the draft last, and only when every step before succeeded.
 
 ### Before the first stable release
 
