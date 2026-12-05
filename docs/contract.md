@@ -13984,7 +13984,7 @@ one, also in front of a known runner or a plain call.
 - The check reads every command of the line, whatever its program.
 - A Cargo `--config` option after a `cargo` word, before `--`, counts when it can set a wrapper, runner or linker. That
   is a file (a value without `=`, or one that ends with `.toml`), a value that the shell expands, a `KEY=VALUE` whose
-  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, or a flags key whose value holds a
+  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, an `include` key, an `alias` key whose value holds `--config`, or a flags key whose value holds a
   word of the Rust flags row.
 - A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
   the table counts, whatever its value, and so does a `--config` after `cargo`.
@@ -13995,6 +13995,58 @@ one, also in front of a known runner or a plain call.
   to run the command without it, or to ask the person to add the command to the repository's test configuration.
 
 A broad step keeps its rules. The `tool-before.start-up-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+
+#### Cargo config folders in steps that are not broad
+
+A Cargo config file can set the same wrapper, runner, linker and flags options as the start-up variables above. Cargo
+reads `.cargo/config.toml` and `.cargo/config` in its working folder and in each parent folder. So a step that is not
+broad denies a write to any path under a `.cargo` folder, and a checkout or restore that changes a Cargo config file.
+
+**Writes.** The guard denies a write when a segment of the path names a `.cargo` folder.
+
+- The rule reads each segment of the path as written and of the resolved path. A segment counts when it is `.cargo`
+  without regard to letter case, also with trailing dots or spaces, or with a `:` stream suffix. The Windows short
+  name `cargo~N` counts too, where `N` is one or more digits.
+- The rule covers every write that the guard reads: file tools, redirects, file writers, the destinations of `cp` and
+  `mv`, both operands of a link command, and writes to the harness's scratchpad folder.
+- A frozen path or a `.git` path keeps its own denial.
+- Writes outside the repository, such as to a parent folder or to the Cargo home, stay denied by the path rules.
+
+**Checkouts and restores.** The check reads each pathspec of `git checkout` and `git restore`. It runs after the other
+rules, so an earlier denial keeps its reason.
+
+- A pathspec that starts with `:` (pathspec magic) counts.
+- A pathspec with a glob character (`*`, `?`, `[` or `\`) counts as the literal folder in front of its first glob
+  character, such as `src` for `src/.carg*`. A `..` part after a glob character counts.
+- The sources are the `--source` of `git restore` and the tree-ish of `git checkout`. Without a named source, the
+  source is the index. The first operand of `git checkout` without `--` is a source too when it names a tree. A lone
+  operand that names a tree switches the whole worktree, so its pathspec is the repository root.
+- The core lists the entries below the pathspec, or below its literal folder, in each source and in `HEAD`. A path
+  with a `.cargo` segment is a Cargo config entry. A source whose Cargo config entries, with their modes and objects,
+  differ from those of `HEAD` counts.
+- The call counts when git cannot give a list: a named source that names no tree, or an unreadable `.git`.
+- The call counts when the git top folder of the command's folder is not the root. So a checkout or restore after a
+  `cd` into a nested repository, such as a submodule or a vendored clone, counts.
+- The check skips a root that is not a git worktree. That is a root where `.git` is not a link, is not a file, and is
+  not a folder that holds `HEAD`, and where git finds no repository without looking above the root.
+
+**Command-line config.** A Cargo `--config` alias whose value holds `--config` counts as a `--config` option (see
+"Start-up variables in steps that are not broad").
+
+The denial names the path or the pathspec. The next action asks the agent to leave Cargo config files as they are in
+`HEAD`, and to ask the person to make a Cargo config change that the work needs.
+
+This rule accepts these limits:
+
+- In `test-first`, `build`, `static-checks` and `mutation`, an unlisted program can write a Cargo config file. This
+  includes a script file, an archive tool such as `tar` or `unzip`, and `patch` (see "Unlisted programs in build
+  steps"). The guard does not see that write.
+- The segment check compares ASCII letters only. A spelling with invisible or other non-ASCII characters does not
+  count. Cargo also does not read such a folder as `.cargo`.
+- A Cargo config file that the run base already holds stays as it is. Its options apply.
+
+A broad step keeps its rules. The `tool-before.cargo-config-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 #### Listed commands in review steps

@@ -327,6 +327,22 @@ fn cargo_config_options_for_a_tool_are_refused() {
             ),
             ("cargo --config src/c.toml test", "--config src/c.toml"),
             (
+                "cargo -Zconfig-include --config 'include=\"src/c\"' test",
+                "--config include",
+            ),
+            (
+                "cargo --config 'include=[{path=\"src/c\"}]' test",
+                "--config include",
+            ),
+            (
+                "cargo --config 'alias.t=[\"test\", \"--config\", \"src/c.toml\"]' t",
+                "--config alias.t",
+            ),
+            (
+                "cargo --config 'alias.t=\"test --config=src/c.toml\"' t",
+                "--config alias.t",
+            ),
+            (
                 "RUST_BACKTRACE=1 /usr/bin/cargo +stable --config build.rustc-wrapper=\"src/w\" test",
                 "--config build.rustc-wrapper",
             ),
