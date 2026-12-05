@@ -134,7 +134,7 @@ jobs:
         slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-latest
     # TEMPORARY for the batch proof: no Windows cache exists, so a cold build needs more time.
-    timeout-minutes: 50
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -160,7 +160,7 @@ jobs:
       cancel-in-progress: true
     runs-on: windows-latest
     # TEMPORARY for the batch proof: no Windows cache exists, so a cold build needs more time.
-    timeout-minutes: 50
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -181,11 +181,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: opencode-load
+          - name: new-tests
             run: |
-              cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 22 --stress-count 2 --no-fail-fast || true
-              cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter --test-threads 4 --stress-count 2 --no-fail-fast || true
-              cargo nextest run --locked --profile ci -p adlc-core --test opencode_adapter -E 'test(=opencode_shim_drives_a_run) | test(=opencode_done_waits_for_the_turns_other_calls)' --test-threads 1 --stress-count 3 --no-fail-fast
+              cargo nextest run --locked --profile ci -p adlc-packs -p adlc-review --lib -E 'test(/job::tests|gate_tests|lint_ignore/)'
+              cargo nextest run --locked --profile ci -p adlc-core --test run_passes_gate -E 'test(=forged_empty_static_check_record_does_not_hide_replacements) | test(=push_failure_refuses_done_and_retry_does_not_duplicate)' --stress-count 17 --no-fail-fast
     concurrency:
       group: ci-platforms-windows-loops-${{ matrix.name }}-${{ github.run_id }}
       cancel-in-progress: true
