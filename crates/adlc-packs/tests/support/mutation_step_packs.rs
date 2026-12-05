@@ -216,6 +216,11 @@ impl Scenario {
         assert!(message.contains("src/value.unit"), "{summary}");
         assert!(!message.contains("Ignored explanations"), "{summary}");
         assert!(!message.contains(": ."), "{summary}");
+        // The synthetic pack has no related form, so the last line says why.
+        assert!(
+            message.ends_with("\nrelated unavailable: the pack names no related tests"),
+            "{summary}"
+        );
     }
 }
 

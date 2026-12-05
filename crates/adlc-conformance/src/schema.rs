@@ -2846,6 +2846,19 @@ pub const SPECS: &[Spec] = &[
         check: check_test_repo,
     },
     Spec {
+        file: "mutator/related-unavailable.jsonl",
+        id_prefix: "related-unavailable.",
+        fields: &[
+            // The scripts of each `package.json`, by folder. The empty folder is the top.
+            req("packages", Ty::Obj),
+            req("selected", Ty::NonEmptyStr),
+            req("file", Ty::NonEmptyStr),
+            // The reason that the summary prints, or `null` when the file has a related plan.
+            req("expect", Ty::NonEmptyStrOrNull),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "mutator/kill-evidence.jsonl",
         id_prefix: "kill-evidence.",
         fields: &[

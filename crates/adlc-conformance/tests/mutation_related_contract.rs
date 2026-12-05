@@ -213,3 +213,64 @@ fn stop_at_contract_matches_the_rust_pack() {
         assert!(contract.contains(text), "contract must describe {text}");
     }
 }
+
+/// The plain-text literals of `related.rs` that name why a file has no related command. A
+/// reason is a sentence: it starts with a lowercase letter and has at least four words.
+fn reasons_in_source(source: &str) -> Vec<String> {
+    let mut reasons = Vec::new();
+    for line in source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+    {
+        for (i, part) in line.split('"').enumerate() {
+            let is_reason = i % 2 == 1
+                && part.starts_with(|c: char| c.is_ascii_lowercase())
+                && part.split(' ').count() >= 4
+                && !part.contains(['{', '\\']);
+            if is_reason {
+                reasons.push(part.to_owned());
+            }
+        }
+    }
+    reasons
+}
+
+#[test]
+fn related_unavailable_contract_names_every_reason() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let start = contract.find("#### Mutation: related tests").unwrap();
+    let end = start
+        + contract[start..]
+            .find("#### Mutation: switched build")
+            .unwrap();
+    let section = &contract[start..end];
+    for text in [
+        "`relatedUnavailable`",
+        "`related unavailable: <reason>`",
+        "the summary has no such line",
+        "conformance/vectors/mutator/related-unavailable.jsonl",
+        "related_unavailable_vectors_hold",
+    ] {
+        assert!(section.contains(text), "the section must name {text}");
+    }
+    // Each reason that the core can give is a row of the table, and each vector reason too.
+    let source =
+        fs::read_to_string(root.join("crates/adlc-packs/src/mutation/related.rs")).unwrap();
+    let reasons = reasons_in_source(&source);
+    assert!(reasons.len() >= 18, "{reasons:?}");
+    let row = |reason: &str| {
+        section.contains(&format!("| `{reason}` |"))
+            || section.contains(&format!("| ``{reason}`` |"))
+    };
+    for reason in &reasons {
+        assert!(row(reason), "the table must name `{reason}`");
+    }
+    let cases = vectors::load("mutator/related-unavailable.jsonl").unwrap();
+    assert!(cases.iter().any(|case| case.value["expect"].is_null()));
+    for case in &cases {
+        if let Some(reason) = case.value["expect"].as_str() {
+            assert!(reasons.iter().any(|r| r == reason), "{}", case.at());
+        }
+    }
+}
