@@ -102,6 +102,8 @@ pub(crate) struct Rechecks {
     pub proven: BTreeMap<String, bool>,
     /// The alone commands that still need that proof, each with its passed-test line.
     pub to_prove: BTreeMap<String, String>,
+    /// The time that those proofs took. It is also a part of the time of each mutant.
+    pub proof_time: Duration,
 }
 
 /// The recheck baselines of one call may use at most this share of the time left.

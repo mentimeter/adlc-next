@@ -41,9 +41,11 @@ fn utc_shape(time: &str) -> bool {
 /// Judges one statement whose signature verifies with the delegated key of `delegation`.
 /// Returns the reason when the delegation does not certify the statement.
 ///
+/// - A waiver never certifies under a delegated key, whoever wrote it: the holder of the
+///   key could otherwise sign a policy waiver of any step.
 /// - A statement with the actor `person` certifies only when it is a plan approval or a
 ///   feedback round whose source is `remote`. The gate checks the remote decision of
-///   each of these. So a person's waiver never certifies under a delegated key.
+///   each of these.
 /// - A plan approval certifies only from a person's remote decision. The holder of the
 ///   key could otherwise sign an express or policy approval of another plan.
 /// - The checker's own clock `now` must be before the delegation's expiry. The run writes
@@ -57,6 +59,9 @@ pub fn judge_delegated(
     time: &str,
     now: &str,
 ) -> Result<(), &'static str> {
+    if step == crate::WAIVER_STEP {
+        return Err("delegated-signer-waiver");
+    }
     let remote_decision = source == Some(ApprovalSource::Remote)
         && matches!(step, "plan-approval" | crate::FEEDBACK_ROUND_STEP);
     if actor == "person" && !remote_decision {
@@ -400,10 +405,12 @@ mod tests {
                 Err("delegated-signer-approval")
             );
         }
-        assert_eq!(
-            judge_delegated(&d, crate::WAIVER_STEP, "policy", None, at, NOW),
-            Ok(())
-        );
+        for actor in ["policy", "person", "run"] {
+            assert_eq!(
+                judge_delegated(&d, crate::WAIVER_STEP, actor, None, at, NOW),
+                Err("delegated-signer-waiver")
+            );
+        }
         for step in ["plan-approval", crate::FEEDBACK_ROUND_STEP] {
             assert_eq!(
                 judge_delegated(&d, step, "person", Some(ApprovalSource::Remote), at, NOW),
@@ -419,7 +426,7 @@ mod tests {
                 at,
                 NOW
             ),
-            Err("delegated-signer-person")
+            Err("delegated-signer-waiver")
         );
         for source in [
             None,

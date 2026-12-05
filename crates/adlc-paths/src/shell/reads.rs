@@ -34,11 +34,11 @@ pub(super) fn printf_may_assign(args: &[Word]) -> bool {
     })
 }
 
-/// `jq` that only prints: a filter, input files and options from a fixed list. `-i`,
-/// `--in-place` (an edit in place in some jq versions) and every other option stay unknown.
-/// A file may not start with `-`.
+/// `jq` that only prints: a filter, input files and options from a fixed list, or
+/// `jq --version` alone. `-i`, `--in-place` (an edit in place in some jq versions) and
+/// every other option stay unknown. A file may not start with `-`.
 pub(super) fn jq_reads(args: &[&str]) -> bool {
-    jq_operands(args).is_some_and(|operands| operands > 0)
+    args == ["--version"] || jq_operands(args).is_some_and(|operands| operands > 0)
 }
 
 /// The number of operands of a `jq` call with only read-form options: the filter and the
@@ -62,11 +62,12 @@ pub(super) fn jq_operands(args: &[&str]) -> Option<usize> {
             | "--raw-input"
             | "--sort-keys"
             | "--monochrome-output"
+            | "--color-output"
             | "--ascii-output"
             | "--tab" => true,
             option if option.starts_with('-') => {
                 let flags = &option[1..];
-                !flags.is_empty() && flags.chars().all(|c| "rjcesnRSMa".contains(c))
+                !flags.is_empty() && flags.chars().all(|c| "rjcesnRSCMa".contains(c))
             }
             _ => {
                 operands += 1;
@@ -462,6 +463,39 @@ pub(super) fn date_reads(args: &[&str]) -> bool {
         }
     }
     true
+}
+
+/// A part that may follow an agent verb in a command list: `date` in its read form without
+/// a reference file, `echo` with literal words, `pwd` or `true`, with no assignment and no
+/// redirect. It reads no file, no folder and no state of the run, so the verb's change of
+/// step cannot change its decision (contract section 8, "Agent verbs in a command list").
+pub(crate) fn reads_no_state(part: &str) -> bool {
+    if part.contains(['`', '\\', '\0', '\r', '$']) {
+        return false;
+    }
+    let Ok(commands) = tokenise(part).and_then(split_commands) else {
+        return false;
+    };
+    let [cmd] = commands.as_slice() else {
+        return false;
+    };
+    if !cmd.redirects.is_empty() || cmd.words.iter().any(|word| word.assignment) {
+        return false;
+    }
+    let Some(words) = literal_texts(&cmd.words) else {
+        return false;
+    };
+    match words.split_first() {
+        Some((&"date", args)) => {
+            date_reads(args)
+                && !args.iter().any(|arg| {
+                    matches!(*arg, "-r" | "--reference") || arg.starts_with("--reference=")
+                })
+        }
+        Some((&"echo", _)) => true,
+        Some((&("pwd" | "true"), [])) => true,
+        _ => false,
+    }
 }
 
 /// `sed -n 'LINESp' FILE…`: print a line or a range of lines. `LINES` is `N`, `$`, `N,M` or `N,$`. Every

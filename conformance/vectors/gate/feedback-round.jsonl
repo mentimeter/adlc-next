@@ -1,0 +1,6 @@
+{"id":"feedback-round.one-certified","section":"10","issue":1415,"rounds":1,"lastRound":"certified","expect":{"verdict":"pass"}}
+{"id":"feedback-round.one-checked-without-certificate","section":"10","issue":1415,"note":"The round's steps passed, but its own certificate is missing.","rounds":1,"lastRound":"checked","expect":{"verdict":"fail","finding":"The last feedback round has no certificate"}}
+{"id":"feedback-round.one-signed-only","section":"10","issue":1415,"note":"The chain ends with the signed feedback-round statement.","rounds":1,"lastRound":"signed","expect":{"verdict":"fail","finding":"The last feedback round has no certificate"}}
+{"id":"feedback-round.two-certified","section":"10","issue":1415,"rounds":2,"lastRound":"certified","expect":{"verdict":"pass"}}
+{"id":"feedback-round.second-without-certificate","section":"10","issue":1415,"note":"The first round's certificate does not cover the second round.","rounds":2,"lastRound":"checked","expect":{"verdict":"fail","finding":"The last feedback round has no certificate"}}
+{"id":"feedback-round.second-signed-only","section":"10","issue":1415,"rounds":2,"lastRound":"signed","expect":{"verdict":"fail","finding":"The last feedback round has no certificate"}}

@@ -170,6 +170,37 @@ impl HookText {
 pub struct Refused {
     pub reason: String,
     pub questions: Vec<String>,
+    /// The prompt could return without a person, so asking through it again does not help.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
+}
+
+/// What the agent does after a prompt that the core did not count because no person
+/// may have answered it. It never asks through the prompt again in this session.
+pub const ASK_IN_CHAT: &str = "Do not ask through AskUserQuestion again in this session. Relay the open questions to the owner in chat, word for word, and end your turn: the run waits for the owner. When the owner replies, relay their own words with answer.";
+
+/// Why the core cannot count a completed prompt as a person's answer, or `None` when
+/// the hook showed that a person could answer it. The adapter sets `attended` only for
+/// a harness state in which the prompt waits for a person; anything else fails closed.
+pub fn unattended_reason(completed: &Value) -> Option<String> {
+    if completed["attended"] == true {
+        return None;
+    }
+    let mode: String = completed["mode"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(40)
+        .collect();
+    let mode = if mode.is_empty() {
+        "no permission mode".to_string()
+    } else {
+        format!("permission mode `{mode}`")
+    };
+    Some(format!(
+        "The session ran this prompt in {mode}, where the prompt can return without a person, so the core cannot tell that the owner answered it."
+    ))
 }
 
 pub fn read_refusal(dir: &Path) -> Option<Refused> {
@@ -209,6 +240,9 @@ pub fn packet(st: &RunState, step: &str, dir: &Path) -> Option<Value> {
             .any(|id| st.questions.iter().any(|q| &q.id == id))
     {
         field["refused"] = json!(refused.reason);
+        if refused.unattended {
+            field["unattended"] = json!(true);
+        }
     }
     Some(field)
 }
@@ -217,6 +251,11 @@ pub fn packet(st: &RunState, step: &str, dir: &Path) -> Option<Value> {
 pub fn instruction(field: &Value) -> String {
     let mut text = String::new();
     if let Some(reason) = field["refused"].as_str() {
+        if field["unattended"] == true {
+            return format!(
+                "The adlc-next hook recorded nothing from the last prompt: {reason} {ASK_IN_CHAT}"
+            );
+        }
         text.push_str(&format!(
             "The adlc-next hook recorded nothing from the last prompt: {reason} Show the prompt again. "
         ));
@@ -510,6 +549,7 @@ mod tests {
             &Refused {
                 reason: "Changed.".into(),
                 questions: vec!["handover-build".into()],
+                unattended: false,
             },
         )
         .unwrap();
@@ -522,6 +562,45 @@ mod tests {
         st.eval = false;
         st.capabilities.insert(CAPABILITY.into(), false);
         assert!(packet(&st, "build", &dir.path).is_none());
+    }
+
+    #[test]
+    fn only_an_attended_prompt_can_count_and_an_unattended_one_sends_the_agent_to_chat() {
+        // Fail closed: only an explicit `attended: true` lets a prompt count.
+        for completed in [
+            json!({"answers":{}}),
+            json!({"attended":false,"mode":"bypassPermissions"}),
+            json!({"attended":"true","mode":"default"}),
+            json!({"attended":null}),
+        ] {
+            assert!(unattended_reason(&completed).is_some(), "{completed}");
+        }
+        assert!(unattended_reason(&json!({"attended":true,"mode":"default"})).is_none());
+        let reason = unattended_reason(&json!({"attended":false,"mode":"dontAsk\n`x`"})).unwrap();
+        assert!(reason.contains("permission mode `dontAskx`"), "{reason}");
+        let reason = unattended_reason(&json!({"attended":false})).unwrap();
+        assert!(reason.contains("no permission mode"), "{reason}");
+        let dir = crate::testutil::temp_dir("unattended");
+        let st = run(vec![question(
+            "handover-build",
+            "Retry?",
+            &["retry", "stop"],
+        )]);
+        write_refusal(
+            &dir.path,
+            &Refused {
+                reason: reason.clone(),
+                questions: vec!["handover-build".into()],
+                unattended: true,
+            },
+        )
+        .unwrap();
+        let field = packet(&st, "build", &dir.path).unwrap();
+        assert_eq!(field["unattended"], true);
+        let text = instruction(&field);
+        assert!(text.contains(ASK_IN_CHAT), "{text}");
+        assert!(!text.contains("Show the prompt again"), "{text}");
+        assert!(!text.contains("call AskUserQuestion again"), "{text}");
     }
 
     #[test]

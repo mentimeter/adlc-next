@@ -100,7 +100,9 @@ pub(crate) struct Hints {
 /// A name must have at least [`MIN_TERM_CHARS`] characters and look like code: it holds
 /// `_`, `-` or a digit, has a capital letter after its first character, or comes from a
 /// path or a flag. A name on the [`STOP_WORDS`] or [`STD_NAMES`] list is left out, in any
-/// letter case. A span under a [`STD_ROOTS`] path gives no name.
+/// letter case. A name of a core command, such as `stats`, is left out too: spec text that
+/// names a command refers to the command, not to code that tests use. A span under a
+/// [`STD_ROOTS`] path gives no name.
 pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<String>, bool) {
     let mut terms: Vec<String> = Vec::new();
     let mut truncated = false;
@@ -202,6 +204,7 @@ fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
         .iter()
         .chain(&STD_NAMES)
         .any(|word| name.eq_ignore_ascii_case(word))
+        || crate::verbs::find(&name.to_ascii_lowercase()).is_some()
     {
         return None;
     }
@@ -428,6 +431,30 @@ mod tests {
     fn serialization_helpers_and_verbs_are_not_searched() {
         let spec = "Change `to_json`, `Row::from_json()`, `src/verbs.rs` and `--verbs`.\nKeep `to_json_rows` and `verbs_table`.";
         assert_eq!(names(spec), ["to_json_rows", "verbs_table"]);
+    }
+
+    #[test]
+    fn command_names_are_not_searched() {
+        let spec = "Show the spend in `stats`, `src/stats.rs`, `--stats` and `STATS`.\nAlso `review-eval`, `--feedback` and `doctor.rs`.\nKeep `stats_table` and `run_stats`.";
+        assert_eq!(names(spec), ["stats_table", "run_stats"]);
+    }
+
+    #[test]
+    fn a_spec_that_names_the_stats_command_gets_no_hint() {
+        use crate::testutil::{git, temp_repo};
+        let repo = temp_repo("stats-hint");
+        std::fs::create_dir_all(repo.join("tests")).unwrap();
+        std::fs::write(
+            repo.join("tests/spend.rs"),
+            "#[test]\nfn spend() {\n    let _ = (\"stats\", \"--stats\", \"feedback\");\n}\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "-A"]).unwrap();
+        git(&repo, &["commit", "-q", "-m", "tests"]).unwrap();
+        let spec = "Show the spend per run in `stats`, `src/stats.rs` and `--stats`, as `feedback.rs` does.";
+        let (terms, _) = terms(spec, &rust_test);
+        assert!(terms.is_empty(), "{terms:?}");
+        assert_eq!(search(&repo, &terms, &rust_test).unwrap(), Hints::default());
     }
 
     #[test]

@@ -2673,6 +2673,25 @@ says to call done. The next call reuses the saved baseline and gives mutants nea
 not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
 
+#### Mutation: survivors as they are found
+
+A mutant that survives in a call is printed on stderr as soon as `result.json` holds its outcome. The agent can then
+start on its tests while the other mutants run. stdout keeps only the JSON verdict.
+
+`Mutant survived at <file>:<line>: <id> (<original> → <replacement>)`
+
+- The text after the second colon is the same entry that the refusal with the cause `mutants-survived` lists.
+- A mutant that a parallel worker decides is printed when the call keeps that outcome.
+- A cut mutant stays `pending` and is not printed.
+- A carried or cached survivor is not printed again. The refusal at the end of the step lists every survivor without a
+  valid explanation, carried and cached ones included.
+- A call that the budget cuts has already printed the survivors that it found before the cut.
+
+The pinning tests are `each_survivor_is_reported_when_it_is_decided_before_the_pass_ends` and
+`a_cut_mutant_is_not_reported` in [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs), and
+`survivors_are_printed_as_found_and_match_the_refusal` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
+
 #### Mutation: the per-mutant limit and the cache
 
 The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. The test command and any classification check share
@@ -3026,6 +3045,38 @@ This can add survivors. A kill needs a related command that passed on the unmuta
 Each attempted mutant records `tests` (`related`, `selected`, `recheck` or `covering`) and the command that decided
 its outcome.
 
+When no file of the call has a related command, `result.json` saves why under `relatedUnavailable`. The step summary
+then ends with one line, `related unavailable: <reason>`. When a file has a related command, the summary has no such
+line. A call with no pending mutant keeps the saved reason. The reason is the first one that the core finds, in file
+order:
+
+| Reason | When |
+|---|---|
+| `no pack owns the file` | No pack of the run owns the file. |
+| `the pack names no related tests` | The pack of the file has no related form. |
+| `the test command does not end in a runner form that the pack knows` | No form matches the selected command, or a word around the runner is not one that the form allows. |
+| `a word of the test command cannot be passed on as one plain word` | A word of the related command would need quotes. |
+| `the file is not inside the folder that the test command names` | The folder checks fail. |
+| `the core cannot read the package name of the file` | The Rust pack finds no single plain package name. |
+| `the package manager does not pass arguments through to the script` | The selected command has words after the script name, or the manager cannot take them. |
+| `the package script is not the same at the run base and in the working tree` | The script changed, or one side lacks it. |
+| `the package script is not plain words` | The script's text fails the plain-words rule. |
+| `the package script does not start with a runner that the pack knows` | No form of the pack starts the script's text. |
+| `the package script has an option that the pack does not allow` | A word after the runner is not in `scriptOptions`. |
+| ``the package script has a pre or post script, which `exec` leaves out`` | The run through `exec` would leave out a hook. |
+| ``the package manager has no `exec` form that runs in the script's folder`` | For example `yarn --cwd <dir> test` or `npm --prefix <dir> test`. |
+| ``the pack does not allow the `exec` form of the package manager`` | The `exec` words are not one of the pack's `mutation.relatedPrefixes`. |
+| `the one-off reply has no run base to check the package script` | The one-off mutation reply runs a script. |
+| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, or the related command would run every tested package. |
+| `the related command builds other features than the selected command` | A same-build check fails. |
+| `the related baseline did not pass or found no test` | The related baseline fails or finds no test. |
+| `no time was left for the related baseline` | The deadline came before the related baseline. |
+
+The cases of the planning reasons are in
+[`related-unavailable.jsonl`](../conformance/vectors/mutator/related-unavailable.jsonl), checked by
+`related_unavailable_vectors_hold` in
+[`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
+
 The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs), with
 `rust_related_scoped_command_runs_only_the_mutated_crate`,
 `rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
@@ -3078,8 +3129,10 @@ switch as its test.
   mutant's number, the name of the thread and the path of the program, with a tab between them. A thread without a
   name, or with a tab or a line end in its name, writes an empty name. The Rust test runner names the thread of each
   test after the test. The record is the file that the variable of the switch names: the number of a test unit, or `0`
-  for the `rest` run and the whole command. Without that variable, the record is the file `none`. The environment adds only this to the
-  switch. A process that cannot write its record stops with a failure.
+  for the `rest` run and the whole command. Without that variable, the switch reads the number of a test unit from
+  the file `unit` beside `active`, at the same first reach, and writes an empty thread name. When that file names no
+  unit, the record is the file `none`. The environment adds only this to the switch. A process that cannot write its
+  record stops with a failure.
 - With a mutant's number, that mutant runs its replacement. No process writes a record, and the core does not set the
   variable.
 - With any other value, the switch is off and nothing is recorded.
@@ -3091,7 +3144,7 @@ The template of the TypeScript pack reads the same file, with the same values:
 - It reads the file and appends its records with `node:fs`, which it gets from `process.getBuiltinModule`. Without
   `node:fs`, the switch throws an error, so the run fails.
 - It reads the variable from `process.env`. A record line holds only the mutant's number, because every test process
-  is the same program.
+  is the same program. It does not read the file `unit`, so without the variable its record is `none`.
 - A process that cannot write its record stops with `process.abort()`.
 
 **The switch name.** The name of the variable and of the folder that holds `active` is `ADLC_SWITCH_` and 16 random
@@ -3160,9 +3213,20 @@ The reach record of a mutant is **complete** when all of these hold:
 
 - Every unit of the full command ran alone and passed, and each of its records could be read whole.
 - The file `none` does not hold the mutant. A process wrote there because it did not have the variable of its test
-  unit, such as a program that a test starts with a cleared environment.
+  unit and reached the switch while no unit ran alone, such as a program that a unit left running.
 - In the `rest` run, or in the baseline of the whole command, no program reached the mutant that no unit run shows
   for that mutant. Such a program belongs to a test that is no unit, such as a documentation test.
+
+**The unit file.** The reach map runs one unit at a time, never two at once.
+
+- Before a unit runs alone, the core writes the number of that unit to the file `unit`. When the run ends, the core
+  empties the file. In the build, the `rest` run and the baseline, the file is empty.
+- So a program that a test starts with a cleared environment writes to the record of its own unit. Its units then
+  decide the mutant, as for any other process of the unit.
+- A program that outlives its unit and reaches a switch later writes to the record of a later unit, or to `none`. A
+  later unit then also runs for that mutant, and `none` makes the record incomplete. Neither lets a mutant survive
+  without a run of the tests that reached it.
+- Such a line has no thread name, so it names no test (see the test map).
 
 **The test map.** The test map says which single tests reached each mutant in the runs of the units. A line of a
 unit's record **names a test** when its thread name is the name of a test that passed in that unit's run. A passed-test
@@ -3171,7 +3235,7 @@ the name of the first thread of any program.
 
 - A mutant is in `tests`, with the names of its tests, when every line of every unit's record for it names a test.
 - Any other line puts the mutant in `unattributed`. Such a line comes from a thread that a test starts, from a program
-  that a test starts with the variable of its unit, or from a record without thread names. The units of such a mutant
+  that a test starts, with or without the variable of its unit, or from a record without thread names. The units of such a mutant
   still run, when its reach record is complete.
 - `select` holds the pack's `stopAt.alone` words, which run named tests alone. It is `null` when those words have no
   `{test}`.
@@ -3257,7 +3321,7 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
   `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
   `rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build`,
-  `rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides`,
+  `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
   `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
@@ -3276,7 +3340,11 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `a_test_whose_name_starts_another_name_runs_alone_by_its_exact_name`,
   `a_test_that_starts_a_child_or_a_thread_keeps_its_reach_and_its_units_run`,
   `a_test_that_panics_in_setup_keeps_its_reach`, `an_incomplete_record_runs_the_whole_command_and_no_single_test`,
-  `a_run_of_single_tests_without_their_result_lines_proves_nothing` and `the_test_map_is_a_stage_of_its_own` in
+  `a_run_of_single_tests_without_their_result_lines_proves_nothing`, `the_test_map_is_a_stage_of_its_own`,
+  `a_program_with_a_cleared_environment_writes_to_the_unit_that_runs_alone`,
+  `a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit`,
+  `a_program_that_writes_after_the_units_ran_makes_the_record_incomplete` and
+  `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
   [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole
@@ -4417,7 +4485,7 @@ It refuses, and writes nothing, in these cases:
 | `eval-reopen` | The run is an eval run (§7.5). |
 | `no-pull-request` | The run has no valid `pull-request.json`. |
 | `reopen-minimal` | The run took the `minimal` path, so it has no `build` to reopen. |
-| `not-certified` | The statement chain does not end with a certificate. |
+| `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
 | `head-moved` | HEAD, the recorded head or the pull request's head is not the certified commit. |
@@ -4456,6 +4524,9 @@ round:
 - It keeps the steps that the failed reopen already queued, or queues them, and does steps 3 to 5.
 - The log event also has `recovered: true`, and `decision` when the round record holds `remote`.
 - When the round record cannot be read, the request refuses `evidence`, and the run stays finished.
+- Another `reopen` does not complete the round. It refuses `not-certified` and names `next` as the next action.
+
+The [reopen recovery vectors](../conformance/vectors/feedback/reopen-recover.jsonl) pin this completion.
 
 The round's `build` packet:
 
@@ -4665,8 +4736,9 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
   the email and the domain. It says that the gate records plan approvals through the prompt there as evidence-only
   (§9.3). It names `adlc-next approve --remote` (§7.2, "Remote decisions") on the
   owner's own machine, with a key in `humanGates.grantKeys`, as the route to a certified approval. It says that
-  this approval also delegates the run's signer where the default branch allows `signing.delegatedSigners` (§9.3,
-  "Delegated run signers"). It has no `Fix:`.
+  this approval also delegates the run's signer key (§9.3, "Delegated run signers"), and that an express or policy
+  plan approval gets no delegation. Where the config sets `signing.delegatedSigners` to `off`, it says instead that the
+  run's other statements stay evidence-only. It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
 
@@ -5115,6 +5187,23 @@ A `config` refusal whose message names an unknown key changes by the order:
 - Only an order of older says that the core is older. An unknown order keeps the original message, because the key
   can be a typo.
 - The harness only picks the route text. Nothing here installs a core or widens what the agent may run.
+
+#### A core built from another commit than the run's base
+
+A run checks its change with the running core. When the adlc-next source tree runs on itself, the core can come from
+another commit than the run's base. `start` then says so.
+
+- `start` compares the core's build commit with the run's base. When they differ, it adds a notice to its reply's
+  `notice`. The run still starts.
+- The notice says "This core's build commit <short commit> <order> the run's base <short base>, so the run checks its
+  change with a core built from another commit. The run still starts." `<order>` is `is behind`, `is ahead of` or
+  `has diverged from`.
+- The notice then names the supported way to a core for the base: "For a core built from the run's base, update the
+  core from main just before start, which bases the run on the newest main." The update routes follow, as in "A core
+  older than the repository".
+- A core without a build commit, a build commit that the checkout does not hold, and an eval run get no notice.
+- A run never rebuilds or replaces its own core. Updating the core stays reserved for the owner (§8, "Updating the
+  core"). The guard's denial of an agent's core update names the same way to a core for the run's base.
 
 #### Report a problem: `adlc-next report`
 
@@ -8524,6 +8613,9 @@ When a repair is needed, `start` refuses:
 - an unsafe Git filter;
 - an ignore rule that the root file cannot fix.
 
+On a branch with no commit, `start` never makes the repair commit. It refuses `run-documents-ignored`, also when the
+rule is in the owner's global ignore file. The refusal names the rule and the lines to commit in `.gitignore`.
+
 Other repair rules:
 
 - The repair may reveal changes that were ignored before. The clean-tree check still refuses them. The repair commit
@@ -8911,7 +9003,8 @@ outside eval mode. It has three forms: the answer prompt, the approval prompt an
 - a handover (`handover-<step>`) at any step, except `handover-review` and `handover-second-opinion`.
 
 It holds `tool`, `args`, `questionIds`, `answeredBy: "hook"`, `chat`, and `refused` when the hook
-last recorded nothing (§8, "Native owner questions").
+last recorded nothing (§8, "Native owner questions"). It also holds `unattended: true` when the hook recorded nothing
+because no person may have answered the prompt.
 
 `tool` names the harness tool, and `args` follows that tool's input shape. The one shape today is the shape of Claude
 Code's `AskUserQuestion`, so `tool` is `AskUserQuestion`. `args` is
@@ -8941,11 +9034,15 @@ The instruction tells the agent to:
   the next turn end asks again;
 - relay the owner's words with `answer` only when the owner replies in chat instead.
 
-When `refused` is present, the instruction starts with it and asks the agent to show the prompt again.
+When `refused` is present, the instruction starts with it and asks the agent to show the prompt again. With
+`unattended: true`, the instruction instead tells the agent not to ask through the tool again in the session, to relay
+the open questions in chat, word for word, and to end the turn. The agent relays the owner's own words with `answer`.
 
 **The approval prompt** is present in `plan-approval` instead of the approval notice when the trusted base allows plan
 approval through the prompt (§8, "Plan approval through the prompt"). It has `answeredBy: "hook"`, `approval: true`,
-`questionIds` with the approval question id, and `refused` when the last approval prompt signed nothing. The
+`questionIds` with the approval question id, and `refused` when the last approval prompt signed nothing. It also
+holds `unattended: true` when that prompt signed nothing because no person may have answered it. The instruction then
+tells the agent not to ask through the prompt again in the session, and names the other approval routes. Otherwise the
 instruction asks the agent to show the approval request in chat, then to call the tool with `args` exactly, and never
 to answer it or call `approve` for it. It also asks the agent to tell the owner that the approval moves the run forward and that,
 where the run's signer is outside `signing.emailDomain`, as in a cloud container, the gate records it as evidence-only,
@@ -10713,7 +10810,8 @@ lists an idle event but never emits it.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
 - While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
-  `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions").
+  `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions"). A request with
+  `attended: false` gets no such nudge: the harness says that no person answers its prompt.
 - A refused `done` that counts as a flail (§7.2) starts a new count.
 - A refusal that does not count as a flail keeps the count. An example is a first planning `uncommitted-changes`
   refusal.
@@ -10852,6 +10950,8 @@ The hook gives the core the **completed prompt**, with these fields only:
 | `questions` | The entries that the agent asked. |
 | `shown` | The entries that the tool reports it showed. |
 | `answers` | The person's answers, keyed by question text, from the tool's result. Never from the agent's input. |
+| `attended` | `true` only when the harness shows that the prompt waited for a person. Set by the hook, never by the agent. |
+| `mode` | The harness's own name for that state, for the log. Under Claude Code, the permission mode. |
 
 The core binds the answers only when all of these hold:
 
@@ -10860,6 +10960,7 @@ The core binds the answers only when all of these hold:
 - `shown` equals `questions`.
 - Each entry is the core's exact entry (§7.2) for a different open question of the answer prompt: the same `question`,
   `header`, `options` with labels and descriptions, and `multiSelect: false`.
+- `attended` is `true`. Any other value, a missing one included, fails closed.
 
 For each entry, the core then does this:
 
@@ -10868,7 +10969,9 @@ For each entry, the core then does this:
 - An option label picks that option. Any other text is the person's typed answer. It goes to the core word for word.
 - The core records the answer through the checks of the `answer` op, by `owner`, under the run lock. Under the lock,
   it checks again that the session holds the run, and that the question is open and has the same entry.
-- The log request has `op: answer`, `source: prompt`, `session`, `tool`, `question` and `text`.
+- The log request has `op: answer`, `source: prompt`, `session`, `tool`, `mode`, `question` and `text`.
+- Only the core sets `source` on an `answer`. An `answer` request with a `source` field refuses `bad-request`, so an
+  agent's relayed answer never reads as a prompt answer in the log.
 - A refused answer, such as a handover answer that is not an option, records nothing for that question.
 
 When nothing binds, or the core refuses an answer:
@@ -10878,6 +10981,18 @@ When nothing binds, or the core refuses an answer:
 - While a question of the answer prompt is open, the core keeps the reason in `ask-refusal.json` in the run's state
   folder. The packet shows it as `nativeQuestion.refused`. A recorded prompt answer removes the file.
 - The run log gets a `prompt-mismatch` refusal.
+
+When the prompt matches but `attended` is not `true`, no person may have answered it. The harness can return such a
+prompt at once with a picked option. So the core fails closed:
+
+- It records nothing, and the questions stay open. The core checks the binding first, so a forged prompt keeps its own
+  reason.
+- The run log gets a `prompt-unattended` refusal. `ask-refusal.json` marks the reason `unattended`, and the packet
+  shows `nativeQuestion.unattended: true`.
+- The hook's text and the next instruction tell the agent not to ask through the tool again in the session. The agent
+  relays the questions in chat and ends its turn. The owner's own words then go to the core with `answer`.
+- The adapter's `turn-ended` request carries `attended: false` in the same state. The core then sends no re-ask
+  nudge, so the turn ends and the run waits for the owner. The wait spends no try and no nudge.
 - A session without an open run gets no text.
 
 A prompt that returns without an answer does not show that the person saw the question. The harness can close a
@@ -10886,7 +11001,8 @@ prompt with no answer: denied, dismissed, cancelled or interrupted by a restart.
 - The answer prompt's instruction tells the agent to call the tool again once with the same `args` (§7.2).
 - A completed prompt with no answer records nothing, and the hook's text asks the agent to show the prompt again.
 - At each `turn-ended` of the holder while the run waits for the owner and the packet would carry the answer prompt,
-  the reply's nudge says which questions are still open and gives the prompt's `args` again. A turn end leaves no
+  the reply's nudge says which questions are still open and gives the prompt's `args` again. A request with
+  `attended: false` gets no such nudge. A turn end leaves no
   prompt open, so the owner is asked on each turn end. The nudge does not use the three-nudge budget. The cap on
   repeated stop-hook blocks still applies.
 - None of these answers, approves or fills in an answer. Only the person's answer in the prompt, or their words
@@ -10963,6 +11079,9 @@ permission check still applies.
 lock:
 
 - The trusted base still allows prompt approvals, and the session holds the run.
+- `attended` is `true` (see "Native owner questions"). Otherwise the core signs nothing and keeps the code. The texts
+  tell the agent not to ask through the prompt again in the session, and name `adlc-next approve`, `approve --remote`
+  and the approval page. The core checks this after the binding, so a forged prompt keeps its own reason.
 - The tool's result holds the questions that the agent asked. This only repeats the input. The answers that Claude
   Code's prompt fills are what shows that the prompt ran.
 - The code is unused, and is for the open approval question, the current plan digest and the current run base.
@@ -11017,8 +11136,10 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
   Whether the Claude app shows them in a cloud session is not verified. If a client does not show them, only the
   chat shows the plan, and the agent writes the chat. The short digest in the approve option is then the only text
   from the core. The agent can also print text in chat that looks like the hook's message.
-- Claude Code's hook input carries the permission mode. The core does not refuse an approval by mode, because a cloud
-  session often runs in an automatic mode while a person still answers the prompt.
+- Claude Code's hook input carries the permission mode. The core signs only in a mode where the prompt waits for a
+  person (see "Owner questions under Claude Code"). `auto` is not one of them: a session in `auto` can run with nobody
+  there, and its prompt can then return a pick at once. A cloud owner in `auto` approves with `approve --remote` or
+  the approval page, or relays their words in chat.
 
 The planning [tests](../crates/adlc-core/tests/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
@@ -11083,8 +11204,10 @@ characters from it.
 
 **After the call.** The core acts only when all the checks of the approval prompt hold, with the pending request in
 place of the open approval: the base still allows it, the session holds the run, the code is unused, current and less
-than 30 minutes old, the pending request still matches the code, the questions are exactly the core's prompt, and
-`allowed` holds the same call, session and questions. Before it acts, it rechecks this under the run lock and marks
+than 30 minutes old, the pending request still matches the code, the questions are exactly the core's prompt,
+`allowed` holds the same call, session and questions, and `attended` is `true`. A prompt without `attended: true`
+changes nothing and keeps the code, and the text tells the agent not to request the re-freeze through the prompt
+again in the session. Before it acts, it rechecks this under the run lock and marks
 the code used.
 
 - `Re-freeze` confirms the stage through the page's own path: the same session, snapshot and change digest checks.
@@ -11395,12 +11518,20 @@ Claude Code implements "Native owner questions" with its `AskUserQuestion` tool 
 | `tool_input.answers` | Claude Code's permission prompt, with the person's answers. The guard denies a call whose input has `answers`. The prompt also replaces the field when the person submits. |
 | `tool_response` | The tool. It returns `questions` and the `answers` of the permission prompt. |
 
-- The hook gives the core `tool: "AskUserQuestion"`, `questions` from `tool_input`, and `shown` and `answers` from
-  `tool_response`. It forwards nothing else.
+- The hook gives the core `tool: "AskUserQuestion"`, `questions` from `tool_input`, `shown` and `answers` from
+  `tool_response`, `mode` from `permission_mode`, and `attended`. It forwards nothing else.
+- `attended` is `true` only when `permission_mode` is `default`, `acceptEdits` or `plan` (`ATTENDED_MODES` in
+  [claude_code.rs](../crates/adlc-core/src/claude_code.rs)). In these modes the prompt waits for a person. Any other
+  mode gives `false`: `auto`, `bypassPermissions` and `dontAsk` can run with nobody there, and the prompt can then
+  return a pick at once. A missing or unknown mode also gives `false`.
+- With `attended: false`, the owner answers in chat, and the agent relays their own words with `answer`. This is the
+  route for a cloud session in `auto` mode.
+- The `stop` hook's `turn-ended` request carries `attended` by the same rule.
 - The hook session is `session_id`. A subagent's call names its child session, which never holds the run.
 - Claude Code reads a missing `multiSelect` as `false`, and so does the core.
 - A permission handler without a prompt, such as an SDK host's `canUseTool` or a permission prompt tool, can answer
-  in place of a person, and can pass on the agent's input unchanged. Its answer counts as the person's. The owner
+  in place of a person, and can pass on the agent's input unchanged. In a mode that `ATTENDED_MODES` lists, its answer
+  counts as the person's. The owner
   configures that handler, and the guard denies agent writes to Claude Code's settings files.
 - Claude Code's question prompt has an auto-resolve timer. When a permission result sets it, the prompt submits each
   question's first option after a countdown through the same path as a person's pick. The core records that as the
@@ -11455,7 +11586,10 @@ These rules read the command, not the files it runs. Known limits:
 - For owner questions, the route adds no authority beyond the agent's relayed `answer`. For plan approval through the
   prompt, see that section's known limits.
 
-The `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
+The planning [tests](../crates/adlc-core/tests/planning.rs)
+`a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits` and
+`an_approval_prompt_that_no_person_may_have_answered_signs_nothing` cover the permission mode rules. The
+`claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.hook-*` and `tool-before.*-variable-program` [vectors](../conformance/vectors/path-rules/tool-before.jsonl)
 pin these rules.
 
@@ -11877,6 +12011,10 @@ real place on disk must also be inside the folder. These writes keep the denial 
 - a part that starts with `adlc-next-mutants-`, the name of the mutant worker copies (see "Mutation: parallel workers");
 - a link or hard link made in the folder, and a removal or move of a path in it;
 - any write during the test config repair, as for `harnessOwned`.
+
+A shell line whose writes the guard cannot find stays denied when it saves its output in the scratchpad, such as
+`adlc-next next > <scratchpad>/next.txt`. The next action of that denial names the scratchpad folder and the file tools.
+The agent runs the command without saving its output, then writes the output to the scratchpad with a file tool.
 
 The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
@@ -12378,6 +12516,10 @@ Rules for the denials:
   `adlc-next update` in their own terminal for a local session, and the `adlc-next update --remote` command from
   `updateElsewhere` for a release build in a run. Otherwise, the owner starts a new session in an environment that
   builds from main. `adlc-next update` without a terminal gives the same next action when it runs under Claude Code.
+- Under every harness, the next action also says how to get a core for a run's base: "For a core built from a run's
+  base, the owner builds from main just before `start`, which bases the run on the newest main." It adds that `start`
+  reports a core whose build commit differs from the run's base, and that a run never rebuilds or replaces its own
+  core.
 - Claude Code's question prompt does not offer a core update. A process that the guard does not see could forge
   its hooks (§8, "Plan approval through the prompt"), and an install runs code on the machine.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."
@@ -12592,11 +12734,17 @@ accepts these forms:
 - a subshell `( LIST )` whose commands the proof accepts, such as `(ls src; cat Cargo.toml) | head`.
 - a wait loop `while LIST; do LIST; done` or `until LIST; do LIST; done`. The proof must accept the condition and the
   body, and the condition holds at least one command. So `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
+  After `done`, only a redirect that writes no file may follow, such as `2>/dev/null` or `2>&1`.
+- `!` before a pipeline, such as `while ! test -s out.log; do sleep 1; done`. It only inverts the exit status.
+- a `jq` read form ("Read forms") whose file operands may be globs, such as `jq -r .status output/*.json`. The text
+  before the first `*`, `?`, `[`, `{` or `}` of each glob holds a `/` and does not start with `-`. So every name that
+  the glob becomes is a file, not an option.
 
 A proven line writes nothing, so in these steps it passes from any working folder. An example is `which cargo` or
 `n=$(jq length result.json)` with the shell in the run folder under `.git`. A write from that folder keeps the path
 rules. `Monitor` with a `command` is read as `Bash` ("The Claude Code adapter"), so a wait loop there passes too. The
-`tool-before.*-in-run-folder-*`, `tool-before.mutation-*-loop-*` and `claude-code-tools.monitor-wait-loop-*` vectors pin
+`tool-before.*-in-run-folder-*`, `tool-before.mutation-*-loop-*`, `tool-before.mutation-*-not-*` and
+`claude-code-tools.monitor-wait-loop-*` vectors pin
 these forms.
 
 These stay refused:
@@ -12608,7 +12756,11 @@ These stay refused:
   continuation between the two `(`;
 - a subshell in a command list. The parentheses keep the rule for the whole line ("Command lists");
 - a wait loop with a write in it or after `done`, such as `while true; do date > now.txt; sleep 5; done`,
-  `until … done > copy.log` or a condition `test -s "$(touch out.log)"`;
+  `until … done 2>err.log`, `until … done > copy.log` or a condition `test -s "$(touch out.log)"`;
+- `!` before a command that the proof refuses, such as `while ! touch out.log; do sleep 1; done`, and `!` after a
+  `|`;
+- a `jq` glob without a literal folder, or with a folder that starts with `-`, such as `jq . *.json` or
+  `jq . -*/a.json`;
 - `sleep` with an expansion, a quoted word or another form, such as `sleep $n`, `sleep '5'` or `sleep inf`.
 
 The planning steps and the other steps do not accept these forms. A line that assigns a variable, also inside a
@@ -12634,7 +12786,7 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | `date` | Only a `+FORMAT` operand and these options: `-u`, `--utc`, `--universal`, `-R`, `--rfc-email`, `-I`, `-I` or `--iso-8601` with `=date`, `hours`, `minutes`, `seconds` or `ns`, `--rfc-3339=` with `date`, `seconds` or `ns`, and `-d`, `--date`, `-r` or `--reference` with a value. |
 | `sed` | `sed -n LINESp FILE…`, where `LINES` is `N`, `$`, `N,M` or `N,$`. `--quiet` and `--silent` may replace `-n`. No file may start with `-`. |
 | `awk` | `awk [OPTIONS] [--] PROGRAM FILE…`, with a proven program. The options may be `-F SEP`, `-FSEP`, `-v NAME=VALUE` and `-vNAME=VALUE`. No file may start with `-`, except a bare `-`. |
-| `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. |
+| `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-C`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. `jq --version` alone is a read form too. |
 | `git` | `git --version`, with `--version` as the last word. It reads no repository. |
 | `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. |
 
@@ -12682,9 +12834,11 @@ steps: command position and wrapped copies". The `tool-before.timeout-*` vectors
 #### Inline interpreter writes
 
 The guard does not read inline interpreter code for the files it writes, such as `python3 -c '…'` or `node -e '…'`.
-So such a command has unknown writes. Where a step denies unknown writes, the reason says "the core does not read
-inline `<interpreter>` code". The next action names write, edit or apply_patch for that path instead of inline code.
-Shell code in `bash -c` is read as shell, and keeps its own rules. The `tool-before.inline-*` vectors pin this rule.
+So such a command has unknown writes, in every step and with every option, `-I` included. Where a step denies unknown
+writes, the reason says "the core does not read inline `<interpreter>` code". The next action names write, edit or
+apply_patch for that path instead of inline code. For Python, it also names the fixed read forms `jq` and
+`python3 -I -m json.tool` ("Read forms"). Shell code in `bash -c` is read as shell, and keeps its own rules. The
+`tool-before.inline-*` and `tool-before.*-inline-python-*` vectors pin this rule.
 
 #### File tools for a refused shell write
 
@@ -12721,7 +12875,8 @@ Each part must also be one of these:
 - in `test-first`, `build`, `static-checks` and `mutation`, a read of "Read-only forms in build steps" without an
   assignment, or `cargo fmt --check` in the form that section names. It writes nothing, not even through a
   redirect;
-- as the last part, under Claude Code, an agent verb ("Agent verbs in a command list").
+- as the last part, under Claude Code, an agent verb ("Agent verbs in a command list"). Only parts that read no state
+  of the run may follow the verb, such as `date`.
 
 A first part `cd <folder>` passes when `<folder>` is the repository root, written as one literal absolute path, and
 every separator of the line is `&&`. The later parts are then judged at the root. If the `cd` fails, no later part
@@ -12772,7 +12927,8 @@ Under Claude Code, the adapter sends a shell call that is exactly one agent verb
 
 - the agent verb command piped into `head` or `tail`, such as `adlc-next done | head`;
 - the agent verb command piped into `jq` or `grep` as an output filter, such as `adlc-next next | jq .step`;
-- that command as the last part of a command list, such as `date && adlc-next done | head`.
+- that command as the last part of a command list, such as `date && adlc-next done | head`. Parts that read no
+  state may follow it, such as `adlc-next status; date`.
 
 An output filter reads only the verb's output and no file:
 
@@ -12795,7 +12951,10 @@ The forms qualify only when:
   `adlc-next done 2>&1 | head -80`. A copy writes no file. `2>err.txt`, `>&out.txt` and a copy on a filter do not
   qualify;
 - in a list, the verb comes last, and only once. A verb changes the run's step, which the decision on a later part
-  reads.
+  may read. The exception is a part that reads no file, no folder and no state of the run: `date` in its read form
+  without `-r`, `-rFILE`, `--reference` or `--reference=`, `echo` with literal words, and `pwd` or `true` alone, each with no
+  assignment and no redirect. Only such parts may follow the verb. So `adlc-next done; cat out.log`,
+  `adlc-next done; date > now.txt` and `adlc-next status; adlc-next done` do not qualify.
 
 The other parts keep the rules of "Command lists". A subagent keeps the verb check of "The Claude Code adapter", so
 it still names its own child session. The `tool-before.*-agent-verb-*` vectors pin these rules.
@@ -14812,7 +14971,8 @@ committer email is in the organisation's email domain. The project stores no key
 
 An agent's machine, such as a cloud container, often has no signer of the allowed domain. Its statements are then
 evidence only. A **delegated run signer** is one key that the owner accepts for one run, for a limited time. It is
-off by default (`signing.delegatedSigners`, §12).
+on by default. `signing.delegatedSigners` set to `off` in the repository config or the organisation policy turns it
+off (§12).
 
 **The run key.** The core makes one Ed25519 SSH key pair for a run, with no passphrase and no comment, as
 `signer-key` in the run folder (§12, "Where run state lives"). It makes the key when it builds `approveElsewhere`
@@ -14833,7 +14993,8 @@ space, the key's 68 base64 characters and one newline.
   origin refuses `refs/adlc/*`.
 - `approveElsewhere` then has `signer`, the public key, and its text says that the owner's approval also names the
   key. When the push fails, the text says why, and the approval delegates nothing.
-- The owner's command does not change: `adlc-next approve --remote BRANCH --run ID`.
+- The owner's command does not change: `adlc-next approve --remote BRANCH --run ID`. Where the trusted base allows
+  delegated run signers, it delegates the key by default, with no flag.
 
 **The delegation.** `approve --remote` reads the signer ref from origin (§7.1). The approval decision then names the
 key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
@@ -14847,15 +15008,20 @@ key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
 
 - A delegation makes the owner who signed it responsible for the run's statements. It does not prove that the core
   ran the checks. A signer on a developer's machine has the same limit.
-- The run key is on the agent's machine. A process there can read it. It can then sign statements of this run until
-  the delegation expires.
+- The run key is on the agent's machine. A process there, including the agent, can read it. It can then sign false
+  run statements of this run until the delegation expires.
 - The key proves no person. A person's decision under it counts only with the owner's own signed remote decision.
 - Whoever can push the run's signer ref before the owner signs chooses the key that the owner delegates.
   `approve --remote` shows the key, and the agent's core refuses a key that is not its own.
 - A certified chain needs an owner key in `humanGates.grantKeys` that is not on the agent's machine. An owner without
   such a key has no certified route.
 - A run whose plan the express lane or the human gate policy approves has no remote approval. So it has no
-  delegation.
+  delegation, and its statements stay evidence only. An express or policy plan approval under a delegated key is
+  refused too (§10, "Delegated run signers"). Express and policy runs have no certified route in a cloud container.
+- A waiver never certifies under a delegated key, not even a policy waiver that a grant opens. Waivers and prompt
+  re-freezes get no certified route in a run under a delegated key.
+- Statement times come from the agent's machine. The gate checks the expiry against its own clock, but it cannot
+  check when the run really wrote a statement.
 - A run whose harness offers a chat approval or the approval prompt gets no `approveElsewhere` (§7.2). So it makes
   no run key.
 - The gate checks the expiry against its own clock, not only against the statement times that the run writes
@@ -14866,8 +15032,9 @@ key as `signer`, with `signerExpires` (§7.2, "Remote decisions").
   of the default branch: whoever can change that branch can change both.
 
 The [remote decision tests](../crates/adlc-core/tests/remote_decision.rs)
-`the_owners_remote_approval_delegates_the_run_signer_where_the_base_allows_it` and
-`without_the_opt_in_no_run_key_exists_and_the_approval_delegates_nothing` cover the run key, its publication and
+`the_owners_remote_approval_delegates_the_run_signer_by_default`,
+`where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_delegated` and
+`in_unsigned_mode_no_run_key_exists_and_the_approval_delegates_nothing` cover the run key, its publication and
 the delegation.
 
 #### Actors and approvals
@@ -15407,7 +15574,8 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 - The gate accepts `feedback-round` statements (§9.2). For each step, it checks the latest statement, so a feedback
   round's statements replace the earlier ones of the same step.
 - So the gate judges only the last certificate. An earlier certificate never covers the head of a later round: until
-  the round's own certificate exists, the check fails.
+  the round's own certificate exists, the check fails. The
+  [feedback round vectors](../conformance/vectors/gate/feedback-round.jsonl) pin this rule.
 - Not built yet: the gate accepts statements written by any tool version that the release channel has published.
 
 #### Output
@@ -15422,6 +15590,10 @@ A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "
 When the team rule text differs between the base and head of the pull request, the gate needs a passing `review` or
 `second-opinion` statement whose `review-eval` evidence passed (§11.2, "Review eval in a run").
 
+- The gate checks only the latest passing statement of the two steps. A step counts only when its latest statement
+  passes. An eval on an earlier statement does not count. The conformance check is
+  `only_the_latest_review_eval_counts_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and the
+  [review eval vectors](../conformance/vectors/gate/review-eval.jsonl) pin the rule.
 - The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
   and its `outcome` is `pass` or `warn`.
 - The team rule text at the statement's commit must equal the text at the head. An eval of earlier rule text does not
@@ -15718,27 +15890,30 @@ The gate first judges each statement by the host and the domain rule (§9.3). A 
 outcomes `signature-not-verified` and `identity-not-allowed`. For such a statement, the gate checks the commit's SSH
 signature against each delegated key, without the host. When one key verifies, these rules apply in order:
 
-1. A statement with the actor `person` must be a `plan-approval` or a `feedback-round` whose source is `remote`.
-   Any other one, such as a waiver or a prompt approval, is `evidence-only` with `delegated-signer-person`. The gate
+1. A waiver (`not-run-waiver`) is `evidence-only` with `delegated-signer-waiver`, whoever wrote it. The holder of
+   the key could otherwise sign a policy waiver of any step.
+2. A statement with the actor `person` must be a `plan-approval` or a `feedback-round` whose source is `remote`.
+   Any other one, such as a prompt approval, is `evidence-only` with `delegated-signer-person`. The gate
    checks the remote decision itself (see "Remote approvals" and "Remote reopens").
-2. A `plan-approval` must have the actor `person`. One with the actor `express` or `policy` is `evidence-only` with
+3. A `plan-approval` must have the actor `person`. One with the actor `express` or `policy` is `evidence-only` with
    `delegated-signer-approval`.
-3. The gate's own clock must be before `signerExpires`, and so must the statement's `time`, a UTC time. Otherwise
+4. The gate's own clock must be before `signerExpires`, and so must the statement's `time`, a UTC time. Otherwise
    the statement is `evidence-only` with `delegated-signer-expired`. The run writes the statement's time, so a
    statement with an earlier time does not outlive the delegation. The run then needs a new remote plan approval.
-4. Any other statement is `certified`.
+5. Any other statement is `certified`.
 
 A newer remote plan approval of the run, such as after a late signal or a rebase, can delegate the same key again.
 When more than one delegation has a key that verifies, the gate uses one that these rules certify under, if any.
-Otherwise the statement keeps the outcome that rules 1 to 3 give.
+Otherwise the statement keeps the outcome that rules 1 to 4 give.
 
 - So the key never stands for a person. Under it, a plan is approved only by the owner's signed remote decision.
 - A statement that no delegated key signed keeps its outcome. So do an unsigned statement, an eval statement and
   an approval that §9.3 refuses.
-- Without the opt-in, the gate ignores `signer` and `signerExpires`. The chain is judged as before.
+- Where the trusted base turns delegated run signers off, the gate ignores `signer` and `signerExpires`. The chain is
+  judged as without them.
 - A delegation covers only the run of its decision: the remote approval binds the repository and the run.
 - A terminal grant (§12, "Run grants") is not a statement. The gate judges its commit by the host and the domain
-  only.
+  only. So a terminal grant that the delegated key signed never holds.
 - The status comment has one line for each delegation that certified a statement:
   ``Signed by a delegated run signer: <n> statements under the owner's remote decision `<id>`. The key proves no person.``
 
@@ -15746,7 +15921,11 @@ The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.j
 [gate tests](../crates/adlc-gate/tests/gate.rs)
 `a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract` and
 `a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract` cover a certified chain and the chains
-that stay evidence only. The gate test
+that stay evidence only. The gate tests
+`the_organisation_policy_turns_delegated_signers_off_over_the_repository_contract`,
+`a_waiver_never_certifies_under_a_delegated_run_signer_contract` and
+`a_terminal_grant_signed_by_the_delegated_run_key_never_holds_contract` cover the opt-in in the organisation policy,
+waivers and terminal grants. The gate test
 `a_newer_delegation_of_the_run_signer_holds_after_an_older_one_expires_contract` covers a chain with two delegations.
 
 #### Remote reopens
@@ -18999,12 +19178,12 @@ When `.adlc/config.json` cannot be parsed as JSON:
 
 A file that parses with an invalid `signing` section is refused.
 
-`signing.delegatedSigners` is `off` or `allowed`. The default is `off`.
+`signing.delegatedSigners` is `off` or `allowed`. The default is `allowed`.
 
 - `allowed` lets the owner's remote plan approval delegate a run's signer key (§9.3, "Delegated run signers"; §10,
   "Delegated run signers").
-- It holds only when the repository config or the organisation policy sets `allowed` and neither sets `off`. So
-  the organisation policy can forbid it.
+- When the repository config or the organisation policy sets `off`, it is off. Either file can turn it off, as for
+  `humanGates.promptApproval`.
 - The gate and the core read it from the trusted base, never from a pull request's own config.
 
 #### Models

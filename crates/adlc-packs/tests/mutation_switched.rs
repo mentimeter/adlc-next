@@ -389,25 +389,31 @@ fn rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_bui
 }
 
 #[test]
-fn rust_child_with_a_cleared_environment_reads_the_switch_and_the_whole_command_decides() {
+fn rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides() {
     let result = result();
     let reach = &result["switched"]["commands"][RELATED]["reach"];
+    let map = &result["switched"]["commands"][RELATED]["testMap"];
     for mutant in on_lines(result, CLEARED) {
-        // The program without the variable reported the mutant without a test unit.
+        // The program without the variable read its unit from the unit file, so its line is
+        // in the record of `tests/child.rs`, without a thread name.
         let number = &result["switched"]["numbers"][mutant["id"].as_str().unwrap()];
         assert!(
-            reach["unattributed"].as_array().unwrap().contains(number),
+            !reach["unattributed"].as_array().unwrap().contains(number),
             "{reach}"
+        );
+        assert!(
+            map["unattributed"].as_array().unwrap().contains(number),
+            "{map}"
         );
         assert_eq!(
             mutant["reach"],
-            json!({"units":0,"complete":false}),
+            json!({"units":1,"complete":true,"command":"cargo test -p base --test child"}),
             "{mutant}"
         );
         // That program read the active mutant from the file, so `parent` failed in the
-        // whole command on the copy.
+        // run of its unit on the copy.
         assert_eq!(mutant["outcome"], "killed", "{mutant}");
-        assert_eq!(mutant["path"], "switch-whole", "{mutant}");
+        assert_eq!(mutant["path"], "switch", "{mutant}");
         assert_eq!(mutant["command"], RELATED, "{mutant}");
         assert_eq!(mutant["tests"], "related", "{mutant}");
         assert_eq!(mutant["stoppedAt"], "test parent ... FAILED", "{mutant}");

@@ -1,0 +1,4 @@
+{"id":"feedback.reopen-recover.next","section":"6","issue":1415,"note":"A reopen signed its round, then a local write failed. The next call completes the round once.","call":"next","expect":{"opened":true}}
+{"id":"feedback.reopen-recover.done","section":"6","issue":1415,"call":"done","expect":{"opened":true}}
+{"id":"feedback.reopen-recover.status","section":"6","issue":1415,"call":"status","expect":{"opened":true}}
+{"id":"feedback.reopen-recover.reopen-names-next","section":"6","issue":1415,"note":"A second reopen does not complete the round. Its refusal names next, which does.","call":"reopen","expect":{"opened":false,"refusal":"not-certified","nextIncludes":"adlc-next next"}}

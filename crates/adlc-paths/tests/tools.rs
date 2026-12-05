@@ -1638,3 +1638,23 @@ fn narrow_steps_deny_unlisted_tools_without_paths_or_commands() {
         &json!({"subject": "x", "filePath": "/work/repo/src/a.rs"}),
     ));
 }
+
+#[test]
+fn a_core_update_denial_names_a_supported_way_to_a_core_for_the_run_base() {
+    for harness in ["claude-code", "opencode"] {
+        for denial in [
+            adlc_paths::shell::CoreUpdateDenial::Update,
+            adlc_paths::shell::CoreUpdateDenial::Unreadable,
+        ] {
+            match adlc_paths::decide::core_update_denial(denial, harness) {
+                Decision::Deny { next, .. }
+                    if next.contains(
+                        "For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main.",
+                    ) && next.contains(
+                        "`start` reports a core whose build commit differs from the run's base.",
+                    ) && next.contains("A run never rebuilds or replaces its own core.") => {}
+                other => panic!("{harness} {denial:?}: {other:?}"),
+            }
+        }
+    }
+}

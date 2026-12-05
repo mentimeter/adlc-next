@@ -399,8 +399,15 @@ fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only
     assert_eq!(
         note(git, Some("agent@container.test")).as_deref(),
         Some(
-            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. Where the default branch allows signing.delegatedSigners, that approval also lets the run's signer key certify the run's statements"
+            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. That approval also delegates the run's signer key, which lets the key certify the run's statements. An express or policy plan approval gets no delegation and stays evidence-only"
         )
+    );
+    // A repository that turns delegated run signers off names no delegation.
+    let off = r#"{"signing":{"mode":"git","emailDomain":"example.org","delegatedSigners":"off"}}"#;
+    let line = note(off, Some("agent@container.test")).expect("a note");
+    assert!(
+        line.ends_with("This repository sets signing.delegatedSigners to off, so the run's other statements stay evidence-only"),
+        "{line}"
     );
     let unset = note(git, None).expect("an unset email notes");
     assert!(
