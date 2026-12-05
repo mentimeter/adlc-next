@@ -216,6 +216,16 @@ impl Scenario {
         assert!(message.contains("src/value.unit"), "{summary}");
         assert!(!message.contains("Ignored explanations"), "{summary}");
         assert!(!message.contains(": ."), "{summary}");
+        // Mutants that ran the selected command end the summary with why. A run without
+        // mutants planned nothing, so it gives no reason.
+        let ran = !message.contains("Mutation passed: 0 selected");
+        assert_eq!(
+            message.ends_with(
+                "\nrelated unavailable: the test command does not end in a runner form that the pack knows"
+            ),
+            ran,
+            "{summary}"
+        );
     }
 }
 

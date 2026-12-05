@@ -944,7 +944,7 @@ pub fn mutate_reply(input: &Value) -> Value {
         )?;
         let mut related_baselines = serde_json::Map::new();
         // The one-off reply has no run base, so it cannot prove a package script unchanged.
-        let prepared = related::prepare_plans(
+        let (prepared, _) = related::prepare_plans(
             top,
             None,
             packs,
@@ -2450,7 +2450,7 @@ fn mutation_check(
             }
             Ok(())
         };
-        let prepared = related::prepare_plans(
+        let (prepared, related_unavailable) = related::prepare_plans(
             ctx.top,
             Some(&base),
             packs,
@@ -2497,13 +2497,24 @@ fn mutation_check(
         if !reuse {
             keep_previous(&state, cached.as_ref())?;
         }
+        // A call with no pending mutant keeps the reason of the call that planned them.
+        let related_unavailable = if generated.mutants.iter().any(|m| m.outcome == "pending") {
+            related_unavailable.map(Value::from)
+        } else {
+            cached
+                .as_ref()
+                .filter(|_| reuse)
+                .map(|saved| saved["relatedUnavailable"].clone())
+                .filter(Value::is_string)
+        };
         let mut switched_record = switched::load_record(&state, &key);
         let mut value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":baseline.as_millis(),"passedTests":passed,"testCommand":command,"relatedBaselines":related_baselines,
             "recheckBaselines":recheck_baselines,"coverage":coverage,"switched":switched_record,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
-            "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants
+            "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
+            "relatedUnavailable":related_unavailable
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
@@ -2809,6 +2820,7 @@ fn mutation_check(
                 format!(" Ignored explanations: {}.", ignored.join(", "))
             } + &coverage::summary(&result)
                 + &switched::summary(&result)
+                + &related::summary(&result)
         ),
     )?;
     freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;

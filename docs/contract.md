@@ -3045,6 +3045,38 @@ This can add survivors. A kill needs a related command that passed on the unmuta
 Each attempted mutant records `tests` (`related`, `selected`, `recheck` or `covering`) and the command that decided
 its outcome.
 
+When no file of the call has a related command, `result.json` saves why under `relatedUnavailable`. The step summary
+then ends with one line, `related unavailable: <reason>`. When a file has a related command, the summary has no such
+line. A call with no pending mutant keeps the saved reason. The reason is the first one that the core finds, in file
+order:
+
+| Reason | When |
+|---|---|
+| `no pack owns the file` | No pack of the run owns the file. |
+| `the pack names no related tests` | The pack of the file has no related form. |
+| `the test command does not end in a runner form that the pack knows` | No form matches the selected command, or a word around the runner is not one that the form allows. |
+| `a word of the test command cannot be passed on as one plain word` | A word of the related command would need quotes. |
+| `the file is not inside the folder that the test command names` | The folder checks fail. |
+| `the core cannot read the package name of the file` | The Rust pack finds no single plain package name. |
+| `the package manager does not pass arguments through to the script` | The selected command has words after the script name, or the manager cannot take them. |
+| `the package script is not the same at the run base and in the working tree` | The script changed, or one side lacks it. |
+| `the package script is not plain words` | The script's text fails the plain-words rule. |
+| `the package script does not start with a runner that the pack knows` | No form of the pack starts the script's text. |
+| `the package script has an option that the pack does not allow` | A word after the runner is not in `scriptOptions`. |
+| ``the package script has a pre or post script, which `exec` leaves out`` | The run through `exec` would leave out a hook. |
+| ``the package manager has no `exec` form that runs in the script's folder`` | For example `yarn --cwd <dir> test` or `npm --prefix <dir> test`. |
+| ``the pack does not allow the `exec` form of the package manager`` | The `exec` words are not one of the pack's `mutation.relatedPrefixes`. |
+| `the one-off reply has no run base to check the package script` | The one-off mutation reply runs a script. |
+| `the package listings name no smaller set of tests than the selected command` | A Rust listing fails, or the related command would run every tested package. |
+| `the related command builds other features than the selected command` | A same-build check fails. |
+| `the related baseline did not pass or found no test` | The related baseline fails or finds no test. |
+| `no time was left for the related baseline` | The deadline came before the related baseline. |
+
+The cases of the planning reasons are in
+[`related-unavailable.jsonl`](../conformance/vectors/mutator/related-unavailable.jsonl), checked by
+`related_unavailable_vectors_hold` in
+[`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
+
 The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/mutation_related.rs), with
 `rust_related_scoped_command_runs_only_the_mutated_crate`,
 `rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
