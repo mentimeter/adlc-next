@@ -1573,6 +1573,66 @@ mod tests {
     }
 
     #[test]
+    fn the_policy_cannot_approve_while_a_planner_question_has_no_answer() {
+        let (_top, repo, engine, run) = plan_waits_for_a_person("policy-unanswered-question");
+        let mut st = state::load(&repo.common_dir, &run).unwrap();
+        // The rules may now settle the gate.
+        let mut policy = Policy::of_run(&repo, &st).unwrap();
+        for row in &mut policy.table.gates {
+            if row.gate == "planApproval.unclear-request" {
+                row.value = adlc_signals::gates::GateValue::Policy;
+            }
+        }
+        let table = crate::steps::planning();
+        assert!(
+            crate::approve::policy_approvable(&repo, &st, &table, &policy)
+                .unwrap()
+                .is_some()
+        );
+        // A planner question without an answer appears after the approval request.
+        let questions = repo.top.join(format!(".adlc/changes/{run}/questions.json"));
+        let shown = std::fs::read_to_string(&questions).unwrap();
+        std::fs::write(
+            &questions,
+            r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."},{"id":"D2","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+        )
+        .unwrap();
+        assert!(
+            crate::approve::policy_approvable(&repo, &st, &table, &policy)
+                .unwrap()
+                .is_none()
+        );
+        let mut settler = PolicySettler {
+            engine: &engine,
+            policy: &policy,
+            deadline: None,
+            provider: None,
+            approver: adlc_evidence::Approver::Rules,
+            pending: Vec::new(),
+            unrecorded: None,
+            floor: None,
+            intent: false,
+            signed: false,
+        };
+        engine.settle(&repo, &mut st, &mut settler);
+        assert!(approval_actors(&repo, &run).is_empty());
+        assert!(
+            !st.answers
+                .iter()
+                .any(|a| a.question.starts_with("approval-")),
+            "{:?}",
+            st.answers
+        );
+        // Without the question, the policy may approve the same plan.
+        std::fs::write(&questions, shown).unwrap();
+        assert!(
+            crate::approve::policy_approvable(&repo, &st, &table, &policy)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn a_policy_approval_whose_later_write_fails_keeps_its_answer() {
         let (_top, repo, engine, run) = plan_waits_for_a_person("policy-approval-io");
         let mut st = state::load(&repo.common_dir, &run).unwrap();
