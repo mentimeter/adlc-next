@@ -31,6 +31,13 @@ struct Memo {
     batches: HashMap<PathBuf, crate::batch::Batch>,
     objects: HashMap<PathBuf, crate::batch::Objects>,
     publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
+    /// Ancestry answers between two commit ids that git resolved in this scope.
+    ancestry: HashMap<(PathBuf, String, String), bool>,
+    /// Keys of request steps that [`once_per_request`] finished.
+    done: HashSet<String>,
+    /// Open [`reuse_writes`] scopes.
+    write_depth: usize,
+    writers: HashMap<PathBuf, std::rc::Rc<crate::program::Writer>>,
 }
 
 thread_local! {
@@ -53,6 +60,11 @@ impl Drop for Scope {
                 memo.batches.clear();
                 memo.objects.clear();
                 memo.publishers.clear();
+                memo.ancestry.clear();
+                memo.done.clear();
+                if memo.write_depth == 0 {
+                    memo.writers.clear();
+                }
             }
         });
     }
@@ -73,6 +85,9 @@ pub fn reset_request_reads() {
         memo.commits.clear();
         memo.diffs.clear();
         memo.publishers.clear();
+        memo.writers.clear();
+        memo.ancestry.clear();
+        memo.done.clear();
         // Successful raw bytes keyed by full object id remain immutable. Keep
         // those request-local bytes, not a process or configuration snapshot.
     });
@@ -127,6 +142,51 @@ pub(crate) fn publisher(
             .insert(repo.to_path_buf(), publisher.clone());
         Ok(publisher)
     })
+}
+
+/// Run `f` as one local write, such as one statement or one evidence entry. Its git
+/// writes share one read of the identity and signing settings.
+pub(crate) fn reuse_writes<T>(f: impl FnOnce() -> T) -> T {
+    struct Writes;
+    impl Drop for Writes {
+        fn drop(&mut self) {
+            MEMO.with_borrow_mut(|memo| {
+                memo.write_depth -= 1;
+                if memo.write_depth == 0 && memo.depth == 0 {
+                    memo.writers.clear();
+                }
+            });
+        }
+    }
+    MEMO.with_borrow_mut(|memo| memo.write_depth += 1);
+    let _writes = Writes;
+    f()
+}
+
+/// The identity and signing settings for local git writes. Like [`publisher`], they are
+/// a snapshot for one request or one [`reuse_writes`] scope, which check boundaries
+/// discard. Outside both, each write reads the settings again.
+pub(crate) fn writer(
+    repo: &Path,
+    build: impl FnOnce() -> Result<crate::program::Writer, crate::Error>,
+) -> Result<std::rc::Rc<crate::program::Writer>, crate::Error> {
+    let shared = MEMO.with_borrow(|memo| memo.depth > 0 || memo.write_depth > 0);
+    if !shared {
+        return build().map(std::rc::Rc::new);
+    }
+    if let Some(writer) = MEMO.with_borrow(|memo| memo.writers.get(repo).cloned()) {
+        return Ok(writer);
+    }
+    let writer = std::rc::Rc::new(build()?);
+    MEMO.with_borrow_mut(|memo| {
+        memo.writers.insert(repo.to_path_buf(), writer.clone());
+    });
+    Ok(writer)
+}
+
+#[cfg(test)]
+pub(crate) fn writer_count() -> usize {
+    MEMO.with_borrow(|memo| memo.writers.len())
 }
 
 #[cfg(test)]
@@ -250,6 +310,68 @@ pub(crate) fn insert_commit(repo: &Path, commit: &str) {
                 .insert((repo.to_path_buf(), commit.to_string()));
         }
     });
+}
+
+/// The commit id of `reference` in `repo`. Inside a request, a full id that git already
+/// printed for a `^{commit}` resolution in this repository is returned without git.
+/// `resolve` runs git; its output is kept for later calls.
+pub fn reuse_commit<E>(
+    repo: &Path,
+    reference: &str,
+    resolve: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
+    if known_commit(repo, reference) {
+        return Ok(reference.to_string());
+    }
+    let commit = resolve()?;
+    insert_commit(repo, &commit);
+    Ok(commit)
+}
+
+/// Whether `ancestor` is an ancestor of `descendant` in `repo`. Inside a request, the
+/// answer for two full ids that git already resolved as commits in this repository is
+/// kept: the ancestry of two commit objects cannot change. `check` runs git. A failure
+/// is never kept.
+pub fn reuse_ancestry<E>(
+    repo: &Path,
+    ancestor: &str,
+    descendant: &str,
+    check: impl FnOnce() -> Result<bool, E>,
+) -> Result<bool, E> {
+    let key = (known_commit(repo, ancestor) && known_commit(repo, descendant)).then(|| {
+        (
+            repo.to_path_buf(),
+            ancestor.to_string(),
+            descendant.to_string(),
+        )
+    });
+    if let Some(answer) = key
+        .as_ref()
+        .and_then(|key| MEMO.with_borrow(|memo| memo.ancestry.get(key).copied()))
+    {
+        return Ok(answer);
+    }
+    let answer = check()?;
+    if let Some(key) = key {
+        MEMO.with_borrow_mut(|memo| memo.ancestry.insert(key, answer));
+    }
+    Ok(answer)
+}
+
+/// Runs `step` once per request for `key`, for a step whose success holds for the rest of
+/// the request, such as copying a ref into a request's own view. Outside a request, or
+/// after a failure, `step` runs on every call.
+pub fn once_per_request<E>(key: &str, step: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    if MEMO.with_borrow(|memo| memo.depth > 0 && memo.done.contains(key)) {
+        return Ok(());
+    }
+    step()?;
+    MEMO.with_borrow_mut(|memo| {
+        if memo.depth > 0 {
+            memo.done.insert(key.to_string());
+        }
+    });
+    Ok(())
 }
 
 /// The key of a change diff between two commit ids that git resolved.
@@ -379,6 +501,104 @@ pub(crate) fn insert(key: Key, bytes: Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts the git runs that a closure stands for.
+    fn counted<T: Clone>(
+        runs: &std::cell::Cell<usize>,
+        answer: T,
+    ) -> impl FnOnce() -> Result<T, ()> {
+        move || {
+            runs.set(runs.get() + 1);
+            Ok(answer)
+        }
+    }
+
+    #[test]
+    fn a_request_keeps_only_commit_ids_and_ancestry_that_git_printed() {
+        let repo = Path::new("synthetic");
+        let other = Path::new("other");
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        let runs = std::cell::Cell::new(0);
+        // Outside a request, every call runs git.
+        for _ in 0..2 {
+            reuse_commit(repo, &a, counted(&runs, a.clone())).unwrap();
+            reuse_ancestry(repo, &a, &b, counted(&runs, true)).unwrap();
+        }
+        assert_eq!(runs.get(), 4);
+        reuse_object_reads(|| {
+            runs.set(0);
+            // A ref name is resolved every time, and never answers for its commit.
+            reuse_commit(repo, "refs/heads/main", counted(&runs, a.clone())).unwrap();
+            reuse_commit(repo, "refs/heads/main", counted(&runs, a.clone())).unwrap();
+            assert_eq!(runs.get(), 2);
+            // Git printed `a`, so `a` is not resolved again in this repository only.
+            assert_eq!(
+                reuse_commit(repo, &a, counted(&runs, b.clone())).unwrap(),
+                a
+            );
+            assert_eq!(runs.get(), 2);
+            reuse_commit(other, &a, counted(&runs, a.clone())).unwrap();
+            assert_eq!(runs.get(), 3);
+            // Ancestry is kept only when git printed both ids.
+            assert!(reuse_ancestry(repo, &a, &b, counted(&runs, true)).unwrap());
+            assert!(reuse_ancestry(repo, &a, &b, counted(&runs, true)).unwrap());
+            assert_eq!(runs.get(), 5);
+            reuse_commit(repo, &b, counted(&runs, b.clone())).unwrap();
+            assert_eq!(runs.get(), 6);
+            assert!(!reuse_ancestry(repo, &a, &b, counted(&runs, false)).unwrap());
+            assert!(!reuse_ancestry(repo, &a, &b, counted(&runs, true)).unwrap());
+            assert_eq!(runs.get(), 7, "one ancestry answer for a known pair");
+            // The reverse pair is another question.
+            assert!(reuse_ancestry(repo, &b, &a, counted(&runs, true)).unwrap());
+            assert_eq!(runs.get(), 8);
+            // A failure is never kept.
+            let failed: Result<bool, ()> = reuse_ancestry(repo, &b, &b, || Err(()));
+            assert!(failed.is_err());
+            assert!(reuse_ancestry(repo, &b, &b, counted(&runs, true)).unwrap());
+            assert_eq!(runs.get(), 9);
+            // A check boundary drops the kept answers.
+            reset_request_reads();
+            reuse_commit(repo, &a, counted(&runs, a.clone())).unwrap();
+            assert_eq!(runs.get(), 10);
+        });
+        // The next request starts empty.
+        reuse_object_reads(|| {
+            runs.set(0);
+            reuse_commit(repo, &a, counted(&runs, a.clone())).unwrap();
+            assert_eq!(runs.get(), 1);
+        });
+    }
+
+    #[test]
+    fn a_request_step_runs_once_after_its_first_success() {
+        let runs = std::cell::Cell::new(0);
+        let step = |result: Result<(), ()>| {
+            let runs = &runs;
+            move || {
+                runs.set(runs.get() + 1);
+                result
+            }
+        };
+        once_per_request("copy", step(Ok(()))).unwrap();
+        once_per_request("copy", step(Ok(()))).unwrap();
+        assert_eq!(runs.get(), 2, "outside a request every call runs");
+        reuse_object_reads(|| {
+            runs.set(0);
+            assert!(once_per_request("copy", step(Err(()))).is_err());
+            once_per_request("copy", step(Ok(()))).unwrap();
+            once_per_request("copy", step(Ok(()))).unwrap();
+            assert_eq!(runs.get(), 2, "a failure runs again; a success runs once");
+            once_per_request("another", step(Ok(()))).unwrap();
+            assert_eq!(runs.get(), 3);
+            reset_request_reads();
+            once_per_request("copy", step(Ok(()))).unwrap();
+            assert_eq!(runs.get(), 4, "a check boundary runs the step again");
+        });
+        reuse_object_reads(|| {
+            once_per_request("copy", step(Ok(()))).unwrap();
+        });
+        assert_eq!(runs.get(), 5, "each request runs the step again");
+    }
 
     #[test]
     fn subject_keys_require_full_ids_and_keep_repository_head_and_base_separate() {

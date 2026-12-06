@@ -13,9 +13,17 @@ const INSTALL = "adlc-next is unavailable: install adlc-next, put it on PATH, th
 // The advice after each cause of a stopped core.
 const RECOVER = " Run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before retrying done, "
   + "approve or confirm.";
-// The causes of a stopped core: no reply in time, an exit, or a reply that breaks the protocol.
+// The causes of a stopped core: no reply in time, an exit, a refusal outside any request, or a reply that breaks
+// the protocol.
 const DEAD = "adlc-next did not answer after its time limit, so the plugin stopped it.";
 const BAD = "adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.";
+// A line with no request id and a refusal: the core refused to serve, for example at its launch check. The error
+// quotes the core's own text, so the reader sees why.
+function refused(r) {
+  const f = r?.refusal, text = v => (typeof v === "string" ? v.trim().slice(0, 2000) : "");
+  if (r?.id != null || r?.ok !== false || typeof f !== "object" || f === null || !text(f.message)) return null;
+  return `adlc-next refused to serve: ${[text(f.message), text(f.next)].filter(Boolean).join(" ")}`;
+}
 function gone(code, signal) {
   return `adlc-next ${signal ? "exited by signal " + signal : code != null ? "exited with code " + code : "exited or closed its output"}.`;
 }
@@ -93,12 +101,12 @@ function coreConnection(bin, opts, wakes, notices, signal) {
   let serial = 0, core;
   const start = () => {
     const pending = new Map(), c = core = { pending };
-    let child, lines, timer, stall, late, spawned = false;
+    let child, lines, timer, stall, exited, late, spawned = false, closed = false;
     const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode)) => {
       if (c !== core || c.failure) return;
       c.failure = new Error(spawned ? why + RECOVER : INSTALL);
       c.failedAt = Date.now();
-      for (const t of [timer, stall, ...wakes.values()]) clearTimeout(t);
+      for (const t of [timer, stall, exited, ...wakes.values()]) clearTimeout(t);
       wakes.clear();
       for (const p of pending.values()) p.reject(c.failure);
       pending.clear();
@@ -122,12 +130,18 @@ function coreConnection(bin, opts, wakes, notices, signal) {
     // Output can close just before the exit event, so wait 1 s for the exit code before naming the cause.
     // A closed output cannot carry a reply, so no request limit may fire during that wait: a known exit wins.
     lines.on("close", () => {
+      closed = true;
       if (c.failure || (child.exitCode ?? child.signalCode) != null) return stop();
       clearTimeout(timer);
       clearTimeout(stall);
       setTimeout(stop, 1000);
     });
-    child.on("error", () => stop()).on("exit", (code, signal) => stop(gone(code, signal)));
+    // The exit can come before the last lines are read, so a refusal line still names the cause. The close of the
+    // output, or 1 s, ends the wait.
+    child.on("error", () => stop()).on("exit", (code, signal) => {
+      if (closed) stop(gone(code, signal));
+      else exited = setTimeout(stop, 1000, gone(code, signal));
+    });
     child.stdin.on("error", () => stop());
     // Time the first waiting request. A late request keeps its place; the core gets 60 s more to answer it.
     c.arm = () => {
@@ -145,6 +159,8 @@ function coreConnection(bin, opts, wakes, notices, signal) {
       if (c !== core || c.failure) return;
       try {
         const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value;
+        const refusal = refused(r);
+        if (refusal) return stop(refusal);
         if (!p || (late != null && r.id !== late)) return stop(BAD);
         if ("replyTimeoutMs" in r || "phase" in r || "stage" in r) {
           if (!budget(r, p, head)) return stop(BAD);

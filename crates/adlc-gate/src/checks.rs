@@ -2307,7 +2307,9 @@ pub(crate) fn evidence_blob(
     {
         return None;
     }
-    reader.evidence(top, run).ok()?;
+    // One verify copies the run's evidence ref into its view once.
+    let copied = format!("gate-evidence\0{}\0{run}", top.display());
+    adlc_evidence::once_per_request(&copied, || reader.evidence(top, run)).ok()?;
     let evidence_ref = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
     let commit = git::resolve(top, &evidence_ref).ok()?;
     let path = format!("sha256/{hex}");

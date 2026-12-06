@@ -656,6 +656,63 @@ mod tests {
     }
 
     #[test]
+    fn one_local_write_reads_the_write_settings_once() {
+        use crate::program::WRITER_READS;
+        const TICKET: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+        let repo = fixtures::Repo::new();
+        let put = |text: &str| {
+            crate::put_evidence(
+                &repo.0,
+                TICKET,
+                crate::EvidenceKind::TestOutput,
+                text.as_bytes(),
+            )
+            .unwrap()
+        };
+        WRITER_READS.set(0);
+        let first = put("first synthetic output\n");
+        assert_eq!(WRITER_READS.get(), 1, "one entry shares one settings read");
+        put("second synthetic output\n");
+        assert_eq!(
+            WRITER_READS.get(),
+            2,
+            "each entry outside a request reads again"
+        );
+        assert_eq!(
+            crate::memo::writer_count(),
+            0,
+            "no settings outlive the write"
+        );
+        crate::reuse_object_reads(|| {
+            put("third synthetic output\n");
+            put("fourth synthetic output\n");
+            assert_eq!(
+                WRITER_READS.get(),
+                3,
+                "one request shares one settings read"
+            );
+            crate::reset_request_reads();
+            put("fifth synthetic output\n");
+            assert_eq!(
+                WRITER_READS.get(),
+                4,
+                "a check boundary reads the settings again"
+            );
+        });
+        assert_eq!(
+            crate::memo::writer_count(),
+            0,
+            "no settings outlive the request"
+        );
+        // Every entry is in the evidence ref.
+        let reference = format!("refs/adlc/evidence/{}/{TICKET}", crate::shard(TICKET));
+        let listed = fixtures::git(&repo.0, &["ls-tree", "-r", "--name-only", &reference]);
+        assert_eq!(listed.lines().count(), 5, "{listed}");
+        let hex = first.digest.trim_start_matches("sha256:");
+        assert!(listed.contains(hex), "{listed}");
+    }
+
+    #[test]
     fn subjects_by_full_ids_compute_once_per_scope() {
         let repo = fixtures::Repo::new();
         let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);

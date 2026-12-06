@@ -95,7 +95,18 @@ impl Fixture {
         evidence.name = "base-proof".into();
         evidence
     }
+    /// Signs a chain of `steps`. One read scope covers the chain, as one request of the
+    /// core does: each subject is computed once.
     fn chain(
+        &self,
+        steps: &[&str],
+        approved_spec: &str,
+        person: bool,
+        edit: impl Fn(&mut Statement),
+    ) {
+        reuse_object_reads(|| self.chain_in_scope(steps, approved_spec, person, edit));
+    }
+    fn chain_in_scope(
         &self,
         steps: &[&str],
         approved_spec: &str,

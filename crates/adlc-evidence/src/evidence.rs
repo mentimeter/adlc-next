@@ -401,6 +401,16 @@ pub fn put_evidence(
     kind: EvidenceKind,
     bytes: &[u8],
 ) -> Result<EvidenceRef, Error> {
+    // One entry is one local write: its git writes share one read of the settings.
+    crate::memo::reuse_writes(|| put_evidence_once(repo, ticket, kind, bytes))
+}
+
+fn put_evidence_once(
+    repo: &Path,
+    ticket: &str,
+    kind: EvidenceKind,
+    bytes: &[u8],
+) -> Result<EvidenceRef, Error> {
     let known = crate::scrub::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     let scrubbed;

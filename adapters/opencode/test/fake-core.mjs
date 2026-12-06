@@ -12,6 +12,14 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
   console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : r.tool?.endsWith("openchamber_render") ? `page ${r.session} ${JSON.stringify(r.input)} ${JSON.stringify(r.data)}` : header === "Owner confirmation" ? `confirmation ${r.session} ${JSON.stringify(r.answers)}` : null }));
   process.exit(0);
 }
+// A core that refuses at its launch check: one refusal line with no request id, then exit code 2.
+if (mode === "refuse-start") {
+  const refusal = { code: "launch-environment", message: "Synthetic launch refusal.", next: "Start OpenCode from a clean shell.", audience: "owner" };
+  console.log(JSON.stringify({ ok: false, refusal }));
+  // The shim driver waits for "ready" before its first call; exit once it is sent.
+  if (process.send) process.send("ready", () => process.exit(2));
+  else process.exit(2);
+}
 const latency = Number(process.argv[3] ?? 0);
 const firstReplyLatency = Number(process.argv[4] ?? 0);
 let first = true, firstReply = true;

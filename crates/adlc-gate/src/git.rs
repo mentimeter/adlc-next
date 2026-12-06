@@ -213,19 +213,31 @@ pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String, Error> {
             )
         })
 }
+/// The commit id of `reference`. Inside one verify, a full id that git already printed
+/// for this repository is not resolved again.
 pub(crate) fn resolve(top: &Path, reference: &str) -> Result<String, Error> {
-    text(
-        top,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{reference}^{{commit}}"),
-        ],
-    )
+    adlc_evidence::reuse_commit(top, reference, || {
+        text(
+            top,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{reference}^{{commit}}"),
+            ],
+        )
+    })
 }
 
+/// Whether `ancestor` is an ancestor of `descendant`. Inside one verify, the answer for
+/// two commit ids that [`resolve`] printed is kept.
 pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Error> {
+    adlc_evidence::reuse_ancestry(top, ancestor, descendant, || {
+        ancestry(top, ancestor, descendant)
+    })
+}
+
+fn ancestry(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Error> {
     let status = command(top)?
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
         .stdin(Stdio::null())
