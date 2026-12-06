@@ -1397,6 +1397,25 @@ mod tests {
         assert_eq!(run.command, "./cargo test -p a");
         assert_eq!(run.paths, Some(vec!["crates/a/src/lib.rs".to_string()]));
 
+        // Fail closed: a run that adopts the scoped record never reads it as a whole-suite
+        // result. A target outside the scope reads as not known, never as passed.
+        let run_dir = crate::testutil::temp_dir("base-tests-scoped-run");
+        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
+        assert_eq!(adopt(&repo, &run_dir), None, "a pass adds no notice");
+        let text = handover_text(&run_dir, &["outside".into()]);
+        assert!(
+            text.contains("did not name `outside` as failed.")
+                && text.contains("so the core cannot say whether they failed there."),
+            "{text}"
+        );
+        assert!(!text.contains("did not fail"), "{text}");
+        let text = handover_text(&run_dir, &[]);
+        assert!(
+            text.contains("so the core cannot say whether these tests failed there."),
+            "{text}"
+        );
+        assert!(!text.contains("did not fail"), "{text}");
+
         // Paths in two scopes run both commands in config order, as build does.
         let lines = doctor_scope_lines(
             &repo,
