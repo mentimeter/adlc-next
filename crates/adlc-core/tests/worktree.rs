@@ -5,7 +5,7 @@ use adlc_core::worktree::{self, Choice, Decision, Here, MARKER, Work};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use support::{BIN, init_repo};
 
 const NOW: u64 = 2_000_000_000;
@@ -705,7 +705,7 @@ fn command(cwd: &Path, settings: &Path, arguments: &str) -> Value {
 }
 
 fn serve(cwd: &Path, settings: &Path, request: Value) -> Value {
-    let mut child = Command::new(BIN)
+    let mut child = adlc_conformance::core::clean_command(BIN)
         .arg("serve")
         .current_dir(cwd)
         .env("ADLC_NEXT_SETTINGS", settings)
