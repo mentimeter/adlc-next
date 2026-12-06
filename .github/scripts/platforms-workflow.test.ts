@@ -142,6 +142,16 @@ test("the macOS job has time for conformance and doc tests after nextest", () =>
   assert.ok(Number(limit[1]) >= 45, `macOS timeout is ${limit[1]} minutes; it needs at least 45`);
 });
 
+// A cold Windows runner compiles for about 20 minutes before the first test starts. Whole
+// test slices took 33 to 68 minutes and conformance took 18 to 28, so 20 minutes cut them off.
+test("the Windows test and conformance jobs have time to compile and run", () => {
+  for (const [name, minimum] of [["windows-tests", 90], ["windows-conformance", 45]] as const) {
+    const limit = job(platforms, name).match(/^ {4}timeout-minutes: (\d+)$/m);
+    assert.ok(limit, `the ${name} job has no timeout-minutes`);
+    assert.ok(Number(limit[1]) >= minimum, `${name} timeout is ${limit[1]} minutes; it needs at least ${minimum}`);
+  }
+});
+
 // A skipped job still reports its check, and GitHub counts a skipped required check as
 // passed, so an on-request job must never share a name with a CI check.
 test("no on-request check can stand in for a CI check", () => {
