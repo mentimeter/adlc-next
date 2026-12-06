@@ -390,6 +390,12 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         Stage::Questions => "questions",
         Stage::Approval => "plan-approval",
     };
+    if let Err(error) = crate::existing_work::ticket::check_reserved_questions(ctx) {
+        return Outcome::NotReady {
+            message: error.message,
+            next: error.next,
+        };
+    }
     let editable = ticket_is_editable(ctx, step);
     if editable && let Err(error) = crate::existing_work::ticket::prepare(ctx) {
         return Outcome::NotReady {

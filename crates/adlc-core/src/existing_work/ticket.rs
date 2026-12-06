@@ -74,3 +74,40 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     }
     Ok(())
 }
+
+/// `D1` is reserved for the intent answer of an existing-work run, so a planner question may not
+/// take it. The refusal names the lowest planner id from `D2` that the run does not use yet.
+pub(crate) fn check_reserved_questions(ctx: &CheckCtx) -> Result<(), Refusal> {
+    let read = |path: std::path::PathBuf| -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    };
+    let is_existing_work = read(ctx.state_dir.join("state.json"))
+        .is_some_and(|state| state.get("existingWork").is_some_and(|w| !w.is_null()));
+    if !is_existing_work {
+        return Ok(());
+    }
+    let listed = read(
+        ctx.top
+            .join(format!(".adlc/changes/{}/questions.json", ctx.run)),
+    );
+    let ids: Vec<&str> = listed
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|q| q["id"].as_str())
+        .collect();
+    if !ids.contains(&"D1") {
+        return Ok(());
+    }
+    let used = |id: &str| ids.contains(&id) || ctx.answers.iter().any(|a| a.question == id);
+    let free = (2..)
+        .map(|n| format!("D{n}"))
+        .find(|id| !used(id))
+        .expect("an unused id exists");
+    Err(Refusal::new(
+        "not-ready",
+        "questions.json: Question D1 uses an id that is reserved for the intent answer. Planner questions start at D2.",
+        format!("Renumber the question to {free}, the next free id, then call done."),
+    ))
+}

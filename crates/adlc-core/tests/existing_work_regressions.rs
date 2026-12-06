@@ -100,3 +100,42 @@ fn base_proof_evidence_write_failure_stays_not_ready() {
         "{reply}"
     );
 }
+
+#[test]
+fn planner_question_with_the_reserved_intent_id_is_refused() {
+    if fixture::isolated("planner_question_with_the_reserved_intent_id_is_refused") {
+        return;
+    }
+    let run = existing_steps::Run::open_config_only(false);
+    let questions = run
+        .repo
+        .0
+        .join(format!(".adlc/changes/{}/questions.json", run.id));
+    let write = |id: &str| {
+        let question = serde_json::json!([{
+            "id": id, "text": "Which format?", "options": ["Plain", "Rich"],
+            "recommended": "Plain", "reason": "Fewer changes"
+        }]);
+        std::fs::write(&questions, question.to_string()).unwrap();
+        run.commit_all();
+        run.call(&["done"])
+    };
+    let reply = write("D1");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert_eq!(
+        reply["refusal"]["message"],
+        "questions.json: Question D1 uses an id that is reserved for the intent answer. Planner questions start at D2."
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Renumber the question to D2, the next free id, then call done."
+    );
+    let reply = write("D2");
+    assert!(
+        !reply["refusal"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("reserved"),
+        "{reply}"
+    );
+}
