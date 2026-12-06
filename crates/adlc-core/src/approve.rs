@@ -34,6 +34,11 @@ pub enum Source<'a> {
         words: &'a str,
         session: &'a str,
         table: &'a crate::steps::StepTable,
+        /// Whether the relay needs the trusted base's `humanGates.chatApproval`: the
+        /// request came through Claude Code's `adlc_next` tool, or the run's adapter has no
+        /// relayed `approve` of its own (contract §8, "Plan approval in the chat under
+        /// Claude Code").
+        opt_in: bool,
     },
     /// An owner's signed decision from another machine, already checked against the run
     /// base's keys (contract §7.2, "Remote decisions").
@@ -465,6 +470,7 @@ pub(crate) fn approve_relayed(
     question: &str,
     reply: &str,
     table: &crate::steps::StepTable,
+    opt_in: bool,
 ) -> Result<String, Refusal> {
     struct Relay;
     impl Confirm for Relay {
@@ -481,6 +487,7 @@ pub(crate) fn approve_relayed(
             words: &words,
             session,
             table,
+            opt_in,
         },
         &mut Relay,
     )
@@ -833,12 +840,17 @@ fn check_relay(
         question,
         session,
         table,
+        opt_in,
         ..
     } = source
     else {
         return Ok(());
     };
     crate::eval::check_run(None, repo, st)?;
+    // Checked before the run lock and again under it, from the trusted base only.
+    if opt_in && !crate::chat_approval::allowed_by_base(repo, st) {
+        return Err(crate::chat_approval::off());
+    }
     if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
         return Err(Refusal::new(
             "approval-session-changed",

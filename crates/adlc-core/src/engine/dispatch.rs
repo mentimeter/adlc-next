@@ -393,6 +393,7 @@ impl Engine {
                     question,
                     reply,
                     &self.table,
+                    self.claude_mcp || no_approve_action(&st),
                 )
                 .map_err(|error| {
                     if error.code == "team-review-pending" {

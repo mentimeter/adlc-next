@@ -1591,7 +1591,7 @@ impl Engine {
         *count += 1;
         let mut instruction = step.instruction_for(&st.run);
         if step.id == "plan-approval" {
-            instruction = approval_text(st, &instruction);
+            instruction = approval_text(repo, st, &instruction);
         }
         if step.id == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(

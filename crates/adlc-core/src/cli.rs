@@ -1882,6 +1882,7 @@ fn mcp_stdio() -> i32 {
                             .with_eval(eval)
                             .with_grant(grant)
                             .with_cloud_session(cloud_session())
+                            .with_claude_mcp()
                     })
                     .map_err(|Usage(message)| {
                         crate::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
