@@ -16,7 +16,9 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
 if (mode === "refuse-start") {
   const refusal = { code: "launch-environment", message: "Synthetic launch refusal.", next: "Start OpenCode from a clean shell.", audience: "owner" };
   console.log(JSON.stringify({ ok: false, refusal }));
-  process.exit(2);
+  // The shim driver waits for "ready" before its first call; exit once it is sent.
+  if (process.send) process.send("ready", () => process.exit(2));
+  else process.exit(2);
 }
 const latency = Number(process.argv[3] ?? 0);
 const firstReplyLatency = Number(process.argv[4] ?? 0);
