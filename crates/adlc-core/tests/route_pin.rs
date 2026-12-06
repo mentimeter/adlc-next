@@ -154,3 +154,61 @@ fn a_run_refuses_a_curl_proxy_ca_or_gh_login_that_changed_after_start() {
     let (_, reply) = run(&repo, &["next"], &started_with);
     assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
 }
+
+#[test]
+fn a_run_survives_new_proxy_credentials_and_refuses_a_new_proxy_address() {
+    let repo = scratch_repo("route-pin-proxy");
+    let key = ["synthetic", "gateway", "key"].join("-");
+    // The token is built at run time, so no file holds a credential-shaped string.
+    let proxy = |token: &str, address: &str| {
+        format!(
+            "http://agent:{}@{address}",
+            ["synthetic", "proxy", token].join("-")
+        )
+    };
+    let started = proxy("one", "127.0.0.1:9");
+    let (code, reply) = run(
+        &repo,
+        &["start", "Export rows"],
+        &[("AI_GATEWAY_API_KEY", &key), ("HTTPS_PROXY", &started)],
+    );
+    assert_eq!(code, 0, "{reply}");
+    let state = std::fs::read_to_string(
+        repo.join(".git/adlc-next/runs")
+            .join(reply["run"].as_str().unwrap())
+            .join("state.json"),
+    )
+    .unwrap();
+    assert!(
+        !state.contains("synthetic-proxy"),
+        "the run state must not hold the proxy token"
+    );
+
+    // The platform rotates the proxy credentials during a wait.
+    let rotated = proxy("two", "127.0.0.1:9");
+    let (_, reply) = run(
+        &repo,
+        &["next"],
+        &[("AI_GATEWAY_API_KEY", &key), ("HTTPS_PROXY", &rotated)],
+    );
+    assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
+
+    for (address, part) in [
+        ("127.0.0.1:10", "HTTPS_PROXY (port)"),
+        ("127.0.0.2:9", "HTTPS_PROXY (host)"),
+    ] {
+        let moved = proxy("one", address);
+        for op in ["next", "done"] {
+            let (code, reply) = run(
+                &repo,
+                &[op],
+                &[("AI_GATEWAY_API_KEY", &key), ("HTTPS_PROXY", &moved)],
+            );
+            assert_ne!(code, 0, "{op}: {reply}");
+            assert_eq!(reply["refusal"]["code"], "route-changed", "{op}: {reply}");
+            let text = reply["refusal"].to_string();
+            assert!(text.contains(part), "{op}: {reply}");
+            assert!(!text.contains("synthetic"), "{op}: {reply}");
+        }
+    }
+}

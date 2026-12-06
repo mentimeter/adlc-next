@@ -21,6 +21,9 @@ pub enum Pin {
     /// Not a variable: the SHA-256 of the program that the core runs, as [`program_digest`]
     /// holds it. It is always held, also when no program is found.
     Program,
+    /// A proxy URL: the SHA-256 of its scheme, host and port, as [`proxy_held`] holds it. The
+    /// credentials are left out, because the platform can change them during a run.
+    Proxy,
 }
 
 /// The entry that holds the curl program: the absolute path that `ADLC_CURL` or the program
@@ -31,10 +34,10 @@ pub const CURL_PROGRAM: &str = "curl-program";
 pub const VARIABLES: &[(&str, Pin)] = &[
     (adlc_models::GatewayProvider::CURL_ENV, Pin::Digest),
     (CURL_PROGRAM, Pin::Program),
-    ("HTTPS_PROXY", Pin::Digest),
-    ("https_proxy", Pin::Digest),
-    ("ALL_PROXY", Pin::Digest),
-    ("all_proxy", Pin::Digest),
+    ("HTTPS_PROXY", Pin::Proxy),
+    ("https_proxy", Pin::Proxy),
+    ("ALL_PROXY", Pin::Proxy),
+    ("all_proxy", Pin::Proxy),
     ("NO_PROXY", Pin::Digest),
     ("no_proxy", Pin::Digest),
     ("CURL_CA_BUNDLE", Pin::Digest),
@@ -141,6 +144,7 @@ pub fn snapshot(get: impl Fn(&str) -> Option<OsString>) -> Snapshot {
                     adlc_evidence::sha256(value.as_encoded_bytes())
                 )),
                 Pin::Presence => Value::Bool(true),
+                Pin::Proxy => proxy_held(&value),
                 Pin::Program => unreachable!("held above"),
             };
             Some(((*name).to_string(), held))
@@ -192,28 +196,166 @@ pub fn valid(value: &Value) -> bool {
                         .as_str()
                         .is_some_and(|text| text.starts_with("sha256:")),
                     Pin::Presence => *held == Value::Bool(true),
+                    Pin::Proxy => {
+                        digest(held)
+                            || held.as_object().is_some_and(|parts| {
+                                parts.len() == PROXY_PARTS.len()
+                                    && PROXY_PARTS
+                                        .iter()
+                                        .all(|part| parts.get(*part).is_some_and(digest))
+                            })
+                    }
                 })
         })
     })
 }
 
-/// The route variables whose held values differ between the pin `pinned` and `now`.
-pub fn differences(pinned: &Snapshot, now: &Snapshot) -> Vec<&'static str> {
+/// Whether `held` is a `sha256:` digest.
+fn digest(held: &Value) -> bool {
+    held.as_str()
+        .is_some_and(|text| text.starts_with("sha256:"))
+}
+
+/// The parts of a proxy URL that the core holds, in the order that refusals name them.
+const PROXY_PARTS: [&str; 3] = ["scheme", "host", "port"];
+
+/// The proxy schemes that the core reads into parts. Curl reads the scheme in any case.
+const PROXY_SCHEMES: [&str; 6] = ["http", "https", "socks4", "socks4a", "socks5", "socks5h"];
+
+/// What the core holds of the proxy URL `value`:
+/// - a value that [`proxy_parts`] reads is held as an object with the SHA-256 of its scheme,
+///   its host and its port. A missing port is held as the empty text, which no written port
+///   has. The credentials are not held;
+/// - any other value is held as the SHA-256 of the whole value, as other variables are. So
+///   any change to it differs.
+pub fn proxy_held(value: &std::ffi::OsStr) -> Value {
+    let sha = |bytes: &[u8]| Value::String(format!("sha256:{}", adlc_evidence::sha256(bytes)));
+    match value.to_str().and_then(proxy_parts) {
+        Some((scheme, host, port)) => serde_json::json!({
+            "scheme": sha(scheme.as_bytes()),
+            "host": sha(host.as_bytes()),
+            "port": sha(port.as_bytes()),
+        }),
+        None => sha(value.as_encoded_bytes()),
+    }
+}
+
+/// The scheme, host and port of the proxy URL `value`, or `None` when the value is not in
+/// the strict form below. Curl reads some values in ways that this form excludes, so such a
+/// value is held whole:
+/// - only printable ASCII without `\`: curl reads `\@` in the authority as a separator;
+/// - an explicit scheme of [`PROXY_SCHEMES`], in any case;
+/// - at most one `@`, and credentials of unreserved characters, `%` with two hex digits and
+///   `:` only;
+/// - a host of letters, digits, `.` and `-`, or an IPv6 literal of hex digits, `:` and `.` in
+///   brackets. The host is held as written;
+/// - an optional port of one to five digits, held as written. So `:80` and no port differ;
+/// - nothing after the authority but an optional `/`. Curl reads a path of a SOCKS proxy as a
+///   Unix socket, so a path would choose another destination.
+pub fn proxy_parts(value: &str) -> Option<(String, &str, &str)> {
+    if !value.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+        return None;
+    }
+    let (scheme, rest) = value.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if !PROXY_SCHEMES.contains(&scheme.as_str()) {
+        return None;
+    }
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    if !(tail.is_empty() || tail == "/") || authority.matches('@').count() > 1 {
+        return None;
+    }
+    let host_port = match authority.split_once('@') {
+        Some((userinfo, host_port)) => {
+            let bytes = userinfo.as_bytes();
+            let mut at = 0;
+            while at < bytes.len() {
+                match bytes[at] {
+                    b'%' => {
+                        let hex = bytes.get(at + 1..at + 3)?;
+                        if !hex.iter().all(u8::is_ascii_hexdigit) {
+                            return None;
+                        }
+                        at += 3;
+                    }
+                    b if b.is_ascii_alphanumeric() || b"-._~:".contains(&b) => at += 1,
+                    _ => return None,
+                }
+            }
+            host_port
+        }
+        None => authority,
+    };
+    let (host, port) = if let Some(literal) = host_port.strip_prefix('[') {
+        let (inside, after) = literal.split_once(']')?;
+        if inside.is_empty()
+            || !inside
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return None;
+        }
+        (&host_port[..inside.len() + 2], after)
+    } else {
+        let end = host_port.find(':').unwrap_or(host_port.len());
+        let host = &host_port[..end];
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            return None;
+        }
+        (host, &host_port[end..])
+    };
+    let port = match port.strip_prefix(':') {
+        None if port.is_empty() => "",
+        Some(digits)
+            if (1..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            digits
+        }
+        _ => return None,
+    };
+    Some((scheme, host, port))
+}
+
+/// The route variables whose held values differ between the pin `pinned` and `now`, in the
+/// order of [`VARIABLES`]. Each is named as [`changed`] names it.
+pub fn differences(pinned: &Snapshot, now: &Snapshot) -> Vec<String> {
     VARIABLES
         .iter()
-        .map(|(name, _)| *name)
-        .filter(|name| differs(pinned, now, name))
+        .filter_map(|(name, _)| changed(pinned, now, name))
         .collect()
 }
 
-/// Whether `name` differs between the pin `pinned` and `now`. A pin without [`CURL_PROGRAM`]
-/// comes from an older core, which pinned neither it nor [`TRANSPORT`], so they are then not
-/// checked. This core always holds it, and the agent cannot write a pin.
-fn differs(pinned: &Snapshot, now: &Snapshot, name: &str) -> bool {
+/// The name of `name` when it differs between the pin `pinned` and `now`, or `None`. A proxy
+/// variable held in parts on both sides names the parts that differ, such as
+/// `HTTPS_PROXY (port)`. A variable set on one side only is named with `(added)` or
+/// `(removed)`. No name holds a value.
+///
+/// A pin without [`CURL_PROGRAM`] comes from an older core, which pinned neither it nor
+/// [`TRANSPORT`], so they are then not checked. This core always holds it, and the agent
+/// cannot write a pin.
+pub fn changed(pinned: &Snapshot, now: &Snapshot, name: &str) -> Option<String> {
     if !pinned.contains_key(CURL_PROGRAM) && (name == CURL_PROGRAM || TRANSPORT.contains(&name)) {
-        return false;
+        return None;
     }
-    pinned.get(name) != now.get(name)
+    match (pinned.get(name), now.get(name)) {
+        (before, after) if before == after => None,
+        (None, Some(_)) => Some(format!("{name} (added)")),
+        (Some(_), None) => Some(format!("{name} (removed)")),
+        (Some(Value::Object(before)), Some(Value::Object(after))) => {
+            let parts: Vec<&str> = PROXY_PARTS
+                .into_iter()
+                .filter(|part| before.get(*part) != after.get(*part))
+                .collect();
+            // Valid parts that are all equal are equal objects, so this lists at least one.
+            Some(format!("{name} ({})", parts.join(", ")))
+        }
+        _ => Some(name.to_string()),
+    }
 }
 
 /// Checks the route variables of this process against the snapshot that run `run` took at
@@ -226,6 +368,7 @@ pub fn check_run(run: &str, pinned: Option<&Snapshot>, now: &Snapshot) -> Result
     if changed.is_empty() {
         return Ok(());
     }
+    let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
     Err(Refusal::new(
         "route-changed",
         format!(
@@ -351,9 +494,9 @@ pub fn review_route_with(
             host: None,
         });
     }
-    let changed: Vec<&str> = GATEWAY_ROUTE
+    let changed: Vec<String> = GATEWAY_ROUTE
         .into_iter()
-        .filter(|name| differs(pinned, now, name))
+        .filter_map(|name| changed(pinned, now, name))
         .collect();
     if !changed.is_empty() {
         return Err(Refusal::new(
@@ -817,6 +960,215 @@ mod tests {
         })
         .unwrap();
         assert!(route.provider.is_none());
+    }
+
+    /// A proxy URL with credentials. The token is built at run time, so no file holds a
+    /// credential-shaped string.
+    fn proxy(token: &str, host_port: &str) -> String {
+        format!(
+            "http://agent:{}@{host_port}",
+            ["synthetic", "proxy", token].join("-")
+        )
+    }
+
+    #[test]
+    fn a_proxy_is_read_into_parts_only_in_the_strict_form() {
+        for (value, parts) in [
+            ("http://127.0.0.1:3128", ("http", "127.0.0.1", "3128")),
+            (
+                "HTTP://Proxy.Example.test:3128/",
+                ("http", "Proxy.Example.test", "3128"),
+            ),
+            (
+                "socks5h://proxy.example.test",
+                ("socks5h", "proxy.example.test", ""),
+            ),
+            ("https://[::1]:8443", ("https", "[::1]", "8443")),
+            (
+                "http://a%3Ab:c-d._~@proxy.example.test:1",
+                ("http", "proxy.example.test", "1"),
+            ),
+        ] {
+            let (scheme, host, port) = proxy_parts(value).expect(value);
+            assert_eq!((scheme.as_str(), host, port), parts, "{value}");
+        }
+        for value in [
+            // No scheme: curl reads it as http, but the form needs it written.
+            "127.0.0.1:3128",
+            "ftp://127.0.0.1:3128",
+            // Curl reads the path of a SOCKS proxy as a Unix socket.
+            "socks5h://localhost:1080/tmp/own.sock",
+            "http://127.0.0.1:3128/path",
+            "http://127.0.0.1:3128?query",
+            "http://127.0.0.1:3128#fragment",
+            // Curl reads a backslash in the authority as a separator.
+            "http://127.0.0.1:6\\@127.0.0.2:7",
+            "http://a@b@127.0.0.1:3128",
+            "http://a/b@127.0.0.1:3128",
+            "http://a;auth=x@127.0.0.1:3128",
+            "http://a%2@127.0.0.1:3128",
+            "http://127.0.0.1%2e:3128",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:123456",
+            "http://127.0.0.1:31x8",
+            "http://:3128",
+            "http://[::1%25eth0]:3128",
+            "http://[::1]x",
+            "http://127.0.0.1 :3128",
+            "http://pr\u{f6}xy.example.test:3128",
+        ] {
+            assert!(proxy_parts(value).is_none(), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_proxy_pin_holds_the_scheme_host_and_port_and_not_the_credentials() {
+        let value = proxy("one", "proxy.example.test:3128");
+        let held = snapshot(env(&[("HTTPS_PROXY", &value)]));
+        let text = serde_json::to_string(&held).unwrap();
+        assert!(
+            !text.contains("synthetic") && !text.contains("proxy.example"),
+            "{text}"
+        );
+        assert!(held["HTTPS_PROXY"].is_object());
+        assert!(valid(&serde_json::to_value(&held).unwrap()));
+        // Only the three parts, each a digest, or a digest of the whole value.
+        assert!(valid(&serde_json::json!({"HTTPS_PROXY": "sha256:00"})));
+        for bad in [
+            serde_json::json!({"HTTPS_PROXY": {"scheme": "sha256:0", "host": "sha256:0"}}),
+            serde_json::json!({"HTTPS_PROXY": {"scheme": "sha256:0", "host": "sha256:0", "port": "0"}}),
+            serde_json::json!({"HTTPS_PROXY": {"scheme": "sha256:0", "host": "sha256:0", "port": "sha256:0", "user": "sha256:0"}}),
+            serde_json::json!({"HTTPS_PROXY": true}),
+            serde_json::json!({"NO_PROXY": {"scheme": "sha256:0", "host": "sha256:0", "port": "sha256:0"}}),
+        ] {
+            assert!(!valid(&bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_run_allows_new_proxy_credentials_and_refuses_a_new_scheme_host_or_port() {
+        for name in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+            let started = proxy("one", "proxy.example.test:3128");
+            let start = snapshot(env(&[(name, &started)]));
+            // The platform changes the credentials, or adds or drops a final `/`.
+            for now in [
+                proxy("two", "proxy.example.test:3128"),
+                "http://proxy.example.test:3128".to_string(),
+                "http://proxy.example.test:3128/".to_string(),
+                "HTTP://agent@proxy.example.test:3128".to_string(),
+            ] {
+                let now = snapshot(env(&[(name, &now)]));
+                assert!(check_run("r1", Some(&start), &now).is_ok(), "{name}");
+                assert!(differences(&start, &now).is_empty(), "{name}");
+            }
+            for (now, part) in [
+                (proxy("one", "proxy.example.test:3129"), "port"),
+                (proxy("one", "proxy.example.test"), "port"),
+                (proxy("one", "proxy.example.test:03128"), "port"),
+                (proxy("one", "other.example.test:3128"), "host"),
+                (proxy("one", "Proxy.example.test:3128"), "host"),
+                (
+                    proxy("one", "proxy.example.test:3128").replace("http:", "https:"),
+                    "scheme",
+                ),
+                (
+                    proxy("two", "other.example.test:3129").replace("http:", "socks5h:"),
+                    "scheme, host, port",
+                ),
+            ] {
+                let refusal =
+                    check_run("r1", Some(&start), &snapshot(env(&[(name, &now)]))).unwrap_err();
+                assert_eq!(refusal.code, "route-changed");
+                assert!(
+                    refusal.message.contains(&format!("{name} ({part})")),
+                    "{}",
+                    refusal.message
+                );
+                assert!(
+                    !refusal.message.contains("synthetic"),
+                    "{}",
+                    refusal.message
+                );
+                assert!(!refusal.message.contains("example"), "{}", refusal.message);
+                assert!(!refusal.next.contains("synthetic"), "{}", refusal.next);
+            }
+            // A proxy that is dropped, or added after a start without one.
+            let none = snapshot(env(&[]));
+            let refusal = check_run("r1", Some(&start), &none).unwrap_err();
+            assert!(refusal.message.contains(&format!("{name} (removed)")));
+            let refusal = check_run("r1", Some(&none), &start).unwrap_err();
+            assert_eq!(refusal.code, "route-changed");
+            assert!(refusal.message.contains(&format!("{name} (added)")));
+        }
+    }
+
+    #[test]
+    fn a_proxy_outside_the_strict_form_is_pinned_whole() {
+        let started = "socks5h://localhost:1080/tmp/one.sock";
+        let start = snapshot(env(&[("HTTPS_PROXY", started)]));
+        assert!(start["HTTPS_PROXY"].is_string());
+        assert!(check_run("r1", Some(&start), &start).is_ok());
+        for now in [
+            // Another Unix socket behind the same scheme, host and port.
+            "socks5h://localhost:1080/tmp/own.sock",
+            // The strict form of the same proxy.
+            "socks5h://localhost:1080",
+        ] {
+            let refusal =
+                check_run("r1", Some(&start), &snapshot(env(&[("HTTPS_PROXY", now)]))).unwrap_err();
+            assert_eq!(refusal.code, "route-changed");
+            assert!(
+                refusal.message.contains("HTTPS_PROXY"),
+                "{}",
+                refusal.message
+            );
+        }
+        // A pin of the whole value, as an older core held it, differs from the parts.
+        let mut older = snapshot(env(&[("HTTPS_PROXY", "http://127.0.0.1:3128")]));
+        older.insert(
+            "HTTPS_PROXY".into(),
+            Value::String(format!(
+                "sha256:{}",
+                adlc_evidence::sha256(b"http://127.0.0.1:3128")
+            )),
+        );
+        let now = snapshot(env(&[("HTTPS_PROXY", "http://127.0.0.1:3128")]));
+        assert!(check_run("r1", Some(&older), &now).is_err());
+    }
+
+    #[test]
+    fn review_keeps_the_gateway_when_only_the_proxy_credentials_change() {
+        let started = proxy("one", "proxy.example.test:3128");
+        let pinned = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_URL", BASE),
+            ("https_proxy", &started),
+        ]));
+        let rotated = proxy("two", "proxy.example.test:3128");
+        let now = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_URL", BASE),
+            ("https_proxy", &rotated),
+        ]));
+        let route = review_route_with("r1", Some(&pinned), false, &now, gateway(BASE)).unwrap();
+        assert!(route.provider.is_some());
+        let moved = proxy("one", "127.0.0.1:3128");
+        let now = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_URL", BASE),
+            ("https_proxy", &moved),
+        ]));
+        let refusal = review_route_with("r1", Some(&pinned), false, &now, || {
+            panic!("a changed route must not build a provider")
+        })
+        .err()
+        .expect("refused");
+        assert_eq!(refusal.code, "route-changed");
+        assert!(
+            refusal.message.contains("https_proxy (host)"),
+            "{}",
+            refusal.message
+        );
     }
 
     #[test]
