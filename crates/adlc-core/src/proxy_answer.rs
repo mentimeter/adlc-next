@@ -19,6 +19,13 @@ pub const FIELD: &str = "proxy";
 /// The most characters of a proxy name.
 pub const NAME_CHARS: usize = 100;
 
+/// The request field that holds the proxy's own note on its answer, such as a condition it
+/// adds to an option. It is the proxy's words, never the owner's, so it never goes in `reply`.
+pub const NOTE_FIELD: &str = "proxyNote";
+
+/// The most characters of a proxy note.
+pub const NOTE_CHARS: usize = 500;
+
 /// Whether the run's trusted base allows proxy answers. Never the working tree, and never
 /// in an eval run.
 pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
@@ -77,7 +84,7 @@ pub(crate) fn doctor_line(top: &std::path::Path, claude_code: bool) -> String {
 /// The packet note at the `questions` step for a run whose trusted base allows proxy answers
 /// and whose adapter is Claude Code: how to send one through the `adlc_next` tool. It leads
 /// the instruction, and it keeps the owner's route for every question that no proxy answers.
-pub const TOOL_NOTE: &str = "The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner. For everything else, never answer for the owner: relay each question that no proxy answers to the owner, as follows.";
+pub const TOOL_NOTE: &str = "The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Put the proxy's own words, such as a condition it adds to an option, in proxyNote, never in reply: reply holds only the owner's words. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner. For everything else, never answer for the owner: relay each question that no proxy answers to the owner, as follows.";
 
 /// The packet note for the same run under an adapter without the `proxy` field, such as
 /// OpenCode.
@@ -139,14 +146,21 @@ pub fn not_allowed(what: &str) -> Refusal {
 pub fn request(op: &str, obj: &Map<String, Value>) -> Result<Option<String>, Refusal> {
     let source = obj.get("source");
     let name = obj.get(FIELD);
+    let note = obj.get(NOTE_FIELD);
     if op != "answer" {
-        if source.and_then(Value::as_str) == Some(SOURCE) || name.is_some() {
+        if source.and_then(Value::as_str) == Some(SOURCE) || name.is_some() || note.is_some() {
             return Err(not_allowed(&format!("act for `{op}`")));
         }
         return Ok(None);
     }
     match source {
-        None if name.is_none() => Ok(None),
+        None if name.is_none() && note.is_none() => Ok(None),
+        None if name.is_none() => Err(bad_request(
+            format!("Only a proxy answer takes `{NOTE_FIELD}`."),
+            format!(
+                "Send the answer again without `{NOTE_FIELD}`. The owner's own words go in reply."
+            ),
+        )),
         None => Err(bad_request(
             "An `answer` request with `proxy` needs `source: proxy`.",
             "Send the answer again with `source: proxy`, or without `proxy` for the owner's own words.",
@@ -164,6 +178,16 @@ pub fn request(op: &str, obj: &Map<String, Value>) -> Result<Option<String>, Ref
                     "Send the answer again with `proxy` set to the proxy's name, such as `advisor session`.",
                 ));
             }
+            // `reply` holds the owner's own words. A proxy is not the owner.
+            if obj.get("reply").is_some_and(|reply| !reply.is_null()) {
+                return Err(bad_request(
+                    "A proxy answer cannot carry `reply`: reply holds only the owner's own words.",
+                    format!(
+                        "Send the answer again without reply. Put the proxy's own words, such as a condition it adds, in `{NOTE_FIELD}`."
+                    ),
+                ));
+            }
+            checked_note(obj)?;
             let known = adlc_evidence::known_from_env();
             let known: Vec<_> = known.iter().map(String::as_str).collect();
             Ok(Some(adlc_evidence::scrub(name, &known)))
@@ -175,6 +199,30 @@ pub fn request(op: &str, obj: &Map<String, Value>) -> Result<Option<String>, Ref
             "Send the answer again without `source`.",
         )),
     }
+}
+
+/// The proxy's note of a proxy answer request, checked and scrubbed: one line of 1 to
+/// [`NOTE_CHARS`] characters. `Ok(None)` when the request has none.
+pub fn note(obj: &Map<String, Value>) -> Result<Option<String>, Refusal> {
+    checked_note(obj)
+}
+
+fn checked_note(obj: &Map<String, Value>) -> Result<Option<String>, Refusal> {
+    let Some(value) = obj.get(NOTE_FIELD) else {
+        return Ok(None);
+    };
+    let note = value.as_str().map(str::trim).unwrap_or("");
+    if note.is_empty() || note.chars().count() > NOTE_CHARS || note.chars().any(char::is_control) {
+        return Err(bad_request(
+            format!(
+                "`{NOTE_FIELD}` must be the proxy's own note, one line of 1 to {NOTE_CHARS} characters."
+            ),
+            format!("Send the answer again with a shorter one-line `{NOTE_FIELD}`, or without it."),
+        ));
+    }
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    Ok(Some(adlc_evidence::scrub(note, &known)))
 }
 
 impl Engine {
@@ -238,12 +286,16 @@ pub fn answers(st: &RunState) -> Vec<Value> {
         .iter()
         .filter(|a| a.by == AnswerBy::Proxy)
         .map(|a| {
-            json!({
+            let mut value = json!({
                 "question": a.question,
                 "text": a.text,
                 "proxy": st.proxy_sources.get(&a.question),
                 "at": a.at,
-            })
+            });
+            if let Some(note) = st.proxy_notes.get(&a.question) {
+                value[NOTE_FIELD] = json!(note);
+            }
+            value
         })
         .collect()
 }
@@ -256,8 +308,13 @@ pub fn notice(st: &RunState) -> String {
         .iter()
         .filter(|a| a.by == AnswerBy::Proxy)
         .map(|a| {
+            let note = st
+                .proxy_notes
+                .get(&a.question)
+                .map(|note| format!("; the proxy's note, in its own words: \"{note}\""))
+                .unwrap_or_default();
             format!(
-                "- {}: {} (by proxy {}, not the owner)",
+                "- {}: {} (by proxy {}, not the owner{note})",
                 a.question,
                 a.text,
                 st.proxy_sources

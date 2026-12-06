@@ -83,7 +83,17 @@ pub const MCP_SERVER: &str = "adlc-next";
 pub const MCP_TOOL: &str = "adlc_next";
 /// The fields of the `adlc_next` MCP tool. Each is text.
 pub const MCP_FIELDS: &[&str] = &[
-    "session", "action", "run", "request", "step", "question", "text", "reply", "files", "proxy",
+    "session",
+    "action",
+    "run",
+    "request",
+    "step",
+    "question",
+    "text",
+    "reply",
+    "files",
+    "proxy",
+    "proxyNote",
 ];
 
 /// The action of the `adlc_next` MCP tool that takes `reply` for a planner question: the

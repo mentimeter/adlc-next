@@ -1376,6 +1376,10 @@ impl Engine {
             Some(crate::proxy_answer::SOURCE) => crate::proxy_answer::request("answer", obj)?,
             _ => None,
         };
+        let proxy_note = match &proxy {
+            Some(_) => crate::proxy_answer::note(obj)?,
+            None => None,
+        };
         if proxy.is_some() {
             self.check_proxy_answer(st, repo, id, text)?;
         }
@@ -1431,7 +1435,12 @@ impl Engine {
                 return Err(refusal);
             }
         };
-        let reply = crate::answer_choice::owner_reply(&chosen, owner_words);
+        // A proxy answer carries no owner's words: its own words stay in its note.
+        let reply = if proxy.is_some() {
+            None
+        } else {
+            crate::answer_choice::owner_reply(&chosen, owner_words)
+        };
         // A number can pick `stop`, so the chosen option is checked again.
         if proxy.is_some() && chosen.text.trim().eq_ignore_ascii_case("stop") {
             return Err(crate::proxy_answer::not_allowed("stop the run"));
@@ -1447,6 +1456,10 @@ impl Engine {
         };
         if let Some(name) = &proxy {
             st.proxy_sources.insert(id.to_string(), name.clone());
+            match &proxy_note {
+                Some(note) => st.proxy_notes.insert(id.to_string(), note.clone()),
+                None => st.proxy_notes.remove(id),
+            };
         }
         let recorded = self.record_answer(st, repo, index, &chosen.text, reply, by);
         if recorded.is_err() {

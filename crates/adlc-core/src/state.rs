@@ -343,6 +343,14 @@ pub struct RunState {
         skip_serializing_if = "BTreeMap::is_empty"
     )]
     pub proxy_sources: BTreeMap<String, String>,
+    /// The proxy's own note on each proxy answer, by question id. It is the proxy's words,
+    /// kept apart from the answer's `reply`, which holds only the owner's words.
+    #[serde(
+        default,
+        rename = "proxyNotes",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub proxy_notes: BTreeMap<String, String>,
     /// When the owner or the policy stopped the run, in Unix milliseconds. Older runs have none.
     #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<u64>,
@@ -1303,6 +1311,7 @@ mod tests {
             }],
             refused_replies: Vec::new(),
             proxy_sources: BTreeMap::new(),
+            proxy_notes: BTreeMap::new(),
             stopped_at: None,
             stopped_step: None,
             decision_record: None,

@@ -45,6 +45,7 @@ pub fn tool() -> Value {
             "reply": text("Only for answer and approve: the owner's own words, word for word. Never your own summary or paraphrase. Without text, the core uses reply as the answer text. approve signs only where the run base sets humanGates.chatApproval to allowed."),
             "files": text("For refreeze at build: the frozen test files to change, one path per line. Leave it out to ask the owner to accept the committed change."),
             "proxy": text("Only for answer, and only where the run base sets humanGates.proxyAnswers to allowed: the name of the relayed proxy that gave this answer, never the owner. The core records it as a proxy answer, for an open planner question only."),
+            "proxyNote": text("Only for answer with proxy: the proxy's own note on its answer, such as a condition it adds to an option, one line. The core keeps it apart from reply and shows it as the proxy's words, never the owner's. A proxy answer takes no reply."),
         },
         "required": ["session", "action"],
         "additionalProperties": false,
@@ -102,6 +103,11 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
             "Only the refreeze action takes `files`.".into(),
             format!("Call adlc_next with action `{verb}` without `files`."),
         ));
+    }
+    if request.contains_key(crate::proxy_answer::NOTE_FIELD) && verb != MCP_REPLY_ACTION {
+        return Err(crate::proxy_answer::not_allowed(&format!(
+            "act for `{verb}`"
+        )));
     }
     if request.contains_key(crate::proxy_answer::FIELD) {
         if verb != MCP_REPLY_ACTION {
@@ -928,6 +934,28 @@ mod tests {
         for action in ["next", "done", "status", "start", "refreeze"] {
             let (reply, sent) =
                 call_tool(json!({"session":"s-1","action":action,"proxy":"advisor session"}));
+            assert!(sent.is_empty(), "{action}");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.contains("proxy-answer-not-allowed"),
+                "{action}: {text}"
+            );
+        }
+        // The proxy's note rides only on an answer, and goes to the core apart from reply.
+        let (reply, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"D1",
+            "text":"CSV","proxy":"advisor session","proxyNote":"CSV only for small exports"}));
+        assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(
+            sent,
+            vec![
+                json!({"session":"s-1","op":"answer","question":"D1","text":"CSV",
+                "source":"proxy","proxy":"advisor session","proxyNote":"CSV only for small exports"})
+            ]
+        );
+        for action in ["next", "done", "status", "start", "refreeze", "approve"] {
+            let (reply, sent) = call_tool(
+                json!({"session":"s-1","action":action,"proxyNote":"CSV only for small exports"}),
+            );
             assert!(sent.is_empty(), "{action}");
             let text = reply["result"]["content"][0]["text"].as_str().unwrap();
             assert!(

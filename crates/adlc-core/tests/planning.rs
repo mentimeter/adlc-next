@@ -5460,6 +5460,83 @@ fn a_proxy_answer_is_refused_without_the_base_opt_in() {
 }
 
 #[test]
+fn a_proxy_answer_keeps_its_own_note_apart_from_the_owners_reply() {
+    const NOTE: &str = "CSV only if the export stays under 10 MB";
+    let (mut model, run) = proxy_model(
+        "proxy-note",
+        Some(json!({"proxyAnswers":"allowed"})),
+        two_formats(),
+    );
+    let proxy = |extra: Value| {
+        let mut request =
+            json!({"question":"D1","text":"CSV","source":"proxy","proxy":"advisor session"});
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        request
+    };
+    // `reply` holds only the owner's words, so a proxy answer cannot carry it.
+    for request in [
+        proxy(json!({"reply":"go with CSV"})),
+        proxy(json!({"proxyNote":""})),
+        proxy(json!({"proxyNote":"one\ntwo"})),
+        proxy(json!({"proxyNote":"x".repeat(adlc_core::proxy_answer::NOTE_CHARS + 1)})),
+        // Only a proxy answer takes a note.
+        json!({"question":"D1","text":"CSV","proxyNote":NOTE}),
+    ] {
+        assert_refusal(
+            &model.one(Call::send_with("answer", request.clone())),
+            "bad-request",
+        );
+    }
+    assert!(answers_of(&model, &run).is_empty());
+    // A note never rides on another op, such as done or stop.
+    for op in ["done", "stop"] {
+        let reply = model.one(Call::send_with(op, json!({"proxyNote":NOTE})));
+        assert_refusal(&reply, "proxy-answer-not-allowed");
+    }
+    assert!(answers_of(&model, &run).is_empty());
+
+    let reply = model.one(Call::send_with("answer", proxy(json!({"proxyNote":NOTE}))));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let state = run_state(&model, &run);
+    let recorded = &state["answers"][0];
+    assert_eq!(recorded["by"], "proxy", "{state}");
+    assert_eq!(recorded["text"], "CSV", "{state}");
+    // Stored apart from the owner's reply.
+    assert!(recorded.get("reply").is_none_or(Value::is_null), "{state}");
+    assert_eq!(state["proxyNotes"]["D1"], NOTE, "{state}");
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["proxyAnswers"][0]["proxyNote"], NOTE, "{status}");
+    // The approval request shows it as the proxy's words, not the owner's.
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    let mut value = ticket(&model, &run);
+    for decision in value["decisions"].as_array_mut().unwrap() {
+        decision["noChange"] = json!(true);
+    }
+    save_ticket(&mut model, &run, &value);
+    let reply = model.one(Call::send("done"));
+    assert_eq!(reply["step"], "plan-approval", "{reply}");
+    let text = reply["questions"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!(
+            "- D1: CSV (by proxy advisor session, not the owner; the proxy's note, in its own words: \"{NOTE}\")"
+        )),
+        "{text}"
+    );
+    // The note approves nothing: the approval question stays open.
+    let state = run_state(&model, &run);
+    assert!(
+        state["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"].as_str().unwrap().starts_with("approval-")),
+        "{state}"
+    );
+}
+
+#[test]
 fn a_proxy_answer_is_recorded_as_proxy_and_the_run_shows_it() {
     let (mut model, run) = proxy_model(
         "proxy-recorded",

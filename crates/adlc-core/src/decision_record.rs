@@ -83,6 +83,10 @@ fn entry(st: &RunState, answer: &Answer, retries: u32, refused: Vec<Value>) -> V
         .filter(|_| answer.by == AnswerBy::Proxy)
     {
         entry.insert("proxy".into(), json!(proxy));
+        // The proxy's own words, apart from `reply`, which holds only the owner's words.
+        if let Some(note) = st.proxy_notes.get(id) {
+            entry.insert(crate::proxy_answer::NOTE_FIELD.into(), json!(note));
+        }
     }
     if let Some(question) = st.planning_questions.get(id) {
         entry.insert("question".into(), json!(question.text));
@@ -970,6 +974,27 @@ mod tests {
         assert_eq!(entries[0]["proxy"], "advisor session");
         assert_eq!(entries[1]["source"], "owner");
         assert!(entries[1].get("proxy").is_none(), "{built}");
+    }
+
+    #[test]
+    fn a_proxy_note_stays_apart_from_the_owners_reply() {
+        let mut st = state();
+        st.answers = vec![
+            answer("D1", "Keep", None, AnswerBy::Proxy, 20),
+            answer("D2", "Short", Some("short, please"), AnswerBy::Owner, 30),
+        ];
+        st.proxy_sources
+            .insert("D1".into(), "advisor session".into());
+        st.proxy_notes
+            .insert("D1".into(), "Keep it only behind a flag".into());
+        // A stale note for an owner answer never shows.
+        st.proxy_notes.insert("D2".into(), "not shown".into());
+        let built = build(&st);
+        let entries = built["decisions"].as_array().unwrap();
+        assert_eq!(entries[0]["proxyNote"], "Keep it only behind a flag");
+        assert!(entries[0].get("reply").is_none(), "{built}");
+        assert!(entries[1].get("proxyNote").is_none(), "{built}");
+        assert_eq!(entries[1]["reply"], "short, please");
     }
 
     #[test]
