@@ -250,40 +250,36 @@ fn approved_config_only_skips_new_test_without_claiming_base_was_tested() {
 
 #[test]
 fn missing_or_contradictory_proof_evidence_cannot_authorize_skip() {
-    let f = Fixture::new();
-    f.chain(STEPS, SPEC, true, |st| {
-        if st.predicate.step == "base-proof" {
-            st.predicate.evidence.retain(|e| e.name != "base-proof");
-        }
-    });
-    f.fail_no_test();
-
-    let f = Fixture::new();
-    f.chain(STEPS, SPEC, true, |_| {});
-    let reference = format!("refs/adlc/evidence/{}/{ID}", adlc_evidence::shard(ID));
-    git(&f.repo.0, &["update-ref", "-d", &reference]);
-    f.fail_no_test();
-    assert!(
-        f.report()
-            .text
-            .contains("restore and publish the run's original evidence ref")
-    );
-
-    let f = Fixture::new();
-    let mut proof = f.proof_evidence();
-    proof.as_object_mut().unwrap().remove("runA");
-    let replacement = f.store_proof(&proof);
-    f.chain(STEPS, SPEC, true, |st| {
-        if st.predicate.step == "base-proof" {
-            *st.predicate
-                .evidence
-                .iter_mut()
-                .find(|e| e.name == "base-proof")
-                .unwrap() = replacement.clone();
-        }
-    });
-    f.fail_no_test();
-
+    let mut cases: Vec<Box<dyn Fn() + Sync>> = vec![
+        Box::new(|| {
+            let f = Fixture::new();
+            f.chain(STEPS, SPEC, true, |st| {
+                if st.predicate.step == "base-proof" {
+                    st.predicate.evidence.retain(|e| e.name != "base-proof");
+                }
+            });
+            f.fail_no_test();
+        }),
+        Box::new(|| {
+            let f = Fixture::new();
+            f.chain(STEPS, SPEC, true, |_| {});
+            let reference = format!("refs/adlc/evidence/{}/{ID}", adlc_evidence::shard(ID));
+            git(&f.repo.0, &["update-ref", "-d", &reference]);
+            f.fail_no_test();
+            assert!(
+                f.report()
+                    .text
+                    .contains("restore and publish the run's original evidence ref")
+            );
+        }),
+        Box::new(|| {
+            fails_with_proof(|f| {
+                let mut proof = f.proof_evidence();
+                proof.as_object_mut().unwrap().remove("runA");
+                proof
+            });
+        }),
+    ];
     for (field, value) in [
         ("kind", json!("no-tests-required")),
         ("schema", json!("adlc.other/1")),
@@ -297,21 +293,46 @@ fn missing_or_contradictory_proof_evidence_cannot_authorize_skip() {
         ("base", json!("other")),
         ("head", json!("other")),
     ] {
-        let f = Fixture::new();
-        let mut proof = f.proof_evidence();
-        proof[field] = value;
-        let replacement = f.store_proof(&proof);
-        f.chain(STEPS, SPEC, true, |st| {
-            if st.predicate.step == "base-proof" {
-                *st.predicate
-                    .evidence
-                    .iter_mut()
-                    .find(|e| e.name == "base-proof")
-                    .unwrap() = replacement.clone();
-            }
-        });
-        f.fail_no_test();
+        cases.push(Box::new(move || {
+            fails_with_proof(|f| {
+                let mut proof = f.proof_evidence();
+                proof[field] = value.clone();
+                proof
+            });
+        }));
     }
+    // Each case builds its own repository, and almost all of its time is git starts,
+    // which cost the most on Windows. So the cases run on a few threads; every case runs.
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(case) =
+                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    case();
+                }
+            });
+        }
+    });
+}
+
+/// A run whose `base-proof` statement names the proof that `proof` makes for a new
+/// fixture cannot skip the test.
+fn fails_with_proof(proof: impl Fn(&Fixture) -> Value) {
+    let f = Fixture::new();
+    let replacement = f.store_proof(&proof(&f));
+    f.chain(STEPS, SPEC, true, |st| {
+        if st.predicate.step == "base-proof" {
+            *st.predicate
+                .evidence
+                .iter_mut()
+                .find(|e| e.name == "base-proof")
+                .unwrap() = replacement.clone();
+        }
+    });
+    f.fail_no_test();
 }
 
 #[test]

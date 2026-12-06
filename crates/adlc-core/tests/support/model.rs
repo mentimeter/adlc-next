@@ -178,13 +178,11 @@ impl Model {
                         request["session"] = json!(self.session);
                     }
                     let serve = self.serve.as_mut().expect("the process was killed");
-                    let mut reply = serve
-                        .ask(&request.to_string(), REPLY)
-                        .unwrap_or_else(|e| panic!("{e}"));
+                    let mut reply = timed_ask(serve, &request);
                     if request["op"] == "done"
                         && super::planning::commit_after_refusal(&self.repo, &reply)
                     {
-                        reply = serve.ask(&request.to_string(), REPLY).unwrap();
+                        reply = timed_ask(serve, &request);
                     }
                     assert_eq!(reply["id"], request["id"], "the id must come back");
                     if reply["forward"].is_string() {
@@ -343,5 +341,30 @@ pub fn assert_refusal(reply: &Value, code: &str) {
                 .is_some_and(|s| !s.trim().is_empty()),
             "refusal.{key} must not be empty: {reply}"
         );
+    }
+}
+
+/// Sends `request` and returns the reply. It writes the time of each request to stderr,
+/// which the test runner shows when a test fails, so a slow run shows which request
+/// used the time. The line names the step of the reply; the line before a timeout
+/// names the step that the request was in. A request without a reply within `REPLY`
+/// fails the test.
+fn timed_ask(serve: &mut Serve, request: &Value) -> Value {
+    let started = std::time::Instant::now();
+    let reply = serve.ask(&request.to_string(), REPLY);
+    let name = format!("{} op={}", request["id"], request["op"]);
+    let ms = started.elapsed().as_millis();
+    match reply {
+        Ok(reply) => {
+            eprintln!(
+                "serve request {name}: {ms} ms, reply step={}",
+                reply["step"]
+            );
+            reply
+        }
+        Err(e) => {
+            eprintln!("serve request {name}: {ms} ms, no reply");
+            panic!("{e} (request {name})")
+        }
     }
 }

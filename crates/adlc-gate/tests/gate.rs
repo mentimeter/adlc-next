@@ -4815,20 +4815,8 @@ fn grant_key() -> Option<(Repo, std::path::PathBuf, String)> {
 
 /// The `run-grant` evidence of `grant`, signed with `key`.
 fn run_grant(key: &std::path::Path, grant: &serde_json::Value) -> serde_json::Value {
-    let path = key.with_file_name("grant.json");
     let text = grant.to_string();
-    std::fs::write(&path, &text).unwrap();
-    let _ = std::fs::remove_file(key.with_file_name("grant.json.sig"));
-    assert!(
-        std::process::Command::new("ssh-keygen")
-            .args(["-q", "-Y", "sign", "-n", GRANT_NAMESPACE, "-f"])
-            .arg(key)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let signature = std::fs::read_to_string(key.with_file_name("grant.json.sig")).unwrap();
+    let signature = ssh_sign(key, GRANT_NAMESPACE, text.as_bytes());
     json!({"schema":"adlc.run-grant/1","id":adlc_signals::grants::id(text.as_bytes()),"grant":text,"signature":signature})
 }
 
@@ -5584,19 +5572,7 @@ fn remote_record_with(
         body["signals"] = json!(signals);
     }
     let decision = format!("{body}\n");
-    let path = key.with_file_name("decision.json");
-    std::fs::write(&path, &decision).unwrap();
-    let _ = std::fs::remove_file(key.with_file_name("decision.json.sig"));
-    assert!(
-        std::process::Command::new("ssh-keygen")
-            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
-            .arg(key)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let signature = std::fs::read_to_string(key.with_file_name("decision.json.sig")).unwrap();
+    let signature = ssh_sign(key, REMOTE_NAMESPACE, decision.as_bytes());
     json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
         "decision":decision,"signature":signature})
 }
@@ -5824,19 +5800,7 @@ fn delegating_record(
         decision["signerExpires"] = json!(until);
     }
     let decision = format!("{decision}\n");
-    let path = key.with_file_name("decision.json");
-    std::fs::write(&path, &decision).unwrap();
-    let _ = std::fs::remove_file(key.with_file_name("decision.json.sig"));
-    assert!(
-        std::process::Command::new("ssh-keygen")
-            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
-            .arg(key)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let signature = std::fs::read_to_string(key.with_file_name("decision.json.sig")).unwrap();
+    let signature = ssh_sign(key, REMOTE_NAMESPACE, decision.as_bytes());
     json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
         "decision":decision,"signature":signature})
 }
@@ -6432,19 +6396,7 @@ fn reopen_record(
             "nonce":"00112233445566778899aabbccddeeff",
             "issued":"2026-11-11T00:00:00Z","expires":"2026-11-13T00:00:00Z"})
     );
-    let path = key.with_file_name("reopen.json");
-    std::fs::write(&path, &decision).unwrap();
-    let _ = std::fs::remove_file(key.with_file_name("reopen.json.sig"));
-    assert!(
-        std::process::Command::new("ssh-keygen")
-            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
-            .arg(key)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let signature = std::fs::read_to_string(key.with_file_name("reopen.json.sig")).unwrap();
+    let signature = ssh_sign(key, REMOTE_NAMESPACE, decision.as_bytes());
     json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
         "decision":decision,"signature":signature})
 }
@@ -6553,30 +6505,58 @@ fn a_feedback_round_without_its_own_certificate_fails_contract() {
 }
 
 /// Checks each vector of `file` with `report`, which runs the gate on the vector's chain.
-fn gate_vectors(file: &str, text: &str, report: impl Fn(&vectors::Case) -> Report) {
+/// Each case builds its own repository, and almost all of its time is git starts, which
+/// cost the most on Windows. So the cases run on a few threads. Every case still runs,
+/// and the failures are reported in file order.
+fn gate_vectors(file: &str, text: &str, report: impl Fn(&vectors::Case) -> Report + Sync) {
     let cases = vectors::parse(file, text).expect("read the gate vectors");
     assert!(!cases.is_empty());
-    let mut failures = Vec::new();
-    for case in cases {
-        schema::check_vector(file, &case.value)
-            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
-        let report = report(&case);
-        let expect = case.get("expect");
-        let verdict = match report.verdict {
-            Verdict::Pass => "pass",
-            Verdict::Fail => "fail",
-            _ => "other",
-        };
-        if verdict != expect["verdict"] {
-            failures.push(format!("{}: verdict {verdict}: {}", case.at(), report.text));
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(case) = cases.get(index) else { break };
+                    let failures = gate_vector(file, case, &report);
+                    found.lock().unwrap().push((index, failures));
+                }
+            });
         }
-        if let Some(finding) = expect["finding"].as_str()
-            && !report.text.contains(finding)
-        {
-            failures.push(format!("{}: no {finding:?}: {}", case.at(), report.text));
-        }
-    }
+    });
+    let mut found = found.into_inner().unwrap();
+    found.sort_by_key(|(index, _)| *index);
+    let failures: Vec<String> = found.into_iter().flat_map(|(_, f)| f).collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The failures of one gate vector case.
+fn gate_vector(
+    file: &str,
+    case: &vectors::Case,
+    report: &impl Fn(&vectors::Case) -> Report,
+) -> Vec<String> {
+    schema::check_vector(file, &case.value)
+        .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+    let report = report(case);
+    let expect = case.get("expect");
+    let verdict = match report.verdict {
+        Verdict::Pass => "pass",
+        Verdict::Fail => "fail",
+        _ => "other",
+    };
+    let mut failures = Vec::new();
+    if verdict != expect["verdict"] {
+        failures.push(format!("{}: verdict {verdict}: {}", case.at(), report.text));
+    }
+    if let Some(finding) = expect["finding"].as_str()
+        && !report.text.contains(finding)
+    {
+        failures.push(format!("{}: no {finding:?}: {}", case.at(), report.text));
+    }
+    failures
 }
 
 /// Section 10: the gate judges only the last certificate. The vectors pin a feedback
@@ -8034,19 +8014,7 @@ fn delegate_record(
         "question":"delegate","signer":signer,"signerExpires":until,
         "nonce":"fedcba9876543210fedcba9876543210","issued":issued,"expires":until});
     let decision = format!("{decision}\n");
-    let path = key.with_file_name("delegate.json");
-    std::fs::write(&path, &decision).unwrap();
-    let _ = std::fs::remove_file(key.with_file_name("delegate.json.sig"));
-    assert!(
-        std::process::Command::new("ssh-keygen")
-            .args(["-q", "-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
-            .arg(key)
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let signature = std::fs::read_to_string(key.with_file_name("delegate.json.sig")).unwrap();
+    let signature = ssh_sign(key, REMOTE_NAMESPACE, decision.as_bytes());
     json!({"schema":"adlc.remote-record/1","id":adlc_signals::remote::id(decision.as_bytes()),
         "decision":decision,"signature":signature})
 }
@@ -8754,10 +8722,13 @@ fn a_delegate_decision_never_counts_as_a_remote_plan_approval_contract() {
 }
 
 /// Signs `bytes` with `key` in the SSH `namespace` and returns the signature text.
+/// Each call signs its own file next to the key, so cases on several threads can
+/// share one key.
 fn ssh_sign(key: &std::path::Path, namespace: &str, bytes: &[u8]) -> String {
-    let path = key.with_file_name("countersign.json");
+    static SIGNED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = SIGNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = key.with_file_name(format!("signed-{n}.json"));
     std::fs::write(&path, bytes).unwrap();
-    let _ = std::fs::remove_file(key.with_file_name("countersign.json.sig"));
     assert!(
         std::process::Command::new("ssh-keygen")
             .args(["-q", "-Y", "sign", "-n", namespace, "-f"])
@@ -8767,7 +8738,7 @@ fn ssh_sign(key: &std::path::Path, namespace: &str, bytes: &[u8]) -> String {
             .unwrap()
             .success()
     );
-    std::fs::read_to_string(key.with_file_name("countersign.json.sig")).unwrap()
+    std::fs::read_to_string(key.with_file_name(format!("signed-{n}.json.sig"))).unwrap()
 }
 
 /// A remote reopen of `run` at `commit` for `round` on `items`, signed with `key`, that
