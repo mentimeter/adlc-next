@@ -10345,6 +10345,21 @@ A line is invalid when it has:
 
 The adapter starts a new timer for each valid limit. Only the oldest pending request runs a timer.
 
+#### The first answer of a new core
+
+A new core can start slowly, for example on a loaded machine. So a request's limit starts only when the core first
+answers. A work frame or a reply for a pending request counts as an answer.
+
+- Until the core's first answer, the oldest pending request does not run its own limit. It waits up to 60 s for that
+  answer instead.
+- The first answer starts the limit of the oldest pending request. A work frame sets that limit, as for any request. A
+  reply to a newer request starts the 10 s limit of the oldest one.
+- When the 60 s wait ends without an answer, the oldest request has missed its limit. "A missed reply limit" then
+  applies. So a core that never answers stops with the timeout cause, at most 120 s after the first request.
+- A core that exits, refuses or sends an invalid line during the wait stops with that cause, as the table below shows.
+- Later requests to the same core keep their usual limits. A core that the adapter starts again after a stop is a new
+  core.
+
 #### A missed reply limit
 
 When the oldest request misses its limit, the adapter keeps the core. What it does next depends on the request:

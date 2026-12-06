@@ -52,6 +52,8 @@ If the core cannot start, stops, or sends an invalid reply:
 - Other tools stay blocked while any run entry exists in the repository. This includes finished and stopped runs, and
   runs of other worktrees, because the plugin cannot check their state without the core.
 - The plugin tries again on a later call, at least five seconds after the failure.
+- A new core can start slowly. So a request's time limit starts only when the core first answers. The plugin waits up
+  to 60 s for that first answer.
 
 The error names the cause, so you can tell the failures apart:
 

@@ -999,7 +999,7 @@ fn opencode_relays_a_real_planning_question_without_blocking_the_wake() {
         &model.repo,
         &[
             json!({"kind":"relay-questions","statePath":model.repo.join(format!(".git/adlc-next/runs/{run}/state.json")),
-            "harness":{"clockScale":0.001,"realTimeouts":[10000,600000],
+            "harness":{"clockScale":0.001,"realTimeouts":[10000,600000],"realFirst":1,
                 "coreEnv":{"ADLC_NEXT_SETTINGS":model.repo.join(".git/personal/settings.json"),"ADLC_NEXT_STEP_TABLE":"planning"}}}),
         ],
     ) else {
@@ -1633,13 +1633,15 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
 
 #[test]
 fn opencode_slow_check_is_refused_without_stopping_the_core() {
-    // The first reply comes 2.5 s late, after the scaled 10 s limit (1 s) and before the 60 s stall (6 s).
+    // The core answers the first check at once, so the second check runs its own 10 s limit. Its reply comes
+    // 2.5 s late, after the scaled 10 s limit (1 s) and before the 60 s stall (6 s).
     let Some(r) = fake_scaled_in(
         "valid",
         0.1,
-        json!({"firstReplyLatency":2500}),
+        json!({"slowReply":[1,2500]}),
         &open_run_repo(),
         &[
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs"},"deadline":5000}),
             json!({"kind":"serve-spawns"}),
@@ -1648,36 +1650,130 @@ fn opencode_slow_check_is_refused_without_stopping_the_core() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    let message = r[0]["message"].as_str().unwrap();
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
+    assert_eq!(r[1]["decision"], "deny", "{r:?}");
+    let message = r[1]["message"].as_str().unwrap();
     assert!(
         message.contains("still running") && message.contains("tool-before"),
         "{message}"
     );
-    assert_recovery_message(&r[0]);
+    assert_recovery_message(&r[1]);
     assert_eq!(
-        r[1]["decision"], "allow",
+        r[2]["decision"], "allow",
         "the late reply must not stop the core: {r:?}"
     );
-    assert_eq!(r[2], 1, "{r:?}");
-    let core = r[3].as_array().unwrap();
-    assert_eq!(core.len(), 2, "{r:?}");
+    assert_eq!(r[3], 1, "{r:?}");
+    let core = r[4].as_array().unwrap();
+    assert_eq!(core.len(), 3, "{r:?}");
     assert!(core.iter().all(|r| r["answered"].is_number()), "{r:?}");
     assert!(
-        core[1]["sent"].as_u64() < core[0]["answered"].as_u64(),
-        "the second check was sent while the first was late: {r:?}"
+        core[2]["sent"].as_u64() < core[1]["answered"].as_u64(),
+        "the third check was sent while the second was late: {r:?}"
     );
+}
+
+#[test]
+fn opencode_slow_first_answer_does_not_miss_the_limit() {
+    // A new core that starts slowly: its first reply comes 2.5 s late, after the scaled 10 s limit (1 s) but
+    // inside the scaled 60 s first-answer wait (6 s). The request's limit starts only at the first answer.
+    let Some(r) = fake_scaled_in(
+        "valid",
+        0.1,
+        json!({"firstReplyLatency":2500}),
+        &open_run_repo(),
+        &[
+            json!({"kind":"clock"}),
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"},"deadline":5000}),
+            json!({"kind":"clock"}),
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
+            json!({"kind":"serve-spawns"}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[1]["decision"], "allow", "{r:?}");
+    let waited = r[2].as_u64().unwrap() - r[0].as_u64().unwrap();
+    assert!(
+        (10000..60000).contains(&waited),
+        "the first reply must come after the 10 s limit and before the first-answer wait ends: {r:?}"
+    );
+    assert_eq!(r[3]["decision"], "allow", "{r:?}");
+    assert_eq!(r[4], 1, "the slow start must not stop the core: {r:?}");
+    // The first request waits for the first answer; the next one runs the usual 10 s limit.
+    let limits: Vec<_> = r[5]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| [json!(10000), json!(60000)].contains(t))
+        .collect();
+    assert_eq!(limits, [&json!(60000), &json!(10000)], "{r:?}");
+}
+
+#[test]
+fn opencode_core_that_never_answers_stops_as_a_timeout_within_two_minutes() {
+    // A new core that sends no line: the first request waits 60 s for the first answer and then misses its
+    // limit. The core gets 60 s more and then stops with the timeout cause, not as an exit. The second
+    // request waits behind the late one, so the stop fails it.
+    let Some(r) = fake_scaled_in(
+        "silent",
+        0.01,
+        json!({}),
+        &open_run_repo(),
+        &[
+            json!({"kind":"clock"}),
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
+            json!({"kind":"clock"}),
+            json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
+            json!({"kind":"clock"}),
+            json!({"kind":"serve-spawns"}),
+            json!({"kind":"timers"}),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(r[1]["decision"], "deny", "{r:?}");
+    let first = r[1]["message"].as_str().unwrap();
+    assert!(
+        first.contains("still running") && first.contains("tool-before"),
+        "{first}"
+    );
+    assert_failure_cause(first, None);
+    let missed = r[2].as_u64().unwrap() - r[0].as_u64().unwrap();
+    assert!(
+        (60000..70000).contains(&missed),
+        "the first request must miss its limit when the 60 s first-answer wait ends: {r:?}"
+    );
+    assert_eq!(r[3]["decision"], "deny", "{r:?}");
+    assert_failure_cause(r[3]["message"].as_str().unwrap(), Some(TIMEOUT));
+    assert_recovery_message(&r[3]);
+    let stopped = r[4].as_u64().unwrap() - r[0].as_u64().unwrap();
+    assert!(
+        (120000..135000).contains(&stopped),
+        "a core that never answers must stop about 120 s after the first request: {r:?}"
+    );
+    assert_eq!(r[5], 1, "{r:?}");
+    // No request limit runs before the first answer: the first-answer wait, then the stall.
+    let limits: Vec<_> = r[6]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| [json!(10000), json!(60000)].contains(t))
+        .collect();
+    assert_eq!(limits, [&json!(60000), &json!(60000)], "{r:?}");
 }
 
 #[test]
 fn opencode_late_check_without_a_run_is_denied() {
     // A late core is still running, so the outage rule does not apply. With no run entry the
     // call is still denied, and it says why; the late reply keeps the core.
+    // The core answers the first check at once, so the second check runs its own 10 s limit.
     let Some(r) = fake_scaled_with(
         "valid",
         0.1,
-        json!({"firstReplyLatency":2500}),
+        json!({"slowReply":[1,2500]}),
         &[
+            json!({"tool":"write"}),
             json!({"tool":"write"}),
             json!({"kind":"prompts"}),
             json!({"tool":"write","deadline":5000}),
@@ -1686,15 +1782,16 @@ fn opencode_late_check_without_a_run_is_denied() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    let message = r[0]["message"].as_str().unwrap();
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
+    assert_eq!(r[1]["decision"], "deny", "{r:?}");
+    let message = r[1]["message"].as_str().unwrap();
     assert!(
         message.contains("still running") && message.contains("tool-before"),
         "{message}"
     );
-    assert_eq!(r[1], json!([]), "a denial needs no outage notice: {r:?}");
-    assert_eq!(r[2]["decision"], "allow", "{r:?}");
-    assert_eq!(r[3], 1, "{r:?}");
+    assert_eq!(r[2], json!([]), "a denial needs no outage notice: {r:?}");
+    assert_eq!(r[3]["decision"], "allow", "{r:?}");
+    assert_eq!(r[4], 1, "{r:?}");
 }
 
 #[test]
@@ -2017,8 +2114,9 @@ fn opencode_non_head_replies_do_not_extend_the_oldest_deadline() {
     }
     let elapsed = r[0]["elapsed"].as_u64().unwrap();
     assert!((9900..14000).contains(&elapsed), "{r:?}");
-    // The missed limit keeps the core and starts its 60 s stall timer (#510).
-    assert_eq!(r[1], json!([10000, 60000]), "{r:?}");
+    // The first-answer wait, then the oldest request's limit from the first answer (a newer reply). The missed
+    // limit keeps the core and starts its 60 s stall timer (#510).
+    assert_eq!(r[1], json!([60000, 10000, 60000]), "{r:?}");
 }
 #[test]
 fn opencode_requires_an_explicit_allow() {
@@ -2135,7 +2233,7 @@ fn opencode_uses_the_publication_limit_after_the_check_limit() {
         return;
     };
     assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
-    assert_eq!(r[1], json!([10000, 0, 10000, 205000, 600000]), "{r:?}");
+    assert_eq!(r[1], json!([60000, 0, 10000, 205000, 600000]), "{r:?}");
 }
 
 #[test]
@@ -2160,7 +2258,7 @@ fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
         "{r:?}"
     );
     assert_failure_cause(r[0]["message"].as_str().unwrap(), Some(TIMEOUT));
-    assert_eq!(r[1], json!([10000, 0, 10000, 60000]), "{r:?}");
+    assert_eq!(r[1], json!([60000, 0, 10000, 60000]), "{r:?}");
 }
 
 #[test]
@@ -2184,7 +2282,7 @@ fn opencode_unannounced_approval_recovery_says_to_check_before_retrying() {
             .contains("next before retrying done, approve or confirm"),
         "{r:?}"
     );
-    assert_eq!(r[1], json!([10000, 10000, 60000]), "{r:?}");
+    assert_eq!(r[1], json!([60000, 10000, 60000]), "{r:?}");
 }
 
 #[test]
@@ -2192,7 +2290,7 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     let Some(r) = fake_scaled_with(
         "budgeted-silent-done",
         0.01,
-        json!({"coreLatency":200,"realTimeouts":[10000]}),
+        json!({"coreLatency":200,"realTimeouts":[10000],"realFirst":1}),
         &[
             json!({"args":{"action":"done"},"deadline":12000}),
             json!({"kind":"timers"}),
@@ -2201,7 +2299,7 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
         return;
     };
     assert_recovery_message(&r[0]);
-    assert_eq!(r[1], json!([10000, 0, 10000, 600000, 60000]), "{r:?}");
+    assert_eq!(r[1], json!([60000, 0, 10000, 600000, 60000]), "{r:?}");
 }
 
 #[test]
@@ -2981,7 +3079,7 @@ fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
     assert!(r[0]["elapsed"].as_u64().unwrap() >= 30000, "{r:?}");
     assert_eq!(r[0]["prompts"][0]["sessionID"], "turn-session", "{r:?}");
     assert_eq!(r[0]["prompts"][0]["text"], "Queued turn answered.", "{r:?}");
-    assert_eq!(r[1][0], 10000, "{r:?}");
+    assert_eq!(r[1][0], 60000, "{r:?}");
     assert_eq!(r[1][2], 10000, "{r:?}");
     assert_eq!(r[1][3], 600000, "{r:?}");
 }
@@ -3004,7 +3102,7 @@ fn opencode_queued_write_still_times_out_after_slow_done() {
     assert_eq!(r[0]["write"]["decision"], "deny", "{r:?}");
     assert_recovery_message(&r[0]["write"]);
     assert!(r[0]["afterDone"].as_u64().unwrap() >= 9900, "{r:?}");
-    assert_eq!(r[1][0], 10000, "{r:?}");
+    assert_eq!(r[1][0], 60000, "{r:?}");
     assert_eq!(r[1][2], 10000, "{r:?}");
     assert_eq!(r[1][3], 600000, "{r:?}");
 }
@@ -3051,7 +3149,7 @@ fn opencode_later_hook_rejections_do_not_stall_done() {
 
 #[test]
 fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
-    // The write takes 40 scaled seconds. Only the first request timer uses real time.
+    // The write takes 40 scaled seconds. Only the first timer, the first-answer wait, uses real time.
     let Some(r) = fake_scaled_with(
         "valid",
         0.1,
@@ -3069,7 +3167,7 @@ fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
         "done stopped waiting at the 10 s prune: {r:?}"
     );
     assert_eq!(r[0]["done"]["result"]["step"], "fixture-step", "{r:?}");
-    assert_eq!(r[1][0], 10000, "{r:?}");
+    assert_eq!(r[1][0], 60000, "{r:?}");
     assert!(r[1].as_array().unwrap().contains(&json!(600000)), "{r:?}");
 }
 
