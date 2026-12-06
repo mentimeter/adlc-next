@@ -29,7 +29,8 @@ childProcess.spawn = (bin, args, opts) => {
     }
     const mode = [options.core, ...(options.coreRetries ?? [])][spawns++] ?? options.core;
     const child = spawn(process.execPath, [fixture, mode, String(options.coreLatency ?? 0), String(options.firstReplyLatency ?? 0)], { ...opts, stdio: ["pipe", "pipe", "ignore", "ipc"] });
-    coreReady = new Promise(resolve => child.once("message", resolve));
+    // A core that refuses at start can be stopped before its "ready" message arrives; its exit ends the wait too.
+    coreReady = new Promise(resolve => { child.once("message", resolve); child.once("exit", resolve); });
     slowDone = new Promise(resolve => child.on("message", message => { if (message === "slow-done") resolve(); }));
     const write = child.stdin.write;
     child.stdin.write = function(chunk, ...args) {

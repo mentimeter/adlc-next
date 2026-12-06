@@ -16,7 +16,8 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
 if (mode === "refuse-start") {
   const refusal = { code: "launch-environment", message: "Synthetic launch refusal.", next: "Start OpenCode from a clean shell.", audience: "owner" };
   console.log(JSON.stringify({ ok: false, refusal }));
-  // The shim driver waits for "ready" before its first call; exit once it is sent.
+  // The shim driver waits for "ready" or for this exit before its first call. The plugin can stop this process
+  // when it reads the refusal, before "ready" arrives.
   if (process.send) process.send("ready", () => process.exit(2));
   else process.exit(2);
 }
