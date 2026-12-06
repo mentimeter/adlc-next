@@ -199,6 +199,9 @@ pub fn check(mode: &str) {
                 }
             });
         }
+        // The first vector also runs outside a read scope, so the subject builds its own
+        // diff there with nothing kept.
+        scope.spawn(|| check_one(&start, &vectors[0], mode));
     });
 }
 
