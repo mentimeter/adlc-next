@@ -2385,6 +2385,32 @@ fn a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_not
     assert_eq!(saved["status"], "building", "{saved}");
     let again = built_again(&world, saved, "a copy that differs from the record");
     assert_ne!(again["name"], ready["name"]);
+    // A saved record whose inputs differ, or that has none, or whose switch folder is gone,
+    // or whose mutants are not those of this call: nothing is used and nothing runs.
+    let unused = |name: &str, change: &dyn Fn(&mut World, &mut Value)| {
+        let mut world = World::new(name);
+        let mut record = world.ready();
+        change(&mut world, &mut record);
+        let built = world.calls().len();
+        assert_eq!(world.reuse(&mut record, SELECTED), Stages::Done, "{name}");
+        assert!(record.is_null(), "{name}: {record}");
+        assert_eq!(world.calls().len(), built, "{name}");
+    };
+    unused("switched-reuse-only-inputs", &|_, record| {
+        record["inputs"] = json!("0".repeat(64));
+    });
+    unused("switched-reuse-only-old", &|_, record| {
+        record.as_object_mut().unwrap().remove("inputs");
+    });
+    unused("switched-reuse-only-key", &|_, record| {
+        record["key"] = json!("other-key");
+    });
+    unused("switched-reuse-only-folder", &|world, record| {
+        fs::remove_dir_all(world.state.join("switched").join(name_of(record))).unwrap();
+    });
+    unused("switched-reuse-only-mutants", &|world, _| {
+        world.mutants.pop();
+    });
     // A new test source in the tree: other inputs, and a copy without that file.
     let world = World::new("switched-reuse-only-tree");
     world.ready();
