@@ -751,6 +751,10 @@ fn opencode_core_that_crashes_names_its_exit_code() {
     broken_core("crash");
 }
 #[test]
+fn opencode_core_that_refuses_at_start_shows_its_refusal() {
+    broken_core("refuse-start");
+}
+#[test]
 fn opencode_start_that_misses_its_limit_says_the_core_is_still_running() {
     let Some(r) = fake_scaled_with(
         "silent-start",
@@ -1102,6 +1106,7 @@ fn broken_core(mode: &str) {
     } else {
         let cause = match mode {
             "exit" | "crash" => EXITED,
+            "refuse-start" => REFUSED,
             _ => BAD_REPLY,
         };
         for i in [1, 4] {
@@ -1111,6 +1116,18 @@ fn broken_core(mode: &str) {
     if mode == "crash" {
         let message = r[1]["message"].as_str().unwrap();
         assert!(message.contains("exited with code 101"), "{message}");
+    }
+    if mode == "refuse-start" {
+        // The core's own text reaches the reader, not only the cause (contract §7.3).
+        for i in [1, 4] {
+            let message = r[i]["message"].as_str().unwrap();
+            assert!(
+                message.starts_with(
+                    "adlc-next refused to serve: Synthetic launch refusal. Start OpenCode from a clean shell."
+                ),
+                "{message}"
+            );
+        }
     }
     if matches!(mode, "unknown-id" | "null-id") {
         assert!(
@@ -1123,10 +1140,11 @@ fn broken_core(mode: &str) {
 const TIMEOUT: &str = "did not answer after its time limit";
 const EXITED: &str = "adlc-next exited";
 const BAD_REPLY: &str = "sent a reply that is not JSON or breaks the protocol";
+const REFUSED: &str = "adlc-next refused to serve:";
 
 /// Each way the core fails has its own message. `None` is a missed limit while the core still runs.
 fn assert_failure_cause(message: &str, cause: Option<&str>) {
-    for known in [TIMEOUT, EXITED, BAD_REPLY] {
+    for known in [TIMEOUT, EXITED, REFUSED, BAD_REPLY] {
         assert_eq!(
             message.contains(known),
             cause == Some(known),
