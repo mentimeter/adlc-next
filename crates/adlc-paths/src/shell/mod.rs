@@ -824,6 +824,7 @@ pub(crate) enum SigningDenial {
     ArchiveVerb,
     DelegateVerb,
     CountersignVerb,
+    RepinVerb,
     ReopenVerb,
     RemoteAnswerVerb,
     Command,
@@ -1062,6 +1063,7 @@ fn names_reserved_verb(args: &[Word]) -> bool {
         "grant",
         "archive",
         "reopen",
+        "repin",
         "__complete",
     ]) || has(&HOOK_EVENTS)
         || has(&["answer"])

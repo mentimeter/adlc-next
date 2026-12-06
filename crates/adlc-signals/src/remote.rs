@@ -45,6 +45,9 @@ pub enum Action {
     /// Countersign the run's closing statement, the tip of its certificate chain, for the
     /// gate (contract §10, "Owner countersignature"). The run never acts on it.
     Countersign,
+    /// Accept one re-pin of the run's route variables, named by its digest (contract §8,
+    /// "Re-pinning a run's routes"). The gate never acts on it.
+    Repin,
 }
 
 impl Action {
@@ -58,6 +61,7 @@ impl Action {
             Self::UpdateCore => "update-core",
             Self::Delegate => "delegate",
             Self::Countersign => "countersign",
+            Self::Repin => "repin",
         }
     }
 
@@ -71,6 +75,7 @@ impl Action {
             Self::UpdateCore,
             Self::Delegate,
             Self::Countersign,
+            Self::Repin,
         ]
         .into_iter()
         .find(|action| action.as_str() == text)
@@ -129,6 +134,9 @@ pub struct Decision {
     /// `Some(true)` when the owner allowed a release older than the running core. For an
     /// update-core only; the file never holds `false`.
     pub downgrade: Option<bool>,
+    /// The re-pin digest from the run's `route-changed` refusal, `sha256:` and 64 lowercase
+    /// hex digits. For a repin only.
+    pub routes: Option<String>,
     /// 32 lowercase hex digits.
     pub nonce: String,
     /// UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before
@@ -242,6 +250,12 @@ pub fn reopen_question(commit: &str) -> Option<String> {
 /// `commit`: `countersign-` and the first 12 hex digits of the commit.
 pub fn countersign_question(commit: &str) -> Option<String> {
     adlc_evidence::object_id(commit).then(|| format!("countersign-{}", &commit[..12]))
+}
+
+/// The question id of the re-pin with the digest `routes`: `routes-` and digits 8 to 19 of
+/// the digest, as the core names it in a `route-changed` refusal.
+pub fn repin_question(routes: &str) -> Option<String> {
+    sha256_digest(routes).then(|| format!("routes-{}", &routes[7..19]))
 }
 
 /// The answers that a remote answer decision may give.
@@ -403,7 +417,7 @@ pub fn seconds(time: &str) -> Option<u64> {
 
 fn invalid(what: &str) -> String {
     format!(
-        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive, reopen, answer, update, delegate or countersign and --remote."
+        "The decision file's {what}. Sign a new decision with adlc-next approve, stop, archive, reopen, answer, update, delegate, countersign or repin and --remote."
     )
 }
 
@@ -441,6 +455,7 @@ impl Decision {
                     | "target"
                     | "binary"
                     | "downgrade"
+                    | "routes"
                     | "nonce"
                     | "issued"
                     | "expires"
@@ -460,7 +475,7 @@ impl Decision {
             .ok_or_else(|| invalid("run is not a run id"))?;
         let action = text("action").and_then(Action::parse).ok_or_else(|| {
             invalid(
-                "action is not approve, stop, archive, reopen, answer, update-core, delegate or countersign",
+                "action is not approve, stop, archive, reopen, answer, update-core, delegate, countersign or repin",
             )
         })?;
         let question = text("question").ok_or_else(|| invalid("question is missing"))?;
@@ -477,6 +492,10 @@ impl Decision {
         let plan = digest("plan")?;
         let checks = digest("checks")?;
         let binary = digest("binary")?;
+        let routes = digest("routes")?;
+        if routes.is_some() && action != Action::Repin {
+            return Err(invalid("decision that is not a repin names routes"));
+        }
         let signals = match value.get("signals") {
             None => None,
             Some(list) => {
@@ -719,6 +738,19 @@ impl Decision {
                     return Err(invalid("question is not the action"));
                 }
             }
+            Action::Repin => {
+                if plan.is_some() || checks.is_some() || reopen_fields {
+                    return Err(invalid(
+                        "repin names a plan, checks, commit, round or items",
+                    ));
+                }
+                let Some(routes) = &routes else {
+                    return Err(invalid("repin does not name routes"));
+                };
+                if repin_question(routes).as_deref() != Some(question) {
+                    return Err(invalid("question is not the re-pin question of its routes"));
+                }
+            }
             Action::Stop | Action::Archive => {
                 if plan.is_some() || checks.is_some() || reopen_fields {
                     return Err(invalid(
@@ -782,6 +814,7 @@ impl Decision {
             target,
             binary,
             downgrade,
+            routes,
             nonce: nonce_text.into(),
             issued: issued.into(),
             expires: expires.into(),
@@ -833,6 +866,9 @@ impl Decision {
             if self.downgrade == Some(true) {
                 fields.push(("downgrade", "true".into()));
             }
+        }
+        if let Some(routes) = &self.routes {
+            fields.push(("routes", quote(routes)));
         }
         fields.push(("nonce", quote(&self.nonce)));
         fields.push(("issued", quote(&self.issued)));
@@ -996,6 +1032,14 @@ impl Decision {
             return Err((
                 Refused::Commit,
                 "The run's certificate is unknown, so no reopen holds. Finish the run, then sign a new reopen.".into(),
+            ));
+        }
+        // A re-pin binds only to the run's known offer: a caller that leaves it unknown gets
+        // a refusal, never a skipped binding.
+        if self.action == Action::Repin && expected.question.is_none() {
+            return Err((
+                Refused::Question,
+                "The run offers no re-pin now, so no re-pin decision holds. Let the agent call next, then sign the re-pin that its route-changed refusal names.".into(),
             ));
         }
         // A countersign binds only to a known closing statement, as a reopen does.
@@ -1620,5 +1664,73 @@ mod tests {
         unsigned.as_object_mut().unwrap().remove("signer");
         unsigned.as_object_mut().unwrap().remove("signerExpires");
         assert!(Decision::parse(unsigned.to_string().as_bytes()).is_err());
+    }
+
+    fn repin() -> Value {
+        json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"repin",
+            "question":"routes-cccccccccccc","routes":format!("sha256:{}", "c".repeat(64)),
+            "nonce":"0123456789abcdef0123456789abcdef",
+            "issued":"2026-12-01T00:00:00Z","expires":"2026-12-02T00:00:00Z"})
+    }
+
+    #[test]
+    fn a_repin_names_its_routes_digest_and_binds_only_to_the_offered_question() {
+        let bytes = repin().to_string();
+        let decision = Decision::parse(bytes.as_bytes()).unwrap();
+        assert_eq!(decision.action, Action::Repin);
+        assert_eq!(Decision::parse(&decision.to_bytes()).unwrap(), decision);
+        assert_eq!(
+            repin_question(decision.routes.as_deref().unwrap()).as_deref(),
+            Some("routes-cccccccccccc")
+        );
+        for (key, value) in [
+            ("question", json!("routes-dddddddddddd")),
+            ("question", json!("repin")),
+            ("routes", json!("sha256:CC")),
+            ("plan", json!(plan())),
+            ("round", json!(1)),
+            ("signer", json!(format!("ssh-ed25519 {}", "A".repeat(68)))),
+        ] {
+            let mut decision = repin();
+            decision[key] = value;
+            assert!(
+                Decision::parse(decision.to_string().as_bytes()).is_err(),
+                "{key}"
+            );
+        }
+        let mut bare = repin();
+        bare.as_object_mut().unwrap().remove("routes");
+        assert!(Decision::parse(bare.to_string().as_bytes()).is_err());
+        // Another action never names routes.
+        let mut stop = repin();
+        stop["action"] = json!("stop");
+        stop["question"] = json!("stop");
+        assert!(Decision::parse(stop.to_string().as_bytes()).is_err());
+
+        let expected = |question| Expected {
+            repository: Some("acme/app"),
+            run: RUN,
+            action: Action::Repin,
+            question,
+            plan: None,
+            checks: None,
+            signals: None,
+            commit: None,
+            round: None,
+            items: None,
+            generation: None,
+            answers: None,
+            options: None,
+            at: "2026-12-01T12:00:00Z",
+        };
+        assert!(
+            decision
+                .binds(&expected(Some("routes-cccccccccccc")))
+                .is_ok()
+        );
+        for question in [None, Some("routes-dddddddddddd")] {
+            let (why, _) = decision.binds(&expected(question)).unwrap_err();
+            assert_eq!(why, Refused::Question, "{question:?}");
+        }
     }
 }

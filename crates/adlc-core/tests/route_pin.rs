@@ -212,3 +212,219 @@ fn a_run_survives_new_proxy_credentials_and_refuses_a_new_proxy_address() {
         }
     }
 }
+
+/// Sends one request to `adlc-next serve` in `repo` with `env`, as the harness plugin does;
+/// returns the reply.
+fn serve(repo: &Path, request: Value, env: &[(&str, &str)]) -> Value {
+    use std::io::Write;
+    let mut command = support::command();
+    command
+        .env("ADLC_NEXT_STEP_TABLE", "stubs")
+        .env(adlc_core::routes::TEST_PIN_ENV, "1")
+        .arg("serve")
+        .current_dir(repo)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped());
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command.spawn().expect("cannot run adlc-next serve");
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{request}").unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// A scratch repository whose base config holds `gates` as its `humanGates` section.
+fn repo_with_gates(label: &str, gates: Value) -> adlc_conformance::fixture::Scratch {
+    let repo = scratch_repo(label);
+    let git = |args: &[&str]| {
+        let out = adlc_conformance::test_env::git()
+            .current_dir(&repo.path)
+            .env("HOME", &repo.path)
+            .env("GIT_CONFIG_GLOBAL", repo.join("no-global"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    git(&["config", "user.name", "Synthetic"]);
+    git(&["config", "user.email", "a@example.org"]);
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    let config = serde_json::json!({
+        "signing": {"mode": "unsigned", "emailDomain": "example.org"},
+        "test": {"command": "npm test"},
+        "humanGates": gates,
+    });
+    std::fs::write(repo.join(".adlc/config.json"), config.to_string()).unwrap();
+    git(&["add", "--", ".adlc/config.json"]);
+    git(&["commit", "--no-gpg-sign", "-m", "base"]);
+    repo
+}
+
+/// The pairs of `owned` as borrowed names and values.
+fn borrow<'a>(owned: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
+    owned
+        .iter()
+        .map(|(name, value)| (*name, value.as_str()))
+        .collect()
+}
+
+/// The re-pin question id that a `route-changed` refusal names, if any.
+fn offered(reply: &Value) -> Option<String> {
+    let next = reply["refusal"]["next"].as_str()?;
+    let at = next.find(adlc_core::routes::REPIN_PREFIX)?;
+    Some(next[at..at + 19].to_string())
+}
+
+fn state(repo: &Path, run: &str) -> Value {
+    let text = std::fs::read_to_string(
+        repo.join(".git/adlc-next/runs")
+            .join(run)
+            .join("state.json"),
+    )
+    .unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn relay(repo: &Path, session: &str, question: &str, env: &[(&str, &str)]) -> Value {
+    serve(
+        repo,
+        serde_json::json!({"session": session, "op": "approve", "question": question,
+            "reply": "Yes, the proxy port moved, re-pin the run"}),
+        env,
+    )
+}
+
+#[test]
+fn the_owner_re_pins_a_new_proxy_port_and_a_later_change_refuses_again() {
+    let repo = repo_with_gates(
+        "route-repin",
+        serde_json::json!({"chatApproval": "allowed"}),
+    );
+    let key = ["synthetic", "gateway", "key"].join("-");
+    let at = |port: &str| format!("http://127.0.0.1:{port}");
+    let (nine, ten, eleven) = (at("9"), at("10"), at("11"));
+    let with = |proxy: &str| {
+        vec![
+            ("AI_GATEWAY_API_KEY", key.clone()),
+            ("HTTPS_PROXY", proxy.to_string()),
+        ]
+    };
+    let (start_env, moved_env, later_env) = (with(&nine), with(&ten), with(&eleven));
+    let (code, started) = run(&repo, &["start", "Export rows"], &borrow(&start_env));
+    assert_eq!(code, 0, "{started}");
+    let run_id = started["run"].as_str().unwrap().to_string();
+
+    // The platform moves the proxy port. Every call refuses and names the owner's re-pin.
+    let (code, refused) = run(&repo, &["next"], &borrow(&moved_env));
+    assert_ne!(code, 0, "{refused}");
+    assert_eq!(refused["refusal"]["code"], "route-changed", "{refused}");
+    let question = offered(&refused).expect("a re-pin offer");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("stops this run"), "{next}");
+    assert!(next.contains("adlc-next repin"), "{next}");
+    assert!(!next.contains("127.0.0.1"), "{next}");
+    let st = state(&repo, &run_id);
+    assert_eq!(st["routesPending"]["question"], question.as_str(), "{st}");
+
+    // The agent cannot re-pin: its shell has no terminal, an answer is refused before it is
+    // read, a proxy cannot act for approve, and another session does not hold the run.
+    let (code, reply) = run(&repo, &["repin"], &borrow(&moved_env));
+    assert_ne!(code, 0, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "person-repin-required", "{reply}");
+    let reply = serve(
+        &repo,
+        serde_json::json!({"session": "cli", "op": "answer", "question": question, "text": "repin"}),
+        &borrow(&moved_env),
+    );
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    let reply = serve(
+        &repo,
+        serde_json::json!({"session": "cli", "op": "approve", "question": question,
+            "source": "proxy", "proxy": "advisor session"}),
+        &borrow(&moved_env),
+    );
+    assert_ne!(reply["ok"], true, "{reply}");
+    let reply = relay(&repo, "another-session", &question, &borrow(&moved_env));
+    assert_eq!(reply["refusal"]["code"], "repin-session", "{reply}");
+    // A relaying call must carry the offered values.
+    let reply = relay(&repo, "cli", &question, &borrow(&later_env));
+    assert_eq!(reply["refusal"]["code"], "repin-stale", "{reply}");
+    let (_, reply) = run(&repo, &["next"], &borrow(&moved_env));
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    assert!(state(&repo, &run_id).get("routeRepins").is_none());
+
+    // The owner accepts in the chat, which the run base allows.
+    let reply = relay(&repo, "cli", &question, &borrow(&moved_env));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let (_, reply) = run(&repo, &["next"], &borrow(&moved_env));
+    assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
+    let st = state(&repo, &run_id);
+    assert!(st.get("routesPending").is_none(), "{st}");
+    let repins = st["routeRepins"].as_array().unwrap();
+    assert_eq!(repins.len(), 1, "{st}");
+    assert_eq!(repins[0]["question"], question.as_str());
+    assert_eq!(repins[0]["route"], "chat");
+    assert_eq!(
+        repins[0]["changed"],
+        serde_json::json!(["HTTPS_PROXY (port)"])
+    );
+    assert_ne!(repins[0]["from"], repins[0]["to"]);
+    assert!(!st.to_string().contains("127.0.0.1"), "{st}");
+    let log = std::fs::read_to_string(
+        repo.join(".git/adlc-next/runs")
+            .join(&run_id)
+            .join("log.jsonl"),
+    )
+    .unwrap();
+    assert!(log.contains("\"route-repin\""), "{log}");
+    // A decision counts once.
+    let reply = relay(&repo, "cli", &question, &borrow(&moved_env));
+    assert_eq!(reply["refusal"]["code"], "no-repin", "{reply}");
+
+    // A second change refuses again, with a new offer. The first decision does not cover it.
+    let (_, refused) = run(&repo, &["next"], &borrow(&later_env));
+    assert_eq!(refused["refusal"]["code"], "route-changed", "{refused}");
+    let second = offered(&refused).expect("a second re-pin offer");
+    assert_ne!(second, question);
+    let reply = relay(&repo, "cli", &question, &borrow(&later_env));
+    assert_eq!(reply["refusal"]["code"], "repin-stale", "{reply}");
+    // The start values are no longer the pin.
+    let (_, reply) = run(&repo, &["next"], &borrow(&start_env));
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    // Other changes keep today's refusal, with no offer.
+    let mut ca = later_env.clone();
+    ca.push((
+        "CURL_CA_BUNDLE",
+        repo.join("own-ca").to_str().unwrap().to_string(),
+    ));
+    let (_, refused) = run(&repo, &["next"], &borrow(&ca));
+    assert_eq!(refused["refusal"]["code"], "route-changed", "{refused}");
+    assert_eq!(offered(&refused), None, "{refused}");
+    assert!(state(&repo, &run_id).get("routesPending").is_none());
+}
+
+#[test]
+fn a_relayed_re_pin_needs_a_base_that_allows_chat_approval() {
+    let repo = repo_with_gates(
+        "route-repin-off",
+        serde_json::json!({"chatApproval": "off"}),
+    );
+    let at = |port: &str| format!("http://127.0.0.1:{port}");
+    let (nine, ten) = (at("9"), at("10"));
+    let (code, started) = run(&repo, &["start", "Export rows"], &[("HTTPS_PROXY", &nine)]);
+    assert_eq!(code, 0, "{started}");
+    let (_, refused) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
+    let question = offered(&refused).expect("a re-pin offer");
+    let reply = relay(&repo, "cli", &question, &[("HTTPS_PROXY", &ten)]);
+    assert_eq!(reply["refusal"]["code"], "chat-approval-off", "{reply}");
+    let (_, reply) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+}

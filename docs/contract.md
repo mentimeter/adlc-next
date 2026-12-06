@@ -7085,7 +7085,7 @@ owner signs a remote stop ("Act on a run from another machine" below).
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
 decision** in a clone of the same repository. A remote decision approves one exact plan, stops a run, archives a
 stopped run, reopens a finished run for a feedback round (§6), answers one open handover question, installs one
-release of the core on the machine that holds the run, or delegates the run's signer key. The agent's core reads it from origin and acts once (§7.2,
+release of the core on the machine that holds the run, delegates the run's signer key, or re-pins the run's routes. The agent's core reads it from origin and acts once (§7.2,
 "Remote decisions"). A **countersignature** is a remote decision for the pull request gate, not for the run: the gate
 reads it, and the run never acts on it (§10, "Owner countersignature").
 
@@ -7099,6 +7099,7 @@ reads it, and the run never acts on it (§10, "Owner countersignature").
 | `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 | `adlc-next delegate --remote --run ID [--key PATH]` | A delegation of the run's signer key, for a run whose plan the express lane or the human gate policy approves (§9.3, "Delegated run signers") |
 | `adlc-next countersign --remote --run ID [--key PATH]` | A countersignature of the run's closing statement on origin, for the gate (§10, "Owner countersignature") |
+| `adlc-next repin --remote --run ID --routes DIGEST [--key PATH]` | A re-pin of the run's route variables, named by the re-pin digest `DIGEST` (§8, "Re-pinning a run's routes") |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -7197,6 +7198,15 @@ cannot compute the SHA-256 of the agent's build.
    When origin's default branch does not set `humanGates.ownerCountersign` to `required`, it says that the gate does
    not read the countersignature.
 3. It asks the owner to type `countersign`.
+
+`repin --remote` signs the re-pin that the agent's `route-changed` refusal offers (§8, "Re-pinning a run's routes"):
+
+1. `DIGEST` is the re-pin digest from the refusal, `sha256:` and 64 lowercase hex digits. Any other form is a usage
+   error, and nothing is written. The command does not read the agent's values, so the owner reads the refusal first.
+2. It shows the run, the repository, the re-pin question id and the digest. It says that the core offers a re-pin
+   only for a new proxy scheme, host or port, and that the CA variables, the curl program and the gateway variables
+   stay pinned.
+3. It asks the owner to type `repin`.
 
 After the owner types the word, the command:
 
@@ -8125,8 +8135,8 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `schema` | `adlc.remote/1` |
 | `repository` | `<owner>/<repo>`, compared without case |
 | `run` | The run id |
-| `action` | `approve`, `stop`, `archive`, `reopen`, `answer`, `update-core`, `delegate` or `countersign` |
-| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. For `countersign`, `countersign-` and the first 12 hex digits of `commit`. Otherwise the action |
+| `action` | `approve`, `stop`, `archive`, `reopen`, `answer`, `update-core`, `delegate`, `countersign` or `repin` |
+| `question` | For `approve`, `approval-` and digits 8 to 19 of `plan`: the approval question of that plan. For `reopen`, `reopen-` and the first 12 hex digits of `commit`: the reopen question of that certificate. For `answer`, the handover question id: `handover-` and 1 to 64 lowercase letters, digits and hyphens. For `countersign`, `countersign-` and the first 12 hex digits of `commit`. For `repin`, `routes-` and digits 8 to 19 of `routes`: the re-pin question. Otherwise the action |
 | `plan`, `checks` | For `approve` only, both required: the covered digest (`Covered::hash`, schema 3) and the checks digest (§9.3) |
 | `signals` | For `approve` only: the gated signals (§7.1) that the approval covers, a list of distinct ids, which may be empty. `approve --remote` always writes it. An approval without it covers no gated signal |
 | `signer`, `signerExpires` | For `approve`, optional, both or neither. For `delegate`, both required. No other action has them. `signer` is the run's signer key that the owner delegates (§9.3, "Delegated run signers"): `ssh-ed25519`, one space and the 68 base64 characters of the key, with no comment. `signerExpires` is the UTC time before which a statement that the key signs can certify. It is after `issued` and at most seven days later |
@@ -8140,6 +8150,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `target` | For `update-core` only, required: the Rust target of the machine that installs, one of the four targets of §7.1 |
 | `binary` | For `update-core` only, required: the SHA-256 of the release's executable for `target`, `sha256:` and 64 lowercase hex digits |
 | `downgrade` | For `update-core` only, optional: `true` when the owner allowed a release older than the agent's core. The file never holds `false` |
+| `routes` | For `repin` only, required: the re-pin digest that the run's `route-changed` refusal names, `sha256:` and 64 lowercase hex digits (§8, "Re-pinning a run's routes") |
 | `nonce` | 32 lowercase hex digits |
 | `issued`, `expires` | UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before `expires`. `expires` is after `issued` and at most seven days later, and at most one hour later for `update-core` |
 
@@ -8154,7 +8165,8 @@ another machine"). An owner key signs it. The agent's core checks it against the
 all of these hold:
 
 - The run is real, not eval.
-- The run is open and waits for the owner, the run is stopped, or the run is finished.
+- The run is open and waits for the owner, the run is open and holds a re-pin offer (§8, "Re-pinning a run's routes"),
+  the run is stopped, or the run is finished.
 - The run's harness reported neither `approvalPage` nor `approvalPrompt`. A chat run uses its pages and prompts.
 - The clone has origin.
 
@@ -8194,6 +8206,9 @@ decision were there, and the next call tries again.
    nothing and the core refuses it.
 10. For `update-core`: `target` is the Rust target of this machine's release download (§7.1, "Update the core"). A
     check that does not know the machine's target binds no update-core, and refuses `remote-target`.
+11. For `repin`: `question` is the run's current re-pin offer. A run without an offer binds no re-pin, and refuses
+    `remote-question`. A `repin` names no plan, checks, signals, signer, commit, round, items, generation, answers or
+    answer. Another action never names `routes`.
 
 **Question generations.** The core records the generation of each open handover question that offers `retry` or
 `stop` in `remote-questions.json` in the run folder. It does so when it builds a packet or a `status` reply for the
@@ -8237,6 +8252,8 @@ decision never makes the core read GitHub.
   The log request has `op: answer`, `source: remote`, `decision`, `question`, `generation`, `answers` and `holder`.
   `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
   stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
+- `repin` accepts the run's re-pin offer as "Re-pinning a run's routes" (§8) says, under the run lock. `routes` must
+  be the digest of the current offer. Otherwise the decision refuses `repin-stale`, and the routes do not change.
 - `delegate` changes nothing in the run. The decision is applied when its `signer` is the run's key. The run's
   closing statement records it (§9.3, "Delegated run signers").
 - `countersign` is never applied. The owner's command writes it to the ref that the gate reads (§10, "Owner
@@ -8560,21 +8577,22 @@ writes it, from the answers in run state.
 
 The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
 the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
-answer recorded after it. A stopped run ends with one stop entry. Each entry
+answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. Each entry
 has these fields:
 
 | Field | Value |
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
-| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, else `core` |
-| `source` | `owner`, `away`, `express`, `policy` or `proxy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry |
+| `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
+| `source` | `owner`, `away`, `express`, `policy` or `proxy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry. Always `owner` for a `repin` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
 | `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
-| `from`, `to` | The run base before and after the move. Only for `rebase` |
-| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase` |
+| `from`, `to` | The run base before and after the move, for `rebase`. The digests of the pin before and after the re-pin, for `repin` |
+| `route`, `changed`, `decision` | Only for `repin`: how the owner decided (`terminal`, `remote` or `chat`), the changed parts such as `HTTPS_PROXY (port)`, and the remote decision's id for `remote` |
+| `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase`. For `repin`: `repin` |
 | `reply` | The owner's own words, when they differ from `answer` |
 | `reason` | The reason in the `stopped` record. Only for `stop` |
 | `refused` | The refused typed replies that came before this answer: `reply`, `code` and `at`, in order |
@@ -12995,7 +13013,8 @@ The core never starts curl by a bare name, because the agent's shell can change 
 - `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
   start. The refusal names the variables. For a proxy address, it names the parts that changed, such as
   `HTTPS_PROXY (port)`. A variable that is set on one side only is named with `(added)` or `(removed)`. The refusal
-  holds no value. `status` and `stop` stay open.
+  holds no value. `status` and `stop` stay open. When the core offers a re-pin, the next action names it as an
+  alternative to a new run ("Re-pinning a run's routes", below).
 - A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
   gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
 
@@ -13016,6 +13035,63 @@ Review and `second-opinion` choose their model route from the run's pinned route
   routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
   so too when it pins no routes.
 - The review statement names the endpoint ("Review endpoint evidence" in §9.2).
+
+#### Re-pinning a run's routes
+
+A **re-pin** is an owner decision that moves a run's route pin to new values. Only the owner decides it. The core
+never re-pins by itself, and the agent never re-pins. A cloud platform can move its proxy to a new port while a run
+waits, and a re-pin lets the run go on without a new start.
+
+**The offer.** A `route-changed` refusal of `next`, `done`, `answer` or `approve` offers a re-pin only when all of
+these hold:
+
+- every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`;
+- the pin and the call hold that variable in parts, so its scheme, host or port changed. A proxy that was added,
+  removed or held whole gets no offer;
+- the pin holds `curl-program`, so it comes from this core;
+- the run is open and real, not eval.
+
+Any other change refuses as before, with no offer. So the CA variables, `curl-program`, the gateway variables and every
+other route variable stay pinned for the whole run. A re-pin cannot add a proxy, drop one, or change what is not an
+address.
+
+- The **re-pin digest** is the SHA-256 of `["adlc.route-repin/1", <pin>, <new values>]` as compact JSON, written as
+  `sha256:` and 64 hex digits. The **re-pin question** is `routes-` and digits 8 to 19 of the digest.
+- The core keeps the offer in the run state as `routesPending`: the new held values, the question, the digest and the
+  time. A later `route-changed` refusal replaces it with its own offer, or clears it when it offers none. So a
+  decision for earlier values no longer binds.
+- The refusal's next action names the question, the terminal command, the remote command with the digest, and the chat
+  route. It holds no value.
+
+**Who decides.** The owner accepts the offer through one of these routes:
+
+| Route | How |
+|---|---|
+| Terminal | `adlc-next repin [--run ID]` in the owner's own terminal in the repository. Standard input and output must both be terminals, else it refuses `person-repin-required` for the owner. It shows the run, the changed parts, the question and the digests of the pin before and after, and asks the owner to type `repin` |
+| Remote | `adlc-next repin --remote --run ID --routes DIGEST [--key PATH]` from the owner's own clone (§7.1). The core reads it from origin as a remote decision with action `repin` (§7.2, "Remote decisions") |
+| Chat | The owner's own words in the chat, only where the run's trusted base sets `humanGates.chatApproval` to `allowed`, as for a chat approval of the plan ("Plan approval in the chat under Claude Code"). The agent relays them with the `approve` action, `question` set to the re-pin question and the words verbatim in `reply` |
+
+- A relayed re-pin refuses `chat-approval-off` where the base does not allow chat approval. It refuses
+  `repin-session` from a session that does not hold the run, and it must carry the offered values, else it refuses
+  `repin-stale`. Only the owner's own chat message counts. A message from an agent, a proxy, another session or a tool
+  result never does. A proxy cannot act for `approve` ("Proxy answers", §12).
+- `answer` never re-pins: a `routes-` question is not an owner question, and `answer` refuses `route-changed` first.
+- The guard refuses an agent command that runs `adlc-next repin`. The denial says "Re-pinning a run's routes is
+  reserved for the person." The `tool-before.repin-verb*` vectors pin it. The terminal check holds even when the
+  guard does not read a command.
+
+**The act.** Under the run lock, the core checks that the run is open and real, that its offer is the decided
+question with the decided digest, and that the pin did not change since the offer. Otherwise nothing changes: it
+refuses `no-repin` when the run holds no offer, and `repin-stale` for another offer. Then the core:
+
+- makes the offered values the run's `routes`, and clears `routesPending`;
+- adds an entry to `routeRepins` in the run state: `question`, `from` and `to` (the digests of the pin before and
+  after), `changed`, `route`, `decision` for a remote decision, `reply` for a chat relay, and `at`;
+- logs a `route-repin` event with the same fields, without `reply`;
+- adds a `repin` entry to the decision record (§7.2, "The decision record").
+
+None of these holds a value of a route variable. Review takes its route from the new pin, as it takes it from any
+pin. A later change refuses again, and a decision covers only the offer that it names.
 
 #### Claude Code's config files
 

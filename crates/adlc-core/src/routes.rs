@@ -369,18 +369,110 @@ pub fn check_run(run: &str, pinned: Option<&Snapshot>, now: &Snapshot) -> Result
         return Ok(());
     }
     let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
+    let mut next = format!(
+        "Restore {} to the values that the run started with, then retry. To use new values, the person stops this run and starts a new one.",
+        changed.join(", ")
+    );
+    if let Some(offer) = repin(pinned, now) {
+        next.push(' ');
+        next.push_str(&offer.next(run));
+    }
     Err(Refusal::new(
         "route-changed",
         format!(
             "Run {run} started with other values of {}. These variables choose where the core sends model packets, keys and GitHub calls, so they cannot change during a run.",
             changed.join(", ")
         ),
-        format!(
-            "Restore {} to the values that the run started with, then retry. To use new values, the person stops this run and starts a new one.",
-            changed.join(", ")
-        ),
+        next,
     )
     .for_owner())
+}
+
+/// The prefix of the question id of a re-pin (contract §8, "Re-pinning a run's routes").
+pub const REPIN_PREFIX: &str = "routes-";
+
+/// The schema text that a re-pin digest starts from.
+const REPIN_SCHEMA: &str = "adlc.route-repin/1";
+
+/// The schema text that the digest of one held snapshot starts from.
+const SNAPSHOT_SCHEMA: &str = "adlc.routes/1";
+
+/// The SHA-256 of the held snapshot `held`, as `sha256:<hex>`. It names a pin in a re-pin
+/// decision without its values.
+pub fn snapshot_digest(held: &Snapshot) -> String {
+    let text = serde_json::json!([SNAPSHOT_SCHEMA, held]).to_string();
+    adlc_evidence::sha256(text.as_bytes())
+}
+
+/// An owner's re-pin that the core may offer: the run's routes move from the pin to the
+/// values of a refused call. Only the owner decides it, never the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repin {
+    /// `sha256:` and the SHA-256 of the pin and the new values together. A decision binds it.
+    pub digest: String,
+    /// `routes-` and digits 8 to 19 of `digest`.
+    pub question: String,
+    /// The digest of the pin, as [`snapshot_digest`] gives it.
+    pub from: String,
+    /// The digest of the new values.
+    pub to: String,
+    /// The changed parts, as [`differences`] names them. No name holds a value.
+    pub changed: Vec<String>,
+}
+
+impl Repin {
+    /// The sentence of a `route-changed` refusal that names the owner's re-pin.
+    pub fn next(&self, run: &str) -> String {
+        format!(
+            "Or the owner accepts the new values for this run as an owner decision, re-pin `{question}`: `adlc-next repin --run {run}` in their own terminal in this repository, `adlc-next repin --remote --run {run} --routes {digest}` from their own clone, or, only where the run base allows chat approval (humanGates.chatApproval), their own words in this chat, which the agent relays with action approve, question `{question}` and the words verbatim as reply. The agent never re-pins, and a proxy or another session never decides it.",
+            question = self.question,
+            digest = self.digest,
+        )
+    }
+}
+
+/// The re-pin from the pin `pinned` to `now`, or `None` when the core does not offer one.
+/// It offers one only when the values differ in proxy addresses alone: each changed variable
+/// is a proxy variable that both sides hold in parts, so the scheme, the host or the port
+/// changed. Every other change refuses as before, also a proxy that was added, removed or
+/// held whole. A pin from an older core, without [`CURL_PROGRAM`], gets no offer.
+pub fn repin(pinned: &Snapshot, now: &Snapshot) -> Option<Repin> {
+    if !pinned.contains_key(CURL_PROGRAM) || !valid_snapshot(pinned) || !valid_snapshot(now) {
+        return None;
+    }
+    let names = differences(pinned, now);
+    if names.is_empty() {
+        return None;
+    }
+    let only_addresses = VARIABLES.iter().all(|(name, pin)| {
+        changed(pinned, now, name).is_none()
+            || (*pin == Pin::Proxy
+                && matches!(
+                    (pinned.get(*name), now.get(*name)),
+                    (Some(Value::Object(_)), Some(Value::Object(_)))
+                ))
+    });
+    if !only_addresses {
+        return None;
+    }
+    let text = serde_json::json!([REPIN_SCHEMA, pinned, now]).to_string();
+    let digest = adlc_evidence::sha256(text.as_bytes());
+    Some(Repin {
+        question: format!("{REPIN_PREFIX}{}", &digest[7..19]),
+        digest,
+        from: snapshot_digest(pinned),
+        to: snapshot_digest(now),
+        changed: names,
+    })
+}
+
+/// Whether `held` is a valid snapshot, as [`valid`] reads it.
+fn valid_snapshot(held: &Snapshot) -> bool {
+    valid(&Value::Object(
+        held.iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect(),
+    ))
 }
 
 /// The route variables that choose the gateway of review and second-opinion, and the
@@ -1169,6 +1261,85 @@ mod tests {
             "{}",
             refusal.message
         );
+    }
+
+    #[test]
+    fn the_core_offers_a_re_pin_only_for_new_proxy_addresses() {
+        let at = |port: &str| format!("http://127.0.0.1:{port}");
+        let (nine, ten) = (at("9"), at("10"));
+        let pinned = snapshot(env(&[("HTTPS_PROXY", &nine), ("https_proxy", &nine)]));
+        let moved = snapshot(env(&[("HTTPS_PROXY", &ten), ("https_proxy", &ten)]));
+        let offer = repin(&pinned, &moved).expect("a new port is offered");
+        assert_eq!(offer.changed, ["HTTPS_PROXY (port)", "https_proxy (port)"]);
+        assert!(offer.question.starts_with(REPIN_PREFIX));
+        assert_eq!(&offer.question[7..], &offer.digest[7..19]);
+        assert!(
+            adlc_signals::remote::repin_question(&offer.digest).as_ref() == Some(&offer.question)
+        );
+        assert!(offer.from.starts_with("sha256:") && offer.from.len() == 71);
+        assert_eq!(offer.from, snapshot_digest(&pinned));
+        assert_eq!(offer.to, snapshot_digest(&moved));
+        // The digest binds both sides: another port gives another re-pin.
+        let other = snapshot(env(&[
+            ("HTTPS_PROXY", &at("11")),
+            ("https_proxy", &at("11")),
+        ]));
+        assert_ne!(repin(&pinned, &other).unwrap().digest, offer.digest);
+        // The refusal names the offer, and holds no value.
+        let refusal = check_run("r1", Some(&pinned), &moved).unwrap_err();
+        assert!(refusal.next.contains(&offer.question), "{}", refusal.next);
+        assert!(refusal.next.contains(&offer.digest), "{}", refusal.next);
+        assert!(refusal.next.contains("stops this run"), "{}", refusal.next);
+        assert!(!refusal.next.contains("127.0.0.1"), "{}", refusal.next);
+        // No change, no offer.
+        assert!(repin(&pinned, &pinned).is_none());
+
+        let own = "/tmp/own";
+        for now in [
+            // A CA variable, the curl program or a gateway variable changed too.
+            snapshot(env(&[
+                ("HTTPS_PROXY", &ten),
+                ("https_proxy", &ten),
+                ("CURL_CA_BUNDLE", own),
+            ])),
+            snapshot(env(&[
+                ("HTTPS_PROXY", &ten),
+                ("https_proxy", &ten),
+                ("ADLC_CURL", own),
+            ])),
+            snapshot(env(&[
+                ("HTTPS_PROXY", &ten),
+                ("https_proxy", &ten),
+                ("ADLC_AI_GATEWAY_URL", "https://127.0.0.1:9/v1"),
+            ])),
+            // A proxy that was added, removed or held whole.
+            snapshot(env(&[
+                ("HTTPS_PROXY", &nine),
+                ("https_proxy", &nine),
+                ("ALL_PROXY", &ten),
+            ])),
+            snapshot(env(&[("HTTPS_PROXY", &nine)])),
+            snapshot(env(&[
+                ("HTTPS_PROXY", "socks5h://127.0.0.1:9/tmp/own.sock"),
+                ("https_proxy", &nine),
+            ])),
+            // NO_PROXY is held whole and is not a proxy address.
+            snapshot(env(&[
+                ("HTTPS_PROXY", &nine),
+                ("https_proxy", &nine),
+                ("NO_PROXY", "example.org"),
+            ])),
+        ] {
+            assert!(repin(&pinned, &now).is_none(), "{now:?}");
+            let refusal = check_run("r1", Some(&pinned), &now).unwrap_err();
+            assert!(!refusal.next.contains(REPIN_PREFIX), "{}", refusal.next);
+        }
+        // A pin from an older core, without the curl program, gets no offer.
+        let mut older = pinned.clone();
+        older.remove(CURL_PROGRAM);
+        let mut moved_older = moved.clone();
+        moved_older.remove(CURL_PROGRAM);
+        assert!(repin(&older, &moved_older).is_none());
     }
 
     #[test]

@@ -2175,3 +2175,84 @@ fn the_owner_countersigns_the_closing_statement_and_the_run_does_not_act_on_it()
         before
     );
 }
+
+#[test]
+fn the_owner_signs_a_re_pin_of_a_new_proxy_port_from_another_clone() {
+    let Some(world) = World::new("remote-repin") else {
+        return;
+    };
+    let env = |port: &str| {
+        vec![
+            ("GIT_SSH_COMMAND", world.ssh.clone()),
+            ("GIT_CONFIG_GLOBAL", "/dev/null".to_string()),
+            ("GIT_CONFIG_NOSYSTEM", "1".to_string()),
+            ("GIT_CONFIG_COUNT", "0".to_string()),
+            (adlc_core::routes::TEST_PIN_ENV, "1".to_string()),
+            ("HTTPS_PROXY", format!("http://127.0.0.1:{port}")),
+        ]
+    };
+    let (model, run, _) = world.started_reply_with(
+        Model::builtin("remote-repin"),
+        json!({}),
+        vec![
+            (adlc_core::routes::TEST_PIN_ENV, "1".to_string()),
+            ("HTTPS_PROXY", "http://127.0.0.1:9".to_string()),
+        ],
+    );
+    // The platform moves the proxy port, so the agent's calls refuse.
+    let mut model = model.with_env(env("10"));
+    let refused = model.one(Call::send("next"));
+    assert_eq!(refused["refusal"]["code"], "route-changed", "{refused}");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    let at = next.find("--routes ").expect("the remote re-pin command") + "--routes ".len();
+    let digest = next[at..at + 71].to_string();
+    assert!(digest.starts_with("sha256:"), "{next}");
+
+    // A decision that the agent's key signs is refused.
+    let question =
+        adlc_signals::remote::repin_question(&digest).unwrap_or_else(|| panic!("{digest} {next}"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let forged = json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,
+        "action":"repin","question":question,"routes":digest,
+        "nonce":"44444444444444444444444444444444",
+        "issued":adlc_evidence::timestamp_at(now - 60),
+        "expires":adlc_evidence::timestamp_at(now + 3600)});
+    world.push_signed(&run, &world.agent_key, &forged, "20260101T000004Z");
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["remote-key"], "{reply}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+
+    // The owner signs the re-pin from their own clone; the run reads it and moves its pin.
+    let clone = world.owner_clone("repin");
+    let key = world.owner_key.to_str().unwrap();
+    let signed = world.owner(
+        &clone,
+        &[
+            "repin", "--remote", "--run", &run, "--routes", &digest, "--key", key,
+        ],
+        "repin",
+    );
+    assert_eq!(signed["ok"], true, "{signed}");
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    let reply = model.one(Call::send("next"));
+    assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
+    assert!(model.log(&run).iter().any(|event| {
+        event["event"] == "route-repin"
+            && event["route"] == "remote"
+            && event["decision"] == signed["decision"]
+    }));
+
+    // A second change refuses again: the signed re-pin covered only the first one.
+    let mut model = model.with_env(env("11"));
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    assert!(
+        !reply["refusal"]["next"].as_str().unwrap().contains(&digest),
+        "{reply}"
+    );
+}

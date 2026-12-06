@@ -69,6 +69,7 @@ mod remote_run;
 mod removal_step;
 pub mod reopen;
 pub mod reopen_page;
+pub mod repin;
 mod report;
 mod restart;
 pub mod review_eval;

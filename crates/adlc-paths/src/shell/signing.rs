@@ -327,6 +327,8 @@ pub(super) struct SigningRead {
     /// `adlc-next countersign`, whose only form signs the owner's countersignature of a
     /// run's certificate.
     pub(super) countersign: bool,
+    /// `adlc-next repin`, whose forms accept or sign the owner's re-pin of a run's routes.
+    pub(super) repin: bool,
     pub(super) reopen: bool,
     pub(super) remote_answer: bool,
     pub(super) update: bool,
@@ -386,6 +388,8 @@ pub(super) fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDen
             SigningDenial::DelegateVerb
         } else if state.countersign {
             SigningDenial::CountersignVerb
+        } else if state.repin {
+            SigningDenial::RepinVerb
         } else if state.reopen {
             SigningDenial::ReopenVerb
         } else if state.remote_answer {
@@ -853,6 +857,12 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                 // §7.1).
                 if verb.first().is_some_and(|word| word.text == "countersign") {
                     state.countersign = true;
+                    return true;
+                }
+                // Only the owner re-pins a run's routes, in a terminal (contract §8,
+                // "Re-pinning a run's routes").
+                if verb.first().is_some_and(|word| word.text == "repin") {
+                    state.repin = true;
                     return true;
                 }
                 // Only a person reopens a finished run for a feedback round (contract §6).
