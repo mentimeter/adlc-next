@@ -165,6 +165,29 @@ fn rebase_entry(rebase: &crate::state::Rebase) -> Value {
     })
 }
 
+/// The entry for one owner re-pin of the run's routes. It holds digests and part names, never
+/// a value.
+fn repin_entry(repin: &crate::state::RouteRepin) -> Value {
+    let mut entry = json!({
+        "id": repin.question,
+        "kind": "repin",
+        "source": "owner",
+        "route": repin.route,
+        "from": repin.from,
+        "to": repin.to,
+        "changed": repin.changed,
+        "answer": "repin",
+        "answeredAt": repin.at,
+    });
+    if let Some(decision) = &repin.decision {
+        entry["decision"] = json!(decision);
+    }
+    if let Some(reply) = &repin.reply {
+        entry["reply"] = json!(reply);
+    }
+    entry
+}
+
 /// The record for a run: one entry for each recorded answer, in order, each move onto a newer
 /// base before the first answer after it, and the stop last.
 /// A handover `retry` with a later answer to the same handover folds into that answer's
@@ -199,6 +222,14 @@ pub fn build(st: &RunState) -> Value {
             .position(|entry| entry["answeredAt"].as_u64().is_some_and(|t| t > rebase.at))
             .unwrap_or(decisions.len());
         decisions.insert(at, rebase_entry(rebase));
+    }
+    // A re-pin goes before the first answer given after it, as a move does.
+    for repin in &st.route_repins {
+        let at = decisions
+            .iter()
+            .position(|entry| entry["answeredAt"].as_u64().is_some_and(|t| t > repin.at))
+            .unwrap_or(decisions.len());
+        decisions.insert(at, repin_entry(repin));
     }
     decisions.extend(stop_entry(st, &answers));
     json!({"run": st.run, "decisions": decisions})
@@ -1104,6 +1135,36 @@ mod tests {
             record["decisions"][1]["refused"].as_array().unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn an_owner_re_pin_is_recorded_with_digests_and_parts_only() {
+        let mut st = state();
+        st.answers = vec![
+            answer("D1", "Keep", None, AnswerBy::Owner, 20),
+            answer("D2", "Short", None, AnswerBy::Owner, 40),
+        ];
+        let digest = |c: char| format!("sha256:{}", c.to_string().repeat(64));
+        st.route_repins = vec![crate::state::RouteRepin {
+            question: "routes-0123456789ab".into(),
+            from: digest('a'),
+            to: digest('b'),
+            changed: vec!["HTTPS_PROXY (port)".into(), "https_proxy (port)".into()],
+            route: "chat".into(),
+            decision: None,
+            reply: Some("\"yes, re-pin it\"".into()),
+            at: 30,
+        }];
+        let decisions = build(&st)["decisions"].clone();
+        assert_eq!(decisions[1]["id"], "routes-0123456789ab", "{decisions}");
+        assert_eq!(
+            decisions[1],
+            json!({"id": "routes-0123456789ab", "kind": "repin", "source": "owner",
+                "route": "chat", "from": digest('a'), "to": digest('b'),
+                "changed": ["HTTPS_PROXY (port)", "https_proxy (port)"], "answer": "repin",
+                "reply": "\"yes, re-pin it\"", "answeredAt": 30})
+        );
+        assert_eq!(decisions[2]["id"], "D2", "{decisions}");
     }
 
     #[test]

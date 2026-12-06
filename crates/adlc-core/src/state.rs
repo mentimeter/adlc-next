@@ -123,6 +123,43 @@ pub struct Rebase {
     pub at: u64,
 }
 
+/// The route values of a refused call that the owner may accept as the run's new pin. Only
+/// the core writes it, from the values that it saw.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingRepin {
+    /// The held values of the refused call.
+    pub routes: crate::routes::Snapshot,
+    /// The re-pin's question id, `routes-` and 12 hex digits.
+    pub question: String,
+    /// The re-pin digest that a decision binds.
+    pub digest: String,
+    /// The time of the refused call, in Unix milliseconds.
+    pub at: u64,
+}
+
+/// One owner re-pin of the run's routes. It holds digests and part names, never a value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteRepin {
+    /// The re-pin's question id.
+    pub question: String,
+    /// The digest of the pin before the re-pin.
+    pub from: String,
+    /// The digest of the pin after the re-pin.
+    pub to: String,
+    /// The changed parts, such as `HTTPS_PROXY (port)`.
+    pub changed: Vec<String>,
+    /// How the owner decided: `terminal`, `remote` or `chat`.
+    pub route: String,
+    /// The id of the signed remote decision. Only for `remote`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    /// The owner's words as the agent relayed them, cleaned. Only for `chat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    /// The time of the re-pin, in Unix milliseconds.
+    pub at: u64,
+}
+
 /// Remembers planning dirt and test-first or mutation out-of-scope refusals.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanningDirty {
@@ -273,6 +310,17 @@ pub struct RunState {
     /// The route variables at start (contract §8, "Route variables"). Absent on older runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routes: Option<crate::routes::Snapshot>,
+    /// The values of the last call that refused `route-changed` with a re-pin offer, until the
+    /// owner decides it or another call replaces it (contract §8, "Re-pinning a run's routes").
+    #[serde(
+        default,
+        rename = "routesPending",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub routes_pending: Option<PendingRepin>,
+    /// The owner's re-pins of the run's routes, in order.
+    #[serde(default, rename = "routeRepins", skip_serializing_if = "Vec::is_empty")]
+    pub route_repins: Vec<RouteRepin>,
     /// The title owner: set at start, or moved when next resumes from outside the run tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_session: Option<String>,
@@ -1278,6 +1326,8 @@ mod tests {
             start_compaction: None,
             started_at: None,
             routes: None,
+            routes_pending: None,
+            route_repins: Vec::new(),
             root_session: None,
             builder: None,
             builder_step: None,

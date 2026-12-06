@@ -366,7 +366,25 @@ impl Engine {
         // These operations may call a model, the advisory database or GitHub, so the route
         // variables must be those of run start. Status and stop stay open.
         if matches!(op, "next" | "done" | "answer" | "approve") {
-            crate::routes::check_run(&st.run, st.routes.as_ref(), &crate::routes::for_run())?;
+            let now = crate::routes::for_run();
+            // The owner's chat words that accept a re-pin of the routes, where the run base
+            // allows chat approval (contract §8, "Re-pinning a run's routes").
+            if op == "approve"
+                && let Some(question) = obj
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .filter(|id| id.starts_with(crate::routes::REPIN_PREFIX))
+            {
+                let reply = obj.get("reply").and_then(Value::as_str);
+                return crate::repin::chat(&repo, &st, &session, question, reply, &now);
+            }
+            if let Err(refusal) = crate::routes::check_run(&st.run, st.routes.as_ref(), &now) {
+                // Only the owner can accept the offer that the refusal names.
+                if self.eval.is_none() {
+                    crate::repin::offer(&repo, &st.run, &now);
+                }
+                return Err(refusal);
+            }
         }
         if op == "approve" {
             let result = (|| {

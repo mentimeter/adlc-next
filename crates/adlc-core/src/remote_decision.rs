@@ -311,7 +311,10 @@ pub(crate) fn pickup_with(
 ) -> bool {
     // A finished run waits for the owner's archive or feedback round.
     let waits = match st.status {
-        RunStatus::Open => st.waiting_for == state::WaitingFor::Owner,
+        // A run whose routes changed waits for the owner's re-pin.
+        RunStatus::Open => {
+            st.waiting_for == state::WaitingFor::Owner || crate::repin::pending(st).is_some()
+        }
         RunStatus::Stopped | RunStatus::Finished => true,
     };
     if st.eval
@@ -597,6 +600,12 @@ fn apply(
         expected.checks = Some(&checks);
         expected.signals = Some(&approved);
     }
+    let repin_offer = (decision.action == Action::Repin)
+        .then(|| crate::repin::pending(&st).map(|(pending, _)| pending.question.clone()))
+        .flatten();
+    if decision.action == Action::Repin {
+        expected.question = repin_offer.as_deref();
+    }
     let checked = if decision.action == Action::UpdateCore {
         // An update-core binds only to the release target of this machine.
         match crate::update::platform() {
@@ -692,6 +701,18 @@ fn apply(
             "A countersignature is for the pull request gate, and the run does not act on it."
                 .into(),
         ),
+        Action::Repin => crate::repin::apply(
+            repo,
+            run,
+            &decision.question,
+            decision.routes.as_deref(),
+            crate::repin::Route::Remote {
+                decision: id,
+                addresses: decision.addresses.as_deref().unwrap_or_default(),
+            },
+        )
+        .map(|_| (Action::Repin, false))
+        .map_err(|error| (error.code, format!("{} {}", error.message, error.next))),
         Action::Stop => {
             if st.status != RunStatus::Open {
                 return refused(
@@ -974,6 +995,11 @@ pub struct Request<'a> {
     pub target: Option<&'a str>,
     /// Whether an update-core may install a release older than the running core.
     pub downgrade: bool,
+    /// The re-pin digest from the run's `route-changed` refusal. Required for a re-pin.
+    pub routes: Option<&'a str>,
+    /// The new proxy addresses from the refusal, `NAME=scheme://host[:port]`. Required for a
+    /// re-pin.
+    pub addresses: &'a [String],
 }
 
 /// Asks the person to type a word.
@@ -1243,7 +1269,7 @@ fn check_items(items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `adlc-next approve|stop|archive|reopen|answer|update|delegate|countersign --remote`: signs a
+/// `adlc-next approve|stop|archive|reopen|answer|update|delegate|countersign|repin --remote`: signs a
 /// decision for a run on another machine and pushes it to origin. The person types the action's word first.
 pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
@@ -1304,6 +1330,8 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         target: None,
         binary: None,
         downgrade: None,
+        routes: None,
+        addresses: None,
         nonce: String::new(),
         issued: String::new(),
         expires: String::new(),
@@ -1494,6 +1522,38 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
                 "Run: {run}\nRepository: {repository}\nAction: countersign the run's closing statement.\nClosing statement: {tip} ({step})\nCertified commit: {certified}\nStatements in the chain: {}\nFeedback rounds: {rounds}\n\nThe gate then certifies the pull request only at this exact chain, for seven days. Each statement names the one before it, so your signature covers every statement of the chain, the evidence that they name and the certified commit. Check the pull request at the certified commit, and the run's status, before you sign. A new statement, such as a feedback round, needs a new countersignature.{note}",
                 entries.len()
             ))
+        }
+        Action::Repin => {
+            let routes = request
+                .routes
+                .filter(|routes| remote::repin_question(routes).is_some())
+                .ok_or_else(|| {
+                    usage(
+                        "The re-pin digest is not sha256: and 64 lowercase hex digits.",
+                        "Copy the repin --remote command from the agent's route-changed refusal.",
+                    )
+                })?;
+            let shown_ok = !request.addresses.is_empty()
+                && request.addresses.iter().all(|entry| {
+                    remote::proxy_address(entry)
+                        && entry.split_once('=').is_some_and(|(_, value)| {
+                            crate::routes::address(value).as_deref() == Some(value)
+                        })
+                });
+            if !shown_ok {
+                return Err(usage(
+                    "Each --address must be NAME=scheme://host:port for a changed proxy variable, without credentials, path or query.",
+                    "Copy the repin --remote command with its --address values from the agent's route-changed refusal.",
+                ));
+            }
+            decision.question = remote::repin_question(routes).unwrap_or_default();
+            decision.routes = Some(routes.to_string());
+            decision.addresses = Some(request.addresses.to_vec());
+            format!(
+                "Run: {run}\nRepository: {repository}\nAction: re-pin the run's routes, re-pin {question}.\nNew proxy address: {shown}\nOld proxy address: held only as a digest since run start, so it cannot be shown. Compare the new address with the one that you expect.\nRe-pin digest: {routes}\nThe agent's core checks that these addresses are the ones of its offer, and moves the run's pin to the route values of its refused call only while that call's offer has this digest. The core offers a re-pin only for a new proxy scheme, host or port; the CA variables, the curl program and the gateway variables stay pinned. Sign only when you know why the values changed, such as a proxy port that the platform moved.",
+                question = decision.question,
+                shown = request.addresses.join(", "),
+            )
         }
         Action::Stop => format!(
             "Run: {run}\nRepository: {repository}\nAction: stop the run.\nThe agent's core stops the run at its next call for it. A stop does not end an agent that is already running."

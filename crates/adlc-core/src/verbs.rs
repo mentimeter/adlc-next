@@ -337,6 +337,23 @@ pub const VERBS: &[Verb] = &[
                           sign a reopen for a run on another machine, in a person's terminal",
     },
     Verb {
+        name: "repin",
+        aliases: &[],
+        flags: &[
+            valued("--run", Values::Runs),
+            flag("--remote"),
+            valued("--routes", Values::Free),
+            valued("--address", Values::Free),
+            valued("--key", Values::Free),
+        ],
+        args: &[],
+        help: "  repin [--run ID] --address NAME=ADDRESS...
+                          accept a run's changed proxy address as its new route pin,
+                          in the owner's own terminal
+  repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]
+                          sign a re-pin for a run on another machine, in the owner's own terminal",
+    },
+    Verb {
         name: "learn",
         aliases: &[],
         flags: &[

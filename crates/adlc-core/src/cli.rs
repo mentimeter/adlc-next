@@ -483,7 +483,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
         "approve" | "stop" | "archive" | "reopen" | "answer" | "update" | "delegate"
-        | "countersign"
+        | "countersign" | "repin"
             if rest.iter().any(|arg| arg == "--remote") =>
         {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
@@ -660,6 +660,59 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 crate::settings::set(&cwd, &rest[1], &rest[2])
             };
             let reply = result.unwrap_or_else(|error| error.for_owner().to_json());
+            println!("{reply}");
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
+        "repin" => {
+            const FORM: &str = "Use adlc-next repin [--run ID] --address NAME=ADDRESS..., or repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH], without --session. Copy the command from the route-changed refusal.";
+            if explicit_session || repeated_run {
+                return Err(usage(FORM));
+            }
+            let mut addresses = Vec::new();
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--run" if run_id.is_none() => {
+                        run_id = Some(words.next().ok_or_else(|| usage(FORM))?.clone());
+                    }
+                    "--address" => {
+                        addresses.push(words.next().ok_or_else(|| usage(FORM))?.clone());
+                    }
+                    _ => return Err(usage(FORM)),
+                }
+            }
+            if addresses.is_empty() {
+                return Err(usage(FORM));
+            }
+            let result = (|| {
+                if eval.is_some() {
+                    return Err(crate::approve::eval_refusal());
+                }
+                // Only the owner re-pins: the agent's shell has no terminal.
+                if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                    return Err(crate::refusal::Refusal::new(
+                        "person-repin-required",
+                        "Only the owner can re-pin a run's routes, in their own terminal. The agent never re-pins.",
+                        "Show the owner the route-changed refusal. The owner runs adlc-next repin in their own terminal, or signs the repin --remote command from their own clone, or stops the run.",
+                    )
+                    .for_owner());
+                }
+                let repo = crate::git::discover(&cwd)?;
+                crate::repin::terminal(&repo, run_id.as_deref(), &addresses, &mut |text| {
+                    // Keep stdout for the JSON reply.
+                    eprintln!(
+                        "{text}\n\nType {} to accept this re-pin:",
+                        crate::repin::CONFIRM_WORD
+                    );
+                    if io::stderr().flush().is_err() {
+                        return false;
+                    }
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line).is_ok()
+                        && line.trim() == crate::repin::CONFIRM_WORD
+                })
+            })();
+            let reply = result.unwrap_or_else(|refusal| refusal.to_json());
             println!("{reply}");
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
@@ -1132,6 +1185,9 @@ fn remote_decision(
         }
         "delegate" => "Use delegate --remote --run ID [--key PATH].",
         "countersign" => "Use countersign --remote --run ID [--key PATH].",
+        "repin" => {
+            "Use repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]."
+        }
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -1145,6 +1201,8 @@ fn remote_decision(
     let mut answers = None;
     let mut target = None;
     let mut downgrade = false;
+    let mut routes = None;
+    let mut addresses = Vec::new();
     let mut words = Vec::new();
     let mut options = rest.iter();
     while let Some(flag) = options.next() {
@@ -1172,6 +1230,12 @@ fn remote_decision(
                 answers = Some(count.parse::<u64>().map_err(|_| usage(form))?)
             }
             "--downgrade" if verb == "update" && !downgrade => downgrade = true,
+            "--routes" if verb == "repin" && routes.is_none() => {
+                routes = Some(options.next().ok_or_else(|| usage(form))?.clone())
+            }
+            "--address" if verb == "repin" => {
+                addresses.push(options.next().ok_or_else(|| usage(form))?.clone())
+            }
             "--target" if verb == "update" && target.is_none() => {
                 target = Some(options.next().ok_or_else(|| usage(form))?.clone())
             }
@@ -1191,6 +1255,10 @@ fn remote_decision(
     if verb == "answer" && (words.len() != 2 || generation.is_none() || answers.is_none()) {
         return Err(usage(form));
     }
+    // A re-pin names the re-pin digest from the route-changed refusal.
+    if verb == "repin" && (routes.is_none() || addresses.is_empty()) {
+        return Err(usage(form));
+    }
     // An update names one release tag and the target of the agent's machine.
     if verb == "update" && (words.len() != 1 || target.is_none()) {
         return Err(usage(form));
@@ -1203,6 +1271,7 @@ fn remote_decision(
         "update" => Action::UpdateCore,
         "delegate" => Action::Delegate,
         "countersign" => Action::Countersign,
+        "repin" => Action::Repin,
         _ => Action::Archive,
     };
     let reply = if eval {
@@ -1234,6 +1303,8 @@ fn remote_decision(
                 .flatten(),
             target: target.as_deref(),
             downgrade,
+            routes: routes.as_deref(),
+            addresses: &addresses,
         };
         crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())

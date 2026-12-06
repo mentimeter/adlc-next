@@ -141,3 +141,105 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         assert!(ids.iter().any(|known| known == id), "missing vector {id}");
     }
 }
+
+#[test]
+fn contract_states_that_only_the_owner_re_pins_a_run_route() {
+    let root = vectors::repo_root();
+    let contract = fs::read_to_string(root.join("docs/contract.md")).unwrap();
+    let routes = section(
+        &contract,
+        "#### Route variables",
+        "#### Re-pinning a run's routes",
+    );
+    assert!(
+        routes.contains(
+            "When the core offers a re-pin, the next action names it as an alternative to a new run"
+        ),
+        "§8 Route variables must name the re-pin in the refusal"
+    );
+    let repin = section(
+        &contract,
+        "#### Re-pinning a run's routes",
+        "#### Claude Code's config files",
+    );
+    for text in [
+        "A **re-pin** is an owner decision that moves a run's route pin to new values.",
+        "Only the owner decides it. The core never re-pins by itself, and the agent never re-pins.",
+        "every changed variable is `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` or `all_proxy`;",
+        "A proxy that was added, removed or held whole gets no offer;",
+        "So the CA variables, `curl-program`, the gateway variables and every other route variable stay pinned for the whole run.",
+        "The **re-pin digest** is the SHA-256 of `[\"adlc.route-repin/1\", <pin>, <new values>]`",
+        "The **re-pin question** is `routes-` and digits 8 to 19 of the digest.",
+        "So a decision for earlier values no longer binds.",
+        "| Terminal | `adlc-next repin [--run ID] --address NAME=ADDRESS...` in the owner's own terminal in the repository.",
+        "| Remote | `adlc-next repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]`",
+        "only where the run's trusted base sets `humanGates.chatApproval` to `allowed`",
+        "The core cannot check that the owner wrote the relayed chat words.",
+        "a chat re-pin has the same trust as a relayed chat approval of the plan",
+        "is a rule for the agent, not a check of the core.",
+        "the new proxy address of each changed variable as `NAME=scheme://host[:port]`",
+        "It never names credentials, a path or a query",
+        "The pin holds the old address only as digests, so no text names it.",
+        "The terminal and remote routes show only addresses that the core checked.",
+        "Otherwise the command refuses `repin-address` before it shows or signs anything",
+        "`answer` never re-pins",
+        "Re-pinning a run's routes is reserved for the person.",
+        "refuses `no-repin` when the run holds no offer, and `repin-stale` for another offer.",
+        "`from` and `to` (the digests of the pin before and after), `changed`, `route`",
+        "None of these holds a value of a route variable.",
+        "A later change refuses again, and a decision covers only the offer that it names.",
+    ] {
+        assert!(
+            repin.contains(text),
+            "§8 Re-pinning a run's routes must say {text}"
+        );
+    }
+    let remote = section(
+        &contract,
+        "#### Remote decisions",
+        "**Question generations.**",
+    );
+    for text in [
+        "`delegate`, `countersign` or `repin` |",
+        "For `repin`, `routes-` and digits 8 to 19 of `routes`: the re-pin question.",
+        "| `routes` | For `repin` only, required: the re-pin digest",
+        "the run is open and holds a re-pin offer",
+        "For `repin`: `question` is the run's current re-pin offer.",
+        "| `addresses` | For `repin` only, required: the new proxy addresses that the owner read",
+    ] {
+        assert!(
+            remote.contains(text),
+            "§7.2 Remote decisions must say {text}"
+        );
+    }
+    let action = section(
+        &contract,
+        "**The action.**",
+        "#### Decisions after the plan",
+    );
+    assert!(
+        action.contains(
+            "A decision counts once, as every decision does: a replay refuses `remote-used`."
+        ),
+        "§7.2 The action must say that a re-pin decision counts once"
+    );
+    let record = section(
+        &contract,
+        "#### The decision record",
+        "Run state keeps what the record folds in:",
+    );
+    assert!(record.contains("`repin` for an owner re-pin of the routes"));
+    assert!(record.contains("The digests of the pin before and after the re-pin, for `repin`"));
+
+    let ids: Vec<String> = vectors::load("path-rules/tool-before.jsonl")
+        .unwrap()
+        .iter()
+        .filter_map(|case| case.value["id"].as_str().map(str::to_string))
+        .collect();
+    for id in [
+        "tool-before.repin-verb",
+        "tool-before.repin-verb-claude-code",
+    ] {
+        assert!(ids.iter().any(|known| known == id), "missing vector {id}");
+    }
+}
