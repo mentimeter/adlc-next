@@ -336,13 +336,18 @@ pub fn install(home: &Home) -> Install {
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| user_home.join(fallback))
     };
-    let target = match shell.as_str() {
-        "fish" => under("XDG_CONFIG_HOME", ".config").join("fish/completions/adlc-next.fish"),
+    // The folder the person's settings name, and the script's path below it.
+    let (folder, script_path) = match shell.as_str() {
+        "fish" => (
+            under("XDG_CONFIG_HOME", ".config"),
+            "fish/completions/adlc-next.fish",
+        ),
         "bash" => match env("BASH_COMPLETION_USER_DIR").map(PathBuf::from) {
-            Some(dir) if dir.is_absolute() => dir.join("completions/adlc-next"),
-            _ => {
-                under("XDG_DATA_HOME", ".local/share").join("bash-completion/completions/adlc-next")
-            }
+            Some(dir) if dir.is_absolute() => (dir, "completions/adlc-next"),
+            _ => (
+                under("XDG_DATA_HOME", ".local/share"),
+                "bash-completion/completions/adlc-next",
+            ),
         },
         "zsh" => {
             let Some(fpath) = (home.zsh_fpath)() else {
@@ -355,7 +360,7 @@ pub fn install(home: &Home) -> Install {
                 .into_iter()
                 .find(|dir| dir.is_absolute() && dir.starts_with(&user_home) && dir.is_dir())
             {
-                Some(dir) => dir.join("_adlc-next"),
+                Some(dir) => (dir, "_adlc-next"),
                 None => {
                     let dir = user_home.join(".zfunc");
                     let written = write_if_changed(&dir.join("_adlc-next"), "zsh");
@@ -380,14 +385,17 @@ pub fn install(home: &Home) -> Install {
             );
         }
     };
+    let target = folder.join(script_path);
+    // Text only: the core writes `target`.
+    let shown = crate::path_text::under(&folder, Path::new(script_path));
     match write_if_changed(&target, &shell) {
-        Ok(true) => Install::Written(target),
-        Ok(false) => Install::Current(target),
+        Ok(true) => Install::Written(shown),
+        Ok(false) => Install::Current(shown),
         Err(error) => Install::Missing(
-            format!("cannot write {}: {error}", target.display()),
+            format!("cannot write {}: {error}", shown.display()),
             format!(
                 "make {} writable",
-                target.parent().unwrap_or(&target).display()
+                shown.parent().unwrap_or(&shown).display()
             ),
         ),
     }

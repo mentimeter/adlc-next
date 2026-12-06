@@ -699,7 +699,7 @@ pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, 
 pub(crate) fn restart_next(dir: &Path) -> String {
     format!(
         "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run.",
-        dir.display()
+        crate::path_text::run_path(dir).display()
     )
 }
 
