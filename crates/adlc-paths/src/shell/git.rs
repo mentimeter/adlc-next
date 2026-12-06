@@ -72,12 +72,20 @@ pub(super) fn git_global_options(
             )));
         };
         // A leading separator without a drive is rooted on the current Windows
-        // drive or share, not relative to the previous -C folder.
-        ambiguous_folder |= root.is_some_and(|root| has_drive(root) || root.starts_with("\\\\"))
-            && dir.starts_with(['/', '\\']);
+        // drive or share, not relative to the previous -C folder. A `\\?\C:\` folder
+        // names one exact folder on a drive. Only the personal-settings scan reads it,
+        // to prove a separate repository or to name its writes.
+        let windows_root = root.is_some_and(|root| has_drive(root) || root.starts_with("\\\\"));
+        let exact = windows_root && separate && crate::verbatim::is_verbatim_drive(dir);
+        ambiguous_folder |= windows_root && dir.starts_with(['/', '\\']) && !exact;
         let mut next = Vec::new();
         for cwd in &folders {
-            union(&mut next, &[join_folder(cwd, dir)]);
+            let folder = if exact {
+                Some(dir.to_string())
+            } else {
+                join_folder(cwd, dir)
+            };
+            union(&mut next, &[folder]);
         }
         changed_folders.extend(next.iter().cloned());
         folders = next;
@@ -718,4 +726,72 @@ pub(super) fn pathspec_places(paths: &[String]) -> (Vec<PathspecPlace>, bool) {
         }
     }
     (places, worktree)
+}
+
+#[cfg(test)]
+mod verbatim_folder_tests {
+    use super::*;
+
+    fn words(command: &str) -> Vec<Word> {
+        let mut commands = split_commands(tokenise(command).unwrap()).unwrap();
+        commands.remove(0).words
+    }
+
+    const WINDOWS_ROOT: &str = r"C:\work\repo";
+
+    #[test]
+    fn the_settings_scan_reads_a_verbatim_drive_folder_as_one_exact_folder() {
+        let words = words(r"git -C '\\?\D:\home\x\.config' status");
+        let (_, folders, ambiguous) = git_global_options(
+            &words,
+            &vec![Some("src".into())],
+            Some(WINDOWS_ROOT),
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(!ambiguous);
+        assert_eq!(folders, vec![Some(r"\\?\D:\home\x\.config".to_string())]);
+    }
+
+    #[test]
+    fn every_other_rooted_folder_stays_ambiguous() {
+        // The guard's own decision does not read the verbatim form.
+        let verbatim = words(r"git -C '\\?\D:\home\x' status");
+        assert!(
+            git_global_options(&verbatim, &vec![None], Some(WINDOWS_ROOT), true, false).is_err()
+        );
+        let (_, _, ambiguous) =
+            git_global_options(&verbatim, &vec![None], Some(WINDOWS_ROOT), false, false).unwrap();
+        assert!(ambiguous);
+        // A share, a drive-relative or a rooted folder is not one exact folder on a drive.
+        for command in [
+            r"git -C '\\?\UNC\server\share' status",
+            r"git -C '\\?\D:' status",
+            r"git -C '\\server\share' status",
+            r"git -C '\outside' status",
+            "git -C /outside status",
+        ] {
+            let words = words(command);
+            assert!(
+                git_global_options(&words, &vec![None], Some(WINDOWS_ROOT), true, true).is_err(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_posix_root_keeps_a_verbatim_spelling_as_a_relative_name() {
+        let words = words(r"git -C '\\?\D:\x' status");
+        let (_, folders, ambiguous) = git_global_options(
+            &words,
+            &vec![Some("src".into())],
+            Some("/work/repo"),
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(!ambiguous);
+        assert_eq!(folders, vec![Some(r"src/\\?\D:\x".to_string())]);
+    }
 }

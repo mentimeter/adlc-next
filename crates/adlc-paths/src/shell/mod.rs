@@ -5701,10 +5701,7 @@ fn change_directory(
     for dir in now {
         if searches_cdpath
             && let Some(root) = disk_root
-            && !root
-                .join(dir.as_deref().unwrap_or(""))
-                .join(folder)
-                .is_dir()
+            && !disk_place(&root.join(dir.as_deref().unwrap_or("")).join(folder)).is_dir()
             && !earlier_mkdir_created(mkdirs, root, dir, folder)
         {
             return Err(ReadError::Directory(format!(
@@ -5720,6 +5717,18 @@ fn change_directory(
         union(&mut next, &[Some(moved)]);
     }
     Ok(next)
+}
+
+/// The place on disk that a joined folder names. A `cd` folder is text joined with `/`.
+/// On Windows a `\\?\` path reads `/` as part of a name, so the joined text there gets
+/// `\` separators, as every other Windows path reads it.
+fn disk_place(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows)
+        && let Some(native) = path.to_str().and_then(crate::verbatim::with_backslashes)
+    {
+        return native.into();
+    }
+    path.to_path_buf()
 }
 
 fn plain_mkdir_operands(command: &Command) -> Option<&[Word]> {
@@ -8326,5 +8335,54 @@ mod agent_verb_tests {
         ] {
             assert_eq!(single_quoted_words(command), None, "{command:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod disk_place_tests {
+    use super::*;
+
+    /// A chained `cd` joins the folders with `/`. The disk check must still find a folder
+    /// below a `\\?\` working folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_folder_joined_with_slashes_is_found_on_disk() {
+        let scratch = adlc_conformance::fixture::Scratch::under(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            "disk-place-verbatim",
+        );
+        let base = scratch.path.canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("repo").join("src").join("vendor")).unwrap();
+        let text = base.to_str().unwrap();
+        assert!(text.starts_with(r"\\?\"), "{text}");
+        let joined = std::path::Path::new(&format!("{text}/repo/src")).join("vendor");
+        assert!(disk_place(&joined).is_dir(), "{}", joined.display());
+        assert!(!disk_place(&base.join("repo/src/missing")).is_dir());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn other_platforms_keep_the_joined_path() {
+        for path in [r"\\?\C:\work/src", "/work/repo/src", "src/vendor"] {
+            assert_eq!(
+                disk_place(std::path::Path::new(path)),
+                std::path::Path::new(path)
+            );
+        }
+    }
+
+    /// The chained `cd` of a nested repository reaches the same rule as on Linux.
+    #[test]
+    fn a_chained_cd_below_the_working_folder_reads_the_existing_folder() {
+        let scratch = adlc_conformance::fixture::Scratch::under(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            "disk-place-chained-cd",
+        );
+        let root = scratch.path.canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(root.join("src").join("vendor")).unwrap();
+        let root = root.to_str().unwrap();
+        let line = read_checked("cd src && cd vendor && touch a", Some(root), Some(root))
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        assert!(!line.commands.is_empty());
     }
 }

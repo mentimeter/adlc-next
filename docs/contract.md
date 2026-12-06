@@ -13269,6 +13269,8 @@ The guard reads the home folder in a shell line as the shell does:
 
 - A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.
   The home folder is `HOME`, or `USERPROFILE` when `HOME` is not set.
+- On Windows, the guard writes the home folder as a shell does, without a `\\?\` prefix and with `/`, such as
+  `C:/Users/x`. It compares each path in both forms, so `\\?\C:\x` and `C:\x` name the same file.
 - A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.
 - A write target with an unresolved expansion is unproven. Examples are `$DEST`, `${DEST:-x}` and `~user`. The guard
   denies an unproven write, and the denial says "The guard cannot prove that this command leaves the adlc-next adapter
@@ -14963,7 +14965,8 @@ The personal-settings scan runs even without an open run. It treats these as pos
   repository. This holds even when its named target is a different file;
 - a prior or concurrent writer or unknown command together with a `git -C` writer;
 - an unreadable line that holds a `git -C` writer;
-- an ambiguous Windows folder.
+- an ambiguous Windows folder. A `\\?\` folder on a drive, such as `\\?\C:\x`, is one exact folder, not an ambiguous
+  one.
 
 These checks may deny a command that would not touch the settings file.
 

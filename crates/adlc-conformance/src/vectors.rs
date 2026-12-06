@@ -35,6 +35,17 @@ impl Case {
             .unwrap_or_else(|| panic!("{}: no field {key:?}", self.at()))
     }
 
+    /// The `expect` object of a `tool-before` vector on this platform: `expect.windows` on
+    /// Windows when the vector has one, else `expect`. The schema allows a Windows
+    /// expectation only when it says why and is equal or stricter.
+    pub fn platform_expect(&self) -> &Value {
+        let expect = self.get("expect");
+        match expect.get("windows") {
+            Some(windows) if cfg!(windows) => windows,
+            _ => expect,
+        }
+    }
+
     /// A string field of the vector. Panics like [`Case::get`].
     pub fn str(&self, key: &str) -> &str {
         self.get(key)
