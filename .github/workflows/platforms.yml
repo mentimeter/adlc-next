@@ -133,7 +133,8 @@ jobs:
       matrix:
         slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-latest
-    timeout-minutes: 20
+    # TEMPORARY for the batch proof: no Windows cache exists, so a cold build needs more time.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -158,7 +159,8 @@ jobs:
       group: ci-platforms-windows-conformance-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') && (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')) && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     runs-on: windows-latest
-    timeout-minutes: 20
+    # TEMPORARY for the batch proof: no Windows cache exists, so a cold build needs more time.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -169,6 +171,42 @@ jobs:
       - name: conformance (ADLC_NEXT_BIN)
         shell: bash
         run: bash scripts/ci-conformance.sh
+
+  # TEMPORARY: loop jobs that prove the Windows fixes of one batch. Manual runs only.
+  # Remove this job before the pull request merges.
+  windows-loops:
+    name: on request / loop (windows-latest, ${{ matrix.name }})
+    if: github.event_name == 'workflow_dispatch' && inputs.platforms != 'macos'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: branch-timings
+            run: |
+              cargo nextest run --locked --profile ci -p adlc-gate -E 'test(=missing_or_contradictory_proof_evidence_cannot_authorize_skip) | test(=owner_countersignature_vectors_pass_contract) | test(=feedback_round_vectors_pass) | test(=review_eval_vectors_pass)' --stress-count 3 --no-fail-fast
+              cargo nextest run --locked --profile ci -p adlc-core --test typescript_lifecycle --no-capture --no-fail-fast
+          - name: main-timings
+            ref: main
+            run: |
+              cargo nextest run --locked --profile ci -p adlc-gate -E 'test(=missing_or_contradictory_proof_evidence_cannot_authorize_skip) | test(=owner_countersignature_vectors_pass_contract) | test(=feedback_round_vectors_pass) | test(=review_eval_vectors_pass)' --no-fail-fast
+    concurrency:
+      group: ci-platforms-windows-loops-${{ matrix.name }}-${{ github.run_id }}
+      cancel-in-progress: true
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: loop
+        shell: bash
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
+        run: ${{ matrix.run }}
 
   windows:
     name: on request / rust (windows-latest)
