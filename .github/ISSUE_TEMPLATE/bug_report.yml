@@ -1,6 +1,6 @@
 name: Bug report
 description: Report a problem with the tool.
-labels: [bug]
+labels: [needs-triage]
 body:
   - type: textarea
     id: problem

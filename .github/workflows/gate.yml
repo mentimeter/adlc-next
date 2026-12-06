@@ -4,9 +4,8 @@ on:
   pull_request:
     branches: [main]
 
-permissions:
-  contents: read
-  pull-requests: write
+# No permissions at the workflow level. The job grants only what it needs.
+permissions: {}
 
 concurrency:
   group: gate-${{ github.ref }}
@@ -24,6 +23,9 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       # Builds adlc-next from the base commit. The workflow file itself comes from the pull request, so this job is not a trusted gate until it is pinned to main.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

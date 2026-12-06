@@ -76,12 +76,12 @@ export function closedComment(reason: string, repository?: string): string {
   return `${gateMarker}
 Closing this automatically: ${reason}
 
-- Bug fix: open a [bug report](${root}/issues/new?template=bug_report.yml) using the [.github/ISSUE_TEMPLATE/bug_report.yml](${root}/blob/HEAD/.github/ISSUE_TEMPLATE/bug_report.yml) form.
+- Bug fix: open a [bug report](${root}/issues/new?template=bug_report.yml) using the [.github/ISSUE_TEMPLATE/bug_report.yml](${root}/blob/HEAD/.github/ISSUE_TEMPLATE/bug_report.yml) form. A maintainer triages it first and then adds the \`bug\` label.
 - Feature: open a [feature request](${root}/issues/new?template=feature_request.yml) using the [.github/ISSUE_TEMPLATE/feature_request.yml](${root}/blob/HEAD/.github/ISSUE_TEMPLATE/feature_request.yml) form and wait for \`accepted\`.
 - See [CONTRIBUTING.md](${root}/blob/HEAD/CONTRIBUTING.md).
 
 Link the issue with \`Fixes #N\`, \`Closes #N\`, \`Resolves #N\` or \`Part of #N\` in the PR description.
-This PR reopens automatically once its description links a bug report or an accepted issue, or once a linked issue gets the \`bug\` or \`accepted\` label.
+This PR reopens automatically once its description links an issue with the \`bug\` or \`accepted\` label, or once a linked issue gets one of those labels.
 A link added only in the Development sidebar does not start a check: after you add one, comment \`/recheck-intake\`.`;
 }
 
@@ -215,6 +215,7 @@ export async function ensureLabels(
   const path = `/repos/${options.repository}/labels`;
   for (const [name, description] of [
     ["accepted", "Accepted by a maintainer for a contribution."],
+    ["needs-triage", "Bug report that a maintainer has not triaged yet."],
     [gateLabel, "Pull request needs a linked bug report or accepted issue."],
   ]) {
     try {

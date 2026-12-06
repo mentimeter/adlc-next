@@ -4,7 +4,7 @@ about: Report a problem, a question or an idea from testing a pre-release.
 title: "Tester report: "
 ---
 
-<!-- This repository will become public. Do not paste secrets, private code or customer data. -->
+<!-- This repository is public. Do not paste secrets, private code or customer data. -->
 
 ### What you asked for
 
