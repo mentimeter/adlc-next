@@ -678,6 +678,8 @@ pub(crate) struct Prepare<'a> {
     /// The selected test command.
     pub selected: &'a str,
     pub packs: &'a [Pack],
+    /// Use only a saved ready build of the same inputs, on a checked copy. Build nothing.
+    pub reuse_only: bool,
 }
 
 /// How a call left the stages.
@@ -938,12 +940,31 @@ pub(crate) fn prepare(
         save_record(ctx.state, record)?;
         return Ok(Stages::Done);
     }
+    // Without a saved ready build, a call that only reuses has nothing to use. It reads no
+    // more of the tree and leaves the saved record as it is.
+    let ready = record["key"] == ctx.key && record["status"] == "ready" && record["copied"] == true;
+    if ctx.reuse_only && !ready {
+        *record = Value::Null;
+        return Ok(Stages::Done);
+    }
     // A record is reused only for the same key and the same inputs.
     let inputs = inputs_digest(ctx, &commands, &files, mutants, render)?;
     let same = record["key"] == ctx.key
         && inputs
             .as_deref()
             .is_some_and(|inputs| record["inputs"] == inputs);
+    if ctx.reuse_only {
+        if !same {
+            *record = Value::Null;
+        } else if !restored(ctx, &files, mutants, record, render)? {
+            // The copy is no longer the one that the stages measured. A later build starts
+            // over, as it does after this check in a call that builds.
+            *record = json!({"key": ctx.key, "inputs": inputs, "status": "building", "ms": 0});
+            save_record(ctx.state, record)?;
+            *record = Value::Null;
+        }
+        return Ok(Stages::Done);
+    }
     if !wanted && !same {
         *record = json!({"key": ctx.key, "inputs": inputs, "status": "unavailable",
             "note": "no pending mutant of this change can stand behind a switch.", "ms": 0});
