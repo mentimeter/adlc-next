@@ -73,13 +73,14 @@ fn run_data_matching_subject_slices_cover_every_vector_once() {
 }
 
 fn check_run_data_matching_subject(slice: usize, of: usize) {
+    let standard = Fixture::standard();
     for v in matching_subject_vectors(slice, of) {
         // An unsafe ticket cannot reach matching_subject: ticket validation
         // refuses it first. The pure and diff runners check those two vectors.
         if ["", ".."].contains(&v["run"].as_str().unwrap()) {
             continue;
         }
-        let mut f = Fixture::standard();
+        let mut f = standard.copy();
         let mut tree = run_data_vectors::Tree::head(&f.repo);
         let mut path = v["path"].as_str().unwrap().replace("T-1", ID).into_bytes();
         if v["nonUtf8"] == true {
@@ -236,8 +237,9 @@ fn run_data_amended_into_head_matches_verbatim_subject() {
 
 #[test]
 fn code_named_like_run_data_after_build_fails_verify() {
+    let standard = Fixture::standard();
     for suffix in ["code.rs", "spec.md/code.rs"] {
-        let mut f = Fixture::standard();
+        let mut f = standard.copy();
         let built = f.head.clone();
         let path = format!(".adlc/changes/{ID}/{suffix}");
         std::fs::create_dir_all(f.repo.0.join(&path).parent().unwrap()).unwrap();
@@ -282,6 +284,7 @@ fn symlink_named_like_run_data_after_build_fails_verify() {
 
 #[test]
 fn unlisted_run_data_after_build_fails_verify() {
+    let standard = Fixture::standard();
     for name in [
         "package.json",
         "project.json",
@@ -290,7 +293,7 @@ fn unlisted_run_data_after_build_fails_verify() {
         "Spec.md",
         "Ticket.json",
     ] {
-        let mut f = Fixture::standard();
+        let mut f = standard.copy();
         let built = f.head.clone();
         let mut tree = run_data_vectors::Tree::head(&f.repo);
         tree.entry(
@@ -541,6 +544,17 @@ impl Fixture {
     }
     fn standard() -> Self {
         Self::new(r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#)
+    }
+    /// A fixture in a copy of this fixture's repository. A test that checks many cases
+    /// builds the setup commits once and copies them for each case, with no git start.
+    fn copy(&self) -> Self {
+        Self {
+            repo: self.repo.copy(),
+            base: self.base.clone(),
+            head: self.head.clone(),
+            first: self.first.clone(),
+            comments: FakeComments::default(),
+        }
     }
     fn rebase(&mut self) {
         let old_base = self.base.clone();

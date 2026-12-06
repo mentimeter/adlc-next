@@ -200,8 +200,7 @@ fn host_check(
     if !pull.head.eq_ignore_ascii_case(&view.head) {
         return Err("the host reports another head commit; rerun the job".into());
     }
-    let merge =
-        git::text(&view.path, &["merge-base", &view.base, &view.head]).map_err(|e| e.message)?;
+    let merge = git::merge_base(&view.path, &view.base, &view.head).map_err(|e| e.message)?;
     let local: BTreeSet<String> = git::text(
         &view.path,
         &["rev-list", &format!("{merge}..{}", view.head)],

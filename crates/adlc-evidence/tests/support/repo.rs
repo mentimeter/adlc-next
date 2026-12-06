@@ -116,7 +116,8 @@ pub fn assert_batch_trace_phases(trace: &Path, expected: &[String], phases: usiz
 
 pub struct Repo(pub PathBuf);
 impl Repo {
-    pub fn empty() -> Self {
+    /// A new, empty folder that this `Repo` removes in Drop.
+    fn folder() -> Self {
         // scratch: allow: Repo removes this folder in Drop, also on Windows.
         let path = std::env::temp_dir().join(format!(
             "adlc-evidence-{}-{}-{}",
@@ -128,7 +129,10 @@ impl Repo {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&path).unwrap();
-        let repo = Self(path);
+        Self(path)
+    }
+    pub fn empty() -> Self {
+        let repo = Self::folder();
         git(&repo.0, &["init", "--quiet", "--initial-branch=main"]);
         // The same settings as one `git config <key> <value>` for each key, written in one
         // step: each git start costs a lot on Windows.
@@ -147,6 +151,28 @@ impl Repo {
     pub fn new() -> Self {
         let repo = Self::empty();
         repo.commit("base.txt", "base\n");
+        repo
+    }
+    /// A copy of this repository, with its work tree and `.git` folder, in a new folder. It
+    /// holds the same commits, refs and config, and it starts no git process. Only regular
+    /// files and folders are copied; a symbolic link panics.
+    pub fn copy(&self) -> Self {
+        fn copy_folder(from: &Path, to: &Path) {
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                let target = to.join(entry.file_name());
+                if kind.is_dir() {
+                    std::fs::create_dir(&target).unwrap();
+                    copy_folder(&entry.path(), &target);
+                } else {
+                    assert!(kind.is_file(), "cannot copy {:?}", entry.path());
+                    std::fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+        let repo = Self::folder();
+        copy_folder(&self.0, &repo.0);
         repo
     }
     pub fn commit(&self, file: &str, text: &str) -> String {

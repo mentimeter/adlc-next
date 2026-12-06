@@ -105,7 +105,7 @@ fn verify_scoped(
     let mut bot = None;
     let mut bot_note = None;
     let checked = (|| {
-        let merge = git::text(&view.path, &["merge-base", &view.base, &view.head])?;
+        let merge = git::merge_base(&view.path, &view.base, &view.head)?;
         let mut diff =
             adlc_signals::diff_between(&view.path, &merge, &view.head).map_err(|_| {
                 git::error(

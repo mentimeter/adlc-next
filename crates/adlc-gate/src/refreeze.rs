@@ -97,7 +97,7 @@ fn evidence(
         ));
     };
     // The tests frozen at the earlier statement, as the gate derives them for any freeze.
-    let merge = git::text(top, &["merge-base", change.base, &before])?;
+    let merge = git::merge_base(top, change.base, &before)?;
     let diff = adlc_signals::diff_between(top, &merge, &before).map_err(|_| {
         git::error(
             "Cannot read frozen test objects; fetch the test-first commits.",
