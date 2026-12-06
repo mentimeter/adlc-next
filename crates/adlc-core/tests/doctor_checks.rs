@@ -691,7 +691,9 @@ fn newer_node_installs_are_found_in_install_folders_and_probed() {
         Some(&on_path),
         24,
         |path| {
-            let output = std::process::Command::new(path)
+            // The fake installs are shell scripts.
+            let output = std::process::Command::new("sh")
+                .arg(path)
                 .arg("--version")
                 .output()
                 .ok()?;
