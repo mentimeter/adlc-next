@@ -2242,6 +2242,89 @@ pub(crate) fn archive_remote(repo: &Repo, run: &str, decision: &str) -> Result<V
 
 type ArchiveCheck<'a> = &'a dyn Fn(&RunState) -> Result<(), Refusal>;
 
+/// Windows cannot rename a folder while a file in it is open, and the run lock is a file in
+/// the run folder. So on Windows the archive releases the lock before the move.
+const RELEASE_BEFORE_MOVE: bool = cfg!(windows);
+
+/// A failed move of the run folder, and whether the folder moved.
+enum FolderMove {
+    NotMoved(Refusal),
+    Moved,
+}
+
+/// Moves a run folder to `destination` for an archive and returns the run lock at the new place.
+///
+/// The lock order is:
+///
+/// 1. The caller holds the run lock at `source` and has made all archive checks. It has also
+///    made the archive target folder. That folder makes every other archive of the run refuse.
+/// 2. Without `release`, the folder moves while the lock is held. Processes that wait for the
+///    lock then find no run.
+/// 3. With `release`, the holder writes the archive mark into the lock file, releases the lock
+///    and moves the folder. A process that takes the lock in between reads the mark and refuses
+///    without a change. While it holds the lock file open, Windows refuses the move, so the move
+///    tries again for a short time.
+/// 4. After the move, the holder takes the lock at `destination` and removes the mark. If the
+///    move fails, it takes the lock at `source` and removes the mark before the caller removes
+///    the target folder.
+fn move_run_folder(
+    lock: state::RunLock,
+    source: &Path,
+    destination: &Path,
+    release: bool,
+) -> Result<state::RunLock, FolderMove> {
+    if !release {
+        return match std::fs::rename(source, destination) {
+            Ok(()) => Ok(lock),
+            Err(error) => Err(FolderMove::NotMoved(io_error(error))),
+        };
+    }
+    lock.mark_archiving()
+        .map_err(|error| FolderMove::NotMoved(io_error(error)))?;
+    drop(lock);
+    if let Err(error) = rename_when_free(source, destination) {
+        let cleared = state::archive_lock(source).and_then(|lock| {
+            lock.verify_archive(source)?;
+            lock.clear_archiving().map_err(io_error)
+        });
+        let refusal = match cleared {
+            Ok(()) => io_error(error),
+            Err(_) => refused(
+                "confirmation-io",
+                format!(
+                    "Cannot move the run folder {}: {error}. The archive mark stays in its state.lock file.",
+                    source.display()
+                ),
+                format!(
+                    "Make sure no adlc-next operation runs on the run, empty {}, then repeat the archive.",
+                    source.join("state.lock").display()
+                ),
+            ),
+        };
+        return Err(FolderMove::NotMoved(refusal));
+    }
+    let lock = state::archive_lock(destination).map_err(|_| FolderMove::Moved)?;
+    lock.verify_archive(destination)
+        .map_err(|_| FolderMove::Moved)?;
+    lock.clear_archiving().map_err(|_| FolderMove::Moved)?;
+    Ok(lock)
+}
+
+/// Renames `source` and tries again for about one second while another process holds a file
+/// in it open. Windows reports that case as access denied.
+fn rename_when_free(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(source, destination) {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn archive_checked(
     repo: &Repo,
     run: &str,
@@ -2291,10 +2374,22 @@ fn archive_checked(
     let destination = target.join("state");
     // Path-based opens and rename can still race. Unix checks file and directory
     // identities, but std has no openat-based move to close every race.
-    if let Err(error) = std::fs::rename(&source, &destination) {
-        let _ = std::fs::remove_dir(&target);
-        return Err(io_error(error));
-    }
+    let _lock = match move_run_folder(lock, &source, &destination, RELEASE_BEFORE_MOVE) {
+        Ok(lock) => lock,
+        Err(FolderMove::NotMoved(refusal)) => {
+            let _ = std::fs::remove_dir(&target);
+            return Err(refusal);
+        }
+        Err(FolderMove::Moved) => {
+            return Err(recover_archive_move(
+                &source,
+                &target,
+                &destination,
+                false,
+                paths.source,
+            ));
+        }
+    };
     let verify = || -> Result<(), Refusal> {
         if archive_directory(&repo.common_dir.join("adlc-next"))? != paths.base
             || archive_directory(&repo.common_dir.join("adlc-next/runs"))? != paths.runs
@@ -2519,5 +2614,129 @@ mod archive_recovery_tests {
         assert!(!source.exists());
         assert!(destination.join("replacement").exists());
         assert!(original.join("original").exists());
+    }
+}
+
+#[cfg(test)]
+mod archive_move_tests {
+    use super::*;
+    use crate::testutil::temp_dir;
+
+    fn run_folder(name: &str) -> (crate::testutil::Scratch, PathBuf, PathBuf, PathBuf) {
+        let common = temp_dir(name);
+        let source = common.join("adlc-next/runs/T-test");
+        let target = common.join("adlc-next/archive/T-test");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(source.join("state.json"), "{}").unwrap();
+        let destination = target.join("state");
+        (common, source, target, destination)
+    }
+
+    fn lock_text(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("state.lock")).unwrap()
+    }
+
+    #[test]
+    fn the_platform_releases_the_lock_before_the_move_only_on_windows() {
+        assert_eq!(RELEASE_BEFORE_MOVE, cfg!(windows));
+    }
+
+    #[test]
+    fn a_held_move_keeps_the_lock_and_leaves_no_mark() {
+        let (_scratch, source, _, destination) = run_folder("archive-move-held");
+        let lock = state::archive_lock(&source).unwrap();
+        let lock = move_run_folder(lock, &source, &destination, false).unwrap_or_else(|_| {
+            panic!("the move must succeed");
+        });
+        assert!(!source.exists());
+        assert!(destination.join("state.json").exists());
+        assert_eq!(lock_text(&destination), "");
+        drop(lock);
+    }
+
+    #[test]
+    fn a_released_move_holds_the_lock_at_the_destination_and_removes_the_mark() {
+        let (_scratch, source, _, destination) = run_folder("archive-move-released");
+        let lock = state::archive_lock(&source).unwrap();
+        let lock = move_run_folder(lock, &source, &destination, true).unwrap_or_else(|_| {
+            panic!("the move must succeed");
+        });
+        assert!(!source.exists());
+        assert!(destination.join("state.json").exists());
+        assert_eq!(lock_text(&destination), "");
+        let busy = state::try_lock(&destination)
+            .err()
+            .expect("the archive holds the lock");
+        assert_eq!(busy.code, "run-busy");
+        drop(lock);
+        drop(state::lock(&destination).unwrap());
+    }
+
+    #[test]
+    fn a_process_that_takes_the_lock_during_a_released_move_refuses() {
+        let (_scratch, source, _, _) = run_folder("archive-move-mark");
+        let lock = state::archive_lock(&source).unwrap();
+        lock.mark_archiving().unwrap();
+        drop(lock);
+        // The interval between the release and the move.
+        for refusal in [state::lock(&source).err(), state::try_lock(&source).err()] {
+            let refusal = refusal.expect("a marked run must refuse a lock");
+            assert_eq!(refusal.code, "run-busy");
+            assert!(refusal.message.contains("archive"), "{}", refusal.message);
+        }
+        // An archive can still lock the run to finish or undo the move.
+        let lock = state::archive_lock(&source).unwrap();
+        lock.clear_archiving().unwrap();
+        drop(lock);
+        drop(state::lock(&source).unwrap());
+    }
+
+    #[test]
+    fn a_failed_released_move_removes_the_mark_and_keeps_the_folder() {
+        let (_scratch, source, target, _) = run_folder("archive-move-failed");
+        let destination = target.join("missing/state");
+        let lock = state::archive_lock(&source).unwrap();
+        match move_run_folder(lock, &source, &destination, true) {
+            Err(FolderMove::NotMoved(refusal)) => assert_eq!(refusal.code, "confirmation-io"),
+            _ => panic!("the move must fail without a move"),
+        }
+        assert!(source.join("state.json").exists());
+        assert_eq!(lock_text(&source), "");
+        drop(state::lock(&source).unwrap());
+    }
+
+    #[test]
+    fn a_second_archive_refuses_while_the_target_exists() {
+        let (_scratch, source, target, _) = run_folder("archive-move-second");
+        let lock = state::archive_lock(&source).unwrap();
+        lock.mark_archiving().unwrap();
+        drop(lock);
+        // The first archive made the target folder before it released the lock.
+        assert!(target.exists());
+        let repo = Repo {
+            top: source.clone(),
+            common_dir: source.ancestors().nth(3).unwrap().to_path_buf(),
+            branch: None,
+        };
+        let refusal = archive_paths(&repo, "T-test")
+            .err()
+            .expect("the target exists");
+        assert_eq!(refusal.code, "archive-exists");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_to_move_a_folder_with_an_open_lock_file() {
+        let (_scratch, source, _, destination) = run_folder("archive-move-windows");
+        let lock = state::archive_lock(&source).unwrap();
+        let error = std::fs::rename(&source, &destination).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let lock = move_run_folder(lock, &source, &destination, true).unwrap_or_else(|_| {
+            panic!("the released move must succeed on Windows");
+        });
+        assert!(!source.exists());
+        assert_eq!(lock_text(&destination), "");
+        drop(lock);
     }
 }
