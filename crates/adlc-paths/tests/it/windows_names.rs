@@ -1,7 +1,7 @@
 //! Check private spelling helpers without exposing them as public API.
-#[path = "../src/normalise.rs"]
+#[path = "../../src/normalise.rs"]
 mod normalise;
-#[path = "../src/resolve.rs"]
+#[path = "../../src/resolve.rs"]
 mod resolve;
 
 use adlc_paths::decide::{Decision, StepContext, decide};

@@ -1,5 +1,5 @@
 //! The contract states when the personal-settings scan accepts a `git -C` writer in a separate repository.
-//! The behaviour is pinned in `crates/adlc-paths/tests/separate_repository_settings_scan.rs` and
+//! The behaviour is pinned in `crates/adlc-paths/tests/it/separate_repository_settings_scan.rs` and
 //! `crates/adlc-core/tests/tool_before.rs`.
 
 use adlc_conformance::vectors;

@@ -1,6 +1,7 @@
 //! Resolve paths on disk before applying repository-relative rules.
 
-use crate::normalise::{PathError, fold_path_names, normalise};
+// `super`, not `crate`: tests/it/windows_names.rs includes this file beside `normalise`.
+use super::normalise::{PathError, fold_path_names, normalise};
 
 /// Keep the text spelling for frozen rules and every possible written path.
 pub(crate) struct Paths {
