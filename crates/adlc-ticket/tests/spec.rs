@@ -676,6 +676,92 @@ fn pathext_tried() {
         file
     );
 }
+/// A package manager puts an extensionless Unix script next to its `.cmd` shim.
+fn script_and_shim(top: &Path) -> (PathBuf, PathBuf) {
+    let script = top.join("tool");
+    let shim = top.join("tool.cmd");
+    std::fs::write(&script, "#!/bin/sh\necho synthetic\n").unwrap();
+    std::fs::write(&shim, "@echo synthetic\r\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in [&script, &shim] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    (script, shim)
+}
+#[cfg(windows)]
+#[test]
+fn pathext_shim_wins_over_extensionless_script() {
+    let top = scratch();
+    let (_, shim) = script_and_shim(&top);
+    let lookup = Lookup {
+        top: &top,
+        path: Some(top.path.clone().into()),
+        pathext: Some(".COM;.EXE;.BAT;.CMD".into()),
+    };
+    let found = lookup.find("tool run typecheck").unwrap();
+    assert!(
+        found.as_os_str().eq_ignore_ascii_case(shim.as_os_str()),
+        "{found:?}"
+    );
+    // The relative form resolves the same way.
+    let found = lookup.find("./tool run typecheck").unwrap();
+    assert!(
+        found
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with("tool.cmd"),
+        "{found:?}"
+    );
+}
+#[cfg(windows)]
+#[test]
+fn pathext_named_extension_is_kept() {
+    let top = scratch();
+    let (_, shim) = script_and_shim(&top);
+    let lookup = Lookup {
+        top: &top,
+        path: Some(top.path.clone().into()),
+        pathext: Some(".COM;.EXE;.BAT;.CMD".into()),
+    };
+    assert_eq!(lookup.find("tool.cmd run").unwrap(), shim);
+    assert_eq!(lookup.find("tool.CMD run").unwrap(), top.join("tool.CMD"));
+}
+#[cfg(windows)]
+#[test]
+fn pathext_absent_keeps_the_file_as_named() {
+    let top = scratch();
+    let script = top.join("only-script");
+    std::fs::write(&script, "synthetic").unwrap();
+    assert_eq!(
+        Lookup {
+            top: &top,
+            path: Some(top.path.clone().into()),
+            pathext: Some(".CMD".into())
+        }
+        .find("only-script")
+        .unwrap(),
+        script
+    );
+}
+#[cfg(unix)]
+#[test]
+fn unix_runs_the_script_not_the_shim() {
+    let top = scratch();
+    let (script, _) = script_and_shim(&top);
+    assert_eq!(
+        Lookup {
+            top: &top,
+            path: Some(top.path.clone().into()),
+            pathext: Some(".CMD".into())
+        }
+        .find("tool run typecheck")
+        .unwrap(),
+        script
+    );
+}
 #[test]
 fn relative_program_from_top() {
     let top = scratch();

@@ -134,30 +134,45 @@ impl<'a> Lookup<'a> {
         ))
     }
 
+    #[cfg(not(windows))]
     fn candidate(&self, path: &Path) -> Option<PathBuf> {
-        if executable(path) {
+        executable(path).then(|| path.into())
+    }
+
+    /// Windows starts only files with a PATHEXT extension. A package manager installs an
+    /// extensionless Unix script next to its `.cmd` shim, so the shim wins over that script.
+    #[cfg(windows)]
+    fn candidate(&self, path: &Path) -> Option<PathBuf> {
+        let extensions = self
+            .pathext
+            .clone()
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
+        let extensions: Vec<String> = extensions
+            .to_string_lossy()
+            .split(';')
+            .filter(|e| !e.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let listed = path.extension().is_some_and(|found| {
+            extensions.iter().any(|extension| {
+                extension
+                    .strip_prefix('.')
+                    .is_some_and(|extension| found.eq_ignore_ascii_case(extension))
+            })
+        });
+        if listed && executable(path) {
             return Some(path.into());
         }
-        #[cfg(windows)]
-        {
-            let extensions = self
-                .pathext
-                .clone()
-                .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".into());
-            for extension in extensions
-                .to_string_lossy()
-                .split(';')
-                .filter(|e| !e.is_empty())
-            {
-                let mut name = path.as_os_str().to_os_string();
-                name.push(extension);
-                let candidate = PathBuf::from(name);
-                if executable(&candidate) {
-                    return Some(candidate);
-                }
+        for extension in &extensions {
+            let mut name = path.as_os_str().to_os_string();
+            name.push(extension);
+            let candidate = PathBuf::from(name);
+            if executable(&candidate) {
+                return Some(candidate);
             }
         }
-        None
+        // No PATHEXT form exists: keep the file as named.
+        executable(path).then(|| path.into())
     }
 }
 
