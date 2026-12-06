@@ -3069,7 +3069,8 @@ The TypeScript pack names related tests when the selected test command's words e
 
 The words before the runner must be nothing, or one of the pack's `mutation.relatedPrefixes`, such as `npx` or
 `pnpm exec`. The TypeScript pack also accepts `pnpm --dir <dir> exec` and `pnpm -C <dir> exec`, with or without `--`
-after `exec`. It keeps those words and passes the file path relative to `<dir>`.
+after `exec`, and `npm -w <dir> exec --no --`. It keeps those words and passes the file path relative to `<dir>`. For
+`npm -w`, `<dir>` must also be the folder of exactly one listed workspace, as in the workspace rules below.
 
 The folder must be a nonempty relative path without backslashes, NUL, line breaks, or `.` or `..` path components,
 except for a leading `./`. It must not start with `-`. The core strips a leading `./` and trailing `/` before it checks
@@ -3100,14 +3101,38 @@ The related command reaches the runner through the package manager in one of two
   command. npm needs `--` before them. pnpm, yarn and bun need no separator. So `npm test` becomes
   `npm test -- --findRelatedTests <file> --bail`.
 - **Through `exec`.** A script cannot turn `vitest run` into `vitest related`. So the core runs the runner through the
-  manager's `exec`: `npm exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx --no-install`.
+  manager's `exec`: `npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,
+  `yarn exec --` or `bunx --no-install`.
   `--no` and `--no-install` stop npm and bun from fetching a runner that the project lacks. The form's arguments
   follow, then the script's options, which a recheck also keeps at its end. The prefix must be one of the pack's
   `mutation.relatedPrefixes`. The script must have no `pre` or `post` script, because `exec` leaves it out.
 
 A script in another folder, named with `--dir`, `-C`, `--prefix` or `--cwd`, gets the file path relative to that folder,
-with the folder checks above. npm, yarn and bun have no `exec` form for another folder. A command that selects workspaces,
-such as `pnpm --filter web test` or `npm --workspace web test`, names no single script.
+with the folder checks above. So `pnpm -C <dir> test` and `pnpm --dir=<dir> test` run related tests through
+`pnpm --dir <dir> exec`. yarn and bun have no `exec` form for another folder, and npm has one only for a workspace.
+
+A workspace option selects the script's folder too. The core reads the workspace files in the working tree:
+
+| Selected command | Package folder | `exec` form |
+| --- | --- | --- |
+| `npm -w <dir> <script>`, `npm --workspace <dir> <script>`, `npm --workspace=<dir> <script>` | `<dir>`, when it is the folder of exactly one workspace that the root `package.json` `workspaces` lists, as an array or as `{"packages": [...]}` | `npm -w <dir> exec --no --` |
+| `pnpm --filter <name> <script>`, `pnpm -F <name> <script>`, `pnpm --filter=<name> <script>` | The one package whose `package.json` `name` is `<name>`, or ends in `/<name>` after a scope. The packages are the root package and the folders that the `pnpm-workspace.yaml` `packages` list selects. | `pnpm --dir <folder> exec` |
+| `pnpm --filter ./<dir> <script>` | `<dir>`, when it is the folder of exactly one of those packages | `pnpm --dir <dir> exec` |
+
+The core uses the folder only when the match is certain. These cases run the selected command, with a reason:
+
+- The value matches no package or more than one. npm also matches the value as a package name, and a folder also selects
+  each package below it. An npm value must be the folder of the one match.
+- A pnpm filter is a selector, not a plain name or `./<dir>`: for example `...`, `^`, `[<ref>]`, `{<dir>}`, `!` or a glob.
+- The command names more than one workspace, or names a folder option and a workspace.
+- The command runs the script in more than one package or in the root: `-r`, `--recursive`, `--workspaces`, `-ws`,
+  `--include-workspace-root` or `--workspace-root`, or `-w` for pnpm.
+- The command has any other package manager option that the core does not know.
+- A workspace pattern uses negation, `**`, a glob inside a name part, or a form that the core does not read. Each pattern
+  part must be a plain name or `*`. The core reads `pnpm-workspace.yaml` only as a top-level `packages:` key with
+  `- <pattern>` items.
+- A path that a pattern reaches is a symbolic link, or a package's `package.json` is no regular JSON file.
+- The mutated file is outside the selected folder.
 
 In each of these cases, and when any check fails, the mutant runs the selected command. The one-off mutation reply has no
 run base, so it names no related tests through a script. The checks are in
@@ -17343,7 +17368,8 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | `files` | The frozen test files that the runner must report. |
 
 The core holds no runner name. The prefixes of the TypeScript pack are `node`, `npx`, `npx --no-install`, `bunx`,
-`npm exec --`, `pnpm exec`, `pnpm --dir <dir> exec`, `pnpm -C <dir> exec` and `yarn exec --`. Each pnpm prefix also
+`npm exec --`, `npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,
+`pnpm -C <dir> exec` and `yarn exec --`. Each pnpm prefix also
 counts with `--` after `exec`. `yarn exec` without `--` is no prefix, because yarn then reads the appended options
 itself.
 

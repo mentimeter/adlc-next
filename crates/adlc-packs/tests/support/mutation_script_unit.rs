@@ -463,3 +463,476 @@ fn related_unavailable_vectors_hold() {
         );
     }
 }
+
+/// Why the mutants of `file` run the selected command, or `None` when `file` has a plan.
+fn why(top: &Path, base: &str, selected: &str, file: &str) -> Option<&'static str> {
+    let (plans, why) = plans(
+        top,
+        Some(base),
+        manifest::builtin().unwrap(),
+        selected,
+        &mutants(&[file]),
+    );
+    assert_eq!(plans.contains_key(file), why.is_none(), "{selected}");
+    why
+}
+
+fn named(name: &str, scripts: serde_json::Value) -> String {
+    json!({"name":name,"private":true,"scripts":scripts}).to_string()
+}
+
+const SOURCE: &str = "export const answer = 42;\n";
+
+/// A workspace with `packages/web` (named `web`), `packages/api` (named `@acme/api`), and
+/// `other`, which no pattern lists. `root` is the root `package.json`.
+fn workspace_repo(label: &str, root: &str, extra: &[(&str, &str)]) -> (Scratch, String) {
+    let mut files = vec![
+        ("package.json", root.to_owned()),
+        (
+            "packages/web/package.json",
+            named(
+                "web",
+                json!({"test":"vitest run --passWithNoTests","jest":"jest"}),
+            ),
+        ),
+        ("packages/web/src/a.ts", SOURCE.to_owned()),
+        (
+            "packages/api/package.json",
+            named("@acme/api", json!({"test":"jest --ci"})),
+        ),
+        ("packages/api/src/b.ts", SOURCE.to_owned()),
+        (
+            "other/package.json",
+            named("other", json!({"test":"vitest run"})),
+        ),
+        ("other/c.ts", SOURCE.to_owned()),
+    ];
+    files.extend(extra.iter().map(|(path, text)| (*path, (*text).to_owned())));
+    let files = files
+        .iter()
+        .map(|(path, text)| (*path, text.as_str()))
+        .collect::<Vec<_>>();
+    repo(label, &files)
+}
+
+const WEB: &str = "packages/web/src/a.ts";
+const API: &str = "packages/api/src/b.ts";
+
+#[test]
+fn an_npm_workspace_script_runs_related_tests_in_the_listed_workspace() {
+    for (label, workspaces) in [
+        ("npm-workspace-array", json!(["packages/*"])),
+        (
+            "npm-workspace-object",
+            json!({"packages":["./packages/*/"]}),
+        ),
+        (
+            "npm-workspace-literal",
+            json!(["packages/web", "packages/api"]),
+        ),
+    ] {
+        let root = json!({"name":"root","private":true,"workspaces":workspaces}).to_string();
+        let (scratch, base) = workspace_repo(label, &root, &[]);
+        let top = &scratch.path;
+        let form = "npm -w packages/web exec --no -- vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
+        for selected in [
+            "npm -w packages/web test",
+            "npm --workspace packages/web test",
+            "npm --workspace=packages/web test",
+            "npm -w ./packages/web/ run test",
+            "npm test -w packages/web",
+        ] {
+            assert_eq!(
+                related(top, &base, selected, WEB).as_deref(),
+                Some(form),
+                "{label}: {selected}"
+            );
+        }
+        // Arguments through the script keep the selected command.
+        assert_eq!(
+            related(top, &base, "npm -w packages/api test", API).as_deref(),
+            Some("npm -w packages/api test -- --findRelatedTests src/b.ts --bail"),
+            "{label}"
+        );
+        // The direct `exec` form needs the same proof.
+        assert_eq!(
+            related(
+                top,
+                &base,
+                "npm -w packages/web exec --no -- vitest run",
+                WEB
+            )
+            .as_deref(),
+            Some(
+                "npm -w packages/web exec --no -- vitest related src/a.ts --run --bail=1 --isolate"
+            ),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn an_npm_workspace_that_is_not_certain_runs_the_selected_command() {
+    let root = json!({"name":"root","private":true,"workspaces":["packages/*"]}).to_string();
+    let (scratch, base) = workspace_repo("npm-workspace-unsure", &root, &[]);
+    let top = &scratch.path;
+    for (selected, file, expected) in [
+        // A parent folder selects every workspace below it.
+        (
+            "npm -w packages test",
+            WEB,
+            "the workspace value matches no workspace package or more than one",
+        ),
+        // A folder that no pattern lists.
+        (
+            "npm -w other test",
+            "other/c.ts",
+            "the workspace value matches no workspace package or more than one",
+        ),
+        (
+            "npm -w packages/web/src test",
+            WEB,
+            "the workspace value matches no workspace package or more than one",
+        ),
+        // A package name is no folder.
+        (
+            "npm -w web test",
+            WEB,
+            "the npm workspace value is not the folder of exactly one listed workspace",
+        ),
+        (
+            "npm -w ../packages/web test",
+            WEB,
+            "the npm workspace value is not the folder of exactly one listed workspace",
+        ),
+        (
+            "npm -w packages/web -w packages/api test",
+            WEB,
+            "the test command names more than one workspace filter",
+        ),
+        (
+            "npm --workspaces test",
+            WEB,
+            "the test command runs the script in more than one package",
+        ),
+        (
+            "npm -ws test",
+            WEB,
+            "the test command runs the script in more than one package",
+        ),
+        (
+            "npm -w packages/web --include-workspace-root test",
+            WEB,
+            "the test command runs the script in more than one package",
+        ),
+        (
+            "npm -w packages/web --loglevel warn test",
+            WEB,
+            "the test command has a package manager option that the core does not know",
+        ),
+        (
+            "npm -w packages/web --prefix packages/web test",
+            WEB,
+            "the test command names both a folder and a workspace",
+        ),
+        (
+            "npm -w packages/web test",
+            "other/c.ts",
+            "the file is not inside the folder that the test command names",
+        ),
+        (
+            "npm -w packages exec --no -- vitest run",
+            WEB,
+            "the workspace value matches no workspace package or more than one",
+        ),
+    ] {
+        assert_eq!(
+            why(top, &base, selected, file),
+            Some(expected),
+            "{selected}"
+        );
+    }
+}
+
+#[test]
+fn npm_workspace_patterns_that_the_core_does_not_read_run_the_selected_command() {
+    let pattern = "a workspace pattern uses negation or a form that the core does not read";
+    let listed =
+        "the root `package.json` has no `workspaces` list of folder patterns that the core reads";
+    for (label, workspaces, expected) in [
+        (
+            "npm-negation",
+            json!(["packages/*", "!packages/api"]),
+            pattern,
+        ),
+        ("npm-globstar", json!(["packages/**"]), pattern),
+        ("npm-partial-glob", json!(["packages/w*"]), pattern),
+        ("npm-braces", json!(["packages/{web,api}"]), pattern),
+        ("npm-parent", json!(["../packages/*"]), pattern),
+        ("npm-none", serde_json::Value::Null, listed),
+        ("npm-not-strings", json!([1]), listed),
+        ("npm-no-packages", json!({"nohoist":["**"]}), listed),
+    ] {
+        let root = json!({"name":"root","private":true,"workspaces":workspaces}).to_string();
+        let (scratch, base) = workspace_repo(label, &root, &[]);
+        assert_eq!(
+            why(&scratch.path, &base, "npm -w packages/web test", WEB),
+            Some(expected),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_workspace_pattern_through_a_symbolic_link_runs_the_selected_command() {
+    let root = json!({"name":"root","private":true,"workspaces":["packages/*"]}).to_string();
+    let (scratch, base) = workspace_repo("npm-workspace-link", &root, &[]);
+    let top = &scratch.path;
+    std::os::unix::fs::symlink(top.join("other"), top.join("packages/linked")).unwrap();
+    assert_eq!(
+        why(top, &base, "npm -w packages/web test", WEB),
+        Some("the core cannot read the `package.json` of each workspace package")
+    );
+}
+
+#[test]
+fn a_pnpm_folder_option_runs_related_tests_in_that_folder() {
+    let root = package(json!({}));
+    let (scratch, base) = workspace_repo("pnpm-folder-forms", &root, &[]);
+    let top = &scratch.path;
+    let form = "pnpm --dir packages/web exec vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
+    for selected in [
+        "pnpm -C packages/web test",
+        "pnpm --dir packages/web test",
+        "pnpm --dir=packages/web test",
+        "pnpm --dir=./packages/web/ run test",
+    ] {
+        assert_eq!(
+            related(top, &base, selected, WEB).as_deref(),
+            Some(form),
+            "{selected}"
+        );
+    }
+    assert_eq!(
+        related(top, &base, "pnpm -C packages/api test", API).as_deref(),
+        Some("pnpm -C packages/api test --findRelatedTests src/b.ts --bail")
+    );
+    assert_eq!(
+        why(top, &base, "pnpm -C packages/web test", "other/c.ts"),
+        Some("the file is not inside the folder that the test command names")
+    );
+}
+
+const PNPM_WORKSPACE: &str = "# The packages of the fixture.\npackages:\n  - 'packages/*'\n  - \"tools\"\n\ncatalog:\n  vitest: ^3.0.0\n";
+
+#[test]
+fn a_pnpm_filter_runs_related_tests_in_the_one_package_it_names() {
+    let root = named("root", json!({}));
+    let (scratch, base) = workspace_repo(
+        "pnpm-filter-forms",
+        &root,
+        &[("pnpm-workspace.yaml", PNPM_WORKSPACE)],
+    );
+    let top = &scratch.path;
+    let form = "pnpm --dir packages/web exec vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
+    for selected in [
+        "pnpm --filter web test",
+        "pnpm -F web test",
+        "pnpm --filter=web test",
+        "pnpm --filter ./packages/web test",
+        "pnpm --filter=./packages/web/ run test",
+        "CI=1 pnpm -F web test",
+    ] {
+        let expected = if selected.starts_with("CI=1 ") {
+            format!("CI=1 {form}")
+        } else {
+            form.to_owned()
+        };
+        assert_eq!(
+            related(top, &base, selected, WEB).as_deref(),
+            Some(expected.as_str()),
+            "{selected}"
+        );
+    }
+    // A plain name also matches the last part of a scoped name, as pnpm does.
+    for selected in ["pnpm -F api test", "pnpm --filter @acme/api test"] {
+        assert_eq!(
+            related(top, &base, selected, API).as_deref(),
+            Some(format!("{selected} --findRelatedTests src/b.ts --bail").as_str()),
+            "{selected}"
+        );
+    }
+    // The script in the package's folder is the one that runs.
+    assert_eq!(
+        related(top, &base, "pnpm -F web jest", WEB).as_deref(),
+        Some("pnpm -F web jest --findRelatedTests src/a.ts --bail")
+    );
+}
+
+#[test]
+fn a_pnpm_filter_that_is_not_certain_runs_the_selected_command() {
+    let root = named("root", json!({}));
+    let (scratch, base) = workspace_repo(
+        "pnpm-filter-unsure",
+        &root,
+        &[
+            ("pnpm-workspace.yaml", PNPM_WORKSPACE),
+            ("tools/package.json", &named("dup", json!({"test":"jest"}))),
+            (
+                "packages/dup/package.json",
+                &named("@other/dup", json!({"test":"jest"})),
+            ),
+        ],
+    );
+    let top = &scratch.path;
+    let selector = "the workspace filter is a selector, not one plain package name or `./` folder";
+    let not_one = "the workspace value matches no workspace package or more than one";
+    for (selected, file, expected) in [
+        ("pnpm --filter web... test", WEB, selector),
+        ("pnpm --filter ...web test", WEB, selector),
+        ("pnpm --filter web^... test", WEB, selector),
+        ("pnpm --filter '{packages/web}' test", WEB, selector),
+        ("pnpm --filter '!api' test", WEB, selector),
+        ("pnpm --filter 'we*' test", WEB, selector),
+        ("pnpm --filter '[origin/main]' test", WEB, selector),
+        ("pnpm --filter packages/web test", WEB, selector),
+        ("pnpm --filter ../web test", WEB, selector),
+        ("pnpm --filter nope test", WEB, not_one),
+        // `dup` names one package and is the last part of another.
+        ("pnpm --filter dup test", "tools/x.ts", not_one),
+        // A folder that selects more than one package.
+        ("pnpm --filter ./packages test", WEB, not_one),
+        // A folder that no pattern lists.
+        ("pnpm --filter ./other test", "other/c.ts", not_one),
+        (
+            "pnpm --filter web --filter api test",
+            WEB,
+            "the test command names more than one workspace filter",
+        ),
+        (
+            "pnpm -r test",
+            WEB,
+            "the test command runs the script in more than one package",
+        ),
+        (
+            "pnpm --recursive --filter web test",
+            WEB,
+            "the test command runs the script in more than one package",
+        ),
+        (
+            "pnpm --filter web --include-workspace-root test",
+            WEB,
+            "the test command runs the script in more than one package",
+        ),
+        (
+            "pnpm --filter web --workspace-concurrency 1 test",
+            WEB,
+            "the test command has a package manager option that the core does not know",
+        ),
+        (
+            "pnpm --filter web -C packages/web test",
+            WEB,
+            "the test command names both a folder and a workspace",
+        ),
+        (
+            "pnpm --filter web test",
+            "other/c.ts",
+            "the file is not inside the folder that the test command names",
+        ),
+    ] {
+        assert_eq!(
+            why(top, &base, selected, file),
+            Some(expected),
+            "{selected}"
+        );
+    }
+    // The direct `exec` form with a filter is no related prefix.
+    assert_eq!(
+        related(top, &base, "pnpm --filter web exec vitest run", WEB),
+        None
+    );
+}
+
+#[test]
+fn pnpm_workspace_files_that_the_core_does_not_read_run_the_selected_command() {
+    let pattern = "a workspace pattern uses negation or a form that the core does not read";
+    let listed = "the repository top has no `pnpm-workspace.yaml` with a `packages` list that the core reads";
+    for (label, yaml, expected) in [
+        (
+            "pnpm-negation",
+            Some("packages:\n  - 'packages/*'\n  - '!packages/api'\n"),
+            pattern,
+        ),
+        (
+            "pnpm-globstar",
+            Some("packages:\n  - 'packages/**'\n"),
+            pattern,
+        ),
+        ("pnpm-flow", Some("packages: ['packages/*']\n"), listed),
+        (
+            "pnpm-nested",
+            Some("packages:\n  - - 'packages/*'\n"),
+            listed,
+        ),
+        (
+            "pnpm-mapping",
+            Some("packages:\n  web: packages/web\n"),
+            listed,
+        ),
+        (
+            "pnpm-escape",
+            Some("packages:\n  - \"packages/\\x2a\"\n"),
+            listed,
+        ),
+        ("pnpm-empty", Some("packages:\ncatalog: {}\n"), listed),
+        (
+            "pnpm-twice",
+            Some("packages:\n  - 'packages/*'\npackages:\n  - 'tools'\n"),
+            listed,
+        ),
+        ("pnpm-missing", None, listed),
+    ] {
+        let mut extra = Vec::new();
+        if let Some(yaml) = yaml {
+            extra.push(("pnpm-workspace.yaml", yaml));
+        }
+        let (scratch, base) = workspace_repo(label, &named("root", json!({})), &extra);
+        assert_eq!(
+            why(&scratch.path, &base, "pnpm --filter web test", WEB),
+            Some(expected),
+            "{label}"
+        );
+    }
+    // A sequence at the key's own indent is a list too.
+    let (scratch, base) = workspace_repo(
+        "pnpm-flat-list",
+        &named("root", json!({})),
+        &[("pnpm-workspace.yaml", "packages:\n- packages/*\n")],
+    );
+    assert_eq!(
+        why(&scratch.path, &base, "pnpm --filter web test", WEB),
+        None
+    );
+}
+
+#[test]
+fn a_workspace_command_without_a_run_base_names_its_reason() {
+    let root = named("root", json!({}));
+    let (scratch, _) = workspace_repo(
+        "pnpm-filter-no-base",
+        &root,
+        &[("pnpm-workspace.yaml", PNPM_WORKSPACE)],
+    );
+    let (plans, why) = plans(
+        &scratch.path,
+        None,
+        manifest::builtin().unwrap(),
+        "pnpm --filter web test",
+        &mutants(&[WEB]),
+    );
+    assert!(plans.is_empty(), "{plans:?}");
+    assert_eq!(
+        why,
+        Some("the one-off reply has no run base to check the package script")
+    );
+}

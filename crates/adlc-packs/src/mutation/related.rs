@@ -308,6 +308,12 @@ fn plan_file(
     script: Option<(&manifest::RelatedForm, &[String])>,
 ) -> Result<Planned, Why> {
     let (start, rule, dir, mut trailing) = form(pack, &words[program..]).ok_or(NO_FORM)?;
+    // `npm -w <dir> exec` runs in `<dir>` only when `<dir>` is one listed workspace.
+    if let Some(dir) = dir
+        && program_name(&words[program].text) == "npm"
+    {
+        super::workspace::npm_folder(top, dir)?;
+    }
     if let Some((expected, options)) = script {
         if !std::ptr::eq(rule, expected) {
             return Err(NO_FORM);
@@ -412,6 +418,8 @@ struct ScriptRun {
     /// Whether the `package.json` has a `pre` or `post` script for this script. The package
     /// manager runs them around the script, so a run without the script would leave them out.
     hooks: bool,
+    /// Whether npm selected the folder as a listed workspace, with `-w` or `--workspace`.
+    npm_workspace: bool,
 }
 
 /// The script run of `selected`, or `None` when the core cannot prove its text plain. The
@@ -419,7 +427,10 @@ struct ScriptRun {
 /// the script, the text is the same at the run base and in the working tree, and it holds
 /// only plain words. The text must also set no variables.
 fn script_run(top: &Path, base: &str, selected: &str) -> Result<ScriptRun, Why> {
-    let script = test_proof::script_of(selected).ok_or(NO_FORM)?;
+    let (script, npm_workspace) = match super::workspace::script(top, selected) {
+        Some(workspace) => workspace.map(|workspace| (workspace.script, workspace.npm))?,
+        None => (test_proof::script_of(selected).ok_or(NO_FORM)?, false),
+    };
     let separator = script
         .pass_through()
         .ok_or("the package manager does not pass arguments through to the script")?;
@@ -454,6 +465,7 @@ fn script_run(top: &Path, base: &str, selected: &str) -> Result<ScriptRun, Why> 
         words,
         folder,
         hooks,
+        npm_workspace,
     })
 }
 
@@ -551,6 +563,7 @@ fn script_plan(
         ("npm", "") => vec![manager, "exec", "--no", "--"],
         ("pnpm", "") => vec![manager, "exec"],
         ("pnpm", folder) => vec![manager, "--dir", folder, "exec"],
+        ("npm", folder) if run.npm_workspace => vec![manager, "-w", folder, "exec", "--no", "--"],
         ("yarn", "") => vec![manager, "exec", "--"],
         ("bun", "") if manager == "bun" => vec!["bunx", "--no-install"],
         _ => return Err("the package manager has no `exec` form that runs in the script's folder"),
@@ -635,7 +648,9 @@ pub(crate) fn plans(
         let through_script = script
             .get_or_insert_with(|| match base {
                 Some(base) => script_run(top, base, selected),
-                None if test_proof::script_of(selected).is_some() => {
+                None if test_proof::script_of(selected).is_some()
+                    || super::workspace::selects(selected) =>
+                {
                     Err("the one-off reply has no run base to check the package script")
                 }
                 None => Err(NO_FORM),
