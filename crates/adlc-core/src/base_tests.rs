@@ -10,6 +10,7 @@
 //! read it.
 use crate::git::Repo;
 use adlc_packs::command::{Exit, Kind, Limits};
+use adlc_packs::test_targets::CargoProgress;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,6 +22,8 @@ const LOG: &str = "base-tests.log";
 const SCHEMA: &str = "adlc.base-tests/1";
 /// The doctor flag that runs the base tests.
 pub(crate) const FLAG: &str = "--run-base-tests";
+/// The doctor flag that limits the base tests to the test command for a change to a path.
+pub(crate) const SCOPE_FLAG: &str = "--scope";
 
 /// How the base test run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +75,14 @@ pub struct BaseRun {
     /// The Node major version that a failed test said it needs, when the log holds the
     /// message of a test that checks the Node version (`needs Node <n> or newer`).
     pub needs_node: Option<u64>,
+    /// The paths of `--scope`, when they selected a `test.scopes` command and not
+    /// `test.command`. Such a run tested only that scope.
+    pub paths: Option<Vec<String>>,
+}
+
+/// Whether `path` can stand in a record and inside backticks in a notice.
+fn scope_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 500 && !path.chars().any(|ch| ch == '`' || ch.is_control())
 }
 
 impl BaseRun {
@@ -91,6 +102,7 @@ impl BaseRun {
                 .map(|(target, package)| json!({"target": target, "package": package}))
                 .collect::<Vec<_>>(),
             "needs_node": self.needs_node,
+            "paths": self.paths,
         })
     }
 
@@ -135,6 +147,21 @@ impl BaseRun {
             Value::Null => None,
             major => Some(major.as_u64().filter(|major| *major <= 999)?),
         };
+        // Older records have no `paths`: they ran `test.command`.
+        let paths = match &value["paths"] {
+            Value::Null => None,
+            Value::Array(items) if !items.is_empty() && items.len() <= 64 => Some(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.as_str()
+                            .filter(|path| scope_path(path))
+                            .map(str::to_string)
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            _ => return None,
+        };
         let command = value["command"].as_str()?;
         if command.is_empty() || command.len() > 1000 || command.chars().any(char::is_control) {
             return None;
@@ -152,6 +179,7 @@ impl BaseRun {
             failed,
             packages,
             needs_node,
+            paths,
         })
     }
 
@@ -255,19 +283,47 @@ fn not_run(what: &str, fix: &str) -> String {
 
 /// The line that doctor prints before the command starts, so the owner knows what they
 /// wait for and for how long at most.
-fn start_line(command: &str, commit: &str, limit: Duration, last: Option<&BaseRun>) -> String {
+fn start_line(
+    command: &str,
+    commit: &str,
+    limit: Duration,
+    last: Option<&BaseRun>,
+    scope: &[String],
+) -> String {
     let last = last.map_or_else(String::new, |last| {
         format!(" The last base test run here took {}.", took(last.seconds))
     });
+    let change = if scope.is_empty() {
+        String::new()
+    } else {
+        format!(" for a change to {}", backticked(scope))
+    };
     format!(
-        "base-tests: running `{command}` once on HEAD ({}), as build runs it. It stops at the build step limit of {}.{last}",
+        "base-tests: running `{command}` once on HEAD ({}), as build runs it{change}. It stops at the build step limit of {}.{last}",
         &commit[..12],
         took(limit.as_secs())
     )
 }
 
-/// The line that doctor prints for the finished run.
-fn result_line(run: &BaseRun, log: &Path) -> String {
+/// How far a stopped command got, as sentences for the doctor line.
+fn progress_text(progress: &CargoProgress) -> String {
+    let Some(last) = &progress.last_started else {
+        return "The output named no Cargo test target that started, so the core cannot say how far the tests got.".into();
+    };
+    let failed = if progress.failed {
+        "a test failed before the stop"
+    } else {
+        "no failed test was seen before the stop"
+    };
+    format!(
+        "The last test target that started was `{last}`. {} of {} started test targets finished, and {failed}.",
+        progress.finished, progress.started
+    )
+}
+
+/// The line that doctor prints for the finished run. `progress` is how far a stopped
+/// command got.
+fn result_line(run: &BaseRun, log: &Path, progress: &CargoProgress) -> String {
     let at = format!("in {} on {}", took(run.seconds), run.short_commit());
     let log = log.display();
     match (run.outcome, run.named_failures()) {
@@ -293,49 +349,100 @@ fn result_line(run: &BaseRun, log: &Path) -> String {
                 run.exit.unwrap_or_default()
             )
         }
-        (Outcome::Stopped, _) => format!(
-            "base-tests: stopped {at}: the command hit its time limit or ended by a signal, so the tests after the stop never ran. A build step has the same limit. Check: read the log {log}"
-        ),
+        (Outcome::Stopped, _) => {
+            let smaller = if run.paths.is_none() {
+                format!(
+                    " To test only what build runs for a change, run adlc-next doctor {FLAG} {SCOPE_FLAG} <path>."
+                )
+            } else {
+                String::new()
+            };
+            format!(
+                "base-tests: stopped {at}: the command hit its time limit or ended by a signal, so the tests after the stop never ran. {} A build step has the same limit.{smaller} Check: read the log {log}",
+                progress_text(progress)
+            )
+        }
     }
 }
 
 /// Runs the build test command once on the tree at HEAD and records the result, for
-/// `doctor --run-base-tests`. Writes the start line before the command runs.
-pub(crate) fn doctor(repo: &Repo, out: &mut impl std::io::Write) -> std::io::Result<()> {
+/// `doctor --run-base-tests`. With `scope` paths, it runs the test command that build
+/// selects for a change to those paths instead. Writes the start line before the command
+/// runs.
+pub(crate) fn doctor(
+    repo: &Repo,
+    scope: &[String],
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
     // A core that runs inside another core's heavy check takes no machine lock (§13).
     // scratch: allow: the machine lock lives in the system temporary folder; no test folder.
     let locks = (!crate::machine_lock::inherited()).then(std::env::temp_dir);
-    doctor_with_limit(repo, adlc_packs::steps::STEP_BUDGET, locks.as_deref(), out)
+    doctor_with_limit(
+        repo,
+        scope,
+        adlc_packs::steps::STEP_BUDGET,
+        locks.as_deref(),
+        out,
+    )
+}
+
+/// The commands to run, in order, and the scope paths when a `test.scopes` command was
+/// selected. The selection is the one that build makes for a change to `scope`.
+fn commands(repo: &Repo, scope: &[String]) -> Result<(Vec<String>, Option<Vec<String>>), String> {
+    let missing = || {
+        not_run(
+            "the repository sets no test command",
+            "set test.command in .adlc/config.json",
+        )
+    };
+    let refused =
+        |error: adlc_packs::PackError| not_run(error.message.trim_end_matches('.'), &error.next);
+    if scope.is_empty() {
+        return match adlc_packs::config::test_command(&repo.top) {
+            Ok(Some(command)) => Ok((vec![command], None)),
+            Ok(None) => Err(missing()),
+            Err(error) => Err(refused(error)),
+        };
+    }
+    if !scope.iter().all(|path| scope_path(path)) {
+        return Err(not_run(
+            &format!(
+                "a {SCOPE_FLAG} path is empty, longer than 500 bytes, or holds a backtick or a control character"
+            ),
+            &format!("name each path in the repository after {SCOPE_FLAG}"),
+        ));
+    }
+    match adlc_packs::config::select_test_command(&repo.top, scope) {
+        Ok(Some(selected)) => {
+            let paths = selected.paths.is_some().then(|| scope.to_vec());
+            let commands = selected
+                .commands()
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            Ok((commands, paths))
+        }
+        Ok(None) => Err(missing()),
+        Err(error) => Err(refused(error)),
+    }
 }
 
 /// `locks` is the folder of the machine-wide lock of heavy steps, or `None` to run
 /// without it.
 fn doctor_with_limit(
     repo: &Repo,
+    scope: &[String],
     limit: Duration,
     locks: Option<&Path>,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
-    let command = match adlc_packs::config::test_command(&repo.top) {
-        Ok(Some(command)) => command,
-        Ok(None) => {
-            return writeln!(
-                out,
-                "{}",
-                not_run(
-                    "the repository sets no test command",
-                    "set test.command in .adlc/config.json"
-                )
-            );
-        }
-        Err(error) => {
-            return writeln!(
-                out,
-                "{}",
-                not_run(error.message.trim_end_matches('.'), &error.next)
-            );
-        }
+    let (commands, paths) = match commands(repo, scope) {
+        Ok(selected) => selected,
+        Err(line) => return writeln!(out, "{line}"),
     };
+    // Several selected scope commands run as build runs them: in order, and the first that
+    // does not pass ends the run.
+    let command = commands.join(" && ");
     let Ok(head) = adlc_evidence::subject(&repo.top, "HEAD", None) else {
         return writeln!(
             out,
@@ -395,26 +502,60 @@ fn doctor_with_limit(
     writeln!(
         out,
         "{}",
-        start_line(&command, &head.git_commit, limit, read(&record).as_ref())
+        start_line(
+            &command,
+            &head.git_commit,
+            limit,
+            read(&record).as_ref(),
+            scope
+        )
     )?;
     out.flush()?;
     let _ = std::fs::remove_file(&log);
-    let limits = Limits {
-        kind: Kind::Test,
-        id: "base-tests".into(),
-        timeout: limit,
-        tail_bytes: 64 * 1024,
-        log: Some(log.clone()),
-    };
-    let ran = match adlc_packs::command::run_test(&repo.top, &command, &limits) {
-        Ok(ran) => ran,
-        Err(error) => {
-            return writeln!(
-                out,
-                "{}",
-                not_run(error.message.trim_end_matches('.'), &error.next)
-            );
+    let started = std::time::Instant::now();
+    let mut last = None;
+    for (index, one) in commands.iter().enumerate() {
+        // Each later command writes its own log, which goes at the end of the shared one.
+        let own_log = if index == 0 {
+            log.clone()
+        } else {
+            dir.join(format!("base-tests-{}.log", index + 1))
+        };
+        let limits = Limits {
+            kind: Kind::Test,
+            id: "base-tests".into(),
+            timeout: limit.saturating_sub(started.elapsed()),
+            tail_bytes: 64 * 1024,
+            log: Some(own_log.clone()),
+        };
+        let ran = match adlc_packs::command::run_test_with_progress(&repo.top, one, &limits) {
+            Ok(ran) => ran,
+            Err(error) => {
+                return writeln!(
+                    out,
+                    "{}",
+                    not_run(error.message.trim_end_matches('.'), &error.next)
+                );
+            }
+        };
+        if index > 0 {
+            if let Ok(bytes) = std::fs::read(&own_log) {
+                use std::io::Write as _;
+                let _ = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&log)
+                    .and_then(|mut file| file.write_all(&bytes));
+            }
+            let _ = std::fs::remove_file(&own_log);
         }
+        let passed = ran.0.passed();
+        last = Some((one, ran));
+        if !passed {
+            break;
+        }
+    }
+    let Some((ended, (ran, progress))) = last else {
+        return Ok(());
     };
     // The result is for the tree at HEAD only when HEAD stayed put while the tests ran.
     match adlc_evidence::subject(&repo.top, "HEAD", None) {
@@ -438,7 +579,7 @@ fn doctor_with_limit(
     };
     let failed = match outcome {
         Outcome::Passed => Some(Vec::new()),
-        Outcome::Failed => adlc_packs::test_targets::cargo_failed_test_targets(&command, &ran.tail)
+        Outcome::Failed => adlc_packs::test_targets::cargo_failed_test_targets(ended, &ran.tail)
             .filter(|names| {
                 names
                     .iter()
@@ -470,10 +611,11 @@ fn doctor_with_limit(
         command,
         outcome,
         exit,
-        seconds: ran.took.as_secs(),
+        seconds: started.elapsed().as_secs(),
         failed,
         packages,
         needs_node,
+        paths,
     };
     if let Err(error) = std::fs::create_dir_all(&dir)
         .and_then(|()| std::fs::write(&record, run.to_json().to_string()))
@@ -484,7 +626,7 @@ fn doctor_with_limit(
             record.display()
         );
     }
-    writeln!(out, "{}", result_line(&run, &log))
+    writeln!(out, "{}", result_line(&run, &log, &progress))
 }
 
 /// At `start`: copies the shared record into the run folder when its tree is the tree of
@@ -566,8 +708,21 @@ pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
         (Outcome::Passed, _) => &[],
         (Outcome::Failed, Some(failed)) => failed,
     };
+    // A run of one scope cannot say that a test did not fail: it may not have run it.
+    let only_scope = run.paths.as_ref().map(|paths| {
+        format!(
+            "It ran only `{}`, the test command for a change to {}, so the core cannot say whether",
+            run.command,
+            backticked(paths)
+        )
+    });
     // A failed unit test has no integration test target that the record can name.
     if untouched.is_empty() {
+        if let Some(only_scope) = &only_scope
+            && run.outcome == Outcome::Passed
+        {
+            return format!("{ran} passed. {only_scope} these tests failed there.");
+        }
         return if run.outcome == Outcome::Passed {
             format!(
                 "{ran} passed, so these tests did not fail there. Something since the base, such as the change, can cause the failure."
@@ -582,6 +737,19 @@ pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
         .iter()
         .cloned()
         .partition(|target| failed.contains(target));
+    if let Some(only_scope) = &only_scope
+        && !new.is_empty()
+    {
+        let failed_too = if before.is_empty() {
+            String::new()
+        } else {
+            format!(" It failed in {} too.", backticked(&before))
+        };
+        return format!(
+            "{ran} did not name {} as failed.{failed_too} {only_scope} they failed there.",
+            backticked(&new)
+        );
+    }
     match (before.is_empty(), new.is_empty()) {
         (false, true) => format!(
             "{ran} failed in the same tests: {}. They failed before the change.",
@@ -621,6 +789,7 @@ mod tests {
             failed: failed.map(|names| names.iter().map(|name| name.to_string()).collect()),
             packages: Vec::new(),
             needs_node: None,
+            paths: None,
         }
     }
 
@@ -781,7 +950,7 @@ mod tests {
             "{notice}"
         );
         assert!(!notice.contains("Node"), "{notice}");
-        let line = result_line(&run, Path::new("base-tests.log"));
+        let line = result_line(&run, Path::new("base-tests.log"), &CargoProgress::default());
         assert!(
             line.contains("test targets `-p adlc-conformance --test core`, `report` already fail"),
             "{line}"
@@ -797,7 +966,7 @@ mod tests {
             notice.contains("Its log says a test needs Node 24 or newer, so the cause can be the Node version on this machine and not the code"),
             "{notice}"
         );
-        let line = result_line(&run, Path::new("base-tests.log"));
+        let line = result_line(&run, Path::new("base-tests.log"), &CargoProgress::default());
         assert!(
             line.contains("The log says a test needs Node 24 or newer, so the cause can be the Node version on this machine and not the code. Fix: install Node 24 or newer and put it first on PATH"),
             "{line}"
@@ -808,7 +977,11 @@ mod tests {
         );
         let mut unnamed = record(Outcome::Failed, None);
         unnamed.needs_node = Some(24);
-        let line = result_line(&unnamed, Path::new("base-tests.log"));
+        let line = result_line(
+            &unnamed,
+            Path::new("base-tests.log"),
+            &CargoProgress::default(),
+        );
         assert!(line.contains("needs Node 24 or newer"), "{line}");
         assert!(line.contains("Check: read the log"), "{line}");
     }
@@ -821,11 +994,16 @@ mod tests {
     /// A repository whose committed test command is `command`, with `script` as the
     /// executable file `cargo` at its root.
     fn repo_with(label: &str, command: &str, script: &str) -> (crate::testutil::Scratch, Repo) {
+        repo_with_test(label, json!({ "command": command }), script)
+    }
+
+    /// As [`repo_with`], with `test` as the whole `test` setting.
+    fn repo_with_test(label: &str, test: Value, script: &str) -> (crate::testutil::Scratch, Repo) {
         let top = crate::testutil::temp_repo(label);
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
-            json!({"test":{"command":command}}).to_string(),
+            json!({ "test": test }).to_string(),
         )
         .unwrap();
         std::fs::write(top.join("cargo"), script).unwrap();
@@ -847,8 +1025,18 @@ mod tests {
     }
 
     fn doctor_lines_with(repo: &Repo, limit: Duration, locks: Option<&Path>) -> Vec<String> {
+        doctor_scope_lines(repo, &[], limit, locks)
+    }
+
+    fn doctor_scope_lines(
+        repo: &Repo,
+        scope: &[&str],
+        limit: Duration,
+        locks: Option<&Path>,
+    ) -> Vec<String> {
+        let scope: Vec<String> = scope.iter().map(|path| path.to_string()).collect();
         let mut out = Vec::new();
-        doctor_with_limit(repo, limit, locks, &mut out).unwrap();
+        doctor_with_limit(repo, &scope, limit, locks, &mut out).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -1075,6 +1263,221 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(top.join("runs.txt")).unwrap(),
             "ran\n"
+        );
+    }
+
+    #[test]
+    fn the_progress_text_names_the_last_target_the_finished_count_and_a_failure() {
+        let mut progress = CargoProgress::of(
+            "     Running unittests src/lib.rs (target/debug/deps/demo-1)\ntest result: ok. 1 passed; 0 failed\n     Running tests/slow.rs (target/debug/deps/slow-2)\n",
+        );
+        assert_eq!(
+            progress_text(&progress),
+            "The last test target that started was `tests/slow.rs (target/debug/deps/slow-2)`. 1 of 2 started test targets finished, and no failed test was seen before the stop."
+        );
+        progress.line("test slow::one ... FAILED");
+        assert!(
+            progress_text(&progress).ends_with("and a test failed before the stop."),
+            "{}",
+            progress_text(&progress)
+        );
+        assert_eq!(
+            progress_text(&CargoProgress::default()),
+            "The output named no Cargo test target that started, so the core cannot say how far the tests got."
+        );
+    }
+
+    #[test]
+    fn the_handover_of_a_scoped_base_run_never_says_that_a_test_did_not_fail() {
+        let dir = crate::testutil::temp_dir("base-tests-handover-scoped");
+        let mut run = record(Outcome::Passed, Some(&[]));
+        run.command = "cargo test -p demo".into();
+        run.paths = Some(vec!["crates/demo/src/lib.rs".into()]);
+        assert_eq!(BaseRun::from_json(&run.to_json()), Some(run.clone()));
+        let only = "It ran only `cargo test -p demo`, the test command for a change to `crates/demo/src/lib.rs`, so the core cannot say whether";
+        std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
+        let text = handover_text(&dir, &["report".into()]);
+        assert!(text.contains("did not name `report` as failed."), "{text}");
+        assert!(text.contains(only), "{text}");
+        assert!(!text.contains("did not fail"), "{text}");
+        let text = handover_text(&dir, &[]);
+        assert!(text.contains(only), "{text}");
+        assert!(!text.contains("did not fail"), "{text}");
+
+        run.outcome = Outcome::Failed;
+        run.exit = Some(101);
+        run.failed = Some(vec!["report".into()]);
+        std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
+        let text = handover_text(&dir, &["report".into()]);
+        assert!(
+            text.contains("failed in the same tests: `report`"),
+            "{text}"
+        );
+        let text = handover_text(&dir, &["report".into(), "lock".into()]);
+        assert!(
+            text.contains("did not name `lock` as failed. It failed in `report` too."),
+            "{text}"
+        );
+        assert!(text.contains(only), "{text}");
+
+        let mut odd = run.to_json();
+        odd["paths"] = json!(["a`b"]);
+        assert_eq!(BaseRun::from_json(&odd), None, "a path with a backtick");
+        let mut older = run.to_json();
+        older.as_object_mut().unwrap().remove("paths");
+        assert_eq!(BaseRun::from_json(&older).unwrap().paths, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_base_run_names_the_last_target_how_many_finished_and_any_failure() {
+        // The fake prints Cargo's lines for one finished binary, starts a second and hangs.
+        let (_top, repo) = repo_with(
+            "base-tests-progress",
+            "./cargo test --workspace",
+            "#!/bin/sh\necho '     Running unittests src/lib.rs (target/debug/deps/demo-0a1b)' >&2\necho 'test result: ok. 3 passed; 0 failed'\necho '     Running tests/slow.rs (target/debug/deps/slow-2c3d)' >&2\necho 'test slow::first ... FAILED'\nexec sleep 30\n",
+        );
+        let lines = doctor_lines(&repo, Duration::from_secs(2));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].starts_with("base-tests: stopped in "), "{lines:?}");
+        for part in [
+            "The last test target that started was `tests/slow.rs (target/debug/deps/slow-2c3d)`.",
+            "1 of 2 started test targets finished, and a test failed before the stop.",
+            "A build step has the same limit.",
+            "To test only what build runs for a change, run adlc-next doctor --run-base-tests --scope <path>.",
+            "Check: read the log ",
+        ] {
+            assert!(lines[1].contains(part), "{part}: {lines:?}");
+        }
+        let run = read(&repo.common_dir.join("adlc-next").join(FILE)).unwrap();
+        assert_eq!((run.outcome, run.paths), (Outcome::Stopped, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scoped_base_run_runs_the_command_that_build_selects_for_the_paths() {
+        // The fake writes its arguments, so the test sees which command ran.
+        let (_top, repo) = repo_with_test(
+            "base-tests-scoped",
+            json!({
+                "command": "./cargo test --workspace",
+                "scopes": [
+                    {"paths": ["crates/a/**"], "command": "./cargo test -p a"},
+                    {"paths": ["crates/b/**"], "command": "./cargo test -p b"},
+                ],
+            }),
+            "#!/bin/sh\necho \"$*\" >> runs.txt\nexit 0\n",
+        );
+        let locks = repo.common_dir.join("machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let runs = || std::fs::read_to_string(repo.top.join("runs.txt")).unwrap_or_default();
+        let shared = repo.common_dir.join("adlc-next").join(FILE);
+
+        let lines = doctor_scope_lines(
+            &repo,
+            &["crates/a/src/lib.rs"],
+            Duration::from_secs(60),
+            Some(&locks),
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].starts_with("base-tests: running `./cargo test -p a` once on HEAD ("),
+            "{lines:?}"
+        );
+        assert!(
+            lines[0].contains("as build runs it for a change to `crates/a/src/lib.rs`."),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1].starts_with("base-tests: ok (passed in "),
+            "{lines:?}"
+        );
+        assert_eq!(runs(), "test -p a\n");
+        let run = read(&shared).unwrap();
+        assert_eq!(run.command, "./cargo test -p a");
+        assert_eq!(run.paths, Some(vec!["crates/a/src/lib.rs".to_string()]));
+
+        // Fail closed: a run that adopts the scoped record never reads it as a whole-suite
+        // result. A target outside the scope reads as not known, never as passed.
+        let run_dir = crate::testutil::temp_dir("base-tests-scoped-run");
+        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
+        assert_eq!(adopt(&repo, &run_dir), None, "a pass adds no notice");
+        let text = handover_text(&run_dir, &["outside".into()]);
+        assert!(
+            text.contains("did not name `outside` as failed.")
+                && text.contains("so the core cannot say whether they failed there."),
+            "{text}"
+        );
+        assert!(!text.contains("did not fail"), "{text}");
+        let text = handover_text(&run_dir, &[]);
+        assert!(
+            text.contains("so the core cannot say whether these tests failed there."),
+            "{text}"
+        );
+        assert!(!text.contains("did not fail"), "{text}");
+
+        // Paths in two scopes run both commands in config order, as build does.
+        let lines = doctor_scope_lines(
+            &repo,
+            &["crates/b/x.rs", "crates/a/y.rs"],
+            Duration::from_secs(60),
+            Some(&locks),
+        );
+        assert!(
+            lines[0]
+                .starts_with("base-tests: running `./cargo test -p a && ./cargo test -p b` once"),
+            "{lines:?}"
+        );
+        assert_eq!(runs(), "test -p a\ntest -p a\ntest -p b\n");
+        assert_eq!(
+            read(&shared).unwrap().command,
+            "./cargo test -p a && ./cargo test -p b"
+        );
+
+        // A path that no scope covers runs test.command, and the record is a whole run.
+        let lines =
+            doctor_scope_lines(&repo, &["README.md"], Duration::from_secs(60), Some(&locks));
+        assert!(
+            lines[0].starts_with("base-tests: running `./cargo test --workspace` once"),
+            "{lines:?}"
+        );
+        assert_eq!(read(&shared).unwrap().paths, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scoped_base_run_stops_at_the_first_command_that_fails() {
+        let (_top, repo) = repo_with_test(
+            "base-tests-scoped-fail",
+            json!({
+                "command": "./cargo test --workspace",
+                "scopes": [
+                    {"paths": ["crates/a/**"], "command": "./cargo test -p a --no-fail-fast"},
+                    {"paths": ["crates/b/**"], "command": "./cargo test -p b"},
+                ],
+            }),
+            "#!/bin/sh\necho \"$*\" >> runs.txt\necho 'error: 1 target failed:'\necho '    `-p a --test report`'\nexit 101\n",
+        );
+        let locks = repo.common_dir.join("machine-lock");
+        std::fs::create_dir_all(&locks).unwrap();
+        let lines = doctor_scope_lines(
+            &repo,
+            &["crates/a/x.rs", "crates/b/y.rs"],
+            Duration::from_secs(60),
+            Some(&locks),
+        );
+        assert!(
+            lines[1].contains("test targets `-p a --test report` already fail"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(repo.top.join("runs.txt")).unwrap(),
+            "test -p a --no-fail-fast\n"
+        );
+        let lines = doctor_scope_lines(&repo, &["a`b"], Duration::from_secs(60), Some(&locks));
+        assert!(
+            lines[0].starts_with("base-tests: not run: a --scope path"),
+            "{lines:?}"
         );
     }
 }

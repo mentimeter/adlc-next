@@ -416,11 +416,16 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "doctor",
         aliases: &[],
-        flags: &[flag("--run-static-checks"), flag("--run-base-tests")],
+        flags: &[
+            flag("--run-static-checks"),
+            flag("--run-base-tests"),
+            valued("--scope", Values::Free),
+        ],
         args: &[],
         help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh
   doctor --run-static-checks  also run the repository's own static check commands once and check their output
-  doctor --run-base-tests  also run the test command once on HEAD, before a run, and record the tests that already fail",
+  doctor --run-base-tests  also run the test command once on HEAD, before a run, and record the tests that already fail
+  doctor --run-base-tests --scope PATH  run only the test command that build selects for a change to PATH (repeat for more)",
     },
     Verb {
         name: "enable",

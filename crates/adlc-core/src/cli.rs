@@ -333,13 +333,26 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     if verb == "doctor" {
         let (mut run_static_checks, mut run_base_tests) = (false, false);
-        for flag in &rest {
+        let mut scope = Vec::new();
+        let mut words = rest.iter();
+        while let Some(flag) = words.next() {
+            if flag == "--scope" {
+                match words.next() {
+                    Some(path) if !path.starts_with("--") => scope.push(path.clone()),
+                    _ => {
+                        return Err(usage(
+                            "doctor --scope takes a path, for example doctor --run-base-tests --scope src/lib.rs.",
+                        ));
+                    }
+                }
+                continue;
+            }
             let seen = match flag.as_str() {
                 "--run-static-checks" => &mut run_static_checks,
                 "--run-base-tests" => &mut run_base_tests,
                 _ => {
                     return Err(usage(
-                        "doctor takes no arguments except --run-static-checks and --run-base-tests.",
+                        "doctor takes no arguments except --run-static-checks, --run-base-tests and --scope <path>.",
                     ));
                 }
             };
@@ -347,12 +360,18 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Err(usage(&format!("doctor takes {flag} once.")));
             }
         }
+        if !scope.is_empty() && !run_base_tests {
+            return Err(usage(
+                "doctor --scope limits the base tests, so it needs --run-base-tests. Use doctor --run-base-tests --scope <path>.",
+            ));
+        }
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
         return Ok(crate::doctor::run(
             &mut io::stdout().lock(),
             crate::doctor::Runs {
                 static_checks: run_static_checks,
                 base_tests: run_base_tests,
+                base_test_scope: scope,
             },
         ));
     }

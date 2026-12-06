@@ -1199,7 +1199,7 @@ pub(crate) fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io:
 }
 
 /// The repository commands that doctor runs only when asked.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Runs {
     /// `--run-static-checks`: run each static check command that the repository sets,
     /// once, and say whether test-first can read its output.
@@ -1207,6 +1207,9 @@ pub struct Runs {
     /// `--run-base-tests`: run the test command once on HEAD and record the tests that
     /// already fail there (contract §6, "The base test run").
     pub base_tests: bool,
+    /// `--scope <path>`: run only the test command that build selects for a change to
+    /// these paths, by the scope rules of a run.
+    pub base_test_scope: Vec<String>,
 }
 
 /// Run doctor, and the repository commands that `runs` asks for.
@@ -1846,7 +1849,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             {
                 writeln!(out, "{line}")?;
             }
-            crate::base_tests::doctor(repo, out)?;
+            crate::base_tests::doctor(repo, &runs.base_test_scope, out)?;
         }
         let claude_code =
             harness_in_use(|name| std::env::var(name).ok()) == HarnessInUse::ClaudeCode;

@@ -46,7 +46,11 @@ fn the_base_test_run_reports_before_build_and_skips_no_check() {
         "The notices name such a target as Cargo does, `-p <package> --test <target>`, so the reader sees which crate failed.",
         "The record also holds `needs_node`: the Node major version from a `needs Node <n> or newer` line in the log of a failed run, or `null`.",
         "The notices then say that the cause can be the Node version on this machine and not the code, and name the version.",
-        "A record without `packages` or `needs_node` reads as one with none.",
+        "A record without `packages`, `needs_node` or `paths` reads as one with none.",
+        "`adlc-next doctor --run-base-tests --scope <path>` runs the test command that `build` selects for a change to the given paths instead, by the same scope rules",
+        "When the rules select several commands, they run in config order, and the first that does not pass ends the run.",
+        "When the rules select `test.command`, the run is a whole run.",
+        "The handover of a run with `paths` never says that a test did not fail there",
     ] {
         assert!(section.contains(text), "§6 must say {text}");
     }
@@ -84,6 +88,14 @@ fn doctor_runs_the_base_tests_only_when_asked_and_says_how_long_first() {
         "When the log says that a test needs Node `<n>` or newer, the line says that the cause can be the Node version on this machine",
         "A build step has the same limit.",
         "the checkout has uncommitted changes to tracked files",
+        "`<command>` is the command that the scope rules selected.",
+        "The line names how far the command got, read from its whole output",
+        "`To test only what build runs for a change, run adlc-next doctor --run-base-tests --scope <path>.`",
+        "`` The last test target that started was `<target>`. <finished> of <started> started test targets finished, and <failure>. ``",
+        "`a test failed before the stop`",
+        "`no failed test was seen before the stop`",
+        "the line says that the core cannot say how far the tests got.",
+        "`--scope` needs `--run-base-tests`.",
         "Without the flag, doctor never runs the test command.",
         "The run never fails doctor.",
     ] {
