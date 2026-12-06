@@ -49,6 +49,7 @@ mod mutant_leftover;
 mod mutation_explanations;
 mod named_issue;
 mod native_question;
+pub mod node_version;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;

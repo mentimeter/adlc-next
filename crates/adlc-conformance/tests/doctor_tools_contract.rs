@@ -44,6 +44,23 @@ fn doctor_checks_the_rust_components_and_the_node_version() {
 }
 
 #[test]
+fn doctor_checks_the_node_version_that_the_tests_need() {
+    let doctor = doctor();
+    for text in [
+        "**Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after the pack tool lines.",
+        "| `node: ok (node on PATH is <version>; the tests need Node <n> or newer (engines.node in package.json))` |",
+        "| `node: warning: node on PATH is <version>, and the tests need Node <n> or newer … Fix: …` |",
+        "| `node: missing: PATH holds no node, and the tests need Node <n> or newer … Fix: …` |",
+        "This is the rule of the tests that run `node`: a version that the rule cannot read is too old.",
+        "A repository without `engines.node` gets no line. The line never fails doctor.",
+        "With `--run-base-tests` and a `node` that is too old, doctor prints a `base-tests: warning:` line before the base test run starts.",
+        "The base test run still starts.",
+    ] {
+        assert!(doctor.contains(text), "§7.1 doctor must say {text}");
+    }
+}
+
+#[test]
 fn doctor_warns_without_origin_and_outside_a_repository() {
     let doctor = doctor();
     for text in [
