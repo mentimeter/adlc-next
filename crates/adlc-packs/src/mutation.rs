@@ -1061,15 +1061,22 @@ pub fn mutate_reply(input: &Value) -> Value {
         let _ = fs::remove_dir_all(state.join("coverage"));
         stages.cleanup += cleanup.elapsed();
         let subsets = coverage::subsets(&prepared, command, &generated.mutants, "", &coverage);
-        // The one-off reply uses the switched build only when the caller asks for it.
+        // The one-off reply builds the switched build only when the caller asks for it.
+        // When the caller does not say, it uses a saved ready build, and only when every
+        // input of it is the same. `false` turns it off (contract, "Mutation: switched build").
         let mut switched_record = Value::Null;
         let mut build = None;
-        if input["switched"] == true {
+        let reuse_only = input["switched"].is_null();
+        // The folder lies beside the repository, so the reply leaves no file in it. It
+        // stays after the reply: a later reply reuses its stages only when every input
+        // of them is the same.
+        let folder = if input["switched"] == true {
+            Some(one_off_switched(top)?)
+        } else {
+            saved_switched(top, &input["switched"])
+        };
+        if let Some(folder) = folder {
             let mut engine = builtin(id)?;
-            // The folder lies beside the repository, so the reply leaves no file in it. It
-            // stays after the reply: a later reply reuses its stages only when every input
-            // of them is the same (contract, "Mutation: switched build").
-            let folder = one_off_switched(top)?;
             let switched_started = Instant::now();
             switched_record = switched::load_record(&folder, "one-off");
             let prepared_stages = switched::prepare(
@@ -1080,6 +1087,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                     deadline,
                     selected: command,
                     packs,
+                    reuse_only,
                 },
                 &prepared,
                 &generated.mutants,
@@ -1225,6 +1233,20 @@ impl StageTimes {
             "totalMs": ms(self.total),
         })
     }
+}
+
+/// The folder of a saved switched build that a one-off reply may use without asking for a
+/// build: only when the request does not name `switched` and the folder holds a saved record.
+/// A folder that cannot be worked out, such as for a repository at the root of the file
+/// system, holds no saved build.
+fn saved_switched(top: &Path, switched: &Value) -> Option<PathBuf> {
+    if !switched.is_null() {
+        return None;
+    }
+    let folder = one_off_switched(top).ok()?;
+    switched::load_record(&folder, "one-off")
+        .is_object()
+        .then_some(folder)
 }
 
 /// The state folder of the switched build of a one-off reply: a folder beside the repository.
@@ -2252,7 +2274,12 @@ fn check_inner(
     packs: &[Pack],
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
 ) -> Result<Value, PackError> {
-    crate::steps::removing_check_outputs(ctx, || mutation_check(ctx, packs, read))
+    // The snapshots of a mutation call share the reads that a full object id keys, also
+    // when no request opened a scope. Inside a request this scope is the request's own.
+    // Each mutant's command starts after a check boundary, so every other read is fresh.
+    adlc_evidence::reuse_object_reads(|| {
+        crate::steps::removing_check_outputs(ctx, || mutation_check(ctx, packs, read))
+    })
 }
 
 fn mutation_check(
@@ -2722,6 +2749,7 @@ fn mutation_check(
                     deadline: ctx.deadline,
                     selected: &command,
                     packs,
+                    reuse_only: false,
                 },
                 &prepared,
                 &generated.mutants,
