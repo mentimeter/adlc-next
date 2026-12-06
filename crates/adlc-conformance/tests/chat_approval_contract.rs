@@ -88,6 +88,9 @@ fn contract_states_the_chat_approval_opt_in_limits_and_routes() {
         "claude-code.cloud-start-with-chat-approval-and-remote-required",
         "claude-code.mcp-owner-actions-denied",
         "claude-code.doctor-cloud-with-chat-approval",
+        "claude-code.mcp-approve-without-chat-approval",
+        "claude-code.mcp-approve-chat-approval-remote-required",
+        "claude-code.mcp-approve-chat-approval-countersign-required",
     ] {
         assert!(adapter.contains(&format!("\"id\":\"{id}\"")), "{id}");
     }
