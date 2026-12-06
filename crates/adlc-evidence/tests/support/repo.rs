@@ -130,16 +130,18 @@ impl Repo {
         std::fs::create_dir_all(&path).unwrap();
         let repo = Self(path);
         git(&repo.0, &["init", "--quiet", "--initial-branch=main"]);
-        for (key, value) in [
-            ("user.name", "Test Author"),
-            ("user.email", "author@example.org"),
-            ("commit.gpgsign", "false"),
-            ("core.autocrlf", "false"),
-            ("maintenance.auto", "false"),
-            ("gc.auto", "0"),
-        ] {
-            git(&repo.0, &["config", key, value]);
-        }
+        // The same settings as one `git config <key> <value>` for each key, written in one
+        // step: each git start costs a lot on Windows.
+        let config = repo.0.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(concat!(
+            "[user]\n\tname = Test Author\n\temail = author@example.org\n",
+            "[commit]\n\tgpgsign = false\n",
+            "[core]\n\tautocrlf = false\n",
+            "[maintenance]\n\tauto = false\n",
+            "[gc]\n\tauto = 0\n",
+        ));
+        std::fs::write(&config, text).unwrap();
         repo
     }
     pub fn new() -> Self {
@@ -154,7 +156,23 @@ impl Repo {
             &self.0,
             &["commit", "--quiet", "--no-gpg-sign", "-m", "test change"],
         );
-        git(&self.0, &["rev-parse", "HEAD"])
+        self.head()
+    }
+    /// The commit id of `HEAD`. A commit writes its branch as a loose ref, so the id is
+    /// read from the file without a git start. Any other layout asks git.
+    pub fn head(&self) -> String {
+        let git_dir = self.0.join(".git");
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+        let id = match head.trim_end().strip_prefix("ref: ") {
+            Some(branch) => std::fs::read_to_string(git_dir.join(branch)).unwrap_or_default(),
+            None => head,
+        };
+        let id = id.trim_end();
+        if matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            id.to_string()
+        } else {
+            git(&self.0, &["rev-parse", "HEAD"])
+        }
     }
     pub fn bare(&self) -> PathBuf {
         let remote = self.0.join(".git/remote.git");
