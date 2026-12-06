@@ -423,8 +423,10 @@ fn a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline() {
         {"select":["--unit","two"],"passed":true,"lines":{"source.rs":[2]}},
         {"select":["--unit","three"],"passed":true,"lines":{"source.rs":[2,3]}},
     ]);
+    // A classic kill needs the classic baseline of the key.
     let result = json!({
         "key":"this-key",
+        "baselineMs":5,
         "relatedBaselines":{RELATED:{"passed":true,"key":"this-key","command":RELATED,"baselineMs":5}},
         "coverage":{RELATED:{"key":"this-key","status":"measured","complete":true,"keep":["--kept"],"units":units}},
     });
@@ -525,6 +527,7 @@ fn run_with_subset(
         },
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: [(
             "./check full".to_owned(),
             std::sync::Arc::new(["a".to_owned()].into()),
@@ -713,6 +716,7 @@ fn a_mutant_without_a_covering_unit_runs_the_full_command_at_once() {
         },
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: BTreeMap::new(),
     };
     adlc_mutator::run(

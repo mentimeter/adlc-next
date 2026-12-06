@@ -365,7 +365,10 @@ fn run_inner(
         }
         let mutant = &mut mutants[index];
         let start = Instant::now();
-        let mut allowed = timeout.min(left);
+        // The time that `before_classic` took, which is no part of the mutant's time.
+        let mut gate = Duration::ZERO;
+        let mut limit = runner.limit(timeout);
+        let mut allowed = limit.min(left);
         // A runner with a switched build decides the mutant without a change to the source.
         let mut ran = None;
         if runner.switches(mutant) {
@@ -373,12 +376,23 @@ fn run_inner(
             if left.is_zero() {
                 break;
             }
-            allowed = timeout.min(left);
+            allowed = limit.min(left);
             if let Some((command, tests)) = runner.test_command(&mutant.file) {
                 mutant.command = Some(command.into());
                 mutant.tests = Some(tests);
             }
             ran = runner.run_switched(mutant, allowed)?;
+        }
+        if ran.is_none() {
+            // The source holds its original bytes here. The runner may need a run on it before
+            // the first mutant that it writes into the source.
+            let started = Instant::now();
+            let go = runner.before_classic(deadline)?;
+            gate = started.elapsed();
+            if !go {
+                break;
+            }
+            limit = runner.limit(timeout);
         }
         let (ran, killing_file, syntax_check, stopped_at, subset) = match ran {
             Some(ran) => (
@@ -418,7 +432,7 @@ fn run_inner(
                     restore.restore()?;
                     break;
                 }
-                allowed = timeout.min(left);
+                allowed = limit.min(left);
                 if let Some((command, tests)) = runner.test_command(&mutant.file) {
                     mutant.command = Some(command.into());
                     mutant.tests = Some(tests);
@@ -436,7 +450,7 @@ fn run_inner(
         };
         let decided_by = runner.take_command();
         let path = runner.take_path();
-        let cut = ran == RunResult::Cut || (ran == RunResult::TimedOut && allowed < timeout);
+        let cut = ran == RunResult::Cut || (ran == RunResult::TimedOut && allowed < limit);
         if !cut {
             if let Some((command, tests)) = decided_by {
                 mutant.command = Some(command);
@@ -459,7 +473,7 @@ fn run_inner(
             }
             .into();
         }
-        mutant.ms = start.elapsed().as_millis();
+        mutant.ms = start.elapsed().saturating_sub(gate).as_millis();
         mutant.timeout_ms = allowed.as_millis();
         let mut result = match fs::read(state.join("result.json")) {
             Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(error)?,

@@ -2707,7 +2707,7 @@ Each reply with pending mutants ends with an estimate of the time left, so the a
 
 | Part | Meaning |
 |---|---|
-| `S` | The mean time of the mutants that this result finished, carried mutants left out. Before any finished, the selected baseline time, and `<basis>` says that it leaves out rebuilds. |
+| `S` | The mean time of the mutants that this result finished, carried mutants left out. Before any finished, the classic baseline time, or `switchedBaselineMs` before the classic baseline ran, and `<basis>` says which one and that it leaves out rebuilds. |
 | `M` | `N` times `S`, in whole minutes, rounded up, at least 1. |
 | `C` | `N` times `S`, divided by the step budget less the 60 s reserve, rounded up, at least 1. |
 
@@ -2761,10 +2761,11 @@ The pinning tests are `each_survivor_is_reported_when_it_is_decided_before_the_p
 #### Mutation: the per-mutant limit and the cache
 
 The per-mutant limit is `max(60000, 5 * baselineMs)` milliseconds. The test command and any classification check share
-that limit.
+that limit. `baselineMs` is the time of the **classic baseline**: the selected test command on the builder's tree,
+without mutants.
 
-`result.json` saves `baselineMs` under the same cache key as the outcomes, before mutants run. So later `done` calls
-reuse the unchanged passing baseline and give mutants nearly the whole budget. The cache key includes:
+`result.json` saves `baselineMs` under the same cache key as the outcomes, before any classic verdict. So later `done`
+calls reuse the unchanged passing baseline and give mutants nearly the whole budget. The cache key includes:
 
 - the build identity of the binary: its crate version with the build commit, or with a fingerprint of the running binary when
   the build has no commit. A release build sets the commit in `ADLC_BUILD_COMMIT`. The crate version alone is never the
@@ -2775,6 +2776,43 @@ reuse the unchanged passing baseline and give mutants nearly the whole budget. T
 
 Each attempted mutant records `timeoutMs`, the limit it received. A `timeout` counts as caught only after the **full**
 per-mutant limit. A timeout caused by a shorter remaining batch budget stays pending.
+
+**The classic baseline runs only when a classic verdict needs it.** A classic verdict is any outcome that the classic
+path decides (see "Mutation: switched build"). The switched build never uses the classic baseline.
+
+- When no pack of the change has a switch form, the classic baseline runs first, as the first stage of a call with a
+  new cache key.
+- Otherwise it runs after the stages of the switched build, before the coverage measurement, when any of these holds:
+  the switched build is not ready or not used, a pending mutant has no switch in the build, a mutant holds an outcome
+  that the switched build did not decide under this key, such as a carried kill, or an earlier call of the key owed it.
+  An `invalid` mutant never runs, so it needs no classic baseline.
+- Otherwise it runs in the mutant loop, before the first mutant that the core writes into the source. That is a
+  mutant that falls through to the classic path. The source holds its original bytes then.
+- A call that has not run it saves `"baselineMs": null`. Until it runs, the mutants get a **provisional limit** of
+  `max(60000, 5 * switchedBaselineMs)` milliseconds. `switchedBaselineMs`, saved under the key, is the time of the
+  baseline on the switched copy: for each full command, the whole command, or else each unit alone and the `rest`
+  run, and the longest of the full commands. Only the switched build decides a mutant with the provisional limit.
+- A classic `killed`, `timeout` or `unviable` outcome follows a passing classic baseline under the same key. Its limit
+  is `max(60000, 5 * baselineMs)` of that baseline, never the provisional limit, and its early stop uses the passed
+  tests of that baseline. A saved classic outcome of that kind, not carried, is reused only from a result that holds
+  `baselineMs`.
+- Worker copies run mutants the classic way, so they start only after the classic baseline.
+- A classic baseline that fails refuses with the cause `baseline-failed`, wherever it runs.
+- When the step budget cuts the classic baseline in the mutant loop, that mutant stays `pending`, the result saves
+  `"classicNeeded": true`, and the next call runs the classic baseline after the stages, before the mutants. A call that
+  finished no mutant refuses and names the cut baseline. Its next action says to call done.
+
+So a call whose switched build decides every mutant runs no classic baseline. The pinning tests are
+`a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline`,
+`a_classic_verdict_follows_the_classic_baseline_and_uses_its_limit`,
+`a_failing_base_refuses_when_the_classic_baseline_runs`,
+`a_cut_classic_baseline_resumes_on_the_next_done_call` and
+`a_classic_outcome_without_the_classic_baseline_is_not_reused` in
+[`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs),
+`the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
+`a_classic_mutant_gets_the_limit_that_before_classic_sets` in
+[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
 
 #### Mutation: saved baselines
 
@@ -2806,6 +2844,11 @@ runs the selected test command, and a related baseline runs a related command.
 - The stage times of the reply say what it reused: `baselineReused` is `true` when it reused the selected baseline,
   and `relatedReused` counts the related baselines that it reused. `baselineMs` is the time of the selected baseline
   in this reply, so it is `0` when the reply reused it.
+- The selected baseline is the classic baseline of "Mutation: the per-mutant limit and the cache". A reply with
+  `"switched": true` and without `"coverage": true` runs it only when a classic verdict needs it, by the same rules.
+  `baselineRan` is `true` when the reply ran it. A reply whose switched build decided every mutant neither runs nor
+  reuses it, and saves no selected record. A selected baseline that runs in the mutant loop is saved there, while the
+  source holds its original bytes, and its time is no part of `mutantsMs`.
 
 The pinning tests are `a_second_reply_on_an_unchanged_tree_reuses_both_baselines`,
 `any_change_to_a_source_a_test_or_the_command_runs_the_baselines_again`,
@@ -3262,8 +3305,9 @@ passed. So no test of the run can hold the name. The always-on lint rule `test-n
 the prefix in a test file.
 
 **The stages.** The core saves each stage in `switched.json` in the mutation state when it finishes, under the cache
-key. `result.json` holds a copy in `switched`. The baseline of "Mutation: the per-mutant limit and the cache" is saved
-before the stages. So a `done` call that the step budget cuts in a stage does not start over:
+key. `result.json` holds a copy in `switched`. A classic baseline that ran before the stages is saved before them (see
+"Mutation: the per-mutant limit and the cache"). So a `done` call that the step budget cuts in a stage does not start
+over:
 
 | Stage | What runs on the copy | Saved |
 |---|---|---|
@@ -3666,8 +3710,8 @@ Text appended to an earlier test file can disable the test that made the kill. S
 every mutant.
 
 A carried mutant keeps its saved outcome, command and time, and records `carried: true`. Survivors and `pending`,
-`invalid`, `unviable` and `timeout` mutants run again. When any condition fails, every mutant runs. The baseline always
-runs again for a new key.
+`invalid`, `unviable` and `timeout` mutants run again. When any condition fails, every mutant runs. A new key with a
+carried mutant always runs the classic baseline again.
 
 The saved result is run state under the path rules, not a signed record.
 A limit follows: the tests and scripts of the run work as the same user as the core, so they can write this file. The

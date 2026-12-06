@@ -150,8 +150,10 @@ fn hints_need_the_same_base_command_binary_and_assets() {
 fn recheck_result() -> (Value, Value) {
     let related = "vitest related src/calc.ts --run --bail=1 --isolate";
     let command = "vitest run src/calc.test.ts --isolate";
+    // A classic kill needs the classic baseline of the key.
     let result = json!({
         "key": "k",
+        "baselineMs": 5,
         "relatedBaselines": {related: {"passed":true,"key":"k","command":related,"baselineMs":5,
             "testFiles":[killer()]}},
         "recheckBaselines": {command: {"passed":true,"key":"k","command":command,"baselineMs":3,
@@ -262,6 +264,7 @@ fn run_with_recheck(
         },
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: BTreeMap::new(),
     };
     adlc_mutator::run(

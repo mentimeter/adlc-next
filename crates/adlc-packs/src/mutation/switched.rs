@@ -2415,6 +2415,32 @@ impl CommandRunner<'_> {
     }
 }
 
+/// The time of the baseline on the switched copy of a ready record: for each full command,
+/// the whole command, or else each unit alone and the `rest` run. The longest of the full
+/// commands. `None` without a ready record.
+pub(crate) fn baseline_ms(record: &Value) -> Option<u64> {
+    if record["status"] != "ready" {
+        return None;
+    }
+    record["commands"]
+        .as_object()?
+        .values()
+        .filter(|saved| saved["baseline"]["passed"] == true)
+        .map(|saved| {
+            if saved["baseline"]["wholeCommand"] == true {
+                return saved["baseline"]["ms"].as_u64().unwrap_or(0);
+            }
+            saved["reach"]["units"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(std::iter::once(&saved["reach"]["rest"]))
+                .filter_map(|run| run["ms"].as_u64())
+                .fold(0u64, u64::saturating_add)
+        })
+        .max()
+}
+
 /// The part of the step summary about the switched build. Empty when no command has a
 /// switch form.
 pub(crate) fn summary(result: &Value) -> String {

@@ -319,6 +319,18 @@ pub trait Runner {
     fn after_restore(&mut self, _deadline: Instant) -> Result<(), MutatorError> {
         Ok(())
     }
+    /// The full per-mutant limit for the mutant that starts next. `default` is the limit that
+    /// the caller gave the loop. The loop reads it before each mutant, and again after
+    /// `before_classic`, so a limit that the runner learns there applies to that mutant.
+    fn limit(&self, default: Duration) -> Duration {
+        default
+    }
+    /// Called before the core writes a mutant into the source, while every source file holds
+    /// its original bytes. `Ok(false)` leaves the mutant `pending` and ends the loop, as a cut
+    /// does. The time of this call is not a part of the mutant's time.
+    fn before_classic(&mut self, _deadline: Instant) -> Result<bool, MutatorError> {
+        Ok(true)
+    }
     /// Time left before `deadline` for the mutant whose command starts next.
     fn time_left(&mut self, deadline: Instant) -> Duration {
         deadline.saturating_duration_since(Instant::now())

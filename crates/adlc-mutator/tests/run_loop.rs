@@ -1012,3 +1012,159 @@ fn a_switched_mutant_is_decided_without_a_write_to_the_source() {
             .all(|m| m["outcome"] == "pending" && m["timeoutMs"] == 0)
     );
 }
+
+#[test]
+fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
+    use adlc_mutator::Mutant;
+    // The switched build decides nothing, so each mutant runs the classic way. Before the
+    // first one is written, the runner learns its full limit.
+    struct Gate {
+        file: PathBuf,
+        source: Vec<u8>,
+        gates: usize,
+        go: bool,
+        learned: Option<Duration>,
+        timeouts: Vec<Duration>,
+    }
+    impl Runner for Gate {
+        fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+            self.timeouts.push(timeout);
+            Ok(RunResult::TimedOut)
+        }
+        fn switches(&self, _: &Mutant) -> bool {
+            true
+        }
+        fn run_switched(
+            &mut self,
+            _: &Mutant,
+            _: Duration,
+        ) -> Result<Option<RunResult>, MutatorError> {
+            Ok(None)
+        }
+        fn limit(&self, default: Duration) -> Duration {
+            self.learned.unwrap_or(default)
+        }
+        fn before_classic(&mut self, _: Instant) -> Result<bool, MutatorError> {
+            // The source holds its original bytes when the gate runs.
+            assert_eq!(std::fs::read(&self.file).unwrap(), self.source);
+            self.gates += 1;
+            if self.go {
+                self.learned = Some(Duration::from_secs(90));
+            }
+            Ok(self.go)
+        }
+    }
+    let (scratch, mut mutants, source, fake) = setup("mutator-before-classic");
+    let state = scratch.path.join("state");
+    let mut runner = Gate {
+        file: fake.file.clone(),
+        source: source.clone(),
+        gates: 0,
+        go: true,
+        learned: None,
+        timeouts: Vec::new(),
+    };
+    adlc_mutator::run(
+        &scratch.path,
+        &state,
+        &mut mutants,
+        Instant::now() + Duration::from_secs(600),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    // Every mutant ran with the learned limit, so a timeout is a full-limit timeout.
+    assert_eq!(runner.gates, mutants.len());
+    assert!(
+        runner
+            .timeouts
+            .iter()
+            .all(|t| *t == Duration::from_secs(90))
+    );
+    for mutant in &mutants {
+        assert_eq!(mutant.outcome, "timeout");
+        assert_eq!(mutant.timeout_ms, 90_000);
+    }
+    // A learned limit below the loop's limit is the full limit too: a timeout with it is
+    // caught, not cut. The gate's time is no part of a mutant's time.
+    struct Slow(Gate);
+    impl Runner for Slow {
+        fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+            self.0.run(timeout)
+        }
+        fn switches(&self, _: &Mutant) -> bool {
+            true
+        }
+        fn run_switched(
+            &mut self,
+            mutant: &Mutant,
+            timeout: Duration,
+        ) -> Result<Option<RunResult>, MutatorError> {
+            self.0.run_switched(mutant, timeout)
+        }
+        fn limit(&self, default: Duration) -> Duration {
+            self.0.learned.unwrap_or(default)
+        }
+        fn before_classic(&mut self, deadline: Instant) -> Result<bool, MutatorError> {
+            if self.0.gates == 0 {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            self.0.before_classic(deadline)?;
+            self.0.learned = Some(Duration::from_secs(30));
+            Ok(true)
+        }
+    }
+    let (scratch, mut mutants, source, fake) = setup("mutator-before-classic-lower");
+    let mut runner = Slow(Gate {
+        file: fake.file.clone(),
+        source: source.clone(),
+        gates: 0,
+        go: true,
+        learned: None,
+        timeouts: Vec::new(),
+    });
+    adlc_mutator::run(
+        &scratch.path,
+        &scratch.path.join("state"),
+        &mut mutants,
+        Instant::now() + Duration::from_secs(600),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    assert!(
+        runner
+            .0
+            .timeouts
+            .iter()
+            .all(|t| *t == Duration::from_secs(30))
+    );
+    for mutant in &mutants {
+        assert_eq!(mutant.outcome, "timeout");
+        assert_eq!(mutant.timeout_ms, 30_000);
+        assert!(mutant.ms < 1500, "{}", mutant.ms);
+    }
+    // A gate that says no writes no mutant and leaves every mutant pending.
+    let (scratch, mut mutants, source, fake) = setup("mutator-before-classic-cut");
+    let mut runner = Gate {
+        file: fake.file.clone(),
+        source: source.clone(),
+        gates: 0,
+        go: false,
+        learned: None,
+        timeouts: Vec::new(),
+    };
+    adlc_mutator::run(
+        &scratch.path,
+        &scratch.path.join("state"),
+        &mut mutants,
+        Instant::now() + Duration::from_secs(600),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(runner.gates, 1);
+    assert!(runner.timeouts.is_empty());
+    assert!(mutants.iter().all(|m| m.outcome == "pending"));
+    assert_eq!(std::fs::read(&fake.file).unwrap(), source);
+}
