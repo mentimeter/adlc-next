@@ -4,8 +4,9 @@
 // - docs/*.md and docs/decisions/*.md become guide and decision pages.
 // - Each lint rule in crates/adlc-lint/rules/*.json and packs/*/lint.json becomes one page.
 // - Each JSON schema in crates/*/schema/*.schema.json becomes one page.
+// - Each post in apps/site/posts/<date>-<name>.md becomes one page, and the posts index lists them all.
 //
-// A new lint rule, document or schema gets its page with no change to the site.
+// A new lint rule, document, schema or post gets its page with no change to the site.
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
 
@@ -74,6 +75,8 @@ export function sitePath(repoPath: string): string | undefined {
   if (match) return `/guides/${match[1]}/`;
   match = repoPath.match(/^crates\/[^/]+\/schema\/([^/]+)\.schema\.json$/);
   if (match) return `/schemas/${schemaSlug(match[1])}/`;
+  match = repoPath.match(POST_FILE);
+  if (match) return `/posts/${match[2]}/`;
   if (/^crates\/adlc-lint\/rules\/[^/]+\.json$/.test(repoPath) || /^packs\/[^/]+\/lint\.json$/.test(repoPath)) {
     return "/rules/";
   }
@@ -320,6 +323,87 @@ export function schemaPage(file: string, text: string): string {
   return lines.join("\n");
 }
 
+// ---------- Posts ----------
+
+export const POSTS_DIR = "apps/site/posts";
+
+// A post file name is its date and its page name: apps/site/posts/2026-12-06-some-name.md.
+const POST_FILE = /^apps\/site\/posts\/(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
+
+export type Post = { file: string; date: string; slug: string; title: string; body: string };
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+// A date such as 2026-12-06 in words: 6 December 2026.
+export function dateInWords(date: string): string {
+  const [year, month, day] = date.split("-").map(Number);
+  return `${day} ${MONTHS[month - 1]} ${year}`;
+}
+
+// Reads one post. The file name gives the date and the page name. The first-level heading gives the title.
+export function readPost(file: string, markdown: string): Post {
+  const match = file.match(POST_FILE);
+  const real = match !== null && !Number.isNaN(Date.parse(`${match[1]}T00:00:00Z`)) &&
+    new Date(`${match[1]}T00:00:00Z`).toISOString().slice(0, 10) === match[1];
+  if (!match || !real) {
+    throw new Error(`${file} is not a post file name. Name it ${POSTS_DIR}/YYYY-MM-DD-name.md, with a real date and a lowercase name.`);
+  }
+  if (/^\s*---\s*\n/.test(markdown)) {
+    throw new Error(`${file} has front matter. Remove it: the file name gives the date and the first # heading gives the title.`);
+  }
+  const { title, body } = splitTitle(markdown, "");
+  if (title === "") throw new Error(`${file} has no title. Start the post with a first-level heading: # Title.`);
+  return { file, date: match[1], slug: match[2], title, body };
+}
+
+// Reads every post, newest first. Two posts with the same name would share a page, so that fails.
+export function readPosts(root: string): Post[] {
+  const posts = listDir(root, POSTS_DIR)
+    .filter((name) => name.endsWith(".md"))
+    .map((name) => {
+      const file = `${POSTS_DIR}/${name}`;
+      return readPost(file, readFileSync(join(root, file), "utf8"));
+    })
+    .sort((a, b) => b.date.localeCompare(a.date) || a.slug.localeCompare(b.slug));
+  const slugs = new Set<string>();
+  for (const post of posts) {
+    if (slugs.has(post.slug)) {
+      throw new Error(`Two posts have the name ${post.slug}. Rename one so each post has its own page.`);
+    }
+    slugs.add(post.slug);
+  }
+  return posts;
+}
+
+export function postPage(post: Post, order: number, isDirectory: (repoPath: string) => boolean): string {
+  return (
+    frontMatter({
+      title: post.title,
+      editUrl: githubUrl(post.file, false).replace("/blob/", "/edit/"),
+      sidebar: { order },
+    }) +
+    "\n" +
+    `Posted on ${dateInWords(post.date)}.\n\n` +
+    rewriteLinks(post.body.trimStart(), post.file, isDirectory)
+  );
+}
+
+export function postsIndex(posts: Post[]): string {
+  const lines = [
+    frontMatter({
+      title: "Posts",
+      description: "News and notes about adlc-next, newest first.",
+      sidebar: { order: 0, label: "All posts" },
+    }),
+    `Each post is a Markdown file in [${plain(POSTS_DIR)}](${githubUrl(POSTS_DIR, true)}). The newest post comes first.`,
+    "",
+  ];
+  if (posts.length === 0) lines.push("There are no posts yet.", "");
+  for (const post of posts) lines.push(`- ${dateInWords(post.date)}: [${plain(post.title)}](/posts/${post.slug}/)`);
+  lines.push("");
+  return lines.join("\n");
+}
+
 // ---------- The whole site ----------
 
 function listDir(root: string, dir: string): string[] {
@@ -348,6 +432,12 @@ export function buildPages(root: string): Page[] {
     const repoPath = `docs/decisions/${name}`;
     pages.push({ path: `decisions/${name}`, text: documentPage(repoPath, readFileSync(join(root, repoPath), "utf8"), isDirectory) });
   }
+
+  const posts = readPosts(root);
+  pages.push({ path: "posts/index.md", text: postsIndex(posts) });
+  posts.forEach((post, index) => {
+    pages.push({ path: `posts/${post.slug}.md`, text: postPage(post, index + 1, isDirectory) });
+  });
 
   const sources = readRuleSources(root);
   pages.push({ path: "rules/index.md", text: rulesIndex(sources) });

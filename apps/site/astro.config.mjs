@@ -25,6 +25,7 @@ export default defineConfig({
         { label: "Lint rules", collapsed: true, items: [{ autogenerate: { directory: "rules", collapsed: true } }] },
         { label: "Schemas", collapsed: true, items: [{ autogenerate: { directory: "schemas" } }] },
         { label: "Decisions", collapsed: true, items: [{ autogenerate: { directory: "decisions" } }] },
+        { label: "Posts", collapsed: true, items: [{ autogenerate: { directory: "posts" } }] },
       ],
     }),
   ],

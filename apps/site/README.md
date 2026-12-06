@@ -32,8 +32,11 @@ them. Only the home page, [index.mdx](src/content/docs/index.mdx), is kept in gi
 | Each `docs/decisions/*.md` file | `/decisions/<name>/` |
 | Each rule in [crates/adlc-lint/rules/](../../crates/adlc-lint/rules) and `packs/<pack>/lint.json` | `/rules/<file or pack>/<rule id>/` |
 | Each `crates/*/schema/*.schema.json` file | `/schemas/<name>/` |
+| Each [posts/](posts) file, named `YYYY-MM-DD-<name>.md` | `/posts/<name>/` |
 
-- A new rule, document or schema gets its page with no change to the site.
+- A new rule, document, schema or post gets its page with no change to the site.
+- A post has no front matter. Its file name gives the date and its first heading gives the title. The newest post
+  comes first.
 - A link to a page that the site has stays on the site. A link to any other repository file goes to GitHub.
 - [CI](../../.github/workflows/ci.yml) runs the `site` job when a pull request changes a path that the site reads.
   [ci-changes.ts](../../.github/scripts/ci-changes.ts) lists those paths.
