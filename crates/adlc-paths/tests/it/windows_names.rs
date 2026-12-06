@@ -422,4 +422,6 @@ fn protected_files_read_git_bash_and_verbatim_spellings() {
         Some(ProtectedWrite::Named)
     );
     assert_eq!(write(r"\\?\C:\work\repo\notes.txt"), None);
+    // A `\\?\` path on another drive is placed by its plain spelling, so it is no match.
+    assert_eq!(write(r"\\?\D:\x\settings.json"), None);
 }

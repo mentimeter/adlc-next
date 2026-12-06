@@ -324,20 +324,31 @@ fn protected_write(
         {
             paths.push(drive_path);
         }
-        paths.iter().any(|path| {
-            files
-                .iter()
-                .any(|(volume, file)| match resolve(volume, None, path) {
-                    Ok(path) => path.text.iter().chain(&path.written).any(|written| {
-                        file.text.iter().chain(&file.written).any(|file| {
-                            written.eq_ignore_ascii_case(file)
-                                || (subtree && at_or_below(file, written))
-                                || (folder && at_or_below(written, file))
-                        })
-                    }),
-                    Err(error) => unplaced(&error),
-                })
-        })
+        // A written path counts when one of its spellings names the file. It also counts
+        // when no spelling can be placed at all: then it may name the file.
+        let mut placed = false;
+        let mut unproven = false;
+        for path in &paths {
+            for (volume, file) in &files {
+                match resolve(volume, None, path) {
+                    Ok(path) => {
+                        placed = true;
+                        if path.text.iter().chain(&path.written).any(|written| {
+                            file.text.iter().chain(&file.written).any(|file| {
+                                written.eq_ignore_ascii_case(file)
+                                    || (subtree && at_or_below(file, written))
+                                    || (folder && at_or_below(written, file))
+                            })
+                        }) {
+                            return true;
+                        }
+                    }
+                    Err(error) if unplaced(&error) => unproven = true,
+                    Err(_) => placed = true,
+                }
+            }
+        }
+        unproven && !placed
     };
     if tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell") {
         let (Some(command), Some(root)) = (args["command"].as_str(), root.to_str()) else {
