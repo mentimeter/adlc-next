@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
 const WAIT: &str = "A subagent you dispatched is still working. To wait for it, end your turn now: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done.";
+const HOLD: &str = "The subagent may still be editing the working tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide commits and pushes, and done's reply names what to commit.";
 
 fn output(run: &str) -> String {
     format!(".adlc/changes/{run}/premortem.json")
@@ -317,4 +318,39 @@ fn a_planner_without_a_bound_child_waits_too() {
     }
     assert_eq!(f.state().nudges.get("draft").copied().unwrap_or(0), 0);
     assert!(f.state().questions.is_empty());
+}
+
+#[test]
+fn a_claude_code_stop_while_the_subagent_works_says_to_wait_not_to_commit() {
+    let f = Fixture::new();
+    f.dispatch_call();
+    let hold = format!("{WAIT} {HOLD}");
+    let claude = |active: bool| {
+        let reply = f.ask(
+            "holder",
+            "turn-ended",
+            json!({"harness":"claude-code","stopHookActive":active}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply
+    };
+    // Each first stop of a turn says to wait, so another Stop hook's commit request waits too.
+    for _ in 0..3 {
+        let stop = claude(false);
+        assert_eq!(stop["nudge"], hold, "{stop}");
+        assert!(stop["wakeAfterMs"].is_number(), "{stop}");
+        let blocked = claude(true);
+        assert!(blocked["nudge"].is_null(), "{blocked}");
+        assert!(blocked["wakeAfterMs"].is_number(), "{blocked}");
+    }
+    // Another harness keeps the told-once rule.
+    assert!(f.stop(false)["nudge"].is_null());
+    assert_eq!(f.nudges(), 0);
+    assert!(f.state().questions.is_empty());
+    // The output lands: the stop nudges for the step, without the hold.
+    f.write_output();
+    let after = claude(false);
+    let nudge = after["nudge"].as_str().unwrap_or_default().to_string();
+    assert!(nudge.contains("`premortem`"), "{after}");
+    assert!(!nudge.contains(HOLD), "{after}");
 }

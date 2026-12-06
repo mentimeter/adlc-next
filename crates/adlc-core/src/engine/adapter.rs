@@ -1448,13 +1448,22 @@ impl Engine {
         let expired_flight = held.filter(|flight| {
             phase == Some(crate::dispatch_state::Phase::Expired) && flight.step == step.id
         });
+        // A Claude Code stop while the child works may meet another Stop hook that asks for a
+        // commit or a push. The child owns the working tree, so the stop says to wait instead.
+        // The stop that follows that block passes, so the agent can end its turn.
+        let hold = obj.get("harness").and_then(Value::as_str) == Some(crate::claude_code::HARNESS)
+            && obj.get("stopHookActive").and_then(Value::as_bool) != Some(true);
         if let Some(flight) = record
             .as_ref()
             .filter(|flight| running && flight.dispatched_by(session) && flight.step == step.id)
         {
             // A child that fails or is aborted reports no turn end. Wake the
             // holder when the record expires, so the run does not stall.
-            let mut reply = silent;
+            let mut reply = if hold {
+                json!({"ok":true,"nudge":crate::dispatch_wait::hold_nudge()})
+            } else {
+                silent
+            };
             if let Some(wake) = flight.wake_after_ms(now) {
                 reply["wakeAfterMs"] = json!(wake);
             }
@@ -1468,11 +1477,18 @@ impl Engine {
                 told,
                 wake_after_ms,
             } => {
-                let mut reply = if told {
-                    silent
-                } else {
+                let mut reply = if !told {
                     let _ = crate::dispatch_wait::mark_told(dir);
-                    json!({"ok":true,"nudge":crate::dispatch_wait::WAIT_NUDGE})
+                    let nudge = if hold {
+                        crate::dispatch_wait::hold_nudge()
+                    } else {
+                        crate::dispatch_wait::WAIT_NUDGE.to_string()
+                    };
+                    json!({"ok":true,"nudge":nudge})
+                } else if hold {
+                    json!({"ok":true,"nudge":crate::dispatch_wait::hold_nudge()})
+                } else {
+                    silent
                 };
                 reply["wakeAfterMs"] = json!(wake_after_ms);
                 let mut reply = titled_open(st, reply);

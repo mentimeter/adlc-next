@@ -640,22 +640,44 @@ pub(crate) fn tool_denial(
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(command) = args["command"].as_str()
-        && writes_core(command, &paths, home.as_deref())
+        && let Some(part) = core_write(command, &paths, home.as_deref())
     {
-        return Some(adlc_paths::decide::core_update_denial(
-            adlc_paths::shell::CoreUpdateDenial::Update,
-            harness,
-        ));
+        return Some(update_denial_naming(&part, harness));
     }
-    (paths.iter().any(|path| named(path)) || folder.is_some_and(named)).then(|| {
-        adlc_paths::decide::core_update_denial(adlc_paths::shell::CoreUpdateDenial::Update, harness)
-    })
+    paths
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(folder)
+        .find(|path| named(path))
+        .map(|path| update_denial_naming(&format!("It writes `{}`.", path.display()), harness))
 }
 
-/// Whether a shell command may write the core: a writing program, or a redirect, that names the executable, a
-/// link to it, or their folder. `~` and `$HOME` count as the home folder. The guard's write scan reads only
-/// the forms it knows, so this text check covers downloads, archives, copies and redirects as well.
+/// The update denial, with the part of the call that matched after its reason.
+fn update_denial_naming(part: &str, harness: &str) -> adlc_paths::decide::Decision {
+    match adlc_paths::decide::core_update_denial(
+        adlc_paths::shell::CoreUpdateDenial::Update,
+        harness,
+    ) {
+        adlc_paths::decide::Decision::Deny { reason, next } => adlc_paths::decide::Decision::Deny {
+            reason: format!("{reason} {part}"),
+            next,
+        },
+        allow => allow,
+    }
+}
+
+/// Whether a shell command may write the core. See [`core_write`].
+#[cfg(test)]
 fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
+    core_write(command, paths, home).is_some()
+}
+
+/// The part of a shell command that may write the core, as a sentence for the denial: a writing program, or a
+/// redirect, that names the executable, a link to it, or their folder. `~` and `$HOME` count as the home folder.
+/// The guard's write scan reads only the forms it knows, so this text check covers downloads, archives, copies
+/// and redirects as well. A program in the folder that a command runs by its path is not a write target, so
+/// `/usr/local/bin/node --version` does not count. The core's own path always counts.
+fn core_write(command: &str, paths: &[PathBuf], home: Option<&Path>) -> Option<String> {
     let mut text = command.to_owned();
     if let Some(home) = home.and_then(Path::to_str) {
         for form in [
@@ -690,24 +712,42 @@ fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
         })
     };
     // A redirect into a protected path.
-    let redirect = text.match_indices('>').any(|(at, _)| {
-        names(
-            text[at + 1..]
-                .trim_start_matches(['>', '|', '&'])
-                .trim_start(),
-        )
+    let redirect = text.match_indices('>').find_map(|(at, _)| {
+        let rest = text[at + 1..]
+            .trim_start_matches(['>', '|', '&'])
+            .trim_start();
+        names(rest).then(|| rest.split_whitespace().next().unwrap_or(rest))
     });
-    if redirect {
-        return true;
+    if let Some(target) = redirect {
+        return Some(format!("It redirects output into `{target}`."));
     }
-    let words: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '`'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let mentioned = words
-        .iter()
-        .any(|word| names(word) || word.split_once('=').is_some_and(|(_, value)| names(value)));
-    let writer = words.iter().any(|word| {
+    let spans = word_spans(&text);
+    let words: Vec<&str> = spans.iter().map(|(_, word)| *word).collect();
+    // A plain word that starts a command is the program it runs.
+    let runs_program = |at: usize, word: &str| {
+        command_start(&text, at)
+            && word.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+' | ',')
+            })
+    };
+    // A word in the folder that a command runs as its program names another program, not a write target.
+    let runs_other_program = |at: usize, word: &str| {
+        runs_program(at, word)
+            && !paths
+                .iter()
+                .any(|path| word.starts_with(path.to_string_lossy().as_ref()))
+            && paths.iter().filter_map(|path| path.parent()).any(|folder| {
+                word.strip_prefix(folder.to_string_lossy().as_ref())
+                    .and_then(|after| after.strip_prefix('/'))
+                    .is_some_and(|name| other_program_name(name, paths))
+            })
+    };
+    let mentioned = spans.iter().find_map(|&(at, word)| {
+        let named = names(word) && !runs_other_program(at, word)
+            || word.split_once('=').is_some_and(|(_, value)| names(value));
+        named.then_some(word)
+    });
+    let writer = words.iter().copied().find(|word| {
         let program = word
             .trim_matches(|c| c == '\'' || c == '"')
             .rsplit('/')
@@ -756,9 +796,10 @@ fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
                 .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
                 .any(|name| name == last)
     };
-    let file_named = words.iter().enumerate().any(|(at, word)| {
-        let cd_folder = at > 0 && matches!(words[at - 1], "cd" | "pushd");
-        !cd_folder && names_core_file(word)
+    // A program that a command runs, such as `adlc-next doctor`, is not a write target either.
+    let file_named = spans.iter().enumerate().any(|(index, &(at, word))| {
+        let cd_folder = index > 0 && matches!(words[index - 1], "cd" | "pushd");
+        !cd_folder && !runs_program(at, word) && names_core_file(word)
     });
     let relative = moved
         && paths.iter().any(|path| {
@@ -771,7 +812,77 @@ fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
                         .is_some_and(|folder| !folder.is_empty() && text.contains(folder))
                 })
         });
-    (mentioned || relative) && writer
+    let writer = writer?;
+    let writer = writer
+        .trim_matches(|c| c == '\'' || c == '"')
+        .rsplit('/')
+        .next()
+        .unwrap_or(writer);
+    if let Some(word) = mentioned {
+        Some(format!(
+            "It names `{word}` with the writing program `{writer}`."
+        ))
+    } else {
+        relative.then(|| {
+            format!("After `cd` or `pushd`, it names the core's folder or file with the writing program `{writer}`.")
+        })
+    }
+}
+
+/// The words of a shell command with their byte offsets. Blanks and `;`, `|`, `&`, `(`, `)` and backticks
+/// separate words.
+fn word_spans(text: &str) -> Vec<(usize, &str)> {
+    let mut spans = Vec::new();
+    let mut start = None;
+    for (at, c) in text.char_indices() {
+        let separator = c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '`');
+        match (separator, start) {
+            (true, Some(from)) => {
+                spans.push((from, &text[from..at]));
+                start = None;
+            }
+            (false, None) => start = Some(at),
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        spans.push((from, &text[from..]));
+    }
+    spans
+}
+
+/// Whether the word at byte `at` is the first word of a simple command: the first word of a line, or a word after
+/// a `;`, `&` or `|` operator. The word before must be the operator alone, or plain text that ends in it. A quote,
+/// backslash, `$`, redirect or glob there could make the operator part of an argument, so such a word is not a
+/// command start.
+fn command_start(text: &str, at: usize) -> bool {
+    let before = text[..at].trim_end_matches([' ', '\t']);
+    if before.is_empty() || before.ends_with('\n') {
+        return true;
+    }
+    let last = before.rsplit(char::is_whitespace).next().unwrap_or(before);
+    last.ends_with([';', '&', '|'])
+        && last.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    ';' | '&' | '|' | '/' | '.' | '_' | '-' | '+' | ',' | ':' | '=' | '%' | '@'
+                )
+        })
+}
+
+/// Whether `name`, one part below a protected folder, names a program other than the core. A name that starts
+/// with `adlc` in any case, a protected file name, `.` and `..` all count as the core.
+fn other_program_name(name: &str, paths: &[PathBuf]) -> bool {
+    !name.is_empty()
+        && !name.contains('/')
+        && name != "."
+        && name != ".."
+        && !name.to_ascii_lowercase().starts_with("adlc")
+        && !paths
+            .iter()
+            .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
+            .any(|file| file.eq_ignore_ascii_case(name))
 }
 
 /// The executable, and every path that leads to it: the path it was started by, and an `adlc-next` on PATH

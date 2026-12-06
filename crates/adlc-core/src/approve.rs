@@ -1964,6 +1964,12 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
     let run = &st.run;
     let dir = state::run_dir(&repo.common_dir, run);
     let plan = planning::checked_plan(&repo.top, run)?;
+    crate::existing_work::ticket::reserved_question_ids(
+        &repo.top,
+        run,
+        st.existing_work.is_some(),
+        &st.answers,
+    )?;
     let answers: Vec<_> = st
         .answers
         .iter()
@@ -2246,6 +2252,36 @@ mod express_tests {
         // A malformed questions file also records no approval.
         fs::write(folder.join("questions.json"), "{").unwrap();
         assert!(check_plan_and_answers(&repo, &st).is_err());
+    }
+
+    #[test]
+    fn a_reserved_intent_id_blocks_approval_in_existing_work() {
+        let (_scratch, repo, mut st, _settings) = fixture(|_, _| {});
+        st.existing_work = Some(json!({"intent": {"source": "answer", "decision": "D1"}}));
+        // The intent answer counts as an answer to D1, so the unanswered-question check passes.
+        st.answers.push(state::Answer {
+            question: "D1".into(),
+            text: "These commits".into(),
+            reply: None,
+            by: Default::default(),
+            at: 0,
+        });
+        let folder = repo.top.join(".adlc/changes").join(&st.run);
+        fs::write(
+            folder.join("questions.json"),
+            r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+        )
+        .unwrap();
+        let refusal = check_plan_and_answers(&repo, &st).err().unwrap();
+        assert_eq!(refusal.code, "not-ready");
+        assert_eq!(
+            refusal.message,
+            "questions.json: Question D1 uses an id that is reserved for the intent answer. Planner questions start at D2."
+        );
+        assert_eq!(
+            refusal.next,
+            "Renumber the question to D2, the next free id, then call done."
+        );
     }
 
     macro_rules! blocks_signal {
