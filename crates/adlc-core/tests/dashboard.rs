@@ -833,12 +833,14 @@ fn default_test_starts_do_not_register_repositories() {
     }
 }
 
+/// The Claude Code session that [`adapter_driver_ignores_the_session_variables_of_the_test_process`]
+/// names. The driver test records it in its repository, as a session-start hook of an outer
+/// Claude Code session would.
+const OUTER_SESSION: &str = "synthetic-outer-session";
+
 #[test]
 fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
+    use std::{io::Write, process::Stdio};
     // The driver loads the TypeScript adapter, which an older Node cannot read: it would fail
     // as a reply that is not JSON, without the Node version.
     if adlc_conformance::test_env::skip_without_node(
@@ -849,20 +851,26 @@ fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
     let path = support::scratch_repo("dashboard-driver-home");
     let home = path.join("personal");
     std::fs::create_dir(&home).unwrap();
+    // A session-start record of an outer session. A core that sees that session id without the
+    // harness marker refuses, so the record shows that no session id reaches the nested core.
+    let records = adlc_core::launch_env::records_dir(&path.join(".git"));
+    std::fs::create_dir_all(&records).unwrap();
+    let name: String = OUTER_SESSION.bytes().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(records.join(format!("{name}.json")), "{}").unwrap();
     let driver =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/drive.mjs");
-    let mut child = Command::new("node")
+    // The driver gives the core it starts its whole environment, so it starts with an empty one.
+    let mut child = adlc_conformance::core::clean_command("node")
         .arg(driver)
         .current_dir(&path)
         .env("ADLC_NEXT_BIN", support::BIN)
         .env("ADLC_NEXT_STEP_TABLE", "stubs")
-        .env("ADLC_NEXT_SETTINGS", "")
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("LOCALAPPDATA", home.join("windows"))
         .env("XDG_STATE_HOME", home.join("state"))
+        // The driver itself must turn repository registration off.
         .env_remove("ADLC_NEXT_REPOS")
-        .env_remove("AI_GATEWAY_API_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -883,6 +891,48 @@ fn adapter_driver_disables_repository_registration_without_the_rust_harness() {
             !home.join(dir).exists(),
             "adapter driver wrote {}",
             home.join(dir).display()
+        );
+    }
+}
+
+/// An agent session sets harness and session variables, and can add git config with
+/// `GIT_CONFIG_COUNT`. A test process started in such a session must not hand them to the core
+/// that the OpenCode driver starts. Each case runs the driver test in a child test process that
+/// has one of them set.
+#[test]
+fn adapter_driver_ignores_the_session_variables_of_the_test_process() {
+    const TEST: &str = "adapter_driver_disables_repository_registration_without_the_rust_harness";
+    if adlc_conformance::test_env::skip_without_node(
+        "adapter_driver_ignores_the_session_variables_of_the_test_process",
+    ) {
+        return;
+    }
+    let scratch = support::scratch_repo("dashboard-driver-outer-env");
+    // An injected global ignore that covers the run documents: a core that reads it refuses to start.
+    let ignore = scratch.join("outer-ignore");
+    std::fs::write(&ignore, ".adlc/\n").unwrap();
+    let ignore = ignore.to_str().unwrap();
+    let cases: [&[(&str, &str)]; 4] = [
+        &[("ADLC_NEXT_HARNESS", "claude-code")],
+        &[("ADLC_NEXT_SESSION", OUTER_SESSION)],
+        &[("CLAUDE_CODE_SESSION_ID", OUTER_SESSION)],
+        &[
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.excludesFile"),
+            ("GIT_CONFIG_VALUE_0", ignore),
+        ],
+    ];
+    for case in cases {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .envs(case.iter().copied())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{case:?}: {out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("1 passed"),
+            "{case:?}: the driver test did not run: {stdout}"
         );
     }
 }
