@@ -183,6 +183,8 @@ struct Capture {
     /// What the run watches for in its standard output, and what it saw.
     watch: Option<Watch>,
     watched: Watched,
+    /// How far a Cargo test command got, read from both streams, when the caller asks.
+    progress: Option<crate::test_targets::CargoProgress>,
 }
 impl Capture {
     /// Take in bytes of one stream. Push its whole lines, and a part without a line end
@@ -196,6 +198,11 @@ impl Capture {
             None => return Ok(()),
         };
         let lines: Vec<u8> = self.partial[stream].drain(..end).collect();
+        if let Some(progress) = &mut self.progress {
+            for line in String::from_utf8_lossy(&lines).split('\n') {
+                progress.line(line);
+            }
+        }
         if stream == 0
             && let Some(watch) = &self.watch
         {
@@ -378,6 +385,28 @@ pub(crate) struct Watched {
 thread_local! {
     static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
     static WATCHED: std::cell::RefCell<Watched> = std::cell::RefCell::new(Watched::default());
+    static PROGRESS: std::cell::RefCell<Option<crate::test_targets::CargoProgress>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run a configured test command, as in [`run_test`], and read how far it got from its
+/// whole output, not only from the log, which keeps the first [`LOG_BYTES`].
+pub fn run_test_with_progress(
+    top: &Path,
+    command: &str,
+    limits: &Limits,
+) -> Result<(Ran, crate::test_targets::CargoProgress), PackError> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PROGRESS.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    PROGRESS.with(|cell| *cell.borrow_mut() = Some(Default::default()));
+    let ran = run_test(top, command, limits)?;
+    let progress = PROGRESS.with(|cell| cell.borrow_mut().take().unwrap_or_default());
+    Ok((ran, progress))
 }
 
 /// Run a configured test command, as in [`run_test`], that watches its standard output.
@@ -671,6 +700,7 @@ fn execute(
         open: None,
         watch: WATCH.with(|watch| watch.borrow().clone()),
         watched: Watched::default(),
+        progress: PROGRESS.with(|progress| progress.borrow().clone()),
     }));
     // Step setup can read certificate objects after the engine's boundary.
     // Reap those readers before the person's program starts.
@@ -856,6 +886,9 @@ fn execute(
     let took = started.elapsed();
     record.took = Some(took);
     WATCHED.with(|cell| *cell.borrow_mut() = std::mem::take(&mut capture.watched));
+    if let Some(progress) = capture.progress.take() {
+        PROGRESS.with(|cell| *cell.borrow_mut() = Some(progress));
+    }
     Ok((
         Ran {
             exit,
@@ -931,6 +964,7 @@ mod capture_tests {
             open: None,
             watch: None,
             watched: Watched::default(),
+            progress: None,
         };
         capture.take(1, b"     Running").unwrap();
         capture.take(0, b"test one ... ok\n").unwrap();

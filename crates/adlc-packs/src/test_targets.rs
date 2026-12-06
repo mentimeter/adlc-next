@@ -1269,3 +1269,104 @@ mod tests {
         }
     }
 }
+
+/// How far a Cargo test command got, read line by line from its whole output. A command
+/// that the core stops at its time limit leaves no summary of its own, so these counts
+/// say where it was.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CargoProgress {
+    /// The last test binary that Cargo said it started, as Cargo names it, such as
+    /// `tests/report.rs (target/debug/deps/report-0a1b)` or `adlc_core` for doc tests.
+    pub last_started: Option<String>,
+    /// The test binaries that Cargo started: its `Running` and `Doc-tests` lines.
+    pub started: usize,
+    /// The test binaries that ended: their `test result:` lines.
+    pub finished: usize,
+    /// A failed test, a failed result line or a failed target appeared.
+    pub failed: bool,
+}
+
+impl CargoProgress {
+    /// The most characters of a started binary's name that the progress keeps.
+    const NAME_CHARS: usize = 200;
+
+    /// Reads one line of output.
+    pub fn line(&mut self, line: &str) {
+        let line = crate::mutation::test_report::strip_csi(line.trim_end_matches(['\n', '\r']));
+        let trimmed = line.trim();
+        let started = trimmed
+            .strip_prefix("Running ")
+            .or_else(|| trimmed.strip_prefix("Doc-tests "));
+        if let Some(name) = started.map(str::trim).filter(|name| !name.is_empty()) {
+            self.started += 1;
+            self.last_started = Some(
+                name.chars()
+                    .filter(|ch| !ch.is_control())
+                    .map(|ch| if ch == '`' { '\'' } else { ch })
+                    .take(Self::NAME_CHARS)
+                    .collect(),
+            );
+        } else if let Some(result) = line.strip_prefix("test result: ") {
+            self.finished += 1;
+            self.failed |= result.starts_with("FAILED");
+        } else if (line.starts_with("test ") && line.ends_with(" ... FAILED"))
+            || line.starts_with("error: test failed")
+        {
+            self.failed = true;
+        }
+    }
+
+    /// The progress of a whole output.
+    pub fn of(output: &str) -> Self {
+        let mut progress = Self::default();
+        for line in output.lines() {
+            progress.line(line);
+        }
+        progress
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::CargoProgress;
+
+    #[test]
+    fn progress_counts_started_and_finished_binaries_and_sees_a_failure() {
+        let output = "   Compiling demo v0.1.0\n     Running unittests src/lib.rs (target/debug/deps/demo-0a1b)\n\nrunning 2 tests\ntest a ... ok\ntest b ... ok\n\ntest result: ok. 2 passed; 0 failed\n\n     Running tests/report.rs (target/debug/deps/report-2c3d)\n\nrunning 1 test\n";
+        let progress = CargoProgress::of(output);
+        assert_eq!(
+            progress,
+            CargoProgress {
+                last_started: Some("tests/report.rs (target/debug/deps/report-2c3d)".into()),
+                started: 2,
+                finished: 1,
+                failed: false,
+            }
+        );
+        let failed = CargoProgress::of(&format!("{output}test slow ... FAILED\n"));
+        assert!(failed.failed);
+        let result =
+            CargoProgress::of("test result: FAILED. 0 passed; 1 failed\n   Doc-tests demo\n");
+        assert_eq!(
+            (
+                result.finished,
+                result.failed,
+                result.last_started.as_deref()
+            ),
+            (1, true, Some("demo"))
+        );
+    }
+
+    #[test]
+    fn progress_keeps_a_started_name_short_and_free_of_backticks_and_colours() {
+        let progress = CargoProgress::of("\u{1b}[1m\u{1b}[32m     Running\u{1b}[0m tests/a`b.rs\n");
+        assert_eq!(progress.last_started.as_deref(), Some("tests/a'b.rs"));
+        let long = format!("     Running tests/{}.rs\n", "x".repeat(500));
+        let progress = CargoProgress::of(&long);
+        assert_eq!(progress.last_started.unwrap().chars().count(), 200);
+        assert_eq!(
+            CargoProgress::of("plain output\n"),
+            CargoProgress::default()
+        );
+    }
+}

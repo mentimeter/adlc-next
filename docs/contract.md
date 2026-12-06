@@ -2342,6 +2342,10 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
   no scope applies. The time limit is the 1500 s step budget of `build`.
+- `adlc-next doctor --run-base-tests --scope <path>` runs the test command that `build` selects for a change to the
+  given paths instead, by the same scope rules (§11, "Scoped test commands"). `--scope` can repeat. When the rules
+  select several commands, they run in config order, and the first that does not pass ends the run. The record then
+  names them joined with ` && `. When the rules select `test.command`, the run is a whole run.
 - The run takes the machine-wide lock of heavy steps (§13). When another run holds it, doctor prints what it waits
   for, then waits up to 30 minutes.
 - When `HEAD` moves while the command runs, doctor saves no record and says so.
@@ -2361,8 +2365,12 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 - The `build` handover of "A test outside the change fails" reads the run folder's copy. It says which failed targets
   also failed in the base test run, and which did not. When the base test run named no target or stopped, it says
   that the core cannot tell. With no copy, it says that no base test run is recorded and names the doctor flag.
-- A record with a target or package name that is not letters, digits, `_` and `-`, or with an object id that is not
-  hex, counts as no record. A record without `packages` or `needs_node` reads as one with none. The gate does not
+- The record also holds `paths`: the `--scope` paths when they selected a `test.scopes` command, or `null` for a
+  whole run. The handover of a run with `paths` never says that a test did not fail there: it names the command and
+  says that the core cannot tell, because that command may not have run the test.
+- A record with a target or package name that is not letters, digits, `_` and `-`, with a path that is empty, longer
+  than 500 bytes or holds a backtick or a control character, or with an object id that is not hex, counts as no
+  record. A record without `packages`, `needs_node` or `paths` reads as one with none. The gate does not
   read the record, and no check reads it to pass or skip.
 
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
@@ -5079,13 +5087,20 @@ project's test suite, so doctor says so before it starts:
 
 | Line | When |
 |---|---|
-| `` base-tests: running `<command>` once on HEAD (<commit>), as build runs it. It stops at the build step limit of <limit>. `` | Before the command starts. When an earlier base test run is recorded, the line adds `The last base test run here took <duration>.` |
+| `` base-tests: running `<command>` once on HEAD (<commit>), as build runs it. It stops at the build step limit of <limit>. `` | Before the command starts. With `--scope`, `as build runs it` reads `` as build runs it for a change to `<path>`, … ``, and `<command>` is the command that the scope rules selected. When an earlier base test run is recorded, the line adds `The last base test run here took <duration>.` |
 | `base-tests: ok (passed in <duration> on <commit>; …)` | The command passed. |
 | `` base-tests: failed in <duration> on <commit>: test targets `<a>`, `<b>` already fail before any change. … Fix: … `` | The command failed and named its failed test targets. A target that Cargo named with its package reads `` `-p <package> --test <target>` ``. The fix is to fix those tests on the base branch in a separate pull request, or to fix the machine or its setup. When the log says that a test needs Node `<n>` or newer, the line says that the cause can be the Node version on this machine, and the fix is to install Node `<n>` or newer. |
 | `base-tests: failed in <duration> on <commit> with exit code <n>, and the output named no failed test target that the core can read. Check: read the log <path>` | The command failed and named no target. |
-| `base-tests: stopped in <duration> on <commit>: … A build step has the same limit. …` | The command hit its time limit or ended by a signal. |
-| `base-tests: not run: <why>. Fix: <fix>, then run adlc-next doctor --run-base-tests again` | No test command is set, `HEAD` has no commit, the checkout has uncommitted changes to tracked files, or the command cannot start. |
+| `base-tests: stopped in <duration> on <commit>: … A build step has the same limit. …` | The command hit its time limit or ended by a signal. The line names how far the command got, read from its whole output, see below. Without `--scope`, it adds `To test only what build runs for a change, run adlc-next doctor --run-base-tests --scope <path>.` |
+| `base-tests: not run: <why>. Fix: <fix>, then run adlc-next doctor --run-base-tests again` | No test command is set, a `--scope` path is empty, too long or holds a backtick or a control character, `HEAD` has no commit, the checkout has uncommitted changes to tracked files, or the command cannot start. |
 
+- A stopped line names how far the command got:
+  `` The last test target that started was `<target>`. <finished> of <started> started test targets finished, and <failure>. ``
+  `<target>` is the rest of the last Cargo `Running` or `Doc-tests` line. `<finished>` counts the `test result:`
+  lines. `<failure>` is `a test failed before the stop` when a failed test, a failed result or a failed target line
+  appeared, and `no failed test was seen before the stop` otherwise. When the output names no started target, the
+  line says that the core cannot say how far the tests got.
+- `--scope` needs `--run-base-tests`.
 - Without the flag, doctor never runs the test command.
 - The run never fails doctor.
 
