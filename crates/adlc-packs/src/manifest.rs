@@ -421,14 +421,19 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
     if let Some(prefixes) = mutation["relatedPrefixes"].as_array() {
         for (index, prefix) in prefixes.iter().enumerate() {
             let prefix = word_list(&format!("relatedPrefixes/{index}"), prefix)?;
-            if prefix.first().is_some_and(|word| word == "{dir}")
-                || prefix.iter().filter(|word| *word == "{dir}").count() > 1
+            let placeholders = ["{dir}", "{workspace}"];
+            let placeholder = |word: &String| placeholders.contains(&word.as_str());
+            // `{workspace}` names a workspace only right after the `workspace` command.
+            let workspace = prefix.iter().position(|word| word == "{workspace}");
+            if prefix.first().is_some_and(placeholder)
+                || prefix.iter().filter(|word| placeholder(word)).count() > 1
                 || prefix
                     .iter()
-                    .any(|word| word != "{dir}" && word.contains("{dir}"))
+                    .any(|word| !placeholder(word) && placeholders.iter().any(|p| word.contains(p)))
+                || workspace.is_some_and(|at| at != 2 || prefix[1] != "workspace")
             {
                 return Err(error(format!(
-                    "/mutation/relatedPrefixes/{index} may contain {{dir}} once as a noninitial word."
+                    "/mutation/relatedPrefixes/{index} may contain one placeholder once as a noninitial word: {{dir}}, or {{workspace}} as the third word after `workspace`."
                 )));
             }
             related_prefixes.push(prefix);
