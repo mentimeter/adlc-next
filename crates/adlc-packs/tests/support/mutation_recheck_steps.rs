@@ -207,7 +207,10 @@ fn a_one_line_fix_runs_its_mutants_in_full_and_rechecks_earlier_kills() {
         assert_eq!(mutant["killingFile"]["file"], KILLER, "{mutant}");
         assert_eq!(
             mutant["command"],
-            format!("./.git/helper run {KILLER} --isolate")
+            format!(
+                "./.git/helper{} run {KILLER} --isolate",
+                std::env::consts::EXE_SUFFIX
+            )
         );
     }
     for mutant in &added {
@@ -319,7 +322,10 @@ fn a_recheck_baseline_that_cannot_vouch_runs_every_mutant_in_full() {
         fixture.shift();
         assert_eq!(fixture.check(), Verdict::Pass, "{flag}");
         let result = fixture.scenario.report();
-        let record = &result["recheckBaselines"][format!("./.git/helper run {KILLER} --isolate")];
+        let record = &result["recheckBaselines"][format!(
+            "./.git/helper{} run {KILLER} --isolate",
+            std::env::consts::EXE_SUFFIX
+        )];
         assert_eq!(record["passed"], false, "{flag}: {result}");
         assert!(record.get("key").is_none(), "{flag}");
         assert!(

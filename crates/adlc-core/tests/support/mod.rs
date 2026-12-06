@@ -55,6 +55,42 @@ pub fn write_executable(path: &std::path::Path, contents: &str, mode: u32) {
     write_executable_in_checkout(path, contents, mode);
 }
 
+/// The file name and contents of a stand-in OpenCode that exits 0. Doctor looks for
+/// `opencode.cmd` on Windows, and for `opencode` elsewhere.
+pub fn opencode_stand_in() -> (&'static str, &'static str) {
+    if cfg!(windows) {
+        ("opencode.cmd", "@exit /b 0\r\n")
+    } else {
+        ("opencode", "#!/bin/sh\nexit 0\n")
+    }
+}
+
+/// Puts a stand-in OpenCode in `dir`, so a PATH that holds `dir` finds OpenCode.
+pub fn write_opencode_stand_in(dir: &std::path::Path, mode: u32) -> PathBuf {
+    let (name, contents) = opencode_stand_in();
+    let path = dir.join(name);
+    write_executable(&path, contents, mode);
+    path
+}
+
+/// Puts a stand-in OpenCode beside the binary under test, once per test process, and returns
+/// that folder. A PATH that holds only this folder then finds OpenCode.
+pub fn opencode_beside_binary() -> &'static std::path::Path {
+    static STAND_IN: std::sync::Once = std::sync::Once::new();
+    let folder = std::path::Path::new(BIN).parent().unwrap();
+    STAND_IN.call_once(|| {
+        let (name, contents) = opencode_stand_in();
+        let stand_in = folder.join(name);
+        if !stand_in.is_file() {
+            // Write beside the binary, then rename, so a parallel test never sees a partial file.
+            let tmp = folder.join(format!("{name}.tmp{}", std::process::id()));
+            write_executable_in_checkout(&tmp, contents, 0o755);
+            std::fs::rename(&tmp, &stand_in).unwrap();
+        }
+    });
+    folder
+}
+
 /// Write an executable script anywhere, including a trusted tool name inside a checkout.
 pub fn write_executable_in_checkout(path: &std::path::Path, contents: &str, mode: u32) {
     #[cfg(unix)]
