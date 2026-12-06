@@ -87,6 +87,8 @@ pub fn reset_request_reads() {
 
 /// Read helpers inside a step may open another batch. Close those helpers too
 /// when the step returns, including on unwind; publication then starts fresh.
+/// The step's working-tree snapshots share their base reads, which a full object id
+/// keys, until the step returns ([`crate::share_base_reads`]).
 pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
     struct Finished;
     impl Drop for Finished {
@@ -97,7 +99,7 @@ pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
     }
     reset_request_reads();
     let _finished = Finished;
-    f()
+    crate::share_base_reads(f)
 }
 
 pub(crate) fn active() -> bool {

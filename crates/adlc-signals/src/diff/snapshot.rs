@@ -27,7 +27,16 @@ pub fn read_diff_snapshot(top: &Path, base: &str) -> io::Result<DiffSnapshot> {
 }
 
 fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> {
-    let tree = reader.run(&["ls-tree", "-r", "-z", base])?;
+    // The listing and the blob bytes are keyed by full object ids, so the snapshots of
+    // one check can share them. The other reads below see the clone as it is now.
+    let shared = reader.objects.is_none() && reader.index.is_none();
+    let tree = if shared {
+        adlc_evidence::base_listing(&reader.top, base, || {
+            reader.run(&["ls-tree", "-r", "-z", base])
+        })?
+    } else {
+        reader.run(&["ls-tree", "-r", "-z", base])?
+    };
     let mut blobs = BTreeMap::new();
     let mut modes = BTreeMap::new();
     for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -114,35 +123,13 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
     }
     let mut contents = BTreeMap::new();
     if !blobs.is_empty() {
-        let input: Vec<_> = blobs
-            .values()
-            .flat_map(|oid| oid.iter().copied().chain([b'\n']))
-            .collect();
-        let batch = reader.run_input(&["cat-file", "--batch"], Some(&input))?;
-        let mut rest = batch.as_slice();
-        for path in blobs.keys() {
-            let newline = rest
-                .iter()
-                .position(|b| *b == b'\n')
-                .ok_or_else(|| io::Error::other("Missing batch blob header; retry the diff."))?;
-            let header = std::str::from_utf8(&rest[..newline]).map_err(io::Error::other)?;
-            let fields: Vec<_> = header.split_whitespace().collect();
-            if fields.len() != 3 || fields[1] != "blob" {
-                return Err(io::Error::other(
-                    "Cannot read base blobs; fetch missing objects and retry the diff.",
-                ));
-            }
-            let size = fields[2].parse::<usize>().map_err(io::Error::other)?;
-            rest = &rest[newline + 1..];
-            let bytes = rest
-                .get(..size)
-                .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
-            contents.insert(path.clone(), bytes.to_vec());
-            rest = rest
-                .get(size..)
-                .and_then(|r| r.strip_prefix(b"\n"))
-                .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
-        }
+        let ids: Vec<&[u8]> = blobs.values().map(Vec::as_slice).collect();
+        let bytes = if shared {
+            adlc_evidence::base_blobs(&reader.top, &ids, |ids| read_blobs(reader, ids))?
+        } else {
+            read_blobs(reader, &ids)?
+        };
+        contents.extend(blobs.keys().cloned().zip(bytes));
     }
     let mut files = Vec::new();
     for path in &paths {
@@ -214,4 +201,39 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             untracked: visible,
         }),
     }))
+}
+
+/// The bytes of each blob in `ids`, in order, through one `cat-file --batch`.
+fn read_blobs(reader: &Git, ids: &[&[u8]]) -> io::Result<Vec<Vec<u8>>> {
+    let input: Vec<_> = ids
+        .iter()
+        .flat_map(|oid| oid.iter().copied().chain([b'\n']))
+        .collect();
+    let batch = reader.run_input(&["cat-file", "--batch"], Some(&input))?;
+    let mut rest = batch.as_slice();
+    let mut contents = Vec::with_capacity(ids.len());
+    for oid in ids {
+        let newline = rest
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or_else(|| io::Error::other("Missing batch blob header; retry the diff."))?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(io::Error::other)?;
+        let fields: Vec<_> = header.split_whitespace().collect();
+        if fields.len() != 3 || fields[0].as_bytes() != *oid || fields[1] != "blob" {
+            return Err(io::Error::other(
+                "Cannot read base blobs; fetch missing objects and retry the diff.",
+            ));
+        }
+        let size = fields[2].parse::<usize>().map_err(io::Error::other)?;
+        rest = &rest[newline + 1..];
+        let bytes = rest
+            .get(..size)
+            .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
+        contents.push(bytes.to_vec());
+        rest = rest
+            .get(size..)
+            .and_then(|r| r.strip_prefix(b"\n"))
+            .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
+    }
+    Ok(contents)
 }

@@ -1,5 +1,6 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
 mod atomic;
+mod base_reads;
 mod batch;
 mod chain;
 mod close;
@@ -40,6 +41,7 @@ pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
+pub use base_reads::{base_blobs, base_listing, share_base_reads};
 pub use chain::{
     append, append_express, append_feedback_round, append_local, append_person, append_person_from,
     append_person_local, append_policy, append_waiver, chain_signals, check_chain,
