@@ -948,6 +948,7 @@ fn yarn_root(name: &str, manager: Option<&str>) -> String {
 }
 
 const CLASSIC: &str = "yarn@1.22.22";
+const BERRY: &str = "yarn@4.19.0";
 
 #[test]
 fn a_yarn_classic_workspace_runs_related_tests_in_the_named_package() {
@@ -1074,9 +1075,8 @@ fn a_root_package_with_the_workspace_name_runs_the_selected_command() {
 }
 
 #[test]
-fn a_yarn_workspace_without_a_certain_classic_version_runs_the_selected_command() {
+fn a_yarn_workspace_without_a_certain_version_runs_the_selected_command() {
     let version = "the core is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
-    let berry = "the core has not measured `yarn workspace` with Yarn 2 or later";
     for (label, manager, extra, expected) in [
         ("yarn-no-manager", None, None, version),
         ("yarn-pnpm-manager", Some("pnpm@9.0.0"), None, version),
@@ -1095,8 +1095,15 @@ fn a_yarn_workspace_without_a_certain_classic_version_runs_the_selected_command(
             Some((".yarnrc", "yarn-path \".yarn/releases/yarn-1.19.0.cjs\"\n")),
             version,
         ),
-        ("yarn-berry", Some("yarn@4.5.3"), None, berry),
-        ("yarn-two", Some("yarn@2.4.3"), None, berry),
+        (
+            "yarn-path-berry",
+            Some(BERRY),
+            Some((
+                ".yarnrc.yml",
+                "nodeLinker: node-modules\nyarnPath: .yarn/releases/yarn-4.19.0.cjs\n",
+            )),
+            version,
+        ),
     ] {
         let extra = extra.into_iter().collect::<Vec<_>>();
         let (scratch, base) = workspace_repo(label, &yarn_root("root", manager), &extra);
@@ -1145,5 +1152,80 @@ fn a_yarn_workspace_without_a_workspaces_list_runs_the_selected_command() {
     assert_eq!(
         why,
         Some("the one-off reply has no run base to check the package script")
+    );
+}
+
+#[test]
+fn a_yarn_berry_workspace_runs_related_tests_in_the_named_package() {
+    for (label, manager) in [("yarn-berry-four", BERRY), ("yarn-berry-two", "yarn@2.4.3")] {
+        let (scratch, base) = workspace_repo(
+            label,
+            &yarn_root("root", Some(manager)),
+            &[(".yarnrc.yml", "nodeLinker: node-modules\n")],
+        );
+        let top = &scratch.path;
+        let form = "yarn workspace web exec vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
+        for selected in ["yarn workspace web test", "yarn workspace web run test"] {
+            assert_eq!(
+                related(top, &base, selected, WEB).as_deref(),
+                Some(form),
+                "{label}: {selected}"
+            );
+        }
+        assert_eq!(
+            related(top, &base, "yarn workspace @acme/api test", API).as_deref(),
+            Some("yarn workspace @acme/api test --findRelatedTests src/b.ts --bail"),
+            "{label}"
+        );
+        assert_eq!(
+            related(top, &base, "yarn workspace web exec vitest run", WEB).as_deref(),
+            Some("yarn workspace web exec vitest related src/a.ts --run --bail=1 --isolate"),
+            "{label}"
+        );
+        // The `exec` form of Yarn 1 is not the form of Yarn 2 or later.
+        assert_eq!(
+            why(top, &base, "yarn workspace web exec -- -- vitest run", WEB),
+            Some(
+                "the `yarn workspace` words before the runner are not the `exec` form of the project's Yarn major version"
+            ),
+            "{label}"
+        );
+        // Yarn 2 and later match the whole name only, and count the root as a workspace.
+        for selected in ["yarn workspace api test", "yarn workspace root test"] {
+            assert_eq!(
+                why(top, &base, selected, API),
+                Some("the workspace value matches no workspace package or more than one"),
+                "{label}: {selected}"
+            );
+        }
+    }
+    // The core reads only the array form of `workspaces` for Yarn 2 and later.
+    let root = json!({"name":"root","private":true,"packageManager":BERRY,"workspaces":{"packages":["packages/*"]}}).to_string();
+    let (scratch, base) = workspace_repo("yarn-berry-object", &root, &[]);
+    assert_eq!(
+        why(&scratch.path, &base, "yarn workspace web test", WEB),
+        Some(
+            "the root `package.json` has no `workspaces` list of folder patterns that the core reads"
+        )
+    );
+}
+
+#[test]
+fn the_yarn_berry_exec_form_is_not_the_yarn_classic_form() {
+    let (scratch, base) = workspace_repo(
+        "yarn-classic-berry-form",
+        &yarn_root("root", Some(CLASSIC)),
+        &[],
+    );
+    assert_eq!(
+        why(
+            &scratch.path,
+            &base,
+            "yarn workspace web exec vitest run",
+            WEB
+        ),
+        Some(
+            "the `yarn workspace` words before the runner are not the `exec` form of the project's Yarn major version"
+        )
     );
 }

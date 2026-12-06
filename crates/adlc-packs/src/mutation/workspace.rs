@@ -24,7 +24,6 @@ const UNKNOWN: Why = "the test command has a package manager option that the cor
 const FOLDER_AND_WORKSPACE: Why = "the test command names both a folder and a workspace";
 const WINDOWS: Why = "the core does not check workspace folders on Windows";
 const YARN_VERSION: Why = "the core is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
-const BERRY: Why = "the core has not measured `yarn workspace` with Yarn 2 or later";
 const YARN_FORM: Why = "the `yarn workspace` words before the runner are not the `exec` form of the project's Yarn major version";
 
 /// The package manager options that run a script in more than one package or in the
@@ -72,10 +71,10 @@ pub(crate) enum Yarn {
 impl Yarn {
     /// The words after `yarn workspace <name>` that run a program in the package folder and
     /// pass every later word to it. Yarn 1 takes the first `--` itself, so it needs two.
-    pub(crate) fn exec(self) -> Result<&'static [&'static str], Why> {
+    pub(crate) fn exec(self) -> &'static [&'static str] {
         match self {
-            Yarn::Classic => Ok(&["exec", "--", "--"]),
-            Yarn::Berry => Err(BERRY),
+            Yarn::Classic => &["exec", "--", "--"],
+            Yarn::Berry => &["exec"],
         }
     }
 }
@@ -237,12 +236,11 @@ fn resolve(top: &Path, parsed: &Parsed) -> Result<Selected, Why> {
         "pnpm" => (pnpm_folder(top, value)?, None),
         _ => {
             let major = yarn_major(top)?;
-            major.exec()?;
             let workspace = Workspace::Yarn {
                 major,
                 name: value.clone(),
             };
-            (yarn_folder(top, value)?, Some(workspace))
+            (yarn_folder(top, value, major)?, Some(workspace))
         }
     };
     // The script is the one of the selected folder's `package.json`, as with `--dir`.
@@ -302,12 +300,16 @@ fn root_workspaces(top: &Path) -> Result<(Value, Vec<String>), Why> {
 
 /// The folder that `yarn workspace <name>` selects: the one listed workspace whose
 /// `package.json` `name` is `<name>`. Yarn matches the whole name only. The root package must
-/// not have that name too, because Yarn 2 and later count the root as a workspace.
-pub(crate) fn yarn_folder(top: &Path, name: &str) -> Result<String, Why> {
+/// not have that name too, because Yarn 2 and later count the root as a workspace. For Yarn 2
+/// and later, the core reads only the array form of `workspaces`.
+fn yarn_folder(top: &Path, name: &str, major: Yarn) -> Result<String, Why> {
     if cfg!(windows) {
         return Err(WINDOWS);
     }
     let (root, patterns) = root_workspaces(top)?;
+    if major == Yarn::Berry && !root["workspaces"].is_array() {
+        return Err(NO_NPM_WORKSPACES);
+    }
     let packages = packages(top, &patterns, false)?;
     let mut matches = packages
         .iter()
@@ -351,10 +353,10 @@ pub(crate) fn yarn_major(top: &Path) -> Result<Yarn, Why> {
 /// words must be the form of the project's Yarn major version.
 pub(crate) fn yarn_exec_folder(top: &Path, name: &str, exec: &[&str]) -> Result<String, Why> {
     let major = yarn_major(top)?;
-    if major.exec()? != exec {
+    if major.exec() != exec {
         return Err(YARN_FORM);
     }
-    yarn_folder(top, name)
+    yarn_folder(top, name, major)
 }
 
 /// The folder that `pnpm --filter <value>` selects. The value is a plain package name, which

@@ -610,7 +610,7 @@ fn script_plan(
     ) {
         ("yarn", _, Some(Workspace::Yarn { major, name })) => [manager.as_str(), "workspace", name]
             .into_iter()
-            .chain(major.exec()?.iter().copied())
+            .chain(major.exec().iter().copied())
             .collect(),
         // `--no` and `--no-install` refuse to fetch a runner that the project lacks.
         ("npm", "", _) => vec![manager, "exec", "--no", "--"],
