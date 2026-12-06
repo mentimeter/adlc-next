@@ -1947,6 +1947,73 @@ fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_on
     }
 }
 
+#[test]
+fn doctor_reads_proxy_answers_from_the_default_branch_and_not_the_working_tree() {
+    let repo = scratch_repo("doctor-proxy-answers-base");
+    let home = support::tool_dir("doctor-proxy-answers-base-home");
+    let run = || {
+        let mut command = support::command();
+        command
+            .arg("doctor")
+            .current_dir(&repo.path)
+            .env("HOME", &home.path)
+            .env_remove("USERPROFILE")
+            .env("XDG_CONFIG_HOME", home.path.join("config"));
+        String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned()
+    };
+    let base = "refs/remotes/origin/master";
+    // Missing: the base does not set the key.
+    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
+    assert_eq!(
+        line_with(&run(), "proxy-answers:"),
+        format!("proxy-answers: off on {base}")
+    );
+    // A working tree that allows proxy answers does not change the base line.
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        line_with(&run(), "proxy-answers:"),
+        format!("proxy-answers: off on {base}")
+    );
+    // Off: the line says off and suggests nothing.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"off"}}"#,
+    );
+    let text = run();
+    let line = line_with(&text, "proxy-answers:");
+    assert_eq!(line, format!("proxy-answers: off on {base}"));
+    assert!(!line.contains("Fix:"), "{line}");
+    assert_eq!(text.matches("proxy-answers:").count(), 1, "{text}");
+    // Allowed: the line says that a proxy answer never approves.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed"}}"#,
+    );
+    assert_eq!(
+        line_with(&run(), "proxy-answers:"),
+        format!(
+            "proxy-answers: allowed on {base}; a proxy answer never approves, stops, grants, waives or delegates"
+        )
+    );
+    // A config error in the setting is a config error, not off.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"sometimes"}}"#,
+    );
+    let line = line_with(&run(), "proxy-answers:").to_string();
+    assert!(
+        line.starts_with(&format!("proxy-answers: config error on {base}: ")),
+        "{line}"
+    );
+    assert!(line.contains("proxyAnswers"), "{line}");
+    assert!(line.contains(" Fix: "), "{line}");
+    assert!(!line.contains("proxy-answers: off"), "{line}");
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_warns_when_the_machine_lock_cannot_be_opened() {

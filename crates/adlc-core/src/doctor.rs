@@ -1870,6 +1870,11 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 )?
             }
         }
+        writeln!(
+            out,
+            "{}",
+            crate::proxy_answer::doctor_line(&repo.top, claude_code)
+        )?;
         if let Some(line) = crate::stale_core::doctor_line(&repo.top, claude_code) {
             writeln!(out, "{line}")?;
         }

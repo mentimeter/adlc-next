@@ -5069,6 +5069,19 @@ effective human gate table after the static-check lines. Without the section, do
   answers").
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
 
+**Proxy answers.** In a repository, doctor prints one `proxy-answers:` line after the human gate lines. It reads
+`humanGates.proxyAnswers` from the local default branch ref, as a run reads its trusted base, and never from the working
+tree (§12, "Proxy answers").
+
+| Line | When |
+|---|---|
+| `proxy-answers: allowed on <ref>; a proxy answer never approves, stops, grants, waives or delegates` | The base allows proxy answers. |
+| `proxy-answers: off on <ref>` | The base sets `off`, or does not set the key. |
+| `proxy-answers: off (no default branch ref to read)` | No default branch ref is found. |
+| `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |
+
+- An off line suggests nothing. The line does not fail doctor.
+
 **Worktrees.** In a repository, doctor prints one `worktrees:` line after the human gate lines. It reports the managed
 worktrees of §7.1 ("New work in a worktree").
 
