@@ -70,7 +70,10 @@ impl Engine {
                 "choose where or whether a run starts",
             ));
         }
-        if !OPS.contains(&op) {
+        // The chat stop is an op only for Claude Code's `adlc_next` tool. Every other route
+        // stops a run as before (contract §8, "Stop in the chat under Claude Code").
+        let chat_stop = op == crate::chat_approval::STOP_OP && self.claude_mcp;
+        if !OPS.contains(&op) && !chat_stop {
             return Err(Refusal::new(
                 "unknown-op",
                 format!("`{op}` is not an op."),
@@ -338,6 +341,15 @@ impl Engine {
             st
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A chat stop only ends the run, so it needs no route check: it is accepted after
+        // `route-changed` too.
+        if chat_stop {
+            let result = crate::chat_approval::stop(&repo, &st, &session, obj, self.eval.is_some());
+            return match result {
+                Ok(reply) => Ok(reply),
+                refused => log_relay_approval(&dir, req, refused),
+            };
+        }
         // An owner's signed decision from another machine acts before the run lock is
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").
         if matches!(op, "next" | "done" | "status")

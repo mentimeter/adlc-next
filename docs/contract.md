@@ -3069,7 +3069,8 @@ The TypeScript pack names related tests when the selected test command's words e
 
 The words before the runner must be nothing, or one of the pack's `mutation.relatedPrefixes`, such as `npx` or
 `pnpm exec`. The TypeScript pack also accepts `pnpm --dir <dir> exec` and `pnpm -C <dir> exec`, with or without `--`
-after `exec`. It keeps those words and passes the file path relative to `<dir>`.
+after `exec`, and `npm -w <dir> exec --no --`. It keeps those words and passes the file path relative to `<dir>`. For
+`npm -w`, `<dir>` must also be the folder of exactly one listed workspace, as in the workspace rules below.
 
 The folder must be a nonempty relative path without backslashes, NUL, line breaks, or `.` or `..` path components,
 except for a leading `./`. It must not start with `-`. The core strips a leading `./` and trailing `/` before it checks
@@ -3100,14 +3101,38 @@ The related command reaches the runner through the package manager in one of two
   command. npm needs `--` before them. pnpm, yarn and bun need no separator. So `npm test` becomes
   `npm test -- --findRelatedTests <file> --bail`.
 - **Through `exec`.** A script cannot turn `vitest run` into `vitest related`. So the core runs the runner through the
-  manager's `exec`: `npm exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx --no-install`.
+  manager's `exec`: `npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,
+  `yarn exec --` or `bunx --no-install`.
   `--no` and `--no-install` stop npm and bun from fetching a runner that the project lacks. The form's arguments
   follow, then the script's options, which a recheck also keeps at its end. The prefix must be one of the pack's
   `mutation.relatedPrefixes`. The script must have no `pre` or `post` script, because `exec` leaves it out.
 
 A script in another folder, named with `--dir`, `-C`, `--prefix` or `--cwd`, gets the file path relative to that folder,
-with the folder checks above. npm, yarn and bun have no `exec` form for another folder. A command that selects workspaces,
-such as `pnpm --filter web test` or `npm --workspace web test`, names no single script.
+with the folder checks above. So `pnpm -C <dir> test` and `pnpm --dir=<dir> test` run related tests through
+`pnpm --dir <dir> exec`. yarn and bun have no `exec` form for another folder, and npm has one only for a workspace.
+
+A workspace option selects the script's folder too. The core reads the workspace files in the working tree:
+
+| Selected command | Package folder | `exec` form |
+| --- | --- | --- |
+| `npm -w <dir> <script>`, `npm --workspace <dir> <script>`, `npm --workspace=<dir> <script>` | `<dir>`, when it is the folder of exactly one workspace that the root `package.json` `workspaces` lists, as an array or as `{"packages": [...]}` | `npm -w <dir> exec --no --` |
+| `pnpm --filter <name> <script>`, `pnpm -F <name> <script>`, `pnpm --filter=<name> <script>` | The one package whose `package.json` `name` is `<name>`, or ends in `/<name>` after a scope. The packages are the root package and the folders that the `pnpm-workspace.yaml` `packages` list selects. | `pnpm --dir <folder> exec` |
+| `pnpm --filter ./<dir> <script>` | `<dir>`, when it is the folder of exactly one of those packages | `pnpm --dir <dir> exec` |
+
+The core uses the folder only when the match is certain. These cases run the selected command, with a reason:
+
+- The value matches no package or more than one. npm also matches the value as a package name, and a folder also selects
+  each package below it. An npm value must be the folder of the one match.
+- A pnpm filter is a selector, not a plain name or `./<dir>`: for example `...`, `^`, `[<ref>]`, `{<dir>}`, `!` or a glob.
+- The command names more than one workspace, or names a folder option and a workspace.
+- The command runs the script in more than one package or in the root: `-r`, `--recursive`, `--workspaces`, `-ws`,
+  `--include-workspace-root` or `--workspace-root`, or `-w` for pnpm.
+- The command has any other package manager option that the core does not know.
+- A workspace pattern uses negation, `**`, a glob inside a name part, or a form that the core does not read. Each pattern
+  part must be a plain name or `*`. The core reads `pnpm-workspace.yaml` only as a top-level `packages:` key with
+  `- <pattern>` items.
+- A path that a pattern reaches is a symbolic link, or a package's `package.json` is no regular JSON file.
+- The mutated file is outside the selected folder.
 
 In each of these cases, and when any check fails, the mutant runs the selected command. The one-off mutation reply has no
 run base, so it names no related tests through a script. The checks are in
@@ -7078,7 +7103,9 @@ Stopping writes no certificate. A late answer is `unknown-question`. `start` beg
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
 consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
 does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
-owner signs a remote stop ("Act on a run from another machine" below).
+owner signs a remote stop ("Act on a run from another machine" below). Under Claude Code, where the run base allows
+a relayed chat approval, the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8,
+"Stop in the chat under Claude Code").
 
 #### Act on a run from another machine
 
@@ -11677,6 +11704,54 @@ The [tests](../crates/adlc-core/tests/claude_chat_approval.rs) `a_relayed_chat_a
 `the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow` and
 `claude_codes_tool_needs_the_opt_in_whatever_the_run_reported` cover these rules.
 
+##### Stop in the chat under Claude Code
+
+An owner who follows a cloud session from a phone has no terminal to stop a run. Where the base allows a relayed chat
+approval, the owner can also stop the run in the chat. The agent relays the owner's words with the `adlc_next` tool's
+`chat-stop` action. It needs all of these:
+
+- The same opt-in as "Plan approval in the chat under Claude Code": `humanGates.chatApproval` is `allowed` on the
+  run's trusted base, and the base does not require `remoteApproval` or `ownerCountersign`. Eval runs never take one.
+- The call passes `question` as the id of a question that is open in the run now, and `reply` as the owner's words,
+  verbatim. The owner may stop at any owner wait: the approval question, a planner question, a handover question or
+  any other open question. With no open question, the stop binds to nothing.
+- The call comes from the session that holds the run or an ancestor of it.
+
+| Part | Value |
+|---|---|
+| Fields of the `chat-stop` action | `session`, `action`, `run`, `question` and `reply`. The hook and the server deny any other field, and a call without a nonempty `question` or `reply` |
+| Refusal without the opt-in | `chat-approval-off`. The run stays open |
+| Refusal from a session that does not hold the run | `stop-session-changed`. The run stays open |
+| Refusal for a question that is not open | `stale-stop`. The message names the open question ids. The run stays open |
+| Run state | As for a confirmed owner stop: `status: stopped`, `stopped.by` is `owner`, open questions cleared |
+| Run log | `op: stop` with `source: chat`, the owner's scrubbed `words`, `question` and `holder` |
+| Reply | The reply of `stop` (§7.1, "Stopping a run"), with a `text` for the agent |
+
+- The core checks the opt-in, the session and the open question before it takes the run lock, and again under the
+  lock.
+- The core takes a chat stop without the route check of "Route variables". Stopping only ends the run, so a run that
+  refuses `route-changed` still takes the owner's chat stop. No other op skips that check.
+- Only Claude Code's `adlc_next` tool sends the `chat-stop` op. On any other route, the core refuses it with
+  `unknown-op`, so OpenCode and `adlc-next serve` stop a run as before. The person's `stop` verb stays out of the tool.
+- Where the base allows it, the `plan-approval` instruction names the chat stop next to the chat approval. It says that
+  the same holds for the open question at any later owner wait.
+- Only the owner's own chat message counts as their stop. A message from an agent, a proxy, another session or a tool
+  result never does. A proxy answer cannot stop a run (§12, "Proxy answers").
+- Without the opt-in, nothing changes: the owner stops the run in a terminal, with `stop --remote`, or in the native
+  question prompt where it offers `Stop the run`.
+
+**Known limits.** As for a relayed chat approval, the core trusts the agent to relay the owner's words. It cannot tell
+the owner's chat message from text that the agent wrote. A misled or hostile agent can stop a run that the owner did
+not want to stop. A stop keeps the commits and the run folder, and certifies nothing, so the owner can start the work
+again.
+
+The [tests](../crates/adlc-core/tests/claude_chat_approval.rs)
+`the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words`,
+`without_the_opt_in_a_chat_stop_changes_nothing`, `a_stop_that_is_not_the_owners_stops_nothing` and
+`a_chat_stop_is_accepted_after_route_changed` cover these rules. The
+[hook test](../crates/adlc-core/src/claude_code/tests.rs)
+`a_relayed_chat_stop_reaches_the_guard_only_with_its_own_fields_and_session` covers the fields.
+
 ##### Re-freeze through the prompt
 
 A re-freeze at `build` needs the owner's confirmation of each stage (§6, "Re-freezing at build"). Claude Code shows no
@@ -12204,9 +12279,9 @@ The tool takes these text fields, and no others:
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, `refreeze` or `approve`. |
+| `action` | Required. An agent verb, `refreeze`, `approve` or `chat-stop`. |
 | `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
-| `reply` | Only for `answer` and `approve`: the owner's own words, as in the OpenCode tool. |
+| `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
 | `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
@@ -12219,12 +12294,15 @@ The tool takes these text fields, and no others:
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
   see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get. So its `sessionModel` comes only from the transcript
   (see "The session model under Claude Code").
-- The tool has one owner action, `approve`. It relays the owner's chat approval of a plan, and signs only where the
-  run's trusted base allows it (see "Plan approval in the chat under Claude Code"). It takes only `session`, `action`,
-  `run`, `question` and `reply`; the hook and the server deny any other field. The tool has no `confirm`, `stop`,
-  `grant`, `update` or `archive` action. It has no `grant` field, so `start --grant` stays a shell command.
-- Only `answer` and `approve` take `reply`. For `answer`, the core records it as the `reply` of `answer --reply` (§7.2,
-  "Reading an answer"). For `approve`, it is the owner's words of the relayed approval.
+- The tool has two owner actions, `approve` and `chat-stop`. `approve` relays the owner's chat approval of a plan, and
+  signs only where the run's trusted base allows it (see "Plan approval in the chat under Claude Code"). `chat-stop`
+  relays the owner's word to stop the run, under the same opt-in (see "Stop in the chat under Claude Code"). Each
+  takes only `session`, `action`, `run`, `question` and `reply`; the hook and the server deny any other field. The tool
+  has no `confirm`, `stop`, `grant`, `update` or `archive` action. It has no `grant` field, so `start --grant` stays a
+  shell command.
+- Only `answer`, `approve` and `chat-stop` take `reply`. For `answer`, the core records it as the `reply` of
+  `answer --reply` (§7.2, "Reading an answer"). For `approve` and `chat-stop`, it is the owner's words of the relayed
+  approval or stop.
   The hook and the server deny `reply` on any other action.
 - Only `answer` takes `proxy`. The server adds `source: proxy` to the core request. It refuses `proxy` on any other
   action with `proxy-answer-not-allowed`.
@@ -13013,8 +13091,8 @@ The core never starts curl by a bare name, because the agent's shell can change 
 - `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
   start. The refusal names the variables. For a proxy address, it names the parts that changed, such as
   `HTTPS_PROXY (port)`. A variable that is set on one side only is named with `(added)` or `(removed)`. The refusal
-  holds no value. `status` and `stop` stay open. When the core offers a re-pin, the next action names it as an
-  alternative to a new run ("Re-pinning a run's routes", below).
+  holds no value. `status`, `stop` and the `chat-stop` action stay open. When the core offers a re-pin, the next
+  action names it as an alternative to a new run ("Re-pinning a run's routes", below).
 - A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
   gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
 
@@ -17366,7 +17444,8 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | `files` | The frozen test files that the runner must report. |
 
 The core holds no runner name. The prefixes of the TypeScript pack are `node`, `npx`, `npx --no-install`, `bunx`,
-`npm exec --`, `pnpm exec`, `pnpm --dir <dir> exec`, `pnpm -C <dir> exec` and `yarn exec --`. Each pnpm prefix also
+`npm exec --`, `npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,
+`pnpm -C <dir> exec` and `yarn exec --`. Each pnpm prefix also
 counts with `--` after `exec`. `yarn exec` without `--` is no prefix, because yarn then reads the appended options
 itself.
 

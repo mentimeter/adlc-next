@@ -1586,6 +1586,58 @@ fn a_relayed_chat_approval_reaches_the_guard_only_with_its_own_fields() {
 }
 
 #[test]
+fn a_relayed_chat_stop_reaches_the_guard_only_with_its_own_fields_and_session() {
+    let tool = mcp_tool_name();
+    // The core, not the hook, checks the trusted base's opt-in and the open question.
+    let (output, sent) = run(
+        "pre-tool-use",
+        json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":"chat-stop","question":"approval-0123456789ab","reply":"Stop"}}),
+        json!({"ok":true,"decision":"allow"}),
+    );
+    assert_eq!(sent[0]["tool"], "adlc_next", "{output:?}");
+    assert_eq!(sent[0]["args"], json!({"action":"chat-stop"}));
+    let deny = |input: Value, session: &str| {
+        let (output, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":session,"tool_name":tool,"tool_input":input}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert!(sent.is_empty(), "{input}");
+        assert_eq!(
+            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
+            "{input}"
+        );
+    };
+    for (key, value) in [
+        ("text", "stop"),
+        ("request", "Add a note"),
+        ("step", "plan-approval"),
+        ("files", "a.rs"),
+        ("proxy", "advisor session"),
+        ("proxyNote", "Stop it"),
+    ] {
+        let mut input = json!({"session":"s-1","action":"chat-stop","question":"approval-0123456789ab","reply":"Stop"});
+        input[key] = json!(value);
+        deny(input, "s-1");
+    }
+    // Without the question or the owner's words, the hook denies the call.
+    deny(
+        json!({"session":"s-1","action":"chat-stop","question":"approval-0123456789ab"}),
+        "s-1",
+    );
+    deny(
+        json!({"session":"s-1","action":"chat-stop","reply":"Stop"}),
+        "s-1",
+    );
+    // Another session's stop is denied, as for every action.
+    deny(
+        json!({"session":"s-2","action":"chat-stop","question":"approval-0123456789ab","reply":"Stop"}),
+        "s-1",
+    );
+}
+
+#[test]
 fn owner_actions_and_other_mcp_inputs_are_denied_before_the_core() {
     let tool = mcp_tool_name();
     for (name, input) in [
