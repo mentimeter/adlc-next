@@ -877,12 +877,16 @@ fn doctor_says_a_cloud_session_does_not_load_the_user_mcp_server() {
     let line = mcp_line(&outside, (user, Some(entry)), None).unwrap();
     assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
 
-    // The case of the bug: the server is in the user's config file, which a cloud
-    // session does not load, so the agent has no tool.
+    // The server is only in the user's config file. A cloud session does not always load it,
+    // and can give the tool as a deferred tool, so the line says how to load it and never
+    // says that the agent has no tool.
     let line = mcp_line(&cloud, (user, Some(entry)), Some((project, None))).unwrap();
-    assert!(line.starts_with("claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from /home/a/.claude.json."), "{line}");
-    assert!(line.contains("`claude mcp list` reads that file"), "{line}");
-    assert!(line.contains("Fix: a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json"), "{line}");
+    assert_eq!(
+        line,
+        "claude-code-mcp: unsure: this is a Claude Code cloud session, and the `adlc-next` server is only in /home/a/.claude.json, which a cloud session does not always load when it starts. A cloud session can still give the agent the adlc_next tool, often as a deferred tool. To load it, the agent calls ToolSearch with query `select:mcp__adlc-next__adlc_next`. When ToolSearch finds no such tool, the agent runs the agent verbs in the shell. To load the server in every cloud session: a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions"
+    );
+    assert!(!line.contains("gets no"), "{line}");
+    assert!(line.contains("a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json"), "{line}");
 
     // The repository's .mcp.json is loaded everywhere, so it counts first.
     for get in [&local as &dyn Fn(&str) -> Option<String>, &cloud, &outside] {
@@ -891,7 +895,8 @@ fn doctor_says_a_cloud_session_does_not_load_the_user_mcp_server() {
     }
 
     let line = mcp_line(&cloud, (user, Some(other)), Some((project, Some(other)))).unwrap();
-    assert!(line.starts_with("claude-code-mcp: missing: no MCP server `adlc-next` in .mcp.json at the repository root, and a Claude Code cloud session loads no other"), "{line}");
+    assert!(line.starts_with("claude-code-mcp: missing: no MCP server `adlc-next` in .mcp.json at the repository root or in /home/a/.claude.json. A cloud session can still give the agent the adlc_next tool, often as a deferred tool. To load it, the agent calls ToolSearch with query `select:mcp__adlc-next__adlc_next`."), "{line}");
+    assert!(!line.contains("gets no"), "{line}");
     let line = mcp_line(&local, (user, None), Some((project, Some("not json")))).unwrap();
     assert!(
         line.starts_with(
@@ -1722,6 +1727,13 @@ fn session_start_names_the_tool_only_when_claude_code_loaded_its_server() {
         start_context(missing.clone(), true),
         "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. This session has no adlc_next tool, because synthetic reason. Do not search for the tool. Run the agent verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`. Where a packet or reply says to call adlc_next with action X, run the verb X in the shell. Relay owner questions and refusals word for word."
     );
+    // A cloud session can hold the tool as a deferred tool, so the context never says that
+    // the tool is absent there. It says how to load the tool, and gives the shell verbs for
+    // when ToolSearch finds none.
+    assert_eq!(
+        start_context(McpAtStart::Unsure("synthetic reason".into()), true),
+        "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. This Claude Code cloud session may hold the adlc_next tool as a deferred tool, or may not have it, because synthetic reason. To load it, call ToolSearch with query `select:mcp__adlc-next__adlc_next`. Then call the adlc_next tool with `session` set to `s-9` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. When ToolSearch finds no such tool, run the agent verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`. Where a packet or reply says to call adlc_next with action X, use action X, or run the verb X. Relay owner questions and refusals word for word."
+    );
     let unsaved = start_context(missing, false);
     assert!(
         unsaved
@@ -1747,19 +1759,21 @@ fn the_mcp_server_loads_at_start_from_the_project_or_from_the_user_file_outside_
         mcp_at_start(false, Some((user, Some(entry))), Some(other)),
         McpAtStart::Loaded
     );
+    // A cloud session is never sure to lack the tool: it can hold it as a deferred tool.
     assert_eq!(
             mcp_at_start(true, Some((user, Some(entry))), Some(other)),
-            McpAtStart::Missing(
-                "this Claude Code cloud session does not load MCP servers from /synthetic/home/.claude.json when it starts".into()
+            McpAtStart::Unsure(
+                "the `adlc-next` server is only in /synthetic/home/.claude.json, and a cloud session does not always load that file when it starts".into()
             )
         );
-    let none = McpAtStart::Missing(
-            "no MCP server `adlc-next` is in .mcp.json at the repository root or in /synthetic/home/.claude.json".into(),
-        );
-    assert_eq!(mcp_at_start(false, Some((user, Some(other))), None), none);
+    let why = "no MCP server `adlc-next` is in .mcp.json at the repository root or in /synthetic/home/.claude.json";
+    assert_eq!(
+        mcp_at_start(false, Some((user, Some(other))), None),
+        McpAtStart::Missing(why.into())
+    );
     assert_eq!(
         mcp_at_start(true, Some((user, Some("not json"))), Some("{")),
-        none
+        McpAtStart::Unsure(why.into())
     );
     assert!(matches!(
         mcp_at_start(false, None, None),

@@ -1975,7 +1975,7 @@ fn doctor_warns_when_the_machine_lock_cannot_be_opened() {
 }
 
 #[test]
-fn doctor_says_a_cloud_session_does_not_load_the_users_mcp_server() {
+fn doctor_says_how_a_cloud_session_loads_the_users_mcp_server() {
     let home = support::tool_dir("doctor-cc-mcp-home");
     let repo = scratch_repo("doctor-cc-mcp-repo");
     let entry = include_str!("../../../adapters/claude-code/mcp.json");
@@ -2009,11 +2009,16 @@ fn doctor_says_a_cloud_session_does_not_load_the_users_mcp_server() {
     let line = run(true);
     assert!(
         line.starts_with(&format!(
-            "claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from {}.",
+            "claude-code-mcp: unsure: this is a Claude Code cloud session, and the `adlc-next` server is only in {}, which a cloud session does not always load when it starts.",
             user.display()
         )),
         "{line}"
     );
+    assert!(
+        line.contains("calls ToolSearch with query `select:mcp__adlc-next__adlc_next`"),
+        "{line}"
+    );
+    assert!(!line.contains("gets no adlc_next tool"), "{line}");
     assert!(line.contains(".mcp.json at the repository root"), "{line}");
     let project = repo.path.join(".mcp.json");
     std::fs::write(&project, entry).unwrap();

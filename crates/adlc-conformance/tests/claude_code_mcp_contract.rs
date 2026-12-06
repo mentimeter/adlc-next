@@ -118,10 +118,14 @@ fn contract_states_the_mcp_line_of_doctor() {
     for text in [
         "Doctor then prints one `claude-code-mcp:` line.",
         "A Claude Code **cloud session** is one whose shell has `CLAUDECODE` set and `CLAUDE_CODE_REMOTE` set to `true`.",
-        "It does not load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them. It loads the servers of `.mcp.json` at the repository root.",
+        "It loads the servers of `.mcp.json` at the repository root. It does not always load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them.",
+        "A cloud session can give the agent the `adlc_next` tool as a **deferred tool**: the tool is in the session's list of deferred tools, and the agent loads it with `ToolSearch` before the first call.",
+        "So in a cloud session, doctor and the session-start hook never say that the session has no `adlc_next` tool, unless `.mcp.json` names the server. They say how to load the tool: `ToolSearch` with query `select:mcp__adlc-next__adlc_next`. When `ToolSearch` finds no such tool, the agent runs the agent verbs in the shell.",
         "`claude-code-mcp: ok (<file>)` when `.mcp.json` at the repository root has an `adlc-next` server, or otherwise when the user's config file has one and the session is not a cloud session.",
-        "`claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.",
-        "`claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.",
+        "`claude-code-mcp: unsure: this is a Claude Code cloud session, and the `adlc-next` server is only in <file>, which a cloud session does not always load when it starts. …` when only the user's config file has the server, in a cloud session.",
+        "`claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell. In a cloud session, it also says how to load the tool.",
+        "| Only the user's config file has the server, and `CLAUDE_CODE_REMOTE` is `true` | Says that the session may hold the `adlc_next` tool as a deferred tool, and why the core is not sure. It says to load the tool with `ToolSearch` query `select:mcp__adlc-next__adlc_next`, and names the session id for it. When `ToolSearch` finds no such tool, it gives the shell verbs. |",
+        "| No file has the server, and `CLAUDE_CODE_REMOTE` is `true` | The same, with its own reason. |",
         "the fix says that a person runs `adlc-next enable --only claude-code --project` in the repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in `.mcp.json` at the repository root, commits `.mcp.json`, and starts a new session.",
     ] {
         assert!(section.contains(text), "§8 must say {text}");
@@ -132,7 +136,9 @@ fn contract_states_the_mcp_line_of_doctor() {
         .filter_map(|case| case.value["id"].as_str().map(str::to_string))
         .collect();
     for id in [
-        "claude-code.mcp-cloud-session-skips-user-config",
+        "claude-code.mcp-cloud-session-user-config-deferred-tool",
+        "claude-code.session-start-cloud-user-file-deferred-tool",
+        "claude-code.session-start-cloud-no-server-deferred-tool",
         "claude-code.mcp-local-session-loads-user-config",
         "claude-code.mcp-cloud-session-loads-project-config",
     ] {

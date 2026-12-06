@@ -12303,13 +12303,21 @@ Doctor then prints one `claude-code-mcp:` line. It says whether Claude Code load
 so gives the agent the `adlc_next` tool. The line does not fail doctor.
 
 - A Claude Code **cloud session** is one whose shell has `CLAUDECODE` set and `CLAUDE_CODE_REMOTE` set to `true`. It
-  does not load MCP servers from the user's config file (§7.1), even when `claude mcp list` shows them. It loads the
-  servers of `.mcp.json` at the repository root.
+  loads the servers of `.mcp.json` at the repository root. It does not always load MCP servers from the user's config
+  file (§7.1), even when `claude mcp list` shows them.
+- A cloud session can give the agent the `adlc_next` tool as a **deferred tool**: the tool is in the session's list
+  of deferred tools, and the agent loads it with `ToolSearch` before the first call. The core cannot see that list.
+- So in a cloud session, doctor and the session-start hook never say that the session has no `adlc_next` tool,
+  unless `.mcp.json` names the server. They say how to load the tool: `ToolSearch` with query
+  `select:mcp__adlc-next__adlc_next`. When `ToolSearch` finds no such tool, the agent runs the agent verbs in the
+  shell.
 - `claude-code-mcp: ok (<file>)` when `.mcp.json` at the repository root has an `adlc-next` server, or otherwise
   when the user's config file has one and the session is not a cloud session.
-- `claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from
-  <file>. …. Fix: …` when only the user's config file has the server, in a cloud session.
-- `claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell.
+- `claude-code-mcp: unsure: this is a Claude Code cloud session, and the `adlc-next` server is only in <file>, which
+  a cloud session does not always load when it starts. …` when only the user's config file has the server, in a
+  cloud session. It says how to load the tool, and how to load the server in every cloud session.
+- `claude-code-mcp: missing: …. Fix: …` when no file has the server, in a Claude Code shell. In a cloud session, it
+  also says how to load the tool.
 - No line outside a Claude Code shell when no file has the server.
 
 ##### The tool at session start
@@ -12322,13 +12330,15 @@ tool in the middle of a run. So the `session-start` hook decides from the files 
 |---|---|
 | `.mcp.json` at the repository root has an `adlc-next` server | Names the `adlc_next` tool and the session id for it. |
 | Only the user's config file has the server, and `CLAUDE_CODE_REMOTE` is not `true` | The same. |
-| Only the user's config file has the server, and `CLAUDE_CODE_REMOTE` is `true` | Says that the session has no `adlc_next` tool and why. It gives the shell verbs and says not to search for the tool. |
-| No file has the server | The same, with its own reason. |
+| Only the user's config file has the server, and `CLAUDE_CODE_REMOTE` is `true` | Says that the session may hold the `adlc_next` tool as a deferred tool, and why the core is not sure. It says to load the tool with `ToolSearch` query `select:mcp__adlc-next__adlc_next`, and names the session id for it. When `ToolSearch` finds no such tool, it gives the shell verbs. |
+| No file has the server, and `CLAUDE_CODE_REMOTE` is `true` | The same, with its own reason. |
+| No file has the server, and `CLAUDE_CODE_REMOTE` is not `true` | Says that the session has no `adlc_next` tool and why. It gives the shell verbs and says not to search for the tool. |
 
 - The hook runs inside Claude Code, so it reads only `CLAUDE_CODE_REMOTE`, not `CLAUDECODE`.
-- In both texts, a packet that says to call `adlc_next` with action X means the agent verb X. Without the tool, the
+- In all texts, a packet that says to call `adlc_next` with action X means the agent verb X. Without the tool, the
   agent runs it in the shell.
-- The [Claude Code vectors](../conformance/vectors/adapter/claude-code.jsonl) pin both texts.
+- `ToolSearch` is a harness read tool (§8, "Harness read tools"), so the guard allows it in every step.
+- The [Claude Code vectors](../conformance/vectors/adapter/claude-code.jsonl) pin the texts.
 
 In a cloud session, the fix says that a person runs `adlc-next enable --only claude-code --project` in the
 repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in
