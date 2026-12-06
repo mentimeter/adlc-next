@@ -23,7 +23,9 @@ if (mode === "refuse-start") {
 }
 const latency = Number(process.argv[3] ?? 0);
 const firstReplyLatency = Number(process.argv[4] ?? 0);
-let first = true, firstReply = true;
+// `[n, ms]`: the reply at 0-based position n waits ms more, so a test can make a later reply late.
+const [slowIndex, slowLatency] = JSON.parse(process.argv[5] || "[]");
+let first = true, firstReply = true, replies = 0;
 let awayAsked = false;
 let heldDone;
 // Late and overlapping starts: the first start is held or answered late; replies echo the request they carried.
@@ -137,7 +139,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "deny-write" && r.op === "tool-before" && r.tool === "write") {
     reply.decision = "deny"; reply.reason = "This write is outside the step."; reply.next = "Call next to see the allowed paths.";
   }
-  const delay = latency + (firstReply ? firstReplyLatency : 0);
+  const delay = latency + (firstReply ? firstReplyLatency : 0) + (replies++ === slowIndex ? slowLatency : 0);
   firstReply = false;
   if (delay) await new Promise(resolve => setTimeout(resolve, delay));
   console.log(JSON.stringify(reply));

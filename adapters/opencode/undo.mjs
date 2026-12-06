@@ -94,6 +94,11 @@ export function plugin(ctx, url) {
   };
 }
 
+// How long a new core may take to send its first line. A cold start on a loaded machine can take longer than a
+// request's limit, so a request's limit runs only after the core has answered once. This wait bounds a core that
+// never answers; when it runs out, the waiting request has missed its limit.
+const FIRST_ANSWER = 60000;
+
 // The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
 // raise the time limit of the first request with a reply budget line. A missing, stopped or invalid core
 // fails every waiting request; a later call starts a new core at least five seconds after the failure.
@@ -101,7 +106,7 @@ function coreConnection(bin, opts, wakes, notices, signal) {
   let serial = 0, core;
   const start = () => {
     const pending = new Map(), c = core = { pending };
-    let child, lines, timer, stall, exited, late, spawned = false, closed = false;
+    let child, lines, timer, stall, exited, late, spawned = false, closed = false, answered = false;
     const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode)) => {
       if (c !== core || c.failure) return;
       c.failure = new Error(spawned ? why + RECOVER : INSTALL);
@@ -143,7 +148,8 @@ function coreConnection(bin, opts, wakes, notices, signal) {
       else exited = setTimeout(stop, 1000, gone(code, signal));
     });
     child.stdin.on("error", () => stop());
-    // Time the first waiting request. A late request keeps its place; the core gets 60 s more to answer it.
+    // Time the first waiting request. Until the core's first line, it waits for that line instead. A late request
+    // keeps its place; the core gets 60 s more to answer it.
     c.arm = () => {
       clearTimeout(timer);
       const [id, p] = pending.entries().next().value ?? [];
@@ -152,7 +158,7 @@ function coreConnection(bin, opts, wakes, notices, signal) {
           late = id;
           stall = setTimeout(stop, 60000, DEAD);
           if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p.op)), { late: true }));
-        }, p.timeout);
+        }, answered ? p.timeout : FIRST_ANSWER);
       }
     };
     lines.on("line", line => {
@@ -162,6 +168,8 @@ function coreConnection(bin, opts, wakes, notices, signal) {
         const refusal = refused(r);
         if (refusal) return stop(refusal);
         if (!p || (late != null && r.id !== late)) return stop(BAD);
+        const first = !answered;
+        answered = true;
         if ("replyTimeoutMs" in r || "phase" in r || "stage" in r) {
           if (!budget(r, p, head)) return stop(BAD);
           p.budgetPhase = "phase" in r ? 2 : 1;
@@ -178,7 +186,8 @@ function coreConnection(bin, opts, wakes, notices, signal) {
         }
         notices.clear();
         pending.delete(r.id);
-        if (head) c.arm();
+        // The first answer starts the limit of the oldest request, also when it answers a newer one.
+        if (head || first) c.arm();
         try {
           p.after?.(r);
         } catch {}
