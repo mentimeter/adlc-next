@@ -983,3 +983,23 @@ fn setup_dependencies_is_a_plain_folder_next_to_the_package_file() {
         assert!(!error.next.trim().is_empty(), "{error}");
     }
 }
+
+#[test]
+fn mutation_related_prefix_workspace_placeholder_follows_the_workspace_command() {
+    let mut value: Value = serde_json::from_str(RUST).unwrap();
+    value["mutation"] = json!({"relatedPrefixes": [["yarn", "workspace", "{workspace}", "exec"]]});
+    assert!(parse("rust", &value.to_string()).is_ok());
+    for prefix in [
+        json!(["{workspace}", "exec"]),
+        json!(["yarn", "{workspace}", "exec"]),
+        json!(["yarn", "workspaces", "{workspace}"]),
+        json!(["yarn", "x", "workspace", "{workspace}"]),
+        json!(["yarn", "workspace", "{workspace}", "{dir}"]),
+        json!(["yarn", "workspace", "{workspace}", "{workspace}"]),
+        json!(["yarn", "workspace", "--name={workspace}"]),
+    ] {
+        value["mutation"] = json!({"relatedPrefixes": [prefix]});
+        let error = parse("rust", &value.to_string()).unwrap_err();
+        assert!(error.message.contains("relatedPrefixes/0"), "{error}");
+    }
+}

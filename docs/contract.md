@@ -3072,6 +3072,10 @@ The words before the runner must be nothing, or one of the pack's `mutation.rela
 after `exec`, and `npm -w <dir> exec --no --`. It keeps those words and passes the file path relative to `<dir>`. For
 `npm -w`, `<dir>` must also be the folder of exactly one listed workspace, as in the workspace rules below.
 
+The TypeScript pack also accepts `yarn workspace <name> exec -- --`. `<name>` must name exactly one listed workspace,
+and the project must use Yarn 1, as in the workspace rules below. The core passes the file path relative to the folder
+of that workspace.
+
 The folder must be a nonempty relative path without backslashes, NUL, line breaks, or `.` or `..` path components,
 except for a leading `./`. It must not start with `-`. The core strips a leading `./` and trailing `/` before it checks
 that the file is inside the folder.
@@ -3106,10 +3110,12 @@ The related command reaches the runner through the package manager in one of two
   `--no` and `--no-install` stop npm and bun from fetching a runner that the project lacks. The form's arguments
   follow, then the script's options, which a recheck also keeps at its end. The prefix must be one of the pack's
   `mutation.relatedPrefixes`. The script must have no `pre` or `post` script, because `exec` leaves it out.
+  For a script that `yarn workspace <name>` runs, the `exec` form is `yarn workspace <name> exec -- --`.
 
 A script in another folder, named with `--dir`, `-C`, `--prefix` or `--cwd`, gets the file path relative to that folder,
 with the folder checks above. So `pnpm -C <dir> test` and `pnpm --dir=<dir> test` run related tests through
 `pnpm --dir <dir> exec`. yarn and bun have no `exec` form for another folder, and npm has one only for a workspace.
+The yarn form names a workspace, not a folder.
 
 A workspace option selects the script's folder too. The core reads the workspace files in the working tree:
 
@@ -3118,6 +3124,17 @@ A workspace option selects the script's folder too. The core reads the workspace
 | `npm -w <dir> <script>`, `npm --workspace <dir> <script>`, `npm --workspace=<dir> <script>` | `<dir>`, when it is the folder of exactly one workspace that the root `package.json` `workspaces` lists, as an array or as `{"packages": [...]}` | `npm -w <dir> exec --no --` |
 | `pnpm --filter <name> <script>`, `pnpm -F <name> <script>`, `pnpm --filter=<name> <script>` | The one package whose `package.json` `name` is `<name>`, or ends in `/<name>` after a scope. The packages are the root package and the folders that the `pnpm-workspace.yaml` `packages` list selects. | `pnpm --dir <folder> exec` |
 | `pnpm --filter ./<dir> <script>` | `<dir>`, when it is the folder of exactly one of those packages | `pnpm --dir <dir> exec` |
+| `yarn workspace <name> <script>`, `yarn workspace <name> run <script>` | The one workspace whose `package.json` `name` is `<name>`, the whole name. The workspaces are the folders that the root `package.json` `workspaces` lists, as for npm. The root package must not have that name. | `yarn workspace <name> exec -- --` |
+
+Yarn 1 and Yarn 2 or later give the same words different behaviour. So the core uses a yarn form only when it is certain
+of the Yarn major version:
+
+- The root `package.json` `packageManager` field is `yarn@<major>.<rest>`, such as `yarn@1.22.22`.
+- The repository top has no `.yarnrc.yml` that contains `yarnPath` and no `.yarnrc` that contains `yarn-path`. Each of
+  them can run another Yarn.
+
+Yarn 1 takes the first `--` after `exec` itself, so its `exec` form has two. The core has no measured form for Yarn 2 or
+later, so a project with that version runs the selected command.
 
 The core uses the folder only when the match is certain. These cases run the selected command, with a reason:
 
@@ -3126,8 +3143,12 @@ The core uses the folder only when the match is certain. These cases run the sel
 - A pnpm filter is a selector, not a plain name or `./<dir>`: for example `...`, `^`, `[<ref>]`, `{<dir>}`, `!` or a glob.
 - The command names more than one workspace, or names a folder option and a workspace.
 - The command runs the script in more than one package or in the root: `-r`, `--recursive`, `--workspaces`, `-ws`,
-  `--include-workspace-root` or `--workspace-root`, or `-w` for pnpm.
-- The command has any other package manager option that the core does not know.
+  `--include-workspace-root` or `--workspace-root`, or `-w` for pnpm. For yarn, `yarn workspaces` with any words, such
+  as `yarn workspaces foreach` or `yarn workspaces run`.
+- The command has any other package manager option that the core does not know. For yarn, this includes any option
+  before `workspace` and any option between the workspace name and the script name.
+- The Yarn major version is not certain, or it is 2 or later.
+- The words between `yarn workspace <name>` and the runner are not the `exec` form of the project's Yarn major version.
 - A workspace pattern uses negation, `**`, a glob inside a name part, or a form that the core does not read. Each pattern
   part must be a plain name or `*`. The core reads `pnpm-workspace.yaml` only as a top-level `packages:` key with
   `- <pattern>` items.
@@ -3848,7 +3869,8 @@ Packs are data. The TypeScript and Rust forms live in each pack's `pack.json`:
     `threads` names the variable that caps the test threads of each worker, in capital letters, digits and
     underscores. See "Mutation: parallel workers".
 - `mutation.relatedPrefixes`. An entry can contain `{dir}` once, as a word after the first word, to bind the runner's
-  folder.
+  folder. Or it can contain `{workspace}` once instead, as the third word right after `workspace`, to bind a Yarn
+  workspace name. The core accepts a `{workspace}` prefix only for `yarn`.
 - `mutation.stopAt`, with `prefix`, `suffix`, `passed` and `alone`. `alone` contains `{test}` once, as its own word.
 - `mutation.addedTestNames`,
 - `mutation.addedTestForbiddenDirs`,

@@ -1,5 +1,5 @@
-//! The package folder that an npm or pnpm workspace option selects, for related tests
-//! (contract, "Mutation: related tests").
+//! The package folder that an npm or pnpm workspace option or a `yarn workspace` command
+//! selects, for related tests (contract, "Mutation: related tests").
 //!
 //! The core resolves the option to a folder only when the match is certain. Any case that it
 //! cannot prove gives a reason, and the mutants run the selected command.
@@ -23,6 +23,9 @@ const WIDE: Why = "the test command runs the script in more than one package";
 const UNKNOWN: Why = "the test command has a package manager option that the core does not know";
 const FOLDER_AND_WORKSPACE: Why = "the test command names both a folder and a workspace";
 const WINDOWS: Why = "the core does not check workspace folders on Windows";
+const YARN_VERSION: Why = "the core is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
+const BERRY: Why = "the core has not measured `yarn workspace` with Yarn 2 or later";
+const YARN_FORM: Why = "the `yarn workspace` words before the runner are not the `exec` form of the project's Yarn major version";
 
 /// The package manager options that run a script in more than one package or in the
 /// workspace root.
@@ -42,9 +45,39 @@ const FOLDER_OPTIONS: &[&str] = &["--dir", "-C", "--prefix", "--cwd"];
 #[derive(Debug)]
 pub(crate) struct Selected {
     pub script: Script,
-    /// True when npm selected the folder with `-w` or `--workspace`. Its `exec` then needs the
-    /// same option, because npm has no other `exec` form for a folder.
-    pub npm: bool,
+    /// How the `exec` of the related command selects the same folder. `None` when `--dir`
+    /// does.
+    pub workspace: Option<Workspace>,
+}
+
+/// A workspace selection that the `exec` of the related command must repeat, because the
+/// package manager has no other `exec` form for the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Workspace {
+    /// npm selected the folder with `-w` or `--workspace`.
+    Npm,
+    /// `yarn workspace <name>` selected the folder.
+    Yarn { major: Yarn, name: String },
+}
+
+/// The Yarn major versions, which give the same words different behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Yarn {
+    /// Yarn 1.
+    Classic,
+    /// Yarn 2 and later.
+    Berry,
+}
+
+impl Yarn {
+    /// The words after `yarn workspace <name>` that run a program in the package folder and
+    /// pass every later word to it. Yarn 1 takes the first `--` itself, so it needs two.
+    pub(crate) fn exec(self) -> Result<&'static [&'static str], Why> {
+        match self {
+            Yarn::Classic => Ok(&["exec", "--", "--"]),
+            Yarn::Berry => Err(BERRY),
+        }
+    }
 }
 
 /// One package of a workspace: its folder from the repository top, empty at the top, and the
@@ -83,6 +116,9 @@ fn parse(selected: &str) -> Option<Parsed> {
     let words = crate::command::words(selected);
     let (program, args) = words.split_first()?;
     let manager = manager(program)?;
+    if manager == "yarn" {
+        return parse_yarn(program, args);
+    }
     let (flags, long): (&[&str], &str) = if manager == "npm" {
         (&["-w", "--workspace"], "--workspace=")
     } else {
@@ -124,6 +160,32 @@ fn parse(selected: &str) -> Option<Parsed> {
     (!parsed.values.is_empty() || parsed.wide).then_some(parsed)
 }
 
+/// `yarn workspace <name> <words>` names one workspace, and `yarn workspaces <words>` runs in
+/// more than one package. Any option before `workspace` is one that the core does not know.
+fn parse_yarn(program: &str, args: &[String]) -> Option<Parsed> {
+    let at = args.iter().position(|arg| !arg.starts_with('-'))?;
+    let mut parsed = Parsed {
+        program: program.to_owned(),
+        manager: "yarn",
+        values: Vec::new(),
+        rest: Vec::new(),
+        wide: false,
+        unknown: at > 0,
+    };
+    match args[at].as_str() {
+        "workspaces" => parsed.wide = true,
+        "workspace" => match args.get(at + 1) {
+            Some(name) if !name.starts_with('-') => {
+                parsed.values.push(name.clone());
+                parsed.rest.extend(args[at + 2..].iter().cloned());
+            }
+            _ => parsed.unknown = true,
+        },
+        _ => return None,
+    }
+    Some(parsed)
+}
+
 fn folder_option(arg: &str) -> bool {
     FOLDER_OPTIONS.contains(&arg)
         || ["--dir=", "--prefix=", "--cwd="]
@@ -141,7 +203,9 @@ fn manager(program: &str) -> Option<&'static str> {
         .strip_suffix(".cmd")
         .or_else(|| name.strip_suffix(".exe"))
         .unwrap_or(name);
-    ["npm", "pnpm"].into_iter().find(|manager| *manager == name)
+    ["npm", "pnpm", "yarn"]
+        .into_iter()
+        .find(|manager| *manager == name)
 }
 
 fn resolve(top: &Path, parsed: &Parsed) -> Result<Selected, Why> {
@@ -168,10 +232,18 @@ fn resolve(top: &Path, parsed: &Parsed) -> Result<Selected, Why> {
     if cfg!(windows) {
         return Err(WINDOWS);
     }
-    let folder = if *manager == "npm" {
-        npm_folder(top, value)?
-    } else {
-        pnpm_folder(top, value)?
+    let (folder, workspace) = match *manager {
+        "npm" => (npm_folder(top, value)?, Some(Workspace::Npm)),
+        "pnpm" => (pnpm_folder(top, value)?, None),
+        _ => {
+            let major = yarn_major(top)?;
+            major.exec()?;
+            let workspace = Workspace::Yarn {
+                major,
+                name: value.clone(),
+            };
+            (yarn_folder(top, value)?, Some(workspace))
+        }
     };
     // The script is the one of the selected folder's `package.json`, as with `--dir`.
     let mut command = vec![literal(program).ok_or(UNKNOWN)?];
@@ -183,10 +255,7 @@ fn resolve(top: &Path, parsed: &Parsed) -> Result<Selected, Why> {
         command.push(literal(word).ok_or(UNKNOWN)?);
     }
     let script = test_proof::script_of(&command.join(" ")).ok_or(UNKNOWN)?;
-    Ok(Selected {
-        script,
-        npm: *manager == "npm",
-    })
+    Ok(Selected { script, workspace })
 }
 
 /// The folder that `npm -w <value>` selects. npm takes the value as a package name or as a
@@ -197,6 +266,21 @@ pub(crate) fn npm_folder(top: &Path, value: &str) -> Result<String, Why> {
         return Err(WINDOWS);
     }
     let path = folder_value(value).ok_or(NOT_FOLDER)?;
+    let (_, patterns) = root_workspaces(top)?;
+    let packages = packages(top, &patterns, false)?;
+    let mut matches = packages
+        .iter()
+        .filter(|package| package.name.as_deref() == Some(value) || inside(&package.folder, &path));
+    match (matches.next(), matches.next()) {
+        (Some(package), None) if package.folder == path => Ok(path),
+        (Some(_), None) => Err(NOT_FOLDER),
+        _ => Err(NOT_ONE),
+    }
+}
+
+/// The root `package.json` and the folder patterns of its `workspaces` field, an array or
+/// `{"packages": [...]}`.
+fn root_workspaces(top: &Path) -> Result<(Value, Vec<String>), Why> {
     let root = read_json(top, "package.json")
         .map_err(|_| NO_NPM_WORKSPACES)?
         .ok_or(NO_NPM_WORKSPACES)?;
@@ -213,15 +297,64 @@ pub(crate) fn npm_folder(top: &Path, value: &str) -> Result<String, Why> {
         .map(|pattern| pattern.as_str().map(str::to_owned))
         .collect::<Option<Vec<_>>>()
         .ok_or(NO_NPM_WORKSPACES)?;
+    Ok((root, patterns))
+}
+
+/// The folder that `yarn workspace <name>` selects: the one listed workspace whose
+/// `package.json` `name` is `<name>`. Yarn matches the whole name only. The root package must
+/// not have that name too, because Yarn 2 and later count the root as a workspace.
+pub(crate) fn yarn_folder(top: &Path, name: &str) -> Result<String, Why> {
+    if cfg!(windows) {
+        return Err(WINDOWS);
+    }
+    let (root, patterns) = root_workspaces(top)?;
     let packages = packages(top, &patterns, false)?;
     let mut matches = packages
         .iter()
-        .filter(|package| package.name.as_deref() == Some(value) || inside(&package.folder, &path));
+        .filter(|package| package.name.as_deref() == Some(name));
     match (matches.next(), matches.next()) {
-        (Some(package), None) if package.folder == path => Ok(path),
-        (Some(_), None) => Err(NOT_FOLDER),
+        (Some(package), None) if root["name"].as_str() != Some(name) => Ok(package.folder.clone()),
         _ => Err(NOT_ONE),
     }
+}
+
+/// The Yarn major version of the project, from the root `package.json` `packageManager` field,
+/// such as `yarn@1.22.22`. A `yarnPath` in `.yarnrc.yml` or a `yarn-path` in `.yarnrc` can
+/// run another Yarn, so either one makes the version uncertain.
+pub(crate) fn yarn_major(top: &Path) -> Result<Yarn, Why> {
+    for (file, key) in [(".yarnrc.yml", "yarnPath"), (".yarnrc", "yarn-path")] {
+        match working(top, file) {
+            Ok(None) => {}
+            Ok(Some(bytes)) if !String::from_utf8_lossy(&bytes).contains(key) => {}
+            _ => return Err(YARN_VERSION),
+        }
+    }
+    let root = read_json(top, "package.json")
+        .map_err(|_| YARN_VERSION)?
+        .ok_or(YARN_VERSION)?;
+    let version = root["packageManager"]
+        .as_str()
+        .and_then(|field| field.strip_prefix("yarn@"))
+        .ok_or(YARN_VERSION)?;
+    let (major, _) = version.split_once('.').ok_or(YARN_VERSION)?;
+    if major.is_empty() || !major.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(YARN_VERSION);
+    }
+    match major.parse::<u32>().map_err(|_| YARN_VERSION)? {
+        1 => Ok(Yarn::Classic),
+        2.. => Ok(Yarn::Berry),
+        0 => Err(YARN_VERSION),
+    }
+}
+
+/// The folder of the `yarn workspace <name> <exec words>` prefix of a related command. The exec
+/// words must be the form of the project's Yarn major version.
+pub(crate) fn yarn_exec_folder(top: &Path, name: &str, exec: &[&str]) -> Result<String, Why> {
+    let major = yarn_major(top)?;
+    if major.exec()? != exec {
+        return Err(YARN_FORM);
+    }
+    yarn_folder(top, name)
 }
 
 /// The folder that `pnpm --filter <value>` selects. The value is a plain package name, which

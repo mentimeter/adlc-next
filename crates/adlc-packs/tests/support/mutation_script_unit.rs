@@ -936,3 +936,214 @@ fn a_workspace_command_without_a_run_base_names_its_reason() {
         Some("the one-off reply has no run base to check the package script")
     );
 }
+
+/// A root `package.json` that lists `packages/*` as workspaces, with `packageManager` set to
+/// `manager` when it is given.
+fn yarn_root(name: &str, manager: Option<&str>) -> String {
+    let mut root = json!({"name":name,"private":true,"workspaces":["packages/*"]});
+    if let Some(manager) = manager {
+        root["packageManager"] = json!(manager);
+    }
+    root.to_string()
+}
+
+const CLASSIC: &str = "yarn@1.22.22";
+
+#[test]
+fn a_yarn_classic_workspace_runs_related_tests_in_the_named_package() {
+    for (label, root) in [
+        ("yarn-classic-array", yarn_root("root", Some(CLASSIC))),
+        (
+            "yarn-classic-object",
+            json!({"name":"root","private":true,"packageManager":"yarn@1.22.22+sha512.0123abcd","workspaces":{"packages":["packages/web","packages/api"]}})
+                .to_string(),
+        ),
+    ] {
+        let (scratch, base) = workspace_repo(label, &root, &[]);
+        let top = &scratch.path;
+        let form = "yarn workspace web exec -- -- vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
+        for (selected, expected) in [
+            ("yarn workspace web test", form.to_owned()),
+            ("yarn workspace web run test", form.to_owned()),
+            ("CI=1 yarn workspace web test", format!("CI=1 {form}")),
+        ] {
+            assert_eq!(
+                related(top, &base, selected, WEB).as_deref(),
+                Some(expected.as_str()),
+                "{label}: {selected}"
+            );
+        }
+        // Arguments through the script keep the selected command.
+        for (selected, file) in [
+            ("yarn workspace @acme/api test", API),
+            ("yarn workspace web jest", WEB),
+        ] {
+            let relative = file.rsplit_once("/src/").unwrap().1;
+            assert_eq!(
+                related(top, &base, selected, file).as_deref(),
+                Some(format!("{selected} --findRelatedTests src/{relative} --bail").as_str()),
+                "{label}: {selected}"
+            );
+        }
+        // The direct `exec` form needs the same proof.
+        assert_eq!(
+            related(
+                top,
+                &base,
+                "yarn workspace web exec -- -- vitest run",
+                WEB
+            )
+            .as_deref(),
+            Some("yarn workspace web exec -- -- vitest related src/a.ts --run --bail=1 --isolate"),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_yarn_workspace_that_is_not_certain_runs_the_selected_command() {
+    let (scratch, base) = workspace_repo(
+        "yarn-workspace-unsure",
+        &yarn_root("root", Some(CLASSIC)),
+        &[
+            ("packages/one/package.json", &named("dup", json!({}))),
+            ("packages/two/package.json", &named("dup", json!({}))),
+        ],
+    );
+    let top = &scratch.path;
+    let not_one = "the workspace value matches no workspace package or more than one";
+    let wide = "the test command runs the script in more than one package";
+    let unknown = "the test command has a package manager option that the core does not know";
+    for (selected, file, expected) in [
+        // Yarn matches the whole name only.
+        ("yarn workspace api test", API, not_one),
+        ("yarn workspace nope test", WEB, not_one),
+        // A folder that no pattern lists, and the root package.
+        ("yarn workspace other test", "other/c.ts", not_one),
+        ("yarn workspace root test", WEB, not_one),
+        // Two workspaces have the name.
+        ("yarn workspace dup test", "packages/one/x.ts", not_one),
+        ("yarn workspaces run test", WEB, wide),
+        ("yarn workspaces foreach run test", WEB, wide),
+        ("yarn workspaces foreach -A run test", WEB, wide),
+        ("yarn --silent workspace web test", WEB, unknown),
+        ("yarn workspace", WEB, unknown),
+        ("yarn workspace --verbose test", WEB, unknown),
+        ("yarn workspace web --verbose test", WEB, unknown),
+        (
+            "yarn workspace web --cwd packages/web test",
+            WEB,
+            "the test command names both a folder and a workspace",
+        ),
+        (
+            "yarn workspace web test --watch",
+            WEB,
+            "the package manager does not pass arguments through to the script",
+        ),
+        (
+            "yarn workspace web test",
+            "other/c.ts",
+            "the file is not inside the folder that the test command names",
+        ),
+        ("yarn workspace nope exec -- -- vitest run", WEB, not_one),
+    ] {
+        assert_eq!(
+            why(top, &base, selected, file),
+            Some(expected),
+            "{selected}"
+        );
+    }
+    // Yarn 1 takes the first `--` itself, so one `--` is no related prefix.
+    assert_eq!(
+        related(top, &base, "yarn workspace web exec -- vitest run", WEB),
+        None
+    );
+    assert_eq!(
+        related(top, &base, "yarn workspace web exec vitest run", WEB),
+        None
+    );
+}
+
+#[test]
+fn a_root_package_with_the_workspace_name_runs_the_selected_command() {
+    let (scratch, base) = workspace_repo("yarn-root-name", &yarn_root("web", Some(CLASSIC)), &[]);
+    assert_eq!(
+        why(&scratch.path, &base, "yarn workspace web test", WEB),
+        Some("the workspace value matches no workspace package or more than one")
+    );
+}
+
+#[test]
+fn a_yarn_workspace_without_a_certain_classic_version_runs_the_selected_command() {
+    let version = "the core is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
+    let berry = "the core has not measured `yarn workspace` with Yarn 2 or later";
+    for (label, manager, extra, expected) in [
+        ("yarn-no-manager", None, None, version),
+        ("yarn-pnpm-manager", Some("pnpm@9.0.0"), None, version),
+        ("yarn-tag", Some("yarn@stable"), None, version),
+        ("yarn-zero", Some("yarn@0.27.5"), None, version),
+        ("yarn-sign", Some("yarn@+1.22.22"), None, version),
+        (
+            "yarn-path-yml",
+            Some(CLASSIC),
+            Some((".yarnrc.yml", "yarnPath: .yarn/releases/yarn-4.5.3.cjs\n")),
+            version,
+        ),
+        (
+            "yarn-path-rc",
+            Some(CLASSIC),
+            Some((".yarnrc", "yarn-path \".yarn/releases/yarn-1.19.0.cjs\"\n")),
+            version,
+        ),
+        ("yarn-berry", Some("yarn@4.5.3"), None, berry),
+        ("yarn-two", Some("yarn@2.4.3"), None, berry),
+    ] {
+        let extra = extra.into_iter().collect::<Vec<_>>();
+        let (scratch, base) = workspace_repo(label, &yarn_root("root", manager), &extra);
+        let top = &scratch.path;
+        for selected in [
+            "yarn workspace web test",
+            "yarn workspace web exec -- -- vitest run",
+        ] {
+            assert_eq!(
+                why(top, &base, selected, WEB),
+                Some(expected),
+                "{label}: {selected}"
+            );
+        }
+    }
+    // A Yarn config file without another Yarn leaves the version certain.
+    let (scratch, base) = workspace_repo(
+        "yarn-plain-rc",
+        &yarn_root("root", Some(CLASSIC)),
+        &[(".yarnrc", "network-timeout 600000\n")],
+    );
+    assert_eq!(
+        why(&scratch.path, &base, "yarn workspace web test", WEB),
+        None
+    );
+}
+
+#[test]
+fn a_yarn_workspace_without_a_workspaces_list_runs_the_selected_command() {
+    let root = json!({"name":"root","private":true,"packageManager":CLASSIC}).to_string();
+    let (scratch, base) = workspace_repo("yarn-no-workspaces", &root, &[]);
+    assert_eq!(
+        why(&scratch.path, &base, "yarn workspace web test", WEB),
+        Some(
+            "the root `package.json` has no `workspaces` list of folder patterns that the core reads"
+        )
+    );
+    let (plans, why) = plans(
+        &scratch.path,
+        None,
+        manifest::builtin().unwrap(),
+        "yarn workspace web test",
+        &mutants(&[WEB]),
+    );
+    assert!(plans.is_empty(), "{plans:?}");
+    assert_eq!(
+        why,
+        Some("the one-off reply has no run base to check the package script")
+    );
+}

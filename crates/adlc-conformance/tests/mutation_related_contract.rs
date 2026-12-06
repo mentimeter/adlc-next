@@ -126,6 +126,7 @@ fn script_related_contract_matches_typescript_pack() {
         json!(["pnpm", "exec"]),
         json!(["pnpm", "--dir", "{dir}", "exec"]),
         json!(["yarn", "exec", "--"]),
+        json!(["yarn", "workspace", "{workspace}", "exec", "--", "--"]),
         json!(["bunx", "--no-install"]),
     ] {
         assert!(
@@ -156,6 +157,16 @@ fn script_related_contract_matches_typescript_pack() {
         "A workspace pattern uses negation",
         "The mutated file is outside the selected folder.",
         "`mutation.related[].scriptOptions`",
+        "the `exec` form is `yarn workspace <name> exec -- --`.",
+        "| `yarn workspace <name> <script>`, `yarn workspace <name> run <script>` |",
+        "| `yarn workspace <name> exec -- --` |",
+        "the core uses a yarn form only when it is certain",
+        "The root `package.json` `packageManager` field is `yarn@<major>.<rest>`",
+        "Yarn 1 takes the first `--` after `exec` itself, so its `exec` form has two.",
+        "The core has no measured form for Yarn 2 or",
+        "as `yarn workspaces foreach` or `yarn workspaces run`.",
+        "The Yarn major version is not certain, or it is 2 or later.",
+        "`{workspace}` once instead, as the third word right after `workspace`",
     ] {
         assert!(contract.contains(text), "contract must describe {text}");
     }
