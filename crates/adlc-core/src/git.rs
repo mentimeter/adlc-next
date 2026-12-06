@@ -135,6 +135,20 @@ pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
     }
 }
 
+/// A path that git printed, in the spelling of [`plain_path`]. Git for Windows prints `/`
+/// separators, such as `D:/a/b`; on Windows they become `\`. On other platforms the text does
+/// not change.
+pub(crate) fn native_path(text: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        plain_path(PathBuf::from(text.replace('/', "\\")))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(text)
+    }
+}
+
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, Refusal> {
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd);
@@ -563,6 +577,21 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn a_path_that_git_printed_has_the_native_spelling() {
+        #[cfg(not(windows))]
+        assert_eq!(native_path("/a/b c/d"), PathBuf::from("/a/b c/d"));
+        #[cfg(windows)]
+        for (input, expected) in [
+            ("D:/a/b c/d", r"D:\a\b c\d"),
+            (r"D:\a\b", r"D:\a\b"),
+            ("//host/share/a", r"\\host\share\a"),
+            (r"\\?\D:\a", r"D:\a"),
+        ] {
+            assert_eq!(native_path(input).as_os_str(), expected, "{input}");
+        }
     }
 
     #[cfg(windows)]

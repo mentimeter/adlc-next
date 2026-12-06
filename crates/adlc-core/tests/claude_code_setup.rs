@@ -311,7 +311,9 @@ fn assert_project_refusal(output: &Output, names: &[&Path]) {
         "{reply}"
     );
     for name in names {
-        let name = name.canonicalize().unwrap().display().to_string();
+        let name = adlc_conformance::test_paths::plain_canonical(name)
+            .display()
+            .to_string();
         assert!(message.contains(&name), "{name} is not in {reply}");
     }
 }

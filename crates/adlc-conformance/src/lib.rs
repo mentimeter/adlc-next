@@ -15,6 +15,7 @@ pub mod mutator;
 pub mod schema;
 pub mod shim;
 pub mod test_env;
+pub mod test_paths;
 pub mod vectors;
 
 // The registry is data; schema validation and every runner share its generated constant.

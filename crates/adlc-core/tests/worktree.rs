@@ -39,7 +39,7 @@ impl Fixture {
         let origin = scratch.join("origin.git");
         std::fs::create_dir_all(&main).unwrap();
         // The core reports canonical paths, for example /private/var on macOS.
-        let main = main.canonicalize().unwrap();
+        let main = adlc_conformance::test_paths::plain_canonical(&main);
         init_repo(&main);
         git(&main, &["checkout", "--quiet", "-b", "main"]);
         std::fs::write(main.join("README.md"), "Synthetic project\n").unwrap();

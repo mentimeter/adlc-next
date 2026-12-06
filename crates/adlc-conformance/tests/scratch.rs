@@ -1,4 +1,5 @@
 use adlc_conformance::fixture::Scratch;
+use adlc_conformance::test_paths::plain_canonical;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -458,8 +459,9 @@ fn outside_git_scratch_has_no_enclosing_checkout_and_is_removed() {
     // A scratch folder in Cargo's target folder has the target folder's enclosing checkout: the
     // checkout by default, or none when CARGO_TARGET_DIR points outside it.
     let target = adlc_conformance::target_scratch!("inside-target");
+    // Plain, as the scratch path is: on Windows, canonicalize adds a `\\?\` prefix.
     // scratch: allow: this names Cargo's folder to compare with, and makes no folder.
-    let target_dir = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let target_dir = plain_canonical(env!("CARGO_TARGET_TMPDIR"));
     let target_checkout = adlc_conformance::fixture::enclosing_checkout(&target);
     assert_eq!(
         target_checkout,
@@ -467,7 +469,7 @@ fn outside_git_scratch_has_no_enclosing_checkout_and_is_removed() {
     );
     if let Some(checkout) =
         adlc_conformance::fixture::enclosing_checkout(Path::new(env!("CARGO_MANIFEST_DIR")))
-        && target_dir.starts_with(fs::canonicalize(checkout).unwrap())
+        && target_dir.starts_with(plain_canonical(checkout))
     {
         assert!(target_checkout.is_some(), "{}", target.display());
     }

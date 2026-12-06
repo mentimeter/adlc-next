@@ -167,7 +167,7 @@ fn shows_the_issue_and_the_worktree_folder_and_marks_a_missing_folder() {
         "topic",
         worktree.to_str().unwrap(),
     ]);
-    let worktree = worktree.canonicalize().unwrap();
+    let worktree = adlc_conformance::test_paths::plain_canonical(&worktree);
     save(
         &common,
         &id(1),

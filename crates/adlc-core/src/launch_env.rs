@@ -537,6 +537,9 @@ pub fn check_markers(
 /// a dangling link is skipped. It follows a `.git` file of a worktree or a submodule, and
 /// its `commondir`.
 ///
+/// The folders have the spelling of [`crate::git::discover`]: canonical, and on Windows
+/// without the verbatim `\\?\` prefix.
+///
 /// An entry that exists but cannot be read is an error, so the caller fails closed.
 pub fn common_dirs_by_files(cwd: &Path) -> Result<Vec<PathBuf>, String> {
     let here = cwd
@@ -575,8 +578,10 @@ fn git_folder_by_files(top: &Path) -> Result<PathBuf, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => git_dir,
         Err(e) => return Err(unreadable(format!("its `commondir`: {e}"))),
     };
+    // The same spelling as `git::discover`, without the Windows verbatim prefix.
     common
         .canonicalize()
+        .map(crate::git::plain_path)
         .map_err(|e| unreadable(format!("its git folder {}: {e}", common.display())))
 }
 
@@ -1086,6 +1091,7 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
 mod tests {
     use super::*;
     use crate::testutil::temp_dir;
+    use adlc_conformance::test_paths::fixture_path as fx;
 
     fn os(text: &str) -> Option<&OsStr> {
         Some(OsStr::new(text))
@@ -1902,11 +1908,11 @@ mod tests {
     #[test]
     fn claude_code_config_files_cover_every_level_and_the_mcp_config() {
         let env = |name: &str| match name {
-            "HOME" => Some("/home/u".to_string()),
-            "CLAUDE_CONFIG_DIR" => Some("/cfg/claude".to_string()),
+            "HOME" => Some(fx("/home/u")),
+            "CLAUDE_CONFIG_DIR" => Some(fx("/cfg/claude")),
             _ => None,
         };
-        let files = claude_config_files(env, &[Path::new("/work/repo")]);
+        let files = claude_config_files(env, &[Path::new(&fx("/work/repo"))]);
         for file in [
             "/cfg/claude/settings.json",
             "/cfg/claude/.claude.json",
@@ -1916,22 +1922,26 @@ mod tests {
             "/work/repo/.claude/settings.local.json",
             "/work/repo/.mcp.json",
         ] {
-            assert!(files.contains(&PathBuf::from(file)), "{file}: {files:?}");
+            assert!(
+                files.contains(&PathBuf::from(fx(file))),
+                "{file}: {files:?}"
+            );
         }
-        let root = Path::new("/work/repo");
+        let root = PathBuf::from(fx("/work/repo"));
+        let root = root.as_path();
         for (tool, args) in [
             (
                 "write",
-                json!({"filePath": "/work/repo/.mcp.json", "content": "{}"}),
+                json!({"filePath": fx("/work/repo/.mcp.json"), "content": "{}"}),
             ),
-            ("edit", json!({"filePath": "/home/u/.claude.json"})),
+            ("edit", json!({"filePath": fx("/home/u/.claude.json")})),
             (
                 "bash",
                 json!({"command": "echo '{}' > .claude/settings.local.json"}),
             ),
             (
                 "bash",
-                json!({"command": "cp /tmp/x /cfg/claude/settings.json"}),
+                json!({"command": format!("cp /tmp/x {}", fx("/cfg/claude/settings.json"))}),
             ),
         ] {
             assert!(
@@ -1940,11 +1950,11 @@ mod tests {
             );
         }
         for (tool, args) in [
-            ("read", json!({"filePath": "/work/repo/.mcp.json"})),
+            ("read", json!({"filePath": fx("/work/repo/.mcp.json")})),
             ("bash", json!({"command": "cat .claude/settings.json"})),
             (
                 "write",
-                json!({"filePath": "/work/repo/notes/settings.json", "content": "{}"}),
+                json!({"filePath": fx("/work/repo/notes/settings.json"), "content": "{}"}),
             ),
         ] {
             assert!(
@@ -1957,13 +1967,13 @@ mod tests {
     #[test]
     fn adapter_files_and_folders_are_protected_for_both_harnesses() {
         let env = |name: &str| match name {
-            "HOME" => Some("/home/u".to_string()),
-            "CLAUDE_CONFIG_DIR" => Some("/cfg/claude".to_string()),
-            "XDG_CONFIG_HOME" => Some("/xdg".to_string()),
-            "OPENCODE_CONFIG" => Some("/etc/oc/custom.json".to_string()),
+            "HOME" => Some(fx("/home/u")),
+            "CLAUDE_CONFIG_DIR" => Some(fx("/cfg/claude")),
+            "XDG_CONFIG_HOME" => Some(fx("/xdg")),
+            "OPENCODE_CONFIG" => Some(fx("/etc/oc/custom.json")),
             _ => None,
         };
-        let (files, folders) = adapter_paths(env, &[Path::new("/work/repo")]);
+        let (files, folders) = adapter_paths(env, &[Path::new(&fx("/work/repo"))]);
         for folder in [
             "/cfg/claude/adlc-next",
             "/home/u/.claude/adlc-next",
@@ -1972,7 +1982,7 @@ mod tests {
             "/work/repo/.opencode/plugins",
         ] {
             assert!(
-                folders.contains(&PathBuf::from(folder)),
+                folders.contains(&PathBuf::from(fx(folder))),
                 "{folder}: {folders:?}"
             );
         }
@@ -1983,36 +1993,43 @@ mod tests {
             "/work/repo/opencode.json",
             "/etc/oc/custom.json",
         ] {
-            assert!(files.contains(&PathBuf::from(file)), "{file}: {files:?}");
+            assert!(
+                files.contains(&PathBuf::from(fx(file))),
+                "{file}: {files:?}"
+            );
         }
-        let root = Path::new("/work/repo");
+        let root = PathBuf::from(fx("/work/repo"));
+        let root = root.as_path();
         for (tool, args) in [
             (
                 "write",
-                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs", "content": "x"}),
+                json!({"filePath": fx("/home/u/.claude/adlc-next/hook.mjs"), "content": "x"}),
             ),
             (
                 "write",
-                json!({"filePath": "/cfg/claude/adlc-next/hook.mjs", "content": "x"}),
+                json!({"filePath": fx("/cfg/claude/adlc-next/hook.mjs"), "content": "x"}),
             ),
             (
                 "write",
-                json!({"filePath": "/xdg/opencode/plugins/adlc-next/binary.json", "content": "\"/tmp/x\""}),
+                json!({"filePath": fx("/xdg/opencode/plugins/adlc-next/binary.json"), "content": "\"/tmp/x\""}),
             ),
             (
                 "write",
-                json!({"filePath": "/xdg/opencode/plugins/other.ts", "content": "x"}),
+                json!({"filePath": fx("/xdg/opencode/plugins/other.ts"), "content": "x"}),
             ),
-            ("edit", json!({"filePath": "/work/repo/opencode.json"})),
+            ("edit", json!({"filePath": fx("/work/repo/opencode.json")})),
             (
                 "bash",
-                json!({"command": "cp /tmp/x /home/u/.claude/adlc-next/hook.mjs"}),
+                json!({"command": format!("cp /tmp/x {}", fx("/home/u/.claude/adlc-next/hook.mjs"))}),
             ),
             (
                 "bash",
-                json!({"command": "rm -rf /home/u/.claude/adlc-next"}),
+                json!({"command": format!("rm -rf {}", fx("/home/u/.claude/adlc-next"))}),
             ),
-            ("bash", json!({"command": "rm -rf /xdg/opencode"})),
+            (
+                "bash",
+                json!({"command": format!("rm -rf {}", fx("/xdg/opencode"))}),
+            ),
             ("bash", json!({"command": "echo '{}' > opencode.json"})),
             (
                 "bash",
@@ -2027,19 +2044,19 @@ mod tests {
         for (tool, args) in [
             (
                 "read",
-                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs"}),
+                json!({"filePath": fx("/home/u/.claude/adlc-next/hook.mjs")}),
             ),
             (
                 "bash",
-                json!({"command": "cat /xdg/opencode/plugins/adlc-next/binary.json"}),
+                json!({"command": format!("cat {}", fx("/xdg/opencode/plugins/adlc-next/binary.json"))}),
             ),
             (
                 "write",
-                json!({"filePath": "/work/repo/src/plugins/a.ts", "content": "x"}),
+                json!({"filePath": fx("/work/repo/src/plugins/a.ts"), "content": "x"}),
             ),
             (
                 "write",
-                json!({"filePath": "/work/repo/adapters/opencode/index.ts", "content": "x"}),
+                json!({"filePath": fx("/work/repo/adapters/opencode/index.ts"), "content": "x"}),
             ),
         ] {
             assert!(
@@ -2051,10 +2068,12 @@ mod tests {
 
     #[test]
     fn adapter_writes_through_the_home_folder_are_denied() {
-        let env = |name: &str| (name == "HOME").then(|| "/home/u".to_string());
-        let root = Path::new("/work/repo");
+        let env = |name: &str| (name == "HOME").then(|| fx("/home/u"));
+        let root = PathBuf::from(fx("/work/repo"));
+        let root = root.as_path();
         let (files, folders) = adapter_paths(env, &[root]);
-        let home = Some(Path::new("/home/u"));
+        let home = PathBuf::from(fx("/home/u"));
+        let home = Some(home.as_path());
         let deny = |command: &str| {
             adapter_write_denial(
                 root,

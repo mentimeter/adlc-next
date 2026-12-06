@@ -1405,6 +1405,7 @@ fn non_utf8_paths_serialize_lossily_and_have_panic_free_keys() {
 
 mod opencode_data {
     use super::*;
+    use adlc_conformance::test_paths::fixture_path;
     use adlc_core::dashboard::opencode;
     use std::{
         io::{BufRead, BufReader, Write},
@@ -1530,7 +1531,8 @@ mod opencode_data {
 
     #[test]
     fn registration_path_follows_xdg_state_home() {
-        let home = Path::new("/home/example");
+        let home = PathBuf::from(fixture_path("/home/example"));
+        let home = home.as_path();
         let default = home.join(".local/state/opencode/service.json");
         assert_eq!(
             opencode::registration_path(None, Some(home)),
@@ -1541,8 +1543,8 @@ mod opencode_data {
             Some(default)
         );
         assert_eq!(
-            opencode::registration_path(Some("/state"), Some(home)),
-            Some(PathBuf::from("/state/opencode/service.json"))
+            opencode::registration_path(Some(&fixture_path("/state")), Some(home)),
+            Some(PathBuf::from(fixture_path("/state/opencode/service.json")))
         );
         assert_eq!(
             opencode::registration_path(Some("relative"), Some(home)),
