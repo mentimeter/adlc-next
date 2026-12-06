@@ -10226,9 +10226,14 @@ The error starts with the cause of the stop. Each cause has its own text:
 |---|---|
 | No reply came within the wait after a missed limit | `adlc-next did not answer after its time limit, so the plugin stopped it.` |
 | The core exited or closed its output | `adlc-next exited with code <code>.`, `adlc-next exited by signal <signal>.`, or `adlc-next exited or closed its output.` when the adapter cannot read the code |
+| A line has no request id and holds a refusal, such as a failed launch check | `adlc-next refused to serve: <message> <next>`, with the core's own refusal text |
 | A line is not JSON, names another request, or is an invalid limit line | `adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.` |
 
 - When the core closes its output before it exits, the adapter waits up to 1 s for the exit code.
+- When the core exits before its output closes, the adapter waits up to 1 s for the output. So a refusal line that the
+  core wrote before it exited still names the cause.
+- A refusal line stops the core as any other cause does. The adapter does not retry at once and does not change the
+  core's environment.
 - A missed limit that keeps the core is not a stop. Its rejection says that the core is still running, as the list at the
   start of this section says.
 
