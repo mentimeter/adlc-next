@@ -22,7 +22,8 @@ struct Setup {
 
 fn setup(label: &str) -> Setup {
     let scratch = adlc_conformance::target_scratch!(label);
-    let base = scratch.path.canonicalize().unwrap();
+    // Git for Windows refuses the `\\?\` form that canonicalize gives there.
+    let base = adlc_conformance::test_paths::plain_canonical(&scratch.path);
     let root = base.join("repo");
     let work = base.join("work");
     let protected = base.join("home/.config/adlc/settings.json");

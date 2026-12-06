@@ -1,5 +1,5 @@
-# macOS and Windows suites, run only on request while the repository is private.
-# macOS and Windows minutes cost a multiple of Linux minutes.
+# macOS and Windows suites, run only on request.
+# They take much longer than the Linux suite, so pull request CI stays fast without them.
 #
 # - A pull request with the ci:mac or ci:windows label runs that suite when the label
 #   is added and on every later push. Removing the label stops later runs.

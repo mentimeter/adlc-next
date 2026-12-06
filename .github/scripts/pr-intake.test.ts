@@ -128,6 +128,15 @@ test("skips", () => {
   }
 });
 
+test("an untriaged bug report does not pass", () => {
+  for (const labels of [["needs-triage"], ["needs-triage", "needs-accepted-issue"]]) {
+    const result = decide(input({ linkedIssues: [{ number: 12, labels }] }));
+    assert.equal(result.verdict, "fail");
+    assert.match(result.reason, /#12 is not a bug report and isn't accepted yet/);
+    assert.ok(result.actions.some((action) => action.type === "close"));
+  }
+});
+
 test("lift reopens", () => {
   for (const qualifying of [
     { author: "MAINTAINER" },

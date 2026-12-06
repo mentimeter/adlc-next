@@ -1,5 +1,6 @@
 //! Deterministic interaction tests; no terminal or clock is needed.
 mod support;
+use adlc_conformance::test_paths::fixture_path;
 use adlc_core::{
     dashboard::{
         Dashboard, Group, Hidden, Open, Progress, Row, Session, State, Step, Times,
@@ -1592,7 +1593,8 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
         "/tmp/a b/file.md",
         "x".repeat(60)
     );
-    first.folder = Some(PathBuf::from("/work/tree with space"));
+    let folder = fixture_path("/work/tree with space");
+    first.folder = Some(PathBuf::from(&folder));
     let mut view = View::new(snapshot(vec![first]), false);
     // Collapsed, the Session column shows the start of the request, cut.
     let screen = view.draw(60, 20, plain_style());
@@ -1613,7 +1615,7 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
         .join("\n");
     assert!(joined.contains(&"x".repeat(20)), "{screen:?}");
     assert!(!joined.contains('~'), "{screen:?}");
-    assert!(joined.contains("\n  - /work/tree with space"), "{screen:?}");
+    assert!(joined.contains(&format!("\n  - {folder}")), "{screen:?}");
 
     // On a capable terminal the folder is a file link and URLs stay linked.
     let style = Style {
@@ -1621,8 +1623,14 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
         ..plain_style()
     };
     let screen = view.draw(60, 20, style);
+    // On Windows, the drive is the first segment of the URL's path: `file:///C:/work/…`.
+    let url = format!(
+        "file://{}{}",
+        if cfg!(windows) { "/" } else { "" },
+        fixture_path("/work/tree%20with%20space")
+    );
     assert!(
-        screen.contains("\x1b]8;;file:///work/tree%20with%20space\x1b\\/work/tree with space"),
+        screen.contains(&format!("\x1b]8;;{url}\x1b\\{folder}")),
         "{screen:?}"
     );
     assert!(
@@ -1639,7 +1647,7 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
         "{screen:?}"
     );
     assert!(
-        screen.contains("\n  ◦ \x1b]8;;file:///work/tree%20with%20space"),
+        screen.contains(&format!("\n  ◦ \x1b]8;;{url}")),
         "{screen:?}"
     );
     assert!(!screen.contains("\n• "), "{screen:?}");

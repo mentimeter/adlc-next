@@ -635,6 +635,7 @@ pub fn remove_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adlc_conformance::test_paths::fixture_path;
     use serde_json::json;
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -648,8 +649,9 @@ mod tests {
 
     #[test]
     fn the_default_folder_keeps_the_adapter_command_text() {
-        let found = target(env(&[("HOME", "/home/a")])).unwrap();
-        assert_eq!(found.dir, Path::new("/home/a/.claude"));
+        let home = fixture_path("/home/a");
+        let found = target(env(&[("HOME", home.as_str())])).unwrap();
+        assert_eq!(found.dir, Path::new(&fixture_path("/home/a/.claude")));
         assert_eq!(found.command_dir, "$HOME/.claude");
         let adapter: Value = serde_json::from_str(ADAPTER_SETTINGS).unwrap();
         let mut settings = json!({});
@@ -659,20 +661,27 @@ mod tests {
 
     #[test]
     fn a_config_dir_is_written_into_the_commands() {
+        let (home, config) = (fixture_path("/home/a"), fixture_path("/cfg/claude"));
         let found = target(env(&[
-            ("HOME", "/home/a"),
-            ("CLAUDE_CONFIG_DIR", "/cfg/claude"),
+            ("HOME", home.as_str()),
+            ("CLAUDE_CONFIG_DIR", config.as_str()),
         ]))
         .unwrap();
-        assert_eq!(found.command_dir, "/cfg/claude");
+        assert_eq!(found.command_dir, config);
         let commands = adapter_commands(&found.command_dir);
-        assert!(
-            commands.contains(&"node \"/cfg/claude/adlc-next/hook.mjs\" pre-tool-use".to_string())
-        );
+        assert!(commands.contains(&format!(
+            "node \"{config}/adlc-next/hook.mjs\" pre-tool-use"
+        )));
         // The adapter's own text is also the adapter's, so removal finds a manual install.
         assert!(commands.contains(&"node \"$HOME/.claude/adlc-next/hook.mjs\" stop".to_string()));
         assert!(target(env(&[("CLAUDE_CONFIG_DIR", "rel")])).is_err());
-        assert!(target(env(&[("CLAUDE_CONFIG_DIR", "/a\"b")])).is_err());
+        assert!(
+            target(env(&[(
+                "CLAUDE_CONFIG_DIR",
+                fixture_path("/a\"b").as_str()
+            )]))
+            .is_err()
+        );
         assert!(target(env(&[])).is_err());
     }
 
@@ -735,14 +744,21 @@ mod tests {
 
     #[test]
     fn the_config_file_follows_the_claude_code_folder() {
-        let found = target(env(&[("HOME", "/home/a")])).unwrap();
-        assert_eq!(found.config_file, Path::new("/home/a/.claude.json"));
+        let (home, config) = (fixture_path("/home/a"), fixture_path("/cfg/claude"));
+        let found = target(env(&[("HOME", home.as_str())])).unwrap();
+        assert_eq!(
+            found.config_file,
+            Path::new(&fixture_path("/home/a/.claude.json"))
+        );
         let found = target(env(&[
-            ("HOME", "/home/a"),
-            ("CLAUDE_CONFIG_DIR", "/cfg/claude"),
+            ("HOME", home.as_str()),
+            ("CLAUDE_CONFIG_DIR", config.as_str()),
         ]))
         .unwrap();
-        assert_eq!(found.config_file, Path::new("/cfg/claude/.claude.json"));
+        assert_eq!(
+            found.config_file,
+            Path::new(&fixture_path("/cfg/claude/.claude.json"))
+        );
     }
 
     #[test]

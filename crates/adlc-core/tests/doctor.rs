@@ -25,26 +25,12 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
 }
 /// The folder of the binary under test. It also holds a stand-in `opencode`, so doctor sees OpenCode.
 fn binary_dir() -> &'static Path {
-    #[cfg(unix)]
-    {
-        static STUB: std::sync::Once = std::sync::Once::new();
-        STUB.call_once(|| {
-            let stub = Path::new(BIN).parent().unwrap().join("opencode");
-            if !stub.is_file() {
-                // Write beside the binary, then rename, so a parallel test never sees a partial file.
-                let tmp = stub.with_extension(format!("tmp{}", std::process::id()));
-                support::write_executable_in_checkout(&tmp, "#!/bin/sh\nexit 0\n", 0o755);
-                std::fs::rename(&tmp, &stub).unwrap();
-            }
-        });
-    }
-    Path::new(BIN).parent().unwrap()
+    support::opencode_beside_binary()
 }
 
 /// Puts a stand-in `opencode` in `dir`, so a PATH that holds only `dir` finds OpenCode.
-#[cfg(unix)]
 fn stub_opencode(dir: &Path) {
-    support::write_executable(&dir.join("opencode"), "#!/bin/sh\nexit 0\n", 0o700);
+    support::write_opencode_stand_in(dir, 0o700);
 }
 
 fn model_doctor(root: &Path, stub: &adlc_models::stub::Stub, key: bool) -> Output {

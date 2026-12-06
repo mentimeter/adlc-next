@@ -5,7 +5,7 @@ import test from "node:test";
 import * as intake from "./pr-intake.ts";
 
 const repository = "example/project";
-const labels = ["accepted", "needs-accepted-issue"];
+const labels = ["accepted", "needs-triage", "needs-accepted-issue"];
 const base = `https://api.github.com/repos/${repository}/labels`;
 const token = ["synthetic", "test", "value"].join("-");
 type LabelOptions = {
@@ -63,7 +63,7 @@ function fixture(getStatus: number | Record<string, number>, createStatus = 201)
 test("missing labels are created with descriptions after their 404 reads", async () => {
   const api = fixture(404);
   await api.run();
-  assert.equal(api.requests.length, 4);
+  assert.equal(api.requests.length, labels.length * 2);
   for (const name of labels) {
     const readIndex = api.requests.findIndex(
       (request) => request.method === "GET" && request.url === `${base}/${name}`,
@@ -93,7 +93,7 @@ test("only missing labels are created in a partially initialized repository", as
       ),
     );
     await api.run();
-    assert.equal(api.requests.length, 3);
+    assert.equal(api.requests.length, labels.length + 1);
     assert.deepEqual(
       api.requests
         .filter(({ method }) => method === "POST")
@@ -106,7 +106,7 @@ test("only missing labels are created in a partially initialized repository", as
 test("a 422 create race is success and does not skip the other label", async () => {
   const api = fixture(404, 422);
   await assert.doesNotReject(api.run);
-  assert.equal(api.requests.length, 4);
+  assert.equal(api.requests.length, labels.length * 2);
   assert.deepEqual(
     api.requests
       .filter(({ method }) => method === "POST")
@@ -200,8 +200,10 @@ function entry(overrides: Record<string, string> = {}) {
 test("entry creates labels once before reading or changing any pull request", () => {
   const { result, requests } = entry();
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(requests.length, 5);
-  assert.equal(requests[4].url, "https://api.github.com/graphql");
+  // One read and one create per label, then the first pull request read.
+  const labelRequests = labels.length * 2;
+  assert.equal(requests.length, labelRequests + 1);
+  assert.equal(requests[labelRequests].url, "https://api.github.com/graphql");
   for (const name of labels) {
     const readIndex = requests.findIndex(
       (request) => request.method === "GET" && request.url === `${base}/${name}`,
@@ -211,7 +213,7 @@ test("entry creates labels once before reading or changing any pull request", ()
         request.method === "POST" &&
         request.url === base && request.body.name === name,
     );
-    assert.ok(readIndex >= 0 && writeIndex > readIndex && writeIndex < 4);
+    assert.ok(readIndex >= 0 && writeIndex > readIndex && writeIndex < labelRequests);
   }
 });
 

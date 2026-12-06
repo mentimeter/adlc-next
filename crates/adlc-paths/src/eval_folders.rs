@@ -621,7 +621,8 @@ mod tests {
                 "glob",
                 serde_json::json!({"pattern": "**/key", "path": "/outside"})
             ),
-            vec!["/outside/."]
+            // The glob folder joins the path with this platform's separator.
+            vec![Path::new("/outside").join(".").to_string_lossy()]
         );
         assert_eq!(
             roots("glob", serde_json::json!({"pattern": "/outside/**"})),

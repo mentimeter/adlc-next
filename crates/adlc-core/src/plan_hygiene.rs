@@ -58,7 +58,7 @@ fn collect(top: &Path, root: &Path, dir: &Path, extras: &mut Vec<PathBuf>) -> Re
 fn extras(paths: &[PathBuf]) -> Refusal {
     let names = paths
         .iter()
-        .map(|path| format!("{path:?}"))
+        .map(|path| format!("{:?}", crate::path_text::relative(path)))
         .collect::<Vec<_>>()
         .join(", ");
     Refusal::new(
@@ -71,7 +71,10 @@ fn extras(paths: &[PathBuf]) -> Refusal {
 fn unreadable(path: &Path, error: &io::Error) -> Refusal {
     Refusal::new(
         "plan-folder-unreadable",
-        format!("Cannot inspect {path:?}: {error}."),
+        format!(
+            "Cannot inspect {:?}: {error}.",
+            crate::path_text::relative(path)
+        ),
         "Make the run folder readable, then call done.",
     )
 }

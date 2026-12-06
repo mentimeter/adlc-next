@@ -440,15 +440,7 @@ fn a_relayed_re_pin_needs_a_base_that_allows_chat_approval() {
 /// types `word`. Returns the JSON reply, or `None` when `script` is not installed.
 fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
     use std::io::Write;
-    let script = std::process::Command::new("script")
-        .arg("--version")
-        .output();
-    if !script.is_ok_and(|output| output.status.success()) {
-        adlc_conformance::test_env::skip(
-            "the terminal re-pin test",
-            "the program `script`",
-            "Install script (util-linux).",
-        );
+    if adlc_conformance::test_env::skip_without_script("the terminal re-pin test") {
         return None;
     }
     let mut line = adlc_paths::quote::shell_quote(support::BIN);

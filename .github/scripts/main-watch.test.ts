@@ -244,7 +244,12 @@ function fixture(options: {
       assert.equal(url.searchParams.get("branch"), "main");
       assert.equal(url.searchParams.get("per_page"), "30");
       const status = url.searchParams.get("status");
-      return Response.json({ workflow_runs: status ? runs.filter((run) => run.status === status) : runs });
+      const event = url.searchParams.get("event");
+      // GitHub returns at most per_page runs, newest first.
+      const listed = runs
+        .filter((run) => (!status || run.status === status) && (!event || run.event === event))
+        .slice(0, 30);
+      return Response.json({ workflow_runs: listed });
     }
     const attempt = path.match(/^\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs\?per_page=100$/);
     const key = attempt ? `${attempt[1]}:${attempt[2]}` : "";
@@ -280,8 +285,33 @@ function fixture(options: {
 test("runWatch lists runs without a status parameter so in-progress re-runs remain visible", async () => {
   const api = fixture();
   await api.run();
-  const path = api.requests.find((path) => path.startsWith("/actions/workflows/ci.yml/runs?"));
-  assert.equal(path, "/actions/workflows/ci.yml/runs?branch=main&per_page=30");
+  const paths = api.requests.filter((path) => path.startsWith("/actions/workflows/ci.yml/runs?"));
+  assert.deepEqual(paths, [
+    "/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30",
+    "/actions/workflows/ci.yml/runs?branch=main&event=workflow_dispatch&per_page=30",
+  ]);
+});
+
+test("runWatch finds the main push run behind a page of fork pull request runs on a branch named main", async () => {
+  const api = fixture();
+  const fork = { full_name: "fork-owner/project" };
+  api.setRuns([
+    ...Array.from({ length: 40 }, (_, index) =>
+      run({ id: 100 + index, event: "pull_request", head_repository: fork, conclusion: "success" })),
+    run({ id: 50, conclusion: "failure" }),
+  ]);
+  await api.run();
+  assert.ok(
+    api.writes.some((write) => write.method === "POST" && write.path === "/issues"),
+    "the failed push run on main opens the watch issue",
+  );
+});
+
+test("runWatch takes the newest of the push and manual runs", async () => {
+  const api = fixture();
+  api.setRuns([run({ id: 60, event: "workflow_dispatch", conclusion: "failure" }), run({ id: 50, conclusion: "success" })]);
+  await api.run();
+  assert.ok(api.writes.some((write) => write.method === "POST" && write.path === "/issues"));
 });
 
 for (const conclusion of ["failure", "success"]) {

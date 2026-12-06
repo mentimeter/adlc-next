@@ -10,7 +10,9 @@ test("CONTRIBUTING", () => {
   const guide = read("CONTRIBUTING.md").replace(/\s+/g, " ");
   assert.match(guide, /maintainer-led/i);
   assert.match(guide, /\bissues\b/i);
-  assert.match(guide, /\bdiscussions?\b/i);
+  assert.doesNotMatch(guide, /\bdiscussions?\b/i, "Discussions are off, so the guide must not offer them");
+  assert.match(guide, /needs-triage/);
+  assert.match(guide, /\btriages?\b/i);
   assert.match(guide, /\bopen\b/i);
   assert.match(guide, /\beveryone\b/i);
   assert.match(guide, /\bbug\b/i);
@@ -38,7 +40,9 @@ test("bug-form", () => {
   assert.match(form, /^description:\s*\S/m);
   assert.match(form, /^body:\s*$/m);
   assert.match(form, /^\s*-\s+type:\s*(?:input|textarea|dropdown|checkboxes)\b/m);
-  assert.match(form, /^labels:\s*\[\s*["']?bug["']?\s*\]\s*$/m);
+  // A maintainer triages a report before it gets bug, the label that passes PR intake.
+  assert.match(form, /^labels:\s*\[\s*["']?needs-triage["']?\s*\]\s*$/m);
+  assert.doesNotMatch(form, /\bbug\b\s*["']?\s*[,\]]/);
 });
 
 test("feature-form", () => {
@@ -48,6 +52,18 @@ test("feature-form", () => {
   assert.match(form, /^body:\s*$/m);
   assert.match(form, /^\s*-\s+type:\s*(?:input|textarea|dropdown|checkboxes)\b/m);
   assert.doesNotMatch(form, /^\s*labels\s*:/m);
+});
+
+test("security-policy", () => {
+  const policy = read("SECURITY.md").replace(/\s+/g, " ");
+  assert.match(policy, /privately/i);
+  assert.match(policy, /Report a vulnerability/);
+  assert.match(policy, /Do not open a public issue/i);
+  assert.match(read("CONTRIBUTING.md"), /\]\(SECURITY\.md\)/);
+  assert.match(
+    read(".github/ISSUE_TEMPLATE/config.yml"),
+    /^\s+url:\s*https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/security\/advisories\/new\s*$/m,
+  );
 });
 
 test("blank-issues", () => {

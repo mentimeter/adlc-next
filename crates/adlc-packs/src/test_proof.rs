@@ -167,7 +167,15 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
             part => parts.push(part.to_string()),
         }
     }
-    if Path::new(&dir).is_absolute() {
+    // A rooted folder (`/abs`, and on Windows `\abs`) or a drive folder (`C:\abs`, `C:abs`) is
+    // not a folder of the repository, on any platform.
+    let folder = Path::new(&dir);
+    if folder.has_root()
+        || matches!(
+            folder.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
+    {
         return None;
     }
     parts.push("package.json".into());
@@ -902,6 +910,19 @@ mod tests {
             "npm",
             "npm run",
             "npm install",
+        ] {
+            assert_eq!(script(command), None, "{command}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_of_names_no_script_in_a_windows_drive_or_rooted_folder() {
+        for command in [
+            "pnpm --dir C:/abs test",
+            "pnpm --dir C:abs test",
+            r"pnpm --dir '\abs' test",
+            r"pnpm --dir '\\host\share' test",
         ] {
             assert_eq!(script(command), None, "{command}");
         }

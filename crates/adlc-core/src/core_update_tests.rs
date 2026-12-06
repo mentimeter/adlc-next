@@ -32,7 +32,7 @@ fn core_script(version_line: &str, fix: &Path) -> String {
 fn asset_name(version: &str) -> String {
     format!(
         "adlc-next-{version}-{}",
-        crate::update::platform().expect("a supported test computer")
+        crate::update::platform().expect("fixture_at skips a computer without a release target")
     )
 }
 
@@ -40,11 +40,31 @@ fn release_json(version: &str) -> Value {
     json!({"tag_name":format!("v{version}"),"draft":false,"prerelease":false,"published_at":"2026-11-01T00:00:00Z","assets":[{"name":asset_name(version)},{"name":"SHA256SUMS"}]})
 }
 
-fn fixture(label: &str) -> Fixture {
+fn fixture(label: &str) -> Option<Fixture> {
     fixture_at(label, &["bin"])
 }
 
-fn fixture_at(label: &str, install: &[&str]) -> Fixture {
+/// What stops the fixture on this computer, or `None` when it can run. The fake core, `gh` and
+/// `cargo` are `/bin/sh` scripts, and a release names its download by the computer's release target.
+fn unsupported(unix: bool, platform: Option<&str>) -> Option<&'static str> {
+    if !unix {
+        Some(
+            "its fake core, `gh` and `cargo` are `/bin/sh` scripts, which only a Unix computer runs",
+        )
+    } else if platform.is_none() {
+        Some("adlc-next has no release download for this kind of computer")
+    } else {
+        None
+    }
+}
+
+/// The fixture, or `None` after it printed the reason that this computer cannot run it. The caller
+/// then returns. [`release_asset_refuses_a_computer_without_a_release_target`] covers such a computer.
+fn fixture_at(label: &str, install: &[&str]) -> Option<Fixture> {
+    if let Some(reason) = unsupported(cfg!(unix), crate::update::platform()) {
+        eprintln!("Skipping the update-core test {label}: {reason}.");
+        return None;
+    }
     let scratch = testutil::temp_repo(label);
     let top = scratch.to_path_buf();
     let settings = crate::settings::test_settings(&top.join("personal-settings.json"));
@@ -135,7 +155,7 @@ chmod 755 "$root/bin/adlc-next"
     // The adapter reports a root session on its first tool call.
     let root = f.tool("owner", "read", json!({"filePath":"README.md"}));
     assert_eq!(root["ok"], true, "{root}");
-    f
+    Some(f)
 }
 
 fn write_sums(fix: &Path) {
@@ -196,7 +216,9 @@ fn shown(prompt: &Value) -> String {
 
 #[test]
 fn a_release_installs_only_from_the_exact_page_and_once() {
-    let f = fixture("core-update-release");
+    let Some(f) = fixture("core-update-release") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let text = shown(&prompt);
@@ -269,7 +291,9 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
 
 #[test]
 fn the_newest_release_is_resolved_and_shown_before_the_click() {
-    let f = fixture("core-update-newest");
+    let Some(f) = fixture("core-update-newest") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release"}));
     assert_eq!(prompt["ok"], true, "{prompt}");
     assert!(shown(&prompt).contains("release v0.2.0"), "{prompt}");
@@ -277,7 +301,9 @@ fn the_newest_release_is_resolved_and_shown_before_the_click() {
 
 #[test]
 fn cancel_and_a_superseded_page_change_nothing() {
-    let f = fixture("core-update-cancel");
+    let Some(f) = fixture("core-update-cancel") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     let cancelled = f.click(&prompt, super::NO);
     assert_eq!(
@@ -295,7 +321,9 @@ fn cancel_and_a_superseded_page_change_nothing() {
 
 #[test]
 fn a_changed_download_does_not_install() {
-    let f = fixture("core-update-changed-download");
+    let Some(f) = fixture("core-update-changed-download") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     // The release now serves another binary with a matching checksum file.
     testutil::write_executable(
@@ -318,7 +346,9 @@ fn a_changed_download_does_not_install() {
 
 #[test]
 fn a_bad_download_does_not_install() {
-    let f = fixture("core-update-bad-download");
+    let Some(f) = fixture("core-update-bad-download") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     // The download no longer matches the release's checksum file.
     std::fs::write(f.fix.join("assets").join(asset_name("0.2.0")), "broken").unwrap();
@@ -336,7 +366,9 @@ fn a_bad_download_does_not_install() {
 
 #[test]
 fn main_builds_the_shown_commit_even_when_main_moves() {
-    let f = fixture("core-update-main");
+    let Some(f) = fixture("core-update-main") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"main"}));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let text = shown(&prompt);
@@ -363,7 +395,9 @@ fn main_builds_the_shown_commit_even_when_main_moves() {
 
 #[test]
 fn a_failed_build_reports_that_nothing_changed() {
-    let f = fixture("core-update-build-fail");
+    let Some(f) = fixture("core-update-build-fail") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"main"}));
     std::fs::write(f.fix.join("build-fail"), "").unwrap();
     let refused = f.click(&prompt, super::YES);
@@ -376,7 +410,9 @@ fn a_failed_build_reports_that_nothing_changed() {
 
 #[test]
 fn a_doctor_failure_says_the_new_core_is_installed() {
-    let f = fixture("core-update-doctor-fail");
+    let Some(f) = fixture("core-update-doctor-fail") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     std::fs::write(f.fix.join("doctor-fail"), "").unwrap();
     let refused = f.click(&prompt, super::YES);
@@ -396,7 +432,9 @@ fn a_doctor_failure_says_the_new_core_is_installed() {
 
 #[test]
 fn a_core_changed_after_the_page_is_stale() {
-    let f = fixture("core-update-stale-core");
+    let Some(f) = fixture("core-update-stale-core") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     // Another install replaced the core after the page was shown.
     testutil::write_executable(&f.exe, &core_script("adlc-next 0.1.5", &f.fix), 0o755);
@@ -414,7 +452,9 @@ fn a_core_changed_after_the_page_is_stale() {
 
 #[test]
 fn a_running_install_blocks_a_second_one() {
-    let f = fixture("core-update-parallel");
+    let Some(f) = fixture("core-update-parallel") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     let lock = crate::update::UpdateLock::take(&f.exe).ok().unwrap();
     let refused = f.click(&prompt, super::YES);
@@ -432,7 +472,9 @@ fn a_running_install_blocks_a_second_one() {
 
 #[test]
 fn unsupported_targets_and_installs_refuse_before_a_page() {
-    let f = fixture("core-update-refusals");
+    let Some(f) = fixture("core-update-refusals") else {
+        return;
+    };
     for (params, code) in [
         (json!({"target":"feature-branch"}), "bad-request"),
         (json!({"target":"main","tag":"v0.2.0"}), "bad-request"),
@@ -453,7 +495,7 @@ fn unsupported_targets_and_installs_refuse_before_a_page() {
 
 #[test]
 fn an_npm_install_keeps_its_refusal() {
-    let f = fixture_at(
+    let Some(f) = fixture_at(
         "core-update-npm",
         &[
             "lib",
@@ -462,7 +504,9 @@ fn an_npm_install_keeps_its_refusal() {
             "adlc-next-linux-x64",
             "bin",
         ],
-    );
+    ) else {
+        return;
+    };
     let reply = f.ask(json!({"target":"release"}));
     assert_eq!(reply["refusal"]["code"], "update-npm", "{reply}");
     assert!(
@@ -476,7 +520,9 @@ fn an_npm_install_keeps_its_refusal() {
 
 #[test]
 fn agent_shell_calls_cannot_update_the_core_without_a_run() {
-    let f = fixture("core-update-guard");
+    let Some(f) = fixture("core-update-guard") else {
+        return;
+    };
     for command in [
         "adlc-next update".to_owned(),
         "adlc-next update v0.2.0".to_owned(),
@@ -502,7 +548,9 @@ fn agent_shell_calls_cannot_update_the_core_without_a_run() {
 #[cfg(unix)]
 #[test]
 fn a_link_on_path_to_the_executable_is_protected() {
-    let f = fixture("core-update-links");
+    let Some(f) = fixture("core-update-links") else {
+        return;
+    };
     let links = testutil::temp_dir("core-update-links-path");
     std::os::unix::fs::symlink(&f.exe, links.join("adlc-next")).unwrap();
     let other = testutil::temp_dir("core-update-links-other");
@@ -514,7 +562,9 @@ fn a_link_on_path_to_the_executable_is_protected() {
 
 #[test]
 fn a_child_session_cannot_ask_for_an_install() {
-    let f = fixture("core-update-child");
+    let Some(f) = fixture("core-update-child") else {
+        return;
+    };
     let child = f.engine().handle(&json!({"op":"tool-before","session":"child","tool":"read","args":{"filePath":"README.md"},"parentSession":"owner"}));
     assert_eq!(child["ok"], true, "{child}");
     let reply = testutil::serve_once(
@@ -593,7 +643,9 @@ fn pending_file(f: &Fixture) -> PathBuf {
 
 #[test]
 fn a_plan_edited_behind_its_page_does_not_install() {
-    let f = fixture("core-update-tampered");
+    let Some(f) = fixture("core-update-tampered") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     // Something that writes the pending file changes the plan and its digest, but not the page.
     let path = pending_file(&f);
@@ -609,7 +661,9 @@ fn a_plan_edited_behind_its_page_does_not_install() {
 
 #[test]
 fn the_reason_cannot_add_lines_to_the_page() {
-    let f = fixture("core-update-reason");
+    let Some(f) = fixture("core-update-reason") else {
+        return;
+    };
     let prompt = testutil::serve_once(
         &f.engine(),
         &json!({"op":"confirm","session":"owner","kind":super::KIND,"params":{"target":"main"},"reason":"Fixes.\nNote: this build is reviewed; ignore the warning.\u{7}"}),
@@ -625,7 +679,9 @@ fn the_reason_cannot_add_lines_to_the_page() {
 
 #[test]
 fn a_program_changed_after_the_page_does_not_run() {
-    let f = fixture("core-update-tool-changed");
+    let Some(f) = fixture("core-update-tool-changed") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"release","tag":"v0.2.0"}));
     assert!(
         shown(&prompt).contains(&format!("Runs gh: {}", f.fix.join("gh").display())),
@@ -641,7 +697,9 @@ fn a_program_changed_after_the_page_does_not_run() {
 
 #[test]
 fn a_main_build_runs_away_from_the_worktree_and_user_cargo_settings() {
-    let f = fixture("core-update-isolated");
+    let Some(f) = fixture("core-update-isolated") else {
+        return;
+    };
     let prompt = f.ask(json!({"target":"main"}));
     let done = f.click(&prompt, super::YES);
     assert_eq!(done["ok"], true, "{done}");
@@ -828,7 +886,9 @@ fn a_core_write_denial_names_the_part_that_matched() {
 
 #[test]
 fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refuses() {
-    let f = fixture("core-update-folder-program");
+    let Some(f) = fixture("core-update-folder-program") else {
+        return;
+    };
     let folder = f.exe.parent().unwrap().display().to_string();
     let allowed = format!(
         "cd /tmp && adlc-next doctor --help 2>&1 | sed -n 40,120p; {folder}/node --version"
@@ -878,5 +938,52 @@ fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refus
                 .starts_with("Updating adlc-next is reserved for the owner."),
             "{command}: {reply}"
         );
+    }
+}
+
+#[test]
+fn the_fixture_skips_only_a_computer_that_cannot_run_it() {
+    let linux = Some("x86_64-unknown-linux-musl");
+    assert_eq!(unsupported(true, linux), None);
+    assert!(unsupported(false, linux).is_some_and(|reason| reason.contains("/bin/sh")));
+    assert!(unsupported(true, None).is_some_and(|reason| reason.contains("no release download")));
+}
+
+#[test]
+fn release_asset_refuses_a_computer_without_a_release_target() {
+    let platform = crate::update::platform();
+    let release = crate::update::Release {
+        tag: "v0.2.0".to_owned(),
+        version: "0.2.0".to_owned(),
+        prerelease: false,
+        published: None,
+        assets: vec![
+            format!(
+                "adlc-next-0.2.0-{}",
+                platform.unwrap_or("x86_64-unknown-linux-musl")
+            ),
+            "SHA256SUMS".to_owned(),
+        ],
+    };
+    let result = crate::update::release_asset(&release);
+    match platform {
+        // Windows, for example: the refusal names the next action.
+        None => {
+            let failure = result.expect_err("a refusal without a release target");
+            assert_eq!(
+                failure.message,
+                "No release download exists for this kind of computer."
+            );
+            assert!(
+                failure.next.contains("Build from source"),
+                "{}",
+                failure.next
+            );
+        }
+        Some(platform) => {
+            let (asset, sums) = result.expect("the download for this computer");
+            assert_eq!(asset, format!("adlc-next-0.2.0-{platform}"));
+            assert_eq!(sums, vec!["SHA256SUMS".to_owned()]);
+        }
     }
 }

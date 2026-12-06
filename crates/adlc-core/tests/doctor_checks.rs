@@ -140,12 +140,14 @@ fn origin_line_warns_only_without_origin() {
 
 #[test]
 fn gh_auth_reports_the_config_folder_and_fix() {
+    // The folder that gh reads under XDG_CONFIG_HOME, in this platform's spelling.
+    let xdg_gh = std::path::Path::new("/isolated").join("gh");
+    let xdg_line = format!(
+        "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from $XDG_CONFIG_HOME/gh ({}) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
+        xdg_gh.display()
+    );
     let cases = [
-        (
-            Some("/isolated"),
-            None,
-            "gh-auth: missing: no GH_TOKEN or GITHUB_TOKEN is set, and gh gave no token for github.com (gh auth token failed; check gh authentication); gh reads its login from $XDG_CONFIG_HOME/gh (/isolated/gh) and is not signed in there. Fix: gh auth login, or set GH_CONFIG_DIR to the folder that holds your gh login (often ~/.config/gh) in the shell or app that starts OpenCode",
-        ),
+        (Some("/isolated"), None, xdg_line.as_str()),
         (
             Some("/isolated"),
             Some("/login"),
@@ -286,14 +288,17 @@ fn signing_note_names_the_key_and_what_doctor_can_tell() {
     let plain = format!("ssh-ed25519 {body} fixture");
     let security = format!("{}-ssh-ed25519@openssh.com {body} fixture", "sk");
     let private = ["-----BEGIN", "FIXTURE", "KEY-----"].join(" ");
+    // Compare paths, not text: on Windows, `~/` joins the home folder with `\`.
     let files = |path: &Path| -> Option<String> {
-        match path.to_str().unwrap() {
-            "/home/fixture/.ssh/plain.pub" => Some(plain.clone()),
-            "/keys/security.pub" => Some(security.clone()),
-            "/keys/private" => Some(private.clone()),
-            "/keys/private.pub" => Some(plain.clone()),
-            _ => None,
-        }
+        [
+            ("/home/fixture/.ssh/plain.pub", &plain),
+            ("/keys/security.pub", &security),
+            ("/keys/private", &private),
+            ("/keys/private.pub", &plain),
+        ]
+        .into_iter()
+        .find(|(file, _)| path == Path::new(file))
+        .map(|(_, text)| text.clone())
     };
     let home = PathBuf::from("/home/fixture");
     let note = |key: Option<&str>, format: Option<&str>| {
