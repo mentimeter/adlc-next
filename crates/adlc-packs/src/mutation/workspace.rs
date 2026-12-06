@@ -197,7 +197,7 @@ pub(crate) fn npm_folder(top: &Path, value: &str) -> Result<String, Why> {
         return Err(WINDOWS);
     }
     let path = folder_value(value).ok_or(NOT_FOLDER)?;
-    let root = read_json(&top.join("package.json"))
+    let root = read_json(top, "package.json")
         .map_err(|_| NO_NPM_WORKSPACES)?
         .ok_or(NO_NPM_WORKSPACES)?;
     let list = match &root["workspaces"] {
@@ -235,7 +235,7 @@ fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
     } else {
         return Err(SELECTOR);
     };
-    let text = match working(&top.join("pnpm-workspace.yaml")) {
+    let text = match working(top, "pnpm-workspace.yaml") {
         Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|_| NO_PNPM_WORKSPACES)?,
         _ => return Err(NO_PNPM_WORKSPACES),
     };
@@ -416,7 +416,7 @@ fn packages(top: &Path, patterns: &[String], root: bool) -> Result<Vec<Package>,
     }
     for folder in folders {
         let Some(manifest) =
-            read_json(&top.join(&folder).join("package.json")).map_err(|_| UNREADABLE)?
+            read_json(top, &join(&folder, "package.json")).map_err(|_| UNREADABLE)?
         else {
             continue;
         };
@@ -449,9 +449,20 @@ fn folder(path: &Path) -> Result<bool, Why> {
     }
 }
 
-/// The bytes of a regular file, `None` when it is missing. Any other kind of file is an error.
-fn working(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::symlink_metadata(path) {
+/// The bytes of the regular file at `relative` below `top`, `None` when it is missing. Any
+/// other kind of file is an error, and so is a path that could leave `top`: an absolute
+/// path, or a part that is empty, `.` or `..`.
+fn working(top: &Path, relative: &str) -> io::Result<Option<Vec<u8>>> {
+    if relative.starts_with('/')
+        || relative.contains(['\\', '\0'])
+        || relative
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(io::Error::other("Expected a path inside the repository"));
+    }
+    let path = top.join(relative);
+    match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => fs::read(path).map(Some),
         Ok(_) => Err(io::Error::other("Expected a regular file")),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -459,9 +470,9 @@ fn working(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-/// A JSON file, `None` when it is missing. A file that is not JSON is an error.
-fn read_json(path: &Path) -> io::Result<Option<Value>> {
-    let Some(bytes) = working(path)? else {
+/// A JSON file below `top`, `None` when it is missing. A file that is not JSON is an error.
+fn read_json(top: &Path, relative: &str) -> io::Result<Option<Value>> {
+    let Some(bytes) = working(top, relative)? else {
         return Ok(None);
     };
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
