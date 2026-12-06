@@ -15135,8 +15135,18 @@ On a Windows root, the core denies any unquoted `\` escape in a shell command. B
 - If tokenisation fails, any visible `\` not followed by LF still triggers this rule.
 - The next action is "Quote the word that holds `\`, such as `';'`, or write paths with `/`."
 
-Known gaps: on a Windows host, the core does not follow existing links on disk at all. Short 8.3 names and alternate
-data streams (`name::$DATA`) are known gaps too.
+Short names: on a Windows host, a file or folder can also have a short 8.3 name, such as `RUNNER~1` for
+`runneradmin`. Both names reach the same place.
+
+- Before the core compares a path with the root or a protected path, it puts the long name in place of each part with
+  `~` that exists on disk. It does this for the root too.
+- A part with `~` that does not exist keeps its text.
+- When the host cannot give the long name of a part with `~`, the path is unproven. The guard denies a write to it.
+  This includes the checks that hold when no run is open.
+- Other hosts do not look up short names.
+
+Known gaps: on a Windows host, the core does not follow existing links on disk at all. A short name without `~`, which
+only an administrator can set, and alternate data streams (`name::$DATA`) are known gaps too.
 
 #### Limits of the path rules
 

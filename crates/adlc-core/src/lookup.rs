@@ -780,6 +780,32 @@ mod tests {
         }
     }
 
+    /// On Windows, a short 8.3 name of the packet folder's parent reaches the same folder.
+    #[cfg(windows)]
+    #[test]
+    fn tool_before_denies_judge_packet_writes_through_a_short_folder_name() {
+        let top = temp_repo("protect-judge-short");
+        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
+        std::fs::create_dir_all(top.join(".git/adlc-next/judge")).unwrap();
+        if !top.join(".git/ADLC-N~1").is_dir() {
+            // The volume makes no short names, so there is no second spelling to check.
+            return;
+        }
+        let packet = ".git/ADLC-N~1/judge/0123456789abcdef.txt";
+        for (tool, args) in [
+            (
+                "write",
+                json!({"filePath": top.join(packet), "content": "x"}),
+            ),
+            ("write", json!({"filePath": packet, "content": "x"})),
+            ("bash", json!({"command": format!("echo x > {packet}")})),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":tool, "args":args}));
+            assert_eq!(reply["decision"], "deny", "{tool} {args}: {reply}");
+        }
+    }
+
     #[test]
     fn a_whole_tree_checkout_reports_the_frozen_reason_before_the_judge_folder() {
         let (_scratch, engine, _repo, [_, second]) = shared_root_runs("judge-reason-order");

@@ -940,7 +940,10 @@ fn plain_path_risk(
         return Some(risk);
     }
     if let Err(error) = normalise(root, cwd, &path) {
-        if matches!(error, PathError::DriveRelative { .. }) {
+        if matches!(
+            error,
+            PathError::DriveRelative { .. } | PathError::ShortName { .. }
+        ) {
             return Some(error.to_string());
         }
         if absolute {

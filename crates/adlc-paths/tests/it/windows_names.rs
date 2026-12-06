@@ -311,3 +311,35 @@ fn physical_resolution_keeps_a_real_trailing_dot_file() {
     }
     assert!(root.join("src").join("a.").is_file());
 }
+
+/// On a Windows host, a short 8.3 spelling of the root reaches the same files as its long
+/// spelling. Both spellings get the same decisions, in both directions.
+#[cfg(windows)]
+#[test]
+fn windows_short_folder_names_get_the_long_name_decision() {
+    let base = std::env::temp_dir().join(format!("adlc-short-names-{}", std::process::id()));
+    let long = base.join("a-repository-with-a-long-name");
+    std::fs::create_dir_all(long.join("tests")).unwrap();
+    std::fs::create_dir_all(long.join("src")).unwrap();
+    let short = base.join("A-REPO~1");
+    if !short.is_dir() {
+        // The volume makes no short names, so there is no second spelling to check.
+        let _ = std::fs::remove_dir_all(&base);
+        return;
+    }
+    let (long, short) = (long.to_string_lossy(), short.to_string_lossy());
+    for (root, written) in [(&long, &short), (&short, &long)] {
+        let mut ctx = case_context(root);
+        ctx.frozen = vec!["tests/**".into()];
+        for (path, expected) in [("tests/a.rs", false), ("src/a.rs", true)] {
+            let file = format!(r"{written}\{path}");
+            let decision = decide(&ctx, "write", &json!({"filePath": file, "content": "x"}));
+            assert_eq!(
+                decision == Decision::Allow,
+                expected,
+                "{root} {file}: {decision:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

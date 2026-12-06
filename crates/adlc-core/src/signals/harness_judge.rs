@@ -217,16 +217,17 @@ pub(crate) fn guard_denial(
         harness_owned: vec![],
         scratchpad: None,
     };
-    // The step guard names the protected path it would change. Act only on the judge folder.
+    // The step guard names the protected path it would change. Act only on the judge folder,
+    // or on a Windows short name that the guard cannot place (it may name the folder).
     let Decision::Deny { reason, .. } = decide(&context, tool, args) else {
         return None;
     };
-    (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`"))).then(|| {
-        Decision::Deny {
-            reason: "Agents must not write the signal judge's packet folder.".into(),
-            next:
-                "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
-                    .into(),
-        }
+    (reason.contains(&format!("`{folder}"))
+        || reason.contains(&format!("`{parent}`"))
+        || reason.contains(adlc_paths::normalise::SHORT_NAME_UNPROVEN))
+    .then(|| Decision::Deny {
+        reason: "Agents must not write the signal judge's packet folder.".into(),
+        next: "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
+            .into(),
     })
 }

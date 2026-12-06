@@ -834,6 +834,24 @@ const STARTUP_WORDS: &[&str] = &[
 /// Whether `path` is a shell startup file, the environment file or a Claude Code settings
 /// file.
 fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
+    // A Windows short name, such as `BASHRC~1`, reaches the same file. Check the long
+    // spelling too. When the host cannot give it, fail closed.
+    let Ok(long) = long_spelling(path) else {
+        return true;
+    };
+    startup_text(path, env_files)
+        || long.is_some_and(|long| startup_text(Path::new(&long), env_files))
+}
+
+/// The long Windows spelling of `path`, or `None` when it has no short part. Other hosts
+/// always give `None`.
+fn long_spelling(
+    path: &Path,
+) -> Result<Option<String>, adlc_paths::normalise::short_names::Unproven> {
+    adlc_paths::normalise::short_names::long_spelling(&path.to_string_lossy())
+}
+
+fn startup_text(path: &Path, env_files: &[PathBuf]) -> bool {
     let text = path
         .to_string_lossy()
         .replace('\\', "/")
@@ -852,11 +870,13 @@ fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
             && (parts.contains(&"session-env")
                 || matches!(*name, "settings.json" | "settings.local.json")))
         || env_files.iter().any(|file| {
-            let file = file
-                .to_string_lossy()
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            !file.is_empty() && text == file
+            let long = long_spelling(file).ok().flatten();
+            std::iter::once(file.to_string_lossy().into_owned())
+                .chain(long)
+                .any(|file| {
+                    let file = file.replace('\\', "/").to_ascii_lowercase();
+                    !file.is_empty() && text == file
+                })
         })
 }
 
@@ -1070,8 +1090,11 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
             harness_owned: vec![],
             scratchpad: None,
         };
+        // A Windows short name that the guard cannot place may name the folder too.
         if let Decision::Deny { reason, .. } = decide(&context, tool, args)
-            && (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`")))
+            && (reason.contains(&format!("`{folder}"))
+                || reason.contains(&format!("`{parent}`"))
+                || reason.contains(adlc_paths::normalise::SHORT_NAME_UNPROVEN))
         {
             return Some(Decision::Deny {
                 reason: "Agents must not write the core's session-start records.".into(),
@@ -1796,6 +1819,28 @@ mod tests {
         }
         let deep = json!({"note": "ADLC_NEXT_GRANT", "input": deep});
         assert!(startup_write_denial(root, "mcp__box__exec", &deep, &env_files).is_some());
+    }
+
+    /// On Windows, a short 8.3 name of the records' parent folder reaches the same folder.
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_denies_record_writes_through_a_short_folder_name() {
+        let top = crate::testutil::temp_repo("launch-records-short");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
+        std::fs::create_dir_all(top.join(".git/adlc-next/claude-code")).unwrap();
+        if !top.join(".git/ADLC-N~1").is_dir() {
+            // The volume makes no short names, so there is no second spelling to check.
+            return;
+        }
+        let record = ".git/ADLC-N~1/claude-code/6f74686572.json";
+        for args in [
+            json!({"filePath": top.join(record), "content": "{}"}),
+            json!({"filePath": record, "content": "{}"}),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":args}));
+            assert_eq!(reply["decision"], "deny", "{args}: {reply}");
+        }
     }
 
     #[test]

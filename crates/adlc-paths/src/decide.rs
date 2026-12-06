@@ -282,24 +282,34 @@ fn protected_write(
     ) else {
         return None;
     };
-    let Ok(file) = resolve(volume, None, file) else {
-        return None;
+    // A Windows short name that the host cannot spell in full may name the file. Fail
+    // closed: such a protected file, or such a written path, counts as a match.
+    let short_name =
+        |error: &ResolveError| matches!(error, ResolveError::Path(PathError::ShortName { .. }));
+    let file = match resolve(volume, None, file) {
+        Ok(file) => Some(file),
+        Err(error) if short_name(&error) => None,
+        Err(_) => return None,
     };
     let matches = |target: &Target, subtree: bool| {
         let path = root
             .join(target.cwd.as_deref().unwrap_or(""))
             .join(&target.raw);
-        path.to_str()
-            .and_then(|path| resolve(volume, None, path).ok())
-            .is_some_and(|path| {
-                path.text.iter().chain(&path.written).any(|written| {
-                    file.text.iter().chain(&file.written).any(|file| {
-                        written.eq_ignore_ascii_case(file)
-                            || (subtree && at_or_below(file, written))
-                            || (folder && at_or_below(written, file))
-                    })
-                })
+        let Some(path) = path.to_str() else {
+            return false;
+        };
+        let (path, file) = match (resolve(volume, None, path), &file) {
+            (Ok(path), Some(file)) => (path, file),
+            (Err(error), _) => return short_name(&error),
+            (Ok(_), None) => return true,
+        };
+        path.text.iter().chain(&path.written).any(|written| {
+            file.text.iter().chain(&file.written).any(|file| {
+                written.eq_ignore_ascii_case(file)
+                    || (subtree && at_or_below(file, written))
+                    || (folder && at_or_below(written, file))
             })
+        })
     };
     if tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell") {
         let (Some(command), Some(root)) = (args["command"].as_str(), root.to_str()) else {
@@ -3171,6 +3181,16 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
         ResolveError::Path(error @ PathError::DotsOnly { .. }) => deny(
             format!("{error}."),
             "Name the path without a part made only of dots and spaces.".into(),
+        ),
+        ResolveError::Path(error @ PathError::ShortName { .. }) => deny(
+            format!(
+                "{error}, so it is not known to be inside the repository {}.",
+                ctx.root
+            ),
+            format!(
+                "Write the path with its long folder names, as `dir` shows them, inside {}.",
+                ctx.root
+            ),
         ),
         ResolveError::Path(error @ PathError::DriveRelative { .. }) => deny(
             format!("{error}."),
