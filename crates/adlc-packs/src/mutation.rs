@@ -917,7 +917,7 @@ fn baseline_syntax(
         if left.is_zero() {
             return Err(PackError::new(
                 "The mutation step budget ran out before the baseline syntaxCheck could finish.",
-                "Make the pack's syntaxCheck finish within the step budget, then call done again.",
+                "Make the pack's syntaxCheck finish within the step budget, then call done to continue.",
             )
             .with_cause("budget-exhausted"));
         }
