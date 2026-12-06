@@ -111,6 +111,26 @@ struct CommandRunner<'a> {
     passed_tests: BTreeMap<String, std::sync::Arc<std::collections::BTreeSet<String>>>,
     /// The switched build of this call, when a pack of the change has a switch form.
     switched: Option<switched::Build>,
+    /// The classic baseline, when the call starts the mutants without it.
+    classic: Classic<'a>,
+}
+
+/// The classic baseline of a call that starts its mutants without it, because the switched
+/// build may decide every mutant (contract, "Mutation: the per-mutant limit and the cache").
+/// It runs before the first mutant that the core writes into the source.
+#[derive(Default)]
+struct Classic<'a> {
+    /// Runs the selected baseline on the unmutated tree and saves it under the key. `Ok(None)`
+    /// when the step budget cut it. `None` when the baseline is not owed.
+    run: Option<Box<dyn FnMut() -> Result<Option<Baseline>, PackError> + 'a>>,
+    /// The baseline that ran in the loop.
+    ran: Option<Baseline>,
+    /// The time that the baseline took in the loop.
+    spent: Duration,
+    /// The step budget cut the baseline in the loop.
+    cut: bool,
+    /// The refusal of the baseline in the loop, with its cause.
+    error: Option<PackError>,
 }
 pub(crate) mod carry;
 pub(crate) mod coverage;
@@ -286,8 +306,10 @@ impl CommandRunner<'_> {
 
     fn into_pack_error(self, error: MutatorError) -> PackError {
         // Mutator restores the file before returning. A restore error takes precedence.
+        let same = |kept: &PackError| kept.message == error.message && kept.next == error.next;
         self.setup_error
-            .filter(|setup| setup.message == error.message && setup.next == error.next)
+            .filter(same)
+            .or(self.classic.error.filter(same))
             .unwrap_or_else(|| engine_error(error))
     }
 }
@@ -348,6 +370,50 @@ impl Runner for CommandRunner<'_> {
         self.switched.as_mut().and_then(|build| build.last.take())
     }
 
+    fn limit(&self, default: Duration) -> Duration {
+        // Only a classic baseline that ran in this loop changes the limit of the loop.
+        self.classic
+            .ran
+            .as_ref()
+            .map_or(default, |baseline| timeout(baseline.took))
+    }
+
+    fn before_classic(&mut self, _deadline: Instant) -> Result<bool, MutatorError> {
+        let Some(run) = self.classic.run.as_mut() else {
+            return Ok(true);
+        };
+        let started = Instant::now();
+        let ran = run();
+        self.classic.spent += started.elapsed();
+        match ran {
+            Ok(Some(baseline)) => {
+                self.classic.run = None;
+                // From now on, every mutant gets the full limit of this baseline.
+                self.rechecks.limit = timeout(baseline.took);
+                if let Some(names) = &baseline.passed {
+                    self.passed_tests.insert(
+                        self.command.to_owned(),
+                        std::sync::Arc::new(names.iter().cloned().collect()),
+                    );
+                }
+                self.classic.ran = Some(baseline);
+                Ok(true)
+            }
+            Ok(None) => {
+                self.classic.cut = true;
+                Ok(false)
+            }
+            Err(error) => {
+                let stop = MutatorError {
+                    message: error.message.clone(),
+                    next: error.next.clone(),
+                };
+                self.classic.error = Some(error);
+                Err(stop)
+            }
+        }
+    }
+
     fn after_restore(&mut self, deadline: Instant) -> Result<(), MutatorError> {
         // Prove, on the unmutated tree, each test that the covering tests wanted as a killer.
         while let Some((alone, passed)) = self.rechecks.to_prove.pop_first() {
@@ -387,6 +453,11 @@ impl Runner for CommandRunner<'_> {
     ) -> Result<RunResult, MutatorError> {
         self.decided_by = None;
         self.rechecks.subset = None;
+        // No classic verdict before the classic baseline. The loop runs it before it writes the
+        // mutant, so this only keeps the mutant pending if that order ever breaks.
+        if self.classic.run.is_some() {
+            return Ok(RunResult::Cut);
+        }
         let command = mutant.command.as_deref().unwrap_or(self.command);
         if let Some((units, subset)) = self.rechecks.subsets.get(&mutant.id).cloned() {
             let started = Instant::now();
@@ -712,12 +783,10 @@ fn passed_tests(
     all
 }
 
-/// The selected baseline of one call: its syntax check and its test command on the unmutated tree.
+/// The selected baseline of one call: its test command on the unmutated tree.
 struct Baseline {
     /// The time of the test command.
     took: Duration,
-    /// The time of the syntax check before it.
-    syntax: Duration,
     /// The names of the passed tests that `run_baseline_tests` keeps.
     passed: Option<Vec<String>>,
 }
@@ -730,9 +799,7 @@ fn baseline_watched(
     packs: &[(&Pack, Vec<String>)],
     stop: Option<&manifest::StopAt>,
 ) -> Result<Baseline, PackError> {
-    let syntax = Instant::now();
     baseline_syntax(top, deadline, packs)?;
-    let syntax = syntax.elapsed();
     let budget_cut = || {
         PackError::new(
             "The mutation step budget ran out before the baseline could finish.",
@@ -760,10 +827,70 @@ fn baseline_watched(
     }
     Ok(Baseline {
         took: started.elapsed(),
-        syntax,
         passed: names,
     })
 }
+/// Runs the selected baseline of the run path on the unmutated tree and checks that it
+/// changed no file. Its time is in whole milliseconds, the value that later calls read.
+fn run_classic(
+    ctx: &Ctx,
+    command: &str,
+    packs: &[Pack],
+    frozen: &Record,
+    before: &Value,
+) -> Result<Baseline, PackError> {
+    let mut baseline =
+        baseline_watched(ctx.top, command, ctx.deadline, &[], stop_at(packs, command))?;
+    baseline.took =
+        Duration::from_millis(u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX));
+    frozen.verify(ctx.top, ctx.run_dir)?;
+    if changes::snapshot(ctx.top, ctx.run_dir)? != *before {
+        return Err(error(
+            "The baseline test command changed files. Restore them and stop the command from editing files.",
+        ).with_cause("code-changed"));
+    }
+    Ok(baseline)
+}
+
+/// True when the switched build can decide every mutant without the classic baseline: each
+/// mutant is pending with a plan in a ready build, or was decided on that build under this
+/// key. A carried mutant, or any other outcome, needs the classic baseline of the key.
+fn switched_decides_all(build: Option<&switched::Build>, mutants: &[Mutant]) -> bool {
+    let Some(build) = build else {
+        return false;
+    };
+    mutants.iter().all(|mutant| {
+        if mutant.outcome == "pending" {
+            build.plans.contains_key(&mutant.id)
+        } else {
+            !mutant.carried
+                && matches!(
+                    mutant.path,
+                    Some(adlc_mutator::DecidedBy::Switch | adlc_mutator::DecidedBy::SwitchWhole)
+                )
+        }
+    })
+}
+
+/// The refusal of a call that finished no mutant because the step budget cut the classic
+/// baseline that a mutant needed. A call that finished mutants reports progress instead.
+fn lazy_cut(result: &Value, completed_before: usize) -> Result<(), PackError> {
+    let mutants = result["mutants"].as_array().into_iter().flatten();
+    let finished = mutants.clone().filter(|m| m["outcome"] != "pending").count();
+    if finished > completed_before {
+        return Ok(());
+    }
+    let pending = mutants.filter(|m| m["outcome"] == "pending").count();
+    crate::trace::cause("mutants-pending");
+    Err(PackError::new(
+        format!(
+            "The step budget ran out in the classic baseline, which a mutant that the switched build cannot decide needs; no mutant finished in this call.{}",
+            estimate(result, pending)
+        ),
+        "Call done to continue. The next call runs the classic baseline before the mutants.",
+    ))
+}
+
 fn baseline_syntax(
     top: &Path,
     deadline: Instant,
@@ -975,31 +1102,36 @@ pub fn mutate_reply(input: &Value) -> Value {
             .zip(inputs.as_deref())
             .map(|(state, inputs)| saved_baselines::load(state, inputs, command))
             .unwrap_or_default();
-        let (baseline, passed) = if let Some((took, passed)) = saved.selected {
-            let started = Instant::now();
-            baseline_syntax(top, deadline, &syntax_packs)?;
-            stages.syntax = started.elapsed();
-            stages.baseline_reused = true;
-            (took, passed)
-        } else {
-            let Baseline {
-                took,
-                syntax,
-                passed,
-            } = baseline_watched(
-                top,
-                command,
-                deadline,
-                &syntax_packs,
-                stop_at(packs, command),
-            )?;
-            stages.syntax = syntax;
-            stages.baseline = took;
+        // The syntax check runs in every reply, before any baseline.
+        let syntax_started = Instant::now();
+        baseline_syntax(top, deadline, &syntax_packs)?;
+        stages.syntax = syntax_started.elapsed();
+        // The selected baseline: saved, run now, or owed until a classic verdict needs it. It
+        // waits only for a switched build that no coverage measurement comes before.
+        let defer = input["switched"] == true && input["coverage"] != true;
+        let selected_baseline = || -> Result<Baseline, PackError> {
+            let mut baseline = baseline_watched(top, command, deadline, &[], stop_at(packs, command))?;
             // A reused baseline gives the same limit as the run that it saved.
-            (
-                Duration::from_millis(u64::try_from(took.as_millis()).unwrap_or(u64::MAX)),
-                passed,
-            )
+            baseline.took =
+                Duration::from_millis(u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX));
+            Ok(baseline)
+        };
+        let mut classic = match saved.selected {
+            Some((took, passed)) => {
+                stages.baseline_reused = true;
+                Some(Baseline {
+                    took,
+                    passed,
+                })
+            }
+            None if defer => None,
+            None => {
+                let started = Instant::now();
+                let baseline = selected_baseline()?;
+                stages.baseline = started.elapsed();
+                stages.baseline_ran = true;
+                Some(baseline)
+            }
         };
         stages.related_reused = saved.related.len();
         let mut related_baselines = saved.related;
@@ -1021,20 +1153,22 @@ pub fn mutate_reply(input: &Value) -> Value {
         )?;
         stages.related = related_started.elapsed();
         // Only baselines that left the tree as it was are saved.
-        if let (Some(state), Some(inputs)) = (&saved_state, &inputs)
-            && saved_baselines::inputs(top, pack, command, &input["changed"]).as_ref()
-                == Some(inputs)
-        {
-            // A reply whose baselines cannot be saved goes on. A later reply runs them again.
-            let _ = saved_baselines::save(
-                state,
-                inputs,
-                command,
-                baseline,
-                passed.as_deref(),
-                &related_baselines,
-            );
-        }
+        let save_baselines = |classic: Option<&Baseline>| {
+            if let (Some(state), Some(inputs)) = (&saved_state, &inputs)
+                && saved_baselines::inputs(top, pack, command, &input["changed"]).as_ref()
+                    == Some(inputs)
+            {
+                // A reply whose baselines cannot be saved goes on. A later reply runs them again.
+                let _ = saved_baselines::save(
+                    state,
+                    inputs,
+                    command,
+                    classic.map(|baseline| (baseline.took, baseline.passed.as_deref())),
+                    &related_baselines,
+                );
+            }
+        };
+        save_baselines(classic.as_ref());
         let mut coverage = serde_json::Map::new();
         let coverage_started = Instant::now();
         // The one-off reply measures coverage only when the caller asks for it.
@@ -1102,6 +1236,23 @@ pub fn mutate_reply(input: &Value) -> Value {
                 );
             }
         }
+        // The owed baseline runs now unless the switched build can decide every mutant.
+        if classic.is_none() && !switched_decides_all(build.as_ref(), &generated.mutants) {
+            let started = Instant::now();
+            let baseline = selected_baseline()?;
+            stages.baseline = started.elapsed();
+            stages.baseline_ran = true;
+            save_baselines(Some(&baseline));
+            classic = Some(baseline);
+        }
+        // Until the classic baseline runs, only the switched build decides, with a limit from
+        // its baseline on the copy.
+        let limit = match &classic {
+            Some(baseline) => timeout(baseline.took),
+            None => timeout(Duration::from_millis(
+                switched::baseline_ms(&switched_record).unwrap_or(0),
+            )),
+        };
         // The one-off reply runs the workers of the switched build only when the caller
         // asks for them, with a count or `auto`.
         let mut by_workers = 0;
@@ -1124,7 +1275,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                         related: &prepared.related,
                         packs,
                         deadline,
-                        timeout: timeout(baseline),
+                        timeout: limit,
                         workers,
                         cores: config::cores(),
                     },
@@ -1134,13 +1285,26 @@ pub fn mutate_reply(input: &Value) -> Value {
                 stages.workers = workers_started.elapsed();
             }
         }
+        let owed = classic.is_none().then(|| {
+            let save_baselines = &save_baselines;
+            let selected_baseline = &selected_baseline;
+            Box::new(move || match selected_baseline() {
+                Err(cut) if cut.cause == Some("budget-exhausted") => Ok(None),
+                Err(error) => Err(error),
+                Ok(baseline) => {
+                    // The loop calls this while the source holds its original bytes.
+                    save_baselines(Some(&baseline));
+                    Ok(Some(baseline))
+                }
+            }) as Box<dyn FnMut() -> Result<Option<Baseline>, PackError> + '_>
+        });
         let mut runner = CommandRunner {
             top,
             command,
             switched: build,
             passed_tests: passed_tests(
                 command,
-                passed.as_deref(),
+                classic.as_ref().and_then(|baseline| baseline.passed.as_deref()),
                 inputs.as_deref().unwrap_or(""),
                 &related_baselines,
             ),
@@ -1151,13 +1315,17 @@ pub fn mutate_reply(input: &Value) -> Value {
             killing_file: None,
             syntax_check: None,
             rechecks: incremental::Rechecks {
-                limit: timeout(baseline),
+                limit,
                 deadline: Some(deadline),
                 subsets,
                 ..Default::default()
             },
             decided_by: None,
             stopped_at: None,
+            classic: Classic {
+                run: owed,
+                ..Classic::default()
+            },
         };
         let mutants_started = Instant::now();
         let ran = adlc_mutator::run(
@@ -1165,10 +1333,15 @@ pub fn mutate_reply(input: &Value) -> Value {
             &state,
             &mut generated.mutants,
             deadline,
-            timeout(baseline),
+            limit,
             &mut runner,
         );
-        stages.mutants = mutants_started.elapsed();
+        // A baseline that the loop ran is a stage of its own.
+        stages.mutants = mutants_started.elapsed().saturating_sub(runner.classic.spent);
+        if runner.classic.ran.is_some() {
+            stages.baseline = runner.classic.spent;
+            stages.baseline_ran = true;
+        }
         stages.recheck = runner.rechecks.proof_time;
         ran.map_err(|error| runner.into_pack_error(error))?;
         stages.total = started.elapsed();
@@ -1187,6 +1360,9 @@ struct StageTimes {
     baseline: Duration,
     /// Whether the reply reused the saved selected baseline instead of running it.
     baseline_reused: bool,
+    /// Whether the reply ran the selected baseline. A reply whose switched build decided
+    /// every mutant neither runs nor reuses it.
+    baseline_ran: bool,
     /// The number of saved related baselines that the reply reused.
     related_reused: usize,
     /// The related plans, with their listings, same-build checks and related baselines.
@@ -1197,7 +1373,7 @@ struct StageTimes {
     switched: Duration,
     /// The workers of the switched build, before the mutant loop.
     workers: Duration,
-    /// The mutant loop, with the recheck proofs.
+    /// The mutant loop, with the recheck proofs, without a selected baseline that it ran.
     mutants: Duration,
     /// The recheck proofs on the restored tree. They are a part of the `ms` of each mutant.
     recheck: Duration,
@@ -1214,6 +1390,7 @@ impl StageTimes {
             "syntaxMs": ms(self.syntax),
             "baselineMs": ms(self.baseline),
             "baselineReused": self.baseline_reused,
+            "baselineRan": self.baseline_ran,
             "relatedReused": self.related_reused,
             "relatedMs": ms(self.related),
             "coverageMs": ms(self.coverage),
@@ -1619,9 +1796,15 @@ pub(crate) fn estimate(result: &Value, pending: usize) -> String {
         .filter_map(|m| m["ms"].as_u64())
         .collect::<Vec<_>>();
     let (each, basis) = if finished.is_empty() {
+        let (ms, classic) = baseline_of(result);
         (
-            result["baselineMs"].as_u64().unwrap_or(0),
-            "the baseline test run, without rebuilds".to_owned(),
+            ms,
+            if classic {
+                "the baseline test run, without rebuilds"
+            } else {
+                "the baseline on the switched copy, without rebuilds"
+            }
+            .to_owned(),
         )
     } else {
         let count = u64::try_from(finished.len()).unwrap_or(u64::MAX);
@@ -1665,10 +1848,24 @@ fn no_progress(mutant: &Value, baseline: Duration) -> PackError {
         "Call done to continue the saved mutation run. If it is cut again, the mutant may hang longer than one call allows; reduce the load or ask the owner to stop the run with the `confirm` action, kind `stop`.",
     )
 }
+/// True when `cached` is the saved run of `key` with this binary. Its classic baseline either
+/// passed, with its `baselineMs`, or is still owed, with `baselineMs` set to `null`.
 pub(crate) fn resumes(cached: Option<&Value>, key: &str) -> bool {
     cached.is_some_and(|v| {
-        v["key"] == key && v["binaryVersion"] == crate::binary_version() && v["baselineMs"].is_u64()
+        v["key"] == key
+            && v["binaryVersion"] == crate::binary_version()
+            && v.get("baselineMs")
+                .is_some_and(|ms| ms.is_u64() || ms.is_null())
     })
+}
+
+/// The baseline time that the estimates and the limit of a saved result use: the classic
+/// baseline, or before it ran, the baseline on the switched copy.
+fn baseline_of(result: &Value) -> (u64, bool) {
+    match result["baselineMs"].as_u64() {
+        Some(ms) => (ms, true),
+        None => (result["switchedBaselineMs"].as_u64().unwrap_or(0), false),
+    }
 }
 
 pub(crate) fn pending_result(
@@ -1689,10 +1886,7 @@ pub(crate) fn pending_result(
             .iter()
             .find(|m| m["outcome"] == "pending")
             .expect("pending mutant");
-        let mut error = no_progress(
-            mutant,
-            Duration::from_millis(result["baselineMs"].as_u64().unwrap_or(0)),
-        );
+        let mut error = no_progress(mutant, Duration::from_millis(baseline_of(result).0));
         error.message.push_str(&estimate(result, pending));
         return Err(error);
     }
@@ -2428,32 +2622,30 @@ fn mutation_check(
     let previous_ms = cached.as_ref().and_then(|v| v["ms"].as_u64()).unwrap_or(0);
     let mut completed_before = 0;
     let mut attempted = 0;
+    let mut baseline_cut = false;
     let (mut result, ran) = if complete {
         (cached.clone().unwrap(), Ok(()))
     } else {
-        let (baseline, passed) = if reuse {
-            let saved = cached.as_ref().unwrap();
-            (
-                Duration::from_millis(saved["baselineMs"].as_u64().unwrap()),
-                serde_json::from_value::<Vec<String>>(saved["passedTests"].clone()).ok(),
-            )
-        } else {
-            let Baseline {
-                took: duration,
-                passed,
-                ..
-            } = baseline_watched(
-                ctx.top,
-                &command,
-                ctx.deadline,
-                &[],
-                stop_at(packs, &command),
-            )?;
-            // Use the same millisecond value both now and on later calls.
-            (
-                Duration::from_millis(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)),
-                passed,
-            )
+        // The classic baseline of the key: saved by an earlier call, run now, or owed. A pack
+        // with a switch form may decide every mutant on the switched build, so its baseline
+        // waits until a classic verdict needs it.
+        let saved_baseline = cached
+            .as_ref()
+            .filter(|_| reuse)
+            .and_then(|saved| {
+                Some(Baseline {
+                    took: Duration::from_millis(saved["baselineMs"].as_u64()?),
+                    passed: serde_json::from_value::<Vec<String>>(saved["passedTests"].clone())
+                        .ok(),
+                })
+            });
+        let may_switch = packs
+            .iter()
+            .any(|pack| pack.mutation.related.iter().any(|form| form.switch.is_some()));
+        let mut classic = match saved_baseline {
+            Some(saved) => Some(saved),
+            None if may_switch => None,
+            None => Some(run_classic(ctx, &command, packs, &frozen, &before)?),
         };
         frozen.verify(ctx.top, ctx.run_dir)?;
         let mut changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
@@ -2638,7 +2830,6 @@ fn mutation_check(
             },
             verify_related,
         )?;
-        let passed_tests = passed_tests(&command, passed.as_deref(), &key, &related_baselines);
         let mut recheck_baselines = cached
             .as_ref()
             .filter(|_| reuse)
@@ -2683,13 +2874,20 @@ fn mutation_check(
                 .filter(Value::is_string)
         };
         let mut switched_record = switched::load_record(&state, &key);
+        // A call whose classic baseline the budget cut keeps that need for the next call.
+        let classic_needed = reuse
+            && cached
+                .as_ref()
+                .is_some_and(|saved| saved["classicNeeded"] == true);
         let mut value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
-            "baselineMs":baseline.as_millis(),"passedTests":passed,"testCommand":command,"relatedBaselines":related_baselines,
+            "baselineMs":classic.as_ref().map(|b| b.took.as_millis()),
+            "passedTests":classic.as_ref().map(|b| b.passed.clone()),
+            "testCommand":command,"relatedBaselines":related_baselines,
             "recheckBaselines":recheck_baselines,"coverage":coverage,"switched":switched_record,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
-            "relatedUnavailable":related_unavailable
+            "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
@@ -2752,6 +2950,31 @@ fn mutation_check(
             &key,
             &switched_record,
         );
+        // The classic baseline runs now unless the switched build can decide every mutant
+        // that this key still needs to decide.
+        if classic.is_none()
+            && (classic_needed || !switched_decides_all(build.as_ref(), &generated.mutants))
+        {
+            let baseline = run_classic(ctx, &command, packs, &frozen, &before)?;
+            value["baselineMs"] = json!(baseline.took.as_millis());
+            value["passedTests"] = json!(baseline.passed);
+            adlc_mutator::save(&state, &value).map_err(engine_error)?;
+            classic = Some(baseline);
+        }
+        // Until the classic baseline runs, the mutants get a provisional limit from the
+        // baseline on the switched copy. Only the switched build decides with it.
+        let switched_baseline = switched::baseline_ms(&switched_record);
+        value["switchedBaselineMs"] = json!(switched_baseline);
+        let limit = match &classic {
+            Some(baseline) => timeout(baseline.took),
+            None => timeout(Duration::from_millis(switched_baseline.unwrap_or(0))),
+        };
+        let passed_tests = passed_tests(
+            &command,
+            classic.as_ref().and_then(|b| b.passed.as_deref()),
+            &key,
+            &related_baselines,
+        );
         // The switched build stands in for the coverage measurement of the mutants that it
         // holds. The others keep that measurement.
         let unswitched = generated
@@ -2771,11 +2994,15 @@ fn mutation_check(
                 key: &key,
                 deadline: ctx.deadline,
                 selected: &command,
-                baselines: std::iter::once((
-                    command.clone(),
-                    u64::try_from(baseline.as_millis()).unwrap_or(u64::MAX),
-                ))
-                .chain(related_baselines.iter().filter_map(|(command, record)| {
+                baselines: classic
+                    .iter()
+                    .map(|baseline| {
+                        (
+                            command.clone(),
+                            u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX),
+                        )
+                    })
+                    .chain(related_baselines.iter().filter_map(|(command, record)| {
                     Some((command.clone(), record["baselineMs"].as_u64()?))
                 }))
                 .collect(),
@@ -2811,7 +3038,8 @@ fn mutation_check(
             .chain(build.iter().flat_map(|build| build.plans.keys()))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
-        let decided = if workers > 1 {
+        // Worker copies run mutants the classic way, so they wait for the classic baseline.
+        let decided = if workers > 1 && classic.is_some() {
             let paths = parallel::source_paths(ctx.top).unwrap_or_default();
             parallel::run(
                 &parallel::Batch {
@@ -2823,7 +3051,7 @@ fn mutation_check(
                     passed_tests: &passed_tests,
                     packs,
                     deadline: ctx.deadline,
-                    timeout: timeout(baseline),
+                    timeout: limit,
                     workers,
                     paths: &paths,
                     sequential: &sequential,
@@ -2846,7 +3074,7 @@ fn mutation_check(
                         related: &prepared.related,
                         packs,
                         deadline: ctx.deadline,
-                        timeout: timeout(baseline),
+                        timeout: limit,
                         workers,
                         cores: config::cores(),
                     },
@@ -2855,6 +3083,25 @@ fn mutation_check(
                 )?,
                 _ => 0,
             };
+        // The classic baseline that the loop owes before its first classic mutant. It saves
+        // the baseline under the key before any classic verdict.
+        let owed = classic.is_none().then(|| {
+            let (command, frozen, before, state) = (&command, &frozen, &before, &state);
+            Box::new(move || {
+                let baseline = match run_classic(ctx, command, packs, frozen, before) {
+                    Err(cut) if cut.cause == Some("budget-exhausted") => return Ok(None),
+                    ran => ran?,
+                };
+                let mut saved = fs::read(state.join("result.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .ok_or_else(|| error("Cannot read the saved mutation result."))?;
+                saved["baselineMs"] = json!(baseline.took.as_millis());
+                saved["passedTests"] = json!(baseline.passed);
+                adlc_mutator::save(state, &saved).map_err(engine_error)?;
+                Ok(Some(baseline))
+            }) as Box<dyn FnMut() -> Result<Option<Baseline>, PackError> + '_>
+        });
         let mut runner = CommandRunner {
             top: ctx.top,
             command: &command,
@@ -2868,13 +3115,17 @@ fn mutation_check(
             syntax_check: None,
             rechecks: incremental::Rechecks {
                 by_id: rechecks,
-                limit: timeout(baseline),
+                limit,
                 deadline: Some(ctx.deadline),
                 subsets,
                 ..Default::default()
             },
             decided_by: None,
             stopped_at: None,
+            classic: Classic {
+                run: owed,
+                ..Classic::default()
+            },
         };
         // After the workers decided mutants, the sequential loop starts only a mutant that
         // the time left can finish, as within one loop.
@@ -2885,14 +3136,24 @@ fn mutation_check(
                     &state,
                     &mut generated.mutants,
                     ctx.deadline,
-                    timeout(baseline),
+                    limit,
                     &mut runner,
                     &mut report_survivor,
                 )
-                .map_err(|error| runner.into_pack_error(error))
             } else {
                 Ok(())
             };
+        // The baseline that the loop ran is in result.json. The saved result keeps it, and a
+        // cut baseline stays owed to the next call.
+        if let Some(baseline) = &runner.classic.ran {
+            value["baselineMs"] = json!(baseline.took.as_millis());
+            value["passedTests"] = json!(baseline.passed);
+        }
+        baseline_cut = runner.classic.cut;
+        if baseline_cut {
+            value["classicNeeded"] = json!(true);
+        }
+        let ran = ran.map_err(|error| runner.into_pack_error(error));
         attempted = generated
             .mutants
             .iter()
@@ -2909,6 +3170,9 @@ fn mutation_check(
     );
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
     ran?;
+    if baseline_cut {
+        lazy_cut(&result, completed_before)?;
+    }
     stall_after_mutants();
     if post_mutant_reserve_spent(ctx) {
         // A pending mutant keeps its own progress or no-progress reply.

@@ -68,14 +68,14 @@ pub(crate) fn load(state: &Path, inputs: &str, selected: &str) -> Saved {
     Saved { selected, related }
 }
 
-/// Saves the passing baselines of a reply under `inputs`. The caller checks first that the
+/// Saves the passing baselines of a reply under `inputs`: the selected one when it ran or was
+/// reused, and the related ones. The caller checks first that the
 /// baselines did not change the tree.
 pub(crate) fn save(
     state: &Path,
     inputs: &str,
-    selected: &str,
-    took: Duration,
-    passed: Option<&[String]>,
+    command: &str,
+    selected: Option<(Duration, Option<&[String]>)>,
     related: &serde_json::Map<String, Value>,
 ) -> Result<(), PackError> {
     let related = related
@@ -86,12 +86,13 @@ pub(crate) fn save(
     let value = json!({
         "schema": SCHEMA,
         "inputs": inputs,
-        "selected": {
-            "command": selected,
+        // A reply whose switched build decided every mutant saves no selected baseline.
+        "selected": selected.map(|(took, passed)| json!({
+            "command": command,
             "passed": true,
             "baselineMs": u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
             "passedTests": passed,
-        },
+        })),
         "related": related,
     });
     fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;

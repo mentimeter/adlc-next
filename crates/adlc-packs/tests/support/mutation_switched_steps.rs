@@ -8,7 +8,12 @@ use crate::manifest::{PackageKey, RelatedForm, Switch};
 ///
 /// On the switched copy, the runner reads the folder of the switch and the mutant numbers
 /// from the switched source. Its one test fails for every active mutant. On the builder's
-/// tree it fails when the source differs from the built source.
+/// tree it fails when the source differs from the built source, and logs the place
+/// `tree-mutant`.
+///
+/// `classic-all` makes each run with an active mutant on the copy fail without a test line,
+/// so the classic path decides every mutant. On the tree, the selected command alone, the
+/// classic baseline, fails with `tree-fails` and sleeps for the seconds in `slow-tree`.
 const RUNNER: &str = r##"
 use std::{env, fs, io::Write, process, thread, time::Duration};
 fn main() {
@@ -27,9 +32,20 @@ fn main() {
         .unwrap_or_default();
     let unit = env::vars().find(|(name, _)| source.contains(&format!("static {name}:")))
         .map_or_else(|| "none".to_owned(), |(_, unit)| unit);
-    let place = if dir.is_some() { "copy" } else { "tree" };
+    let mutated = fs::read(".git/source").is_ok_and(|built| built != source.as_bytes());
+    let place = if dir.is_some() { "copy" } else if mutated { "tree-mutant" } else { "tree" };
     let mut log = fs::OpenOptions::new().create(true).append(true).open(home.join("calls")).unwrap();
     writeln!(log, "{place}|{}|{unit}|{}", active.trim(), args.join(" ")).unwrap();
+    if dir.is_none() && args == ["run"] {
+        if flag("tree-fails") { println!("error: the base fails"); process::exit(1) }
+        if let Ok(seconds) = fs::read_to_string(home.join("slow-tree")) {
+            thread::sleep(Duration::from_secs(seconds.trim().parse().unwrap()));
+        }
+    }
+    if dir.is_some() && flag("classic-all") && numbers.contains(&active.trim()) {
+        println!("error: this run names no test");
+        process::exit(1)
+    }
     if args.iter().any(|word| word == "list") {
         if flag("slow-build") { thread::sleep(Duration::from_secs(8)); }
         println!("{}", r#"{"executable":"/bin/checks","target":{"kind":["test"],"name":"checks"},"profile":{"test":true}}"#);
@@ -137,9 +153,13 @@ impl Switched {
     }
 
     fn flag(&self, name: &str, on: bool) {
+        self.flag_with(name, on.then_some("yes"));
+    }
+
+    fn flag_with(&self, name: &str, value: Option<&str>) {
         let path = self.home.path.join(name);
-        if on {
-            fs::write(path, "yes").unwrap();
+        if let Some(value) = value {
+            fs::write(path, value).unwrap();
         } else {
             let _ = fs::remove_file(path);
         }
@@ -174,7 +194,8 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
     );
     assert!(next.contains("Call done to continue"), "{next}");
     let cut = fixture.scenario.report();
-    assert!(cut["baselineMs"].is_u64(), "{cut}");
+    // The classic baseline waits for a classic verdict, so the stages start without it.
+    assert!(cut["baselineMs"].is_null(), "{cut}");
     assert_eq!(cut["switched"]["status"], "building");
     assert_eq!(cut["switched"]["copied"], true);
     let name = cut["switched"]["name"].as_str().unwrap().to_owned();
@@ -193,16 +214,14 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
         .unwrap()
         .clone();
     assert!(related.contains("helper run --scoped "), "{related}");
-    // The selected baseline and the related baseline ran on the builder's tree, and the
-    // build started on the copy.
+    // Only the related baseline ran on the builder's tree, and the build started on the copy.
     let first = fixture.calls();
-    assert_eq!(first[0], "tree||none|run");
     assert!(
-        first[1].starts_with("tree||none|run --scoped "),
+        first[0].starts_with("tree||none|run --scoped "),
         "{first:?}"
     );
     assert_eq!(lists(&first), 1);
-    assert_eq!(first.len(), 3);
+    assert_eq!(first.len(), 2);
     // The second call resumes the same key. The budget cuts the build again, and the call
     // reports progress, so it adds no try.
     crate::mutation::set_budget_from_first_test_command(Some(Duration::from_secs(2)));
@@ -210,7 +229,7 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
     assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
     let second = fixture.calls();
     // No baseline ran again: only the build did.
-    assert_eq!(second.len(), 4);
+    assert_eq!(second.len(), 3);
     assert_eq!(lists(&second), 2);
     // The third call finishes the build, the baseline and the reach map on the copy, and
     // every mutant is one run with the switch on, then the two runs of the test alone.
@@ -240,20 +259,22 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
     }
     let calls = fixture.calls();
     assert_eq!(lists(&calls), 3);
-    // After the cuts, nothing ran on the builder's tree: no baseline again and no mutant.
+    // After the cuts, nothing ran on the builder's tree: no baseline and no mutant. The
+    // switched build decided every mutant, so the classic baseline never ran.
+    assert!(report["baselineMs"].is_null(), "{report}");
     assert!(
-        calls[4..].iter().all(|call| call.starts_with("copy|")),
+        calls[3..].iter().all(|call| call.starts_with("copy|")),
         "{calls:?}"
     );
     assert!(
-        calls[4].starts_with("copy||none|run --scoped ") && calls[4].ends_with(" list"),
+        calls[3].starts_with("copy||none|run --scoped ") && calls[3].ends_with(" list"),
         "{calls:?}"
     );
     assert!(
-        calls[5].starts_with("copy|0|1|run --scoped ") && calls[5].ends_with("--unit checks"),
+        calls[4].starts_with("copy|0|1|run --scoped ") && calls[4].ends_with("--unit checks"),
         "{calls:?}"
     );
-    assert!(calls[6].starts_with("copy|0|0|run --scoped "), "{calls:?}");
+    assert!(calls[5].starts_with("copy|0|0|run --scoped "), "{calls:?}");
     let numbers = report["switched"]["numbers"].as_object().unwrap();
     assert_eq!(numbers.len(), mutants.len());
     for number in numbers.values() {
@@ -283,4 +304,187 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
     let before = fixture.calls().len();
     assert_eq!(fixture.check(), Verdict::Pass);
     assert_eq!(fixture.calls().len(), before);
+}
+
+/// How many times the classic baseline, the selected command alone, ran on the builder's tree.
+fn classic_baselines(calls: &[String]) -> usize {
+    calls.iter().filter(|call| *call == "tree||none|run").count()
+}
+
+#[test]
+fn a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline() {
+    let fixture = Switched::new();
+    assert_eq!(fixture.check(), Verdict::Pass);
+    let report = fixture.scenario.report();
+    let mutants = report["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty());
+    for mutant in mutants {
+        assert_eq!(mutant["outcome"], "killed", "{mutant}");
+        assert_eq!(mutant["path"], "switch", "{mutant}");
+    }
+    // No classic baseline and no mutant in the source. The mutants had the provisional
+    // limit of the baseline on the switched copy.
+    let calls = fixture.calls();
+    assert_eq!(classic_baselines(&calls), 0, "{calls:?}");
+    assert!(!calls.iter().any(|call| call.starts_with("tree-mutant|")));
+    assert!(report["baselineMs"].is_null(), "{report}");
+    assert!(report["passedTests"].is_null(), "{report}");
+    let switched = report["switchedBaselineMs"].as_u64().unwrap();
+    for mutant in mutants {
+        assert_eq!(
+            mutant["timeoutMs"].as_u64().unwrap(),
+            60_000.max(5 * switched),
+            "{mutant}"
+        );
+    }
+}
+
+#[test]
+fn a_classic_verdict_follows_the_classic_baseline_and_uses_its_limit() {
+    let fixture = Switched::new();
+    fixture.flag("classic-all", true);
+    // A slow classic baseline gives a full limit above the 60 s floor.
+    fixture.flag_with("slow-tree", Some("13"));
+    assert_eq!(fixture.check(), Verdict::Pass);
+    let report = fixture.scenario.report();
+    let baseline = report["baselineMs"].as_u64().unwrap();
+    assert!(baseline >= 13_000, "{report}");
+    assert!(report["passedTests"].is_array(), "{report}");
+    let mutants = report["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty());
+    for mutant in mutants {
+        assert_eq!(mutant["outcome"], "killed", "{mutant}");
+        assert_eq!(mutant["path"], "classic", "{mutant}");
+        // The full limit of the classic baseline, not the provisional one.
+        assert_eq!(
+            mutant["timeoutMs"].as_u64().unwrap(),
+            5 * baseline,
+            "{mutant}"
+        );
+        // The baseline time is no part of a mutant's time.
+        assert!(mutant["ms"].as_u64().unwrap() < 13_000, "{mutant}");
+    }
+    // The switch tried the first mutant, then the classic baseline ran once on the tree,
+    // before the first mutant in the source.
+    let calls = fixture.calls();
+    assert_eq!(classic_baselines(&calls), 1, "{calls:?}");
+    let at = |prefix: &str| calls.iter().position(|call| call.starts_with(prefix));
+    let baseline_at = calls.iter().position(|call| call == "tree||none|run").unwrap();
+    let first_switch = calls
+        .iter()
+        .position(|call| {
+            call.starts_with("copy|")
+                && !call.starts_with("copy|0|")
+                && !call.starts_with("copy||")
+        })
+        .unwrap();
+    assert!(first_switch < baseline_at, "{calls:?}");
+    assert!(baseline_at < at("tree-mutant|").unwrap(), "{calls:?}");
+}
+
+#[test]
+fn a_failing_base_refuses_when_the_classic_baseline_runs() {
+    let fixture = Switched::new();
+    fixture.flag("classic-all", true);
+    fixture.flag("tree-fails", true);
+    let (verdict, trace) = crate::trace::recording(|| fixture.check());
+    let Verdict::NotReady { message, .. } = &verdict else {
+        panic!("{verdict:?}");
+    };
+    assert!(
+        message.contains("The test command fails without mutants."),
+        "{message}"
+    );
+    assert!(
+        trace.causes.contains(&"baseline-failed"),
+        "{:?}",
+        trace.causes
+    );
+    // No mutant reached the source, and no classic verdict was saved.
+    let calls = fixture.calls();
+    assert_eq!(classic_baselines(&calls), 1, "{calls:?}");
+    assert!(!calls.iter().any(|call| call.starts_with("tree-mutant|")));
+    let report = fixture.scenario.report();
+    assert!(report["baselineMs"].is_null(), "{report}");
+    assert!(
+        report["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["outcome"] == "pending"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_cut_classic_baseline_resumes_on_the_next_done_call() {
+    let fixture = Switched::new();
+    fixture.flag("classic-all", true);
+    fixture.flag_with("slow-tree", Some("6"));
+    // The stages fit in the budget. The classic baseline that the first mutant needs does not.
+    crate::mutation::set_budget_from_first_test_command(Some(Duration::from_secs(4)));
+    let verdict = fixture.check();
+    let Verdict::NotReady { message, next } = &verdict else {
+        panic!("{verdict:?}");
+    };
+    assert!(
+        message.contains("The step budget ran out in the classic baseline"),
+        "{message}"
+    );
+    assert!(next.contains("Call done to continue"), "{next}");
+    let cut = fixture.scenario.report();
+    assert!(cut["baselineMs"].is_null(), "{cut}");
+    assert_eq!(cut["classicNeeded"], true, "{cut}");
+    assert_eq!(cut["switched"]["status"], "ready", "{cut}");
+    assert!(
+        cut["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["outcome"] == "pending"),
+        "{cut}"
+    );
+    let first = fixture.calls();
+    assert!(!first.iter().any(|call| call.starts_with("tree-mutant|")));
+    // The next call resumes the key. It runs the classic baseline before any mutant, then
+    // decides every mutant the classic way.
+    fixture.flag_with("slow-tree", None);
+    crate::mutation::set_budget_from_first_test_command(None);
+    assert_eq!(fixture.check(), Verdict::Pass);
+    let calls = fixture.calls()[first.len()..].to_vec();
+    assert_eq!(classic_baselines(&calls), 1, "{calls:?}");
+    let baseline_at = calls.iter().position(|call| call == "tree||none|run").unwrap();
+    // The stages were saved, so nothing built again, and no mutant ran before the baseline.
+    assert!(
+        calls[..baseline_at].iter().all(|call| !call.ends_with(" list")
+            && !call.starts_with("tree-mutant|")
+            && (call.starts_with("copy|0|") || call.starts_with("copy||") || call.starts_with("tree|"))),
+        "{calls:?}"
+    );
+    let report = fixture.scenario.report();
+    assert!(report["baselineMs"].is_u64(), "{report}");
+    for mutant in report["mutants"].as_array().unwrap() {
+        assert_eq!(mutant["outcome"], "killed", "{mutant}");
+        assert_eq!(mutant["path"], "classic", "{mutant}");
+    }
+}
+
+#[test]
+fn a_classic_outcome_without_the_classic_baseline_is_not_reused() {
+    use crate::mutation::related::verified_kill;
+    let result = |baseline: Value| json!({"key": "k", "baselineMs": baseline, "relatedBaselines": {}});
+    let mutant = |outcome: &str, path: Value, carried: bool| {
+        json!({"id": "m", "outcome": outcome, "path": path, "carried": carried, "tests": "selected", "command": "c"})
+    };
+    for outcome in ["killed", "timeout", "unviable"] {
+        for path in [Value::Null, json!("classic")] {
+            // Without a classic baseline under the key, the outcome runs again.
+            assert!(!verified_kill(&result(Value::Null), &mutant(outcome, path.clone(), false)));
+            assert!(verified_kill(&result(json!(5)), &mutant(outcome, path.clone(), false)));
+            // A carried outcome had the classic baseline of its own key.
+            assert!(verified_kill(&result(Value::Null), &mutant(outcome, path, true)));
+        }
+    }
+    // A survivor removes nothing, so it needs no baseline.
+    assert!(verified_kill(&result(Value::Null), &mutant("survived", Value::Null, false)));
 }

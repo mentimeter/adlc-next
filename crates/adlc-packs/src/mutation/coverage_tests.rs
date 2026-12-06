@@ -525,6 +525,7 @@ fn run_with_subset(
         },
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: [(
             "./check full".to_owned(),
             std::sync::Arc::new(["a".to_owned()].into()),
@@ -713,6 +714,7 @@ fn a_mutant_without_a_covering_unit_runs_the_full_command_at_once() {
         },
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: BTreeMap::new(),
     };
     adlc_mutator::run(

@@ -96,6 +96,7 @@ fn sequential(top: &Path, packs: &[Pack], mutants: &mut [Mutant], deadline: Inst
         rechecks: Default::default(),
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: BTreeMap::new(),
     };
     adlc_mutator::run(

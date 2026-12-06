@@ -262,6 +262,7 @@ fn run_with_recheck(
         },
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: BTreeMap::new(),
     };
     adlc_mutator::run(

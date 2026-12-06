@@ -678,6 +678,15 @@ pub(crate) fn passed(record: &Value, key: &str, command: &str) -> bool {
 }
 
 pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
+    // A classic verdict that removes a mutant from the survivors needs the classic baseline
+    // of this key. A carried outcome had the baseline of its own key.
+    let switched = mutant["path"] == "switch" || mutant["path"] == "switch-whole";
+    let decisive = ["killed", "timeout", "unviable"]
+        .iter()
+        .any(|outcome| mutant["outcome"] == *outcome);
+    if !switched && decisive && mutant["carried"] != true && !result["baselineMs"].is_u64() {
+        return false;
+    }
     if mutant["tests"] == "recheck" && mutant["outcome"] == "killed" && mutant["carried"] != true {
         return super::incremental::verified_recheck(result, mutant);
     }

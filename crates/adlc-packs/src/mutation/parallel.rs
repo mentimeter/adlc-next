@@ -347,6 +347,7 @@ fn worker(
         },
         decided_by: None,
         stopped_at: None,
+        classic: Classic::default(),
         passed_tests: batch.passed_tests.clone(),
     };
     // The test commands that passed unmutated in this copy.
