@@ -83,15 +83,7 @@ pub fn loopback_gateway(dir: &Path, http_url: &str) -> [(&'static str, String); 
 pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     crate::test_env::isolate_git_config(&mut command);
-    command.env("ADLC_NEXT_SETTINGS", "");
-    command.env("ADLC_NEXT_REPOS", "");
-    // A state folder that does not exist keeps a developer's running OpenCode
-    // server, found through its registration file there, out of test runs.
-    command.env(
-        "XDG_STATE_HOME",
-        // scratch: allow: this folder is never created.
-        std::env::temp_dir().join(format!("adlc-isolated-state-{}", std::process::id())),
-    );
+    isolated_defaults(&mut command);
     for name in [
         "AI_GATEWAY_API_KEY",
         "ADLC_JUDGE_URL",
@@ -132,6 +124,73 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// The variables of the test process that [`clean_command`] passes on. A program needs them to
+/// start, to find other programs and to make temporary files, on Unix and on Windows.
+const PASSED_ON: [&str; 13] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "TEMP",
+    "TMP",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "SYSTEMDRIVE",
+];
+
+/// Starts a test child with an empty environment, plus [`PASSED_ON`] and the defaults of
+/// [`isolated_command`]. Use it for a child that starts the OpenCode driver, which starts a core
+/// of its own: the driver gives that core its whole environment.
+///
+/// No other variable of the test process reaches the child or the programs that it starts. A
+/// developer can run the suite inside an agent session, which sets the harness and session
+/// variables and can add git config with `GIT_CONFIG_COUNT`. Each of them changes what the nested
+/// core does. Set what the child needs on the returned command.
+pub fn clean_command(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_clear();
+    for name in PASSED_ON {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    // A parent test that chose the git config of this process hands it on, as
+    // `isolate_git_config` keeps it.
+    if std::env::var_os(crate::test_env::GIT_CONFIG_FROM_PARENT).is_some_and(|value| value == "1") {
+        for name in [
+            crate::test_env::GIT_CONFIG_FROM_PARENT,
+            "GIT_CONFIG_GLOBAL",
+            "GIT_CONFIG_SYSTEM",
+            "GIT_CONFIG_NOSYSTEM",
+            "XDG_CONFIG_HOME",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
+    crate::test_env::isolate_git_config(&mut command);
+    isolated_defaults(&mut command);
+    command
+}
+
+/// Turns off personal settings, repository registration and OpenCode discovery in a test child.
+fn isolated_defaults(command: &mut Command) {
+    command.env("ADLC_NEXT_SETTINGS", "");
+    command.env("ADLC_NEXT_REPOS", "");
+    // A state folder that does not exist keeps a developer's running OpenCode
+    // server, found through its registration file there, out of test runs.
+    command.env(
+        "XDG_STATE_HOME",
+        // scratch: allow: this folder is never created.
+        std::env::temp_dir().join(format!("adlc-isolated-state-{}", std::process::id())),
+    );
+}
+
 /// The binary under test, or `None` when `ADLC_NEXT_BIN` is unset or empty.
 ///
 /// When it is `None`, this prints `skipped: ADLC_NEXT_BIN not set` and the
@@ -163,7 +222,16 @@ fn spawn(
     cwd: Option<&Path>,
     env: Option<(&str, &OsStr)>,
 ) -> Result<Child, String> {
-    let mut command = isolated_command(bin);
+    spawn_command(isolated_command(bin), bin, args, cwd, env)
+}
+
+fn spawn_command(
+    mut command: Command,
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    env: Option<(&str, &OsStr)>,
+) -> Result<Child, String> {
     command
         .args(args.iter().map(OsStr::new))
         .stdin(Stdio::piped())
@@ -214,8 +282,34 @@ pub fn run_jsonl_env(
     timeout: Duration,
     env: Option<(&str, &OsStr)>,
 ) -> Result<Vec<Value>, String> {
+    let command = isolated_command(bin);
+    run_jsonl_command(command, bin, args, cwd, inputs, timeout, env)
+}
+
+/// [`run_jsonl_env`] for a child that starts with an empty environment: see [`clean_command`].
+pub fn run_jsonl_clean_env(
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    inputs: &[Value],
+    timeout: Duration,
+    env: Option<(&str, &OsStr)>,
+) -> Result<Vec<Value>, String> {
+    let command = clean_command(bin);
+    run_jsonl_command(command, bin, args, cwd, inputs, timeout, env)
+}
+
+fn run_jsonl_command(
+    command: Command,
+    bin: &Path,
+    args: &[&str],
+    cwd: Option<&Path>,
+    inputs: &[Value],
+    timeout: Duration,
+    env: Option<(&str, &OsStr)>,
+) -> Result<Vec<Value>, String> {
     // Pass test-only overrides to the child, never mutate the test process environment.
-    let mut child = spawn(bin, args, cwd, env)?;
+    let mut child = spawn_command(command, bin, args, cwd, env)?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = drain(child.stdout.take().ok_or("no stdout")?);
     let stderr = drain(child.stderr.take().ok_or("no stderr")?);
