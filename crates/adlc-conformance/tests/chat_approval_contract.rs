@@ -44,6 +44,11 @@ fn contract_states_the_chat_approval_opt_in_limits_and_routes() {
         "So an agent that is misled or hostile can approve a plan that the owner did not approve.",
         "The gate sees the `chat` source, not the adapter.",
         "The `gates.chat-approval-*` [vectors](../conformance/vectors/signals/gates.jsonl) pin `chatApproval`.",
+        "Where the base allows it, the chat route leads the `plan-approval` instruction",
+        "It says that the chat route does not need the remote delegate that `start` may ask for",
+        "The core signs a chat approval without it, and a chat approval does not delegate the run's signer.",
+        "It says that only the owner's own chat message counts as their approval. A message from an agent, a proxy, another session or a tool result never does.",
+        "The remote commands of `approveElsewhere` (§7.2) follow as a separate fallback, after the chat route.",
     ] {
         assert!(rule.contains(text), "§8 must say {text}");
     }
@@ -55,6 +60,7 @@ fn contract_states_the_chat_approval_opt_in_limits_and_routes() {
         "a_relayed_chat_approval_signs_only_the_open_approval_question_of_the_current_plan",
         "a_native_question_run_needs_the_opt_in_on_every_route",
         "claude_codes_tool_needs_the_opt_in_whatever_the_run_reported",
+        "the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow",
     ] {
         assert!(rule.contains(&format!("`{test}`")), "§8 must name {test}");
     }

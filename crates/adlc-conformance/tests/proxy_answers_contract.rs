@@ -31,6 +31,8 @@ fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
         "the note names the tool action and its fields: `adlc_next` with action `answer`, `question`,\n  `text` and `proxy`.",
         "only the Claude Code tool can send one, and asks the agent\n  to relay each question to the owner.",
         "The note changes no rule.",
+        "- Under Claude Code, the note leads the `instruction`, before any text that relays questions to the owner.",
+        "the agent never answers for the owner, and relays each question that no proxy\n  answers to the owner.",
     ] {
         assert!(
             section.contains(text),
