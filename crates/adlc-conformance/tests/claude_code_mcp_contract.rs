@@ -30,7 +30,8 @@ fn contract_states_the_mcp_tool_rules() {
         "A subagent's child session `<session_id>:<agent_id>` has no record of its own. The record of `<session_id>` covers it.",
         "Without a covering record, or with an unusable one, the server replies with a `launch-environment` refusal, and no verb runs.",
         "The action is the core op of the same name, as in the OpenCode tool.",
-        "The tool has no owner action: no `approve`, `confirm`, `stop`, `grant`, `update` or `archive`.",
+        "The tool has one owner action, `approve`. It relays the owner's chat approval of a plan, and signs only where the run's trusted base allows it",
+        "It takes only `session`, `action`, `run`, `question` and `reply`; the hook and the server deny any other field. The tool has no `confirm`, `stop`, `grant`, `update` or `archive` action.",
         "The `pre-tool-use` hook judges every call to the tool:",
         "A call with `agent_id` must name its child session `<session_id>:<agent_id>`.",
         "Such an input never reaches the reading of unmapped tools.",
@@ -148,7 +149,7 @@ fn contract_states_the_reply_window_the_reply_field_and_the_relay() {
         "#### Chat approval",
     );
     for text in [
-        "| `reply` | Only for `answer`: the owner's own words, as in the OpenCode tool. |",
+        "| `reply` | Only for `answer` and `approve`: the owner's own words, as in the OpenCode tool. |",
         "The hook and the server deny `reply` on any other action.",
         "Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window of 45 s,",
         "Otherwise the result is `ok: true` with `running`, which holds `action` and `seconds`, and a `text`.",

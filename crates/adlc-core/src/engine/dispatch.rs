@@ -364,6 +364,13 @@ impl Engine {
                 if self.serve && no_approve_action(&st) {
                     return Err(serve_native_refusal("approve"));
                 }
+                // Under Claude Code, a relayed approval needs the trusted base's opt-in
+                // before the core reads anything else. The relay checks it again under the
+                // run lock (contract §8, "Plan approval in the chat under Claude Code").
+                let opt_in = self.claude_mcp || no_approve_action(&st);
+                if opt_in && !crate::chat_approval::allowed_by_base(&repo, &st) {
+                    return Err(crate::chat_approval::off());
+                }
                 let (Some(question), Some(reply)) = (
                     obj.get("question")
                         .and_then(Value::as_str)
@@ -393,6 +400,7 @@ impl Engine {
                     question,
                     reply,
                     &self.table,
+                    opt_in,
                 )
                 .map_err(|error| {
                     if error.code == "team-review-pending" {

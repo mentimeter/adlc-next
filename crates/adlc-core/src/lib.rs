@@ -10,6 +10,7 @@ pub mod away;
 mod base_tests;
 pub mod build_info;
 mod build_steps;
+mod chat_approval;
 pub mod claude_code;
 mod claude_install;
 pub mod claude_mcp;

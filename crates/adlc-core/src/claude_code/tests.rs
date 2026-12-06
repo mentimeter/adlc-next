@@ -1527,6 +1527,59 @@ fn a_subagent_mcp_call_must_name_its_own_child_session() {
 }
 
 #[test]
+fn a_relayed_chat_approval_reaches_the_guard_only_with_its_own_fields() {
+    let tool = mcp_tool_name();
+    // The core, not the hook, checks the trusted base's humanGates.chatApproval.
+    let (output, sent) = run(
+        "pre-tool-use",
+        json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":"approve","question":"approval-0123456789ab","reply":"Looks good, go ahead"}}),
+        json!({"ok":true,"decision":"allow"}),
+    );
+    assert_eq!(sent[0]["tool"], "adlc_next", "{output:?}");
+    assert_eq!(sent[0]["args"], json!({"action":"approve"}));
+    for (key, value) in [
+        ("text", "approve"),
+        ("request", "Add a note"),
+        ("step", "plan-approval"),
+        ("files", "a.rs"),
+        ("proxy", "advisor session"),
+    ] {
+        let mut input = json!({"session":"s-1","action":"approve","question":"approval-0123456789ab","reply":"Looks good"});
+        input[key] = json!(value);
+        let (output, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":tool,"tool_input":input}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert!(sent.is_empty(), "{key}");
+        assert_eq!(
+            stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+            "deny",
+            "{key}"
+        );
+    }
+    // Without the question or the owner's words, the hook denies the call.
+    for input in [
+        json!({"session":"s-1","action":"approve","question":"approval-0123456789ab"}),
+        json!({"session":"s-1","action":"approve","reply":"Looks good"}),
+    ] {
+        let (_, sent) = run(
+            "pre-tool-use",
+            json!({"session_id":"s-1","tool_name":tool,"tool_input":input}),
+            json!({"ok":true,"decision":"allow"}),
+        );
+        assert!(sent.is_empty(), "{input}");
+    }
+    // Another session's approval is denied, as for every action.
+    let (_, sent) = run(
+        "pre-tool-use",
+        json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-2","action":"approve","question":"approval-0123456789ab","reply":"Looks good"}}),
+        json!({"ok":true,"decision":"allow"}),
+    );
+    assert!(sent.is_empty());
+}
+
+#[test]
 fn owner_actions_and_other_mcp_inputs_are_denied_before_the_core() {
     let tool = mcp_tool_name();
     for (name, input) in [

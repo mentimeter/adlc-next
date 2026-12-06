@@ -81,9 +81,10 @@ pub(crate) fn serve_native_refusal(op: &str) -> Refusal {
 }
 
 /// The `plan-approval` instruction as the run's harness can follow it. The packet and the
-/// turn-end nudge both use it, so they never disagree about the `approve` action.
-pub(crate) fn approval_text(st: &RunState, instruction: &str) -> String {
-    if no_approve_action(st) {
+/// turn-end nudge both use it, so they never disagree about the `approve` action. Under
+/// Claude Code, the relay stays only where the trusted base allows a relayed chat approval.
+pub(crate) fn approval_text(repo: &Repo, st: &RunState, instruction: &str) -> String {
+    if no_approve_action(st) && !crate::chat_approval::relay_open(repo, st) {
         instruction.replacen(RELAY_APPROVAL, NO_APPROVE_ACTION, 1)
     } else {
         instruction.to_owned()
@@ -114,6 +115,11 @@ pub struct Engine {
     /// plugins. A run whose adapter reports `nativeQuestion` has no plugin there, so serve
     /// refuses its owner ops (contract §8, "The serve verb").
     serve: bool,
+    /// Whether requests come through `adlc-next mcp`, Claude Code's `adlc_next` tool. A
+    /// relayed `approve` from there needs the trusted base's `humanGates.chatApproval`,
+    /// whatever the run's adapter reported (contract §8, "Plan approval in the chat under
+    /// Claude Code").
+    claude_mcp: bool,
 }
 
 fn record_dispatch(dir: &Path, st: &RunState, reply: &Value) -> Result<(), Refusal> {
@@ -281,12 +287,19 @@ impl Engine {
             machine_lock_dir: std::env::temp_dir(),
             machine_lock: !crate::machine_lock::inherited(),
             serve: false,
+            claude_mcp: false,
         }
     }
 
     /// Marks this engine as the one behind `adlc-next serve`.
     pub fn with_serve(mut self) -> Self {
         self.serve = true;
+        self
+    }
+
+    /// Marks this engine as the one behind `adlc-next mcp`.
+    pub fn with_claude_mcp(mut self) -> Self {
+        self.claude_mcp = true;
         self
     }
 
@@ -1370,7 +1383,7 @@ impl Engine {
             return Err(Refusal::new(
                 "person-approval-required",
                 "An agent answer cannot approve a plan.",
-                if no_approve_action(st) {
+                if no_approve_action(st) && !crate::chat_approval::relay_open(repo, st) {
                     NO_APPROVE_ACTION
                 } else {
                     "Call adlc_next with action approve, the id of the plan the owner approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan they approved, show the current request and ask for approval again."
