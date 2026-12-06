@@ -645,7 +645,58 @@ impl RunLock {
 pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
     let file = open_lock(dir)?;
     file.lock().map_err(|error| lock_error(dir, error))?;
-    Ok(RunLock::held(file))
+    let lock = RunLock::held(file);
+    lock.refuse_archiving(dir)?;
+    Ok(lock)
+}
+
+/// The content of `state.lock` while an archive moves the run folder.
+///
+/// Windows cannot rename a folder while a file in it is open. So an archive there writes
+/// this mark under the lock, releases the lock and then moves the folder. A process that
+/// takes the lock in that interval reads the mark and refuses. It does not change the run.
+const ARCHIVING_MARK: &[u8] = b"archiving\n";
+
+impl RunLock {
+    /// Marks the run as being archived. Only the holder of the lock can write the mark.
+    pub(crate) fn mark_archiving(&self) -> io::Result<()> {
+        use std::io::Seek;
+        let mut file = self.file.file();
+        file.set_len(0)?;
+        file.seek(io::SeekFrom::Start(0))?;
+        file.write_all(ARCHIVING_MARK)?;
+        file.sync_all()
+    }
+
+    /// Removes the archive mark that [`RunLock::mark_archiving`] wrote.
+    pub(crate) fn clear_archiving(&self) -> io::Result<()> {
+        let file = self.file.file();
+        file.set_len(0)?;
+        file.sync_all()
+    }
+
+    fn refuse_archiving(&self, dir: &Path) -> Result<(), Refusal> {
+        use std::io::Seek;
+        let mut file = self.file.file();
+        let mut head = Vec::with_capacity(ARCHIVING_MARK.len());
+        file.seek(io::SeekFrom::Start(0))
+            .and_then(|_| {
+                file.take(ARCHIVING_MARK.len() as u64)
+                    .read_to_end(&mut head)
+            })
+            .map_err(|error| lock_error(dir, error))?;
+        if head == ARCHIVING_MARK {
+            return Err(Refusal::new(
+                "run-busy",
+                format!(
+                    "An archive is moving the run folder {}; the run cannot change now.",
+                    dir.display()
+                ),
+                "Wait for the archive to finish, then check the run with the `status` verb. If no archive is running, empty the file state.lock in the run folder and repeat the request.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 // Unix can reject a final-component link at open and bind the handle to the path.
@@ -750,7 +801,9 @@ pub fn try_lock(dir: &Path) -> Result<RunLock, Refusal> {
         ),
         std::fs::TryLockError::Error(error) => lock_error(dir, error),
     })?;
-    Ok(RunLock::held(file))
+    let lock = RunLock::held(file);
+    lock.refuse_archiving(dir)?;
+    Ok(lock)
 }
 
 fn open_lock(dir: &Path) -> Result<File, Refusal> {
