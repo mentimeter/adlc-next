@@ -1816,3 +1816,150 @@ fn a_verb_that_only_an_expansion_could_form_is_not_read_as_a_word_of_the_line() 
         assert_eq!(agent_verb_reading(command), Some((verb, true)), "{command}");
     }
 }
+
+/// Hook inputs that Claude Code 2.1.337 sent in a live, non-interactive `claude -p` run with this
+/// adapter installed: `start`, the `plan` step with a planner subagent, a denied write to `main.rs`,
+/// and `done`. Each line is `{"event": <hook event>, "input": <hook input>}`. The inputs are as
+/// Claude Code sent them, with synthetic paths and without the agent's commit trailer.
+const LIVE_HOOKS: &str = include_str!("../../tests/fixtures/claude-code/live-hooks.jsonl");
+
+fn live_hooks() -> Vec<(String, Value)> {
+    LIVE_HOOKS
+        .lines()
+        .map(|line| {
+            let record: Value = serde_json::from_str(line).unwrap();
+            (
+                record["event"].as_str().unwrap().to_string(),
+                record["input"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn live_session_start_has_no_model_and_saves_the_session() {
+    let records = live_hooks();
+    let starts: Vec<_> = records
+        .iter()
+        .filter(|(event, _)| event == "session-start")
+        .collect();
+    assert_eq!(starts.len(), 1);
+    let input = &starts[0].1;
+    let session = input["session_id"].as_str().unwrap();
+    // Claude Code 2.1.337 sends no `model` in the SessionStart input, so the run has no session model.
+    assert!(input.get("model").is_none(), "{input}");
+    let mut saved = Saved(String::new());
+    let output = hook(
+        "session-start",
+        &input.to_string(),
+        &mut |_| panic!("session-start sends no request"),
+        Some(&mut saved),
+    );
+    assert_eq!(output.code, 0);
+    assert_eq!(
+        saved.0,
+        format!(
+            "export ADLC_NEXT_HARNESS=claude-code\nexport ADLC_NEXT_SESSION='{session}'\nunset ADLC_NEXT_HARNESS_MODEL\n"
+        )
+    );
+}
+
+#[test]
+fn live_tool_calls_and_stops_map_to_one_request_each() {
+    let records = live_hooks();
+    let session = records[0].1["session_id"].as_str().unwrap().to_string();
+    let mut subagent_calls = 0;
+    for (event, input) in records.iter().filter(|(event, _)| event != "session-start") {
+        assert_eq!(input["session_id"], session.as_str(), "{input}");
+        let (output, sent) = run(event, input.clone(), json!({"ok":true,"decision":"allow"}));
+        assert_eq!(output.code, 0, "{input}");
+        assert!(output.stdout.is_none(), "{input}");
+        assert_eq!(sent.len(), 1, "{input}");
+        let request = &sent[0];
+        assert_eq!(request["harness"], "claude-code");
+        match event.as_str() {
+            "pre-tool-use" => {
+                assert_eq!(request["op"], "tool-before");
+                assert_eq!(request["mode"], input["permission_mode"]);
+                assert_eq!(request["scratchpad"], input["scratchpad_dir"]);
+                match input["agent_id"].as_str() {
+                    // A subagent's call belongs to its child session, with the session as parent.
+                    Some(agent) => {
+                        subagent_calls += 1;
+                        assert!(!agent.is_empty());
+                        assert_eq!(request["session"], format!("{session}:{agent}"));
+                        assert_eq!(request["parentSession"], session.as_str());
+                    }
+                    None => {
+                        assert_eq!(request["session"], session.as_str());
+                        assert_eq!(request["parentSession"], Value::Null);
+                    }
+                }
+            }
+            "stop" => {
+                assert!(input.get("agent_id").is_none(), "{input}");
+                assert_eq!(request["op"], "turn-ended");
+                assert_eq!(request["session"], session.as_str());
+                assert_eq!(
+                    request.get("stopHookActive").is_some(),
+                    input["stop_hook_active"] == true,
+                    "{input}"
+                );
+            }
+            other => panic!("unexpected event {other}"),
+        }
+    }
+    assert!(subagent_calls > 0, "the run has no subagent call");
+}
+
+#[test]
+fn live_run_maps_start_dispatch_denied_write_and_done() {
+    let records = live_hooks();
+    let tool = mcp_tool_name();
+    let calls: Vec<&Value> = records
+        .iter()
+        .filter(|(event, _)| event == "pre-tool-use")
+        .map(|(_, input)| input)
+        .collect();
+    let actions: Vec<&str> = calls
+        .iter()
+        .filter(|input| input["tool_name"] == tool.as_str())
+        .map(|input| input["tool_input"]["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions.first(), Some(&"start"));
+    assert!(
+        actions[1..].iter().all(|action| *action == "done"),
+        "{actions:?}"
+    );
+
+    let dispatch = calls
+        .iter()
+        .find(|input| input["tool_name"] == "Agent")
+        .unwrap();
+    let (_, sent) = run(
+        "pre-tool-use",
+        (*dispatch).clone(),
+        json!({"ok":true,"decision":"allow"}),
+    );
+    assert_eq!(sent[0]["tool"], "task");
+
+    // The agent's write to main.rs in the plan step: the guard's deny reaches Claude Code.
+    let write = calls
+        .iter()
+        .find(|input| {
+            input["tool_name"] == "Write"
+                && input["tool_input"]["file_path"] == "/work/repo/main.rs"
+        })
+        .unwrap();
+    let (output, sent) = run(
+        "pre-tool-use",
+        (*write).clone(),
+        json!({"ok":true,"decision":"deny","reason":"Synthetic reason.","next":"Synthetic next."}),
+    );
+    assert_eq!(sent[0]["tool"], "write");
+    assert_eq!(sent[0]["args"]["filePath"], "/work/repo/main.rs");
+    assert_eq!(
+        stdout(&output)["hookSpecificOutput"]["permissionDecision"],
+        "deny"
+    );
+}

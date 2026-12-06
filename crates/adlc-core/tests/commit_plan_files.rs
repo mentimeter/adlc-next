@@ -565,25 +565,77 @@ fn draft_from_brief_shape_passes_plan_on_first_done() {
     assert!(!log.contains("run-fields-updated"), "{log}");
 }
 
+/// Contract 7.2, "The commit flow for a new plan": the planner returns uncommitted, the
+/// coordinator commits with the packet's command and the first `done` passes.
 #[test]
-fn coordinator_checks_before_the_single_plan_commit() {
-    let (repo, mut serve, started) = start_shape_plan("single-plan-commit", true);
+fn plan_step_that_follows_the_brief_passes_done_first() {
+    let (repo, mut serve, started) = start_shape_plan("plan-follows-brief", true);
     let run = started["run"].as_str().unwrap();
     let folder = format!(".adlc/changes/{run}");
     let base = git(&repo, &["rev-parse", "HEAD"]);
     let instruction = started["instruction"].as_str().unwrap();
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
-        instruction.contains("Call done before committing"),
+        brief.contains("Return uncommitted; coordinator commits, calls done."),
+        "{brief}"
+    );
+    let commit_at = instruction
+        .find("commit the run folder")
+        .unwrap_or_else(|| panic!("{instruction}"));
+    let done_at = instruction
+        .find("then call done")
+        .unwrap_or_else(|| panic!("{instruction}"));
+    assert!(commit_at < done_at, "{instruction}");
+    // The planner fills the brief's ticket shape and keeps its run fields.
+    let mut draft = brief_shape(&started);
+    draft["title"] = json!("Synthetic plan");
+    draft["request"]["text"] = json!("Record synthetic planning fields");
+    draft["scope"] = json!(["src/**"]);
+    std::fs::write(repo.join(&folder).join("ticket.json"), draft.to_string()).unwrap();
+    agent_commit(&mut serve, &repo, instruction, &folder);
+    let reply = ask(&mut serve, "done", json!({"step":"plan"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_ne!(reply["step"], "plan", "{reply}");
+    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
+    assert_eq!(
+        git(
+            &repo,
+            &["rev-list", "--count", &format!("{}..HEAD", base.trim())]
+        )
+        .trim(),
+        "1"
+    );
+}
+
+/// Contract 7.2, "The commit flow for a new plan": the coordinator commits before each
+/// `done`. A step-check refusal after a commit means fix, commit again and call `done`
+/// again; an uncommitted fix never counts.
+#[test]
+fn coordinator_commits_before_each_plan_done() {
+    let (repo, mut serve, started) = start_shape_plan("commit-each-plan-done", true);
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    let instruction = started["instruction"].as_str().unwrap();
+    let brief = started["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        instruction.contains("When the planner returns, commit the run folder"),
         "{instruction}"
     );
     assert!(
-        brief.contains("without committing or calling done"),
+        brief.contains("Return uncommitted; coordinator commits, calls done."),
         "{brief}"
     );
-    assert!(instruction.contains("Fix other refusals without committing"));
+    assert!(instruction.contains("After any other refusal, fix the plan files, commit them"));
+    // The planner fills the brief's ticket shape and keeps its run fields.
+    let mut draft = brief_shape(&started);
+    draft["title"] = json!("Synthetic plan");
+    draft["request"]["text"] = json!("Record synthetic planning fields");
+    draft["scope"] = json!(["src/**"]);
+    std::fs::write(repo.join(&folder).join("ticket.json"), draft.to_string()).unwrap();
     let spec = repo.join(&folder).join("spec.md");
     std::fs::write(&spec, "# Incomplete\n").unwrap();
+    agent_commit(&mut serve, &repo, instruction, &folder);
     let invalid = ask(&mut serve, "done", json!({"step":"plan"}));
     assert_eq!(invalid["refusal"]["code"], "not-ready", "{invalid}");
     assert!(
@@ -593,17 +645,17 @@ fn coordinator_checks_before_the_single_plan_commit() {
             .contains("commit"),
         "{invalid}"
     );
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
-    std::fs::write(spec, support::planning::SPEC).unwrap();
+    std::fs::write(&spec, support::planning::SPEC).unwrap();
 
-    let first = ask(&mut serve, "done", json!({"step":"plan"}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), base);
+    // The fix counts only once it is committed.
+    let dirty = ask(&mut serve, "done", json!({"step":"plan"}));
+    assert_eq!(dirty["refusal"]["code"], "uncommitted-changes", "{dirty}");
+    let spec_path = format!("{folder}/spec.md");
     agent_commit(
         &mut serve,
         &repo,
-        first["refusal"]["next"].as_str().unwrap(),
-        &folder,
+        dirty["refusal"]["next"].as_str().unwrap(),
+        &spec_path,
     );
     let retry = ask(&mut serve, "done", json!({"step":"plan"}));
     assert_eq!(retry["ok"], true, "{retry}");
@@ -614,7 +666,7 @@ fn coordinator_checks_before_the_single_plan_commit() {
             &["rev-list", "--count", &format!("{}..HEAD", base.trim())]
         )
         .trim(),
-        "1"
+        "2"
     );
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
 }

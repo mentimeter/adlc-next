@@ -696,8 +696,14 @@ fn turn_end_nudge_names_the_step_commit_and_how_the_branch_reaches_origin() {
     );
     assert!(nudge.contains("at the certificate step"), "{nudge}");
     for (step, commit) in [
-        ("plan", "call done before you commit"),
-        ("questions", "call done before you commit"),
+        (
+            "plan",
+            "commit only the plan files in the run folder when the planner returns",
+        ),
+        (
+            "questions",
+            "commit only the plan files in the run folder when the planner returns",
+        ),
         ("plan-approval", "after the owner asks for changes"),
         ("premortem", "commit only premortem.json"),
         ("test-first", "commit only the test files you changed"),
