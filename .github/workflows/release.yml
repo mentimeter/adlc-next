@@ -5,7 +5,7 @@ on:
     tags: ['v*']
   # A pull request runs a Linux-only dry run, and only for files that change how the
   # binaries are built or packed. Tags and manual runs build every target.
-  # macOS minutes cost a multiple of Linux minutes, so pull requests stay lean while the repository is private.
+  # macOS builds take much longer than Linux builds, so pull requests stay fast without them.
   pull_request:
     paths:
       - .github/workflows/release.yml

@@ -7,6 +7,10 @@ This project is maintainer-led. Issues and discussions are open to everyone.
 Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml). Say what happened, what you expected and how to
 reproduce it. The form adds the `bug` label.
 
+## Report a security problem
+
+Do not open a public issue. Follow [SECURITY.md](SECURITY.md) to report it privately.
+
 ## Propose a feature
 
 Use the [feature request form](.github/ISSUE_TEMPLATE/feature_request.yml). Describe the problem and the outcome you

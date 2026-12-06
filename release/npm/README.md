@@ -36,7 +36,7 @@ The registry binds only to loopback and has no outside dependencies.
 
 - On pull requests and manual runs, the workflow is a dry run.
 - Only a pushed `v<version>` tag can publish. The tag must point to a commit on `main`.
-- While the repository is private, a pull request runs the workflow only when release files change. It builds only the
+- A pull request runs the workflow only when release files change. It builds only the
   Linux targets and skips npm packing. Run it by hand on the branch to check all three targets.
 - The workflow uses npm trusted publishing, not a stored npm token.
 - Only the `release` job uses the `release` environment, so a release needs one approval.

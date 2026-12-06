@@ -17,9 +17,8 @@ on:
       - "**/*.md"
       - ".adlc/review-evals/**"
 
-permissions:
-  contents: read
-  pull-requests: write
+# No permissions at the workflow level. The job grants only what it needs.
+permissions: {}
 
 # The ref of a pull_request_target run is the base branch, so the group keys on the pull request.
 concurrency:
@@ -34,8 +33,13 @@ jobs:
   # Not a required check. See the first step before you make it one.
   review-eval:
     name: review-eval
+    # A pull request from a fork never runs this job: it would get the model key and a write token.
+    # A fork pull request whose head repository is gone has no full_name, so it skips too.
     if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     timeout-minutes: 30
     # Keep AI_GATEWAY_API_KEY as a secret of this environment, not of the repository.
     # A repository secret reaches any workflow on any branch.

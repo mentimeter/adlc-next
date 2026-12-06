@@ -57,7 +57,7 @@ jobs:
 
   # Only the Linux result job uses the required name rust (ubuntu-latest); secret-scan
   # is also required. macOS and Windows run only on request, in platforms.yml.
-  # macOS and Windows minutes cost a multiple of Linux minutes, so CI stays lean while the repository is private.
+  # The macOS and Windows suites take much longer than Linux, so pull request CI stays fast without them.
   rust-checks:
     name: rust (ubuntu-latest, checks)
     needs: changes

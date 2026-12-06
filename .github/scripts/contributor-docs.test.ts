@@ -50,6 +50,18 @@ test("feature-form", () => {
   assert.doesNotMatch(form, /^\s*labels\s*:/m);
 });
 
+test("security-policy", () => {
+  const policy = read("SECURITY.md").replace(/\s+/g, " ");
+  assert.match(policy, /privately/i);
+  assert.match(policy, /Report a vulnerability/);
+  assert.match(policy, /Do not open a public issue/i);
+  assert.match(read("CONTRIBUTING.md"), /\]\(SECURITY\.md\)/);
+  assert.match(
+    read(".github/ISSUE_TEMPLATE/config.yml"),
+    /^\s+url:\s*https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/security\/advisories\/new\s*$/m,
+  );
+});
+
 test("blank-issues", () => {
   assert.match(
     read(".github/ISSUE_TEMPLATE/config.yml"),
