@@ -247,6 +247,30 @@ impl World {
         selected: &str,
         prepared: &related::Prepared,
     ) -> Stages {
+        self.prepare_as(key, record, budget, selected, prepared, false)
+    }
+
+    /// A call that only uses a saved ready build of [`KEY`].
+    fn reuse(&self, record: &mut Value, selected: &str) -> Stages {
+        self.prepare_as(
+            KEY,
+            record,
+            Duration::from_secs(60),
+            selected,
+            &prepared(),
+            true,
+        )
+    }
+
+    fn prepare_as(
+        &self,
+        key: &str,
+        record: &mut Value,
+        budget: Duration,
+        selected: &str,
+        prepared: &related::Prepared,
+        reuse_only: bool,
+    ) -> Stages {
         prepare(
             &Prepare {
                 top: &self.top,
@@ -255,6 +279,7 @@ impl World {
                 deadline: Instant::now() + budget,
                 selected,
                 packs: std::slice::from_ref(&self.pack),
+                reuse_only,
             },
             prepared,
             &self.mutants,
@@ -2255,4 +2280,118 @@ fn a_saved_record_that_cannot_be_read_or_checked_is_built_again() {
     edit("switched-record-folder", &|world, record| {
         fs::remove_dir_all(world.state.join("switched").join(name_of(record))).unwrap();
     });
+}
+
+/// The prepared plans of a selected command that has no related command: the file keeps its
+/// switch form, and the selected command is its full command.
+fn selected_only() -> related::Prepared {
+    related::Prepared {
+        coverage: BTreeMap::new(),
+        switch: [("source.rs".to_owned(), form())].into(),
+        related: BTreeMap::new(),
+        plans: BTreeMap::new(),
+    }
+}
+
+#[test]
+fn a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant() {
+    let world = World::new("switched-selected-only");
+    let mut record = Value::Null;
+    let only = selected_only();
+    assert_eq!(
+        world.prepare_with(KEY, &mut record, Duration::from_secs(60), SELECTED, &only),
+        Stages::Done
+    );
+    assert_eq!(record["status"], "ready", "{record}");
+    assert!(record["commands"][SELECTED].is_object(), "{record}");
+    let plans = plans(&only, SELECTED, &world.mutants, KEY, &record);
+    assert_eq!(plans.len(), world.mutants.len());
+    assert!(plans.values().any(|plan| plan.reach.units > 0));
+    for plan in plans.values() {
+        // The mutant keeps the selected command as its full command.
+        assert_eq!(plan.full, SELECTED);
+        assert!(plan.reach.complete, "{plan:?}");
+        if plan.reach.units > 0 {
+            // Its run is the selected command with the words of the reaching units.
+            let command = plan.reach.command.as_deref().unwrap();
+            assert!(
+                command.starts_with(&format!("{SELECTED} --unit ")),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing() {
+    // Without a saved record, nothing runs and nothing is written.
+    let world = World::new("switched-reuse-only-none");
+    let mut record = Value::Null;
+    assert_eq!(world.reuse(&mut record, SELECTED), Stages::Done);
+    assert!(record.is_null());
+    assert!(world.calls().is_empty());
+    assert!(!world.state.exists());
+    // A ready record of the same inputs is used, on a checked copy with the switch off.
+    let world = World::new("switched-reuse-only-same");
+    let ready = world.ready();
+    let built = world.calls().len();
+    let copy = world.state.join("switched/src");
+    fs::write(copy.join("left-by-a-test"), "").unwrap();
+    let active = world
+        .state
+        .join("switched")
+        .join(name_of(&ready))
+        .join("active");
+    fs::write(&active, "3").unwrap();
+    let mut record = load_record(&world.state, KEY);
+    assert_eq!(world.reuse(&mut record, SELECTED), Stages::Done);
+    assert_eq!(record, ready);
+    assert_eq!(world.calls().len(), built);
+    assert!(!copy.join("left-by-a-test").exists());
+    assert_eq!(fs::read_to_string(&active).unwrap(), "");
+    // Other inputs on an unchanged copy: here another selected command. Nothing is used,
+    // nothing runs, and the saved record stays.
+    let world = World::new("switched-reuse-only-command");
+    let ready = world.ready();
+    let built = world.calls().len();
+    let mut record = load_record(&world.state, KEY);
+    assert_eq!(
+        world.reuse(&mut record, "./runner test --other"),
+        Stages::Done
+    );
+    assert!(record.is_null(), "{record}");
+    assert_eq!(world.calls().len(), built);
+    assert_eq!(load_record(&world.state, KEY), ready);
+    // A record that is not ready is not used, and no stage goes on.
+    let world = World::new("switched-reuse-only-building");
+    let mut saved = world.ready();
+    saved["status"] = json!("building");
+    let built = world.calls().len();
+    let mut record = saved.clone();
+    assert_eq!(world.reuse(&mut record, SELECTED), Stages::Done);
+    assert!(record.is_null(), "{record}");
+    assert_eq!(world.calls().len(), built);
+    // A copy that differs from the record is not used. The saved record then starts over
+    // at the next call that builds, under a new name.
+    let world = World::new("switched-reuse-only-copy");
+    let ready = world.ready();
+    let built = world.calls().len();
+    fs::write(world.state.join("switched/src/source.rs"), "// other\n").unwrap();
+    let mut record = load_record(&world.state, KEY);
+    assert_eq!(world.reuse(&mut record, SELECTED), Stages::Done);
+    assert!(record.is_null(), "{record}");
+    assert_eq!(world.calls().len(), built);
+    let saved = load_record(&world.state, KEY);
+    assert_eq!(saved["status"], "building", "{saved}");
+    let again = built_again(&world, saved, "a copy that differs from the record");
+    assert_ne!(again["name"], ready["name"]);
+    // A new test source in the tree: other inputs, and a copy without that file.
+    let world = World::new("switched-reuse-only-tree");
+    world.ready();
+    let built = world.calls().len();
+    fs::write(world.top.join("added_test.rs"), "// a test\n").unwrap();
+    let mut record = load_record(&world.state, KEY);
+    assert_eq!(world.reuse(&mut record, SELECTED), Stages::Done);
+    assert!(record.is_null(), "{record}");
+    assert_eq!(world.calls().len(), built);
 }

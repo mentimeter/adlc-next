@@ -1061,17 +1061,25 @@ pub fn mutate_reply(input: &Value) -> Value {
         let _ = fs::remove_dir_all(state.join("coverage"));
         stages.cleanup += cleanup.elapsed();
         let subsets = coverage::subsets(&prepared, command, &generated.mutants, "", &coverage);
-        // The one-off reply uses the switched build only when the caller asks for it.
+        // The one-off reply builds the switched build only when the caller asks for it.
+        // When the caller does not say, it uses a saved ready build, and only when every
+        // input of it is the same. `false` turns it off (contract, "Mutation: switched build").
         let mut switched_record = Value::Null;
         let mut build = None;
-        if input["switched"] == true {
+        let reuse_only = input["switched"].is_null();
+        // The folder lies beside the repository, so the reply leaves no file in it. It
+        // stays after the reply: a later reply reuses its stages only when every input
+        // of them is the same.
+        let folder = one_off_switched(top)?;
+        let saved = if input["switched"] == true || reuse_only {
+            switched::load_record(&folder, "one-off")
+        } else {
+            Value::Null
+        };
+        if input["switched"] == true || saved.is_object() {
             let mut engine = builtin(id)?;
-            // The folder lies beside the repository, so the reply leaves no file in it. It
-            // stays after the reply: a later reply reuses its stages only when every input
-            // of them is the same (contract, "Mutation: switched build").
-            let folder = one_off_switched(top)?;
             let switched_started = Instant::now();
-            switched_record = switched::load_record(&folder, "one-off");
+            switched_record = saved;
             let prepared_stages = switched::prepare(
                 &switched::Prepare {
                     top,
@@ -1080,6 +1088,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                     deadline,
                     selected: command,
                     packs,
+                    reuse_only,
                 },
                 &prepared,
                 &generated.mutants,
@@ -2722,6 +2731,7 @@ fn mutation_check(
                     deadline: ctx.deadline,
                     selected: &command,
                     packs,
+                    reuse_only: false,
                 },
                 &prepared,
                 &generated.mutants,

@@ -3188,7 +3188,8 @@ Rust and TypeScript packs do.
 The switched build never writes into the builder's tree. The **classic path** does: the core writes one mutant into the
 source, runs the full command and restores the source (see "Mutation: restoring the source"). Anything that the
 switched build cannot decide runs the classic path. The full command of a mutant is the one of "Mutation: covering
-tests".
+tests". When no related command applies, the full command is the selected command, and the reach map narrows it in the
+same way.
 
 **The copy.** The core makes a private copy of the source in the `switched/src` folder of the mutation state. The run's
 state is in the Git folder (§13), so the copy is no part of the checkout.
@@ -3290,6 +3291,9 @@ runs again.
 - The one-off mutation reply keeps its mutation state of the switched build in a folder beside the repository: the
   repository's folder name with `.adlc-switched` added. It keeps the folder after the reply, so a later one-off reply
   reuses the stages by the same rule. The folder is never in the repository.
+- A one-off reply whose request does not name `switched` uses a saved build in that folder only when its record is
+  `ready` and passes the checks above. Such a reply never runs or changes a stage. A record that fails the copy check
+  starts again at the next reply that builds. With `"switched": false`, the reply uses no switched build.
 
 **A mutant that does not compile behind a switch.** When the build fails, the core runs the check command on the copy,
 with the form's `check.args`. The check command is the form's `check.command`, or else the pack's `syntaxCheck`. Each
@@ -3444,8 +3448,9 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
-  `rust_test_whose_name_starts_another_name_runs_alone`, `rust_switched_path_never_writes_the_source` and
-  `rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict` in
+  `rust_test_whose_name_starts_another_name_runs_alone`, `rust_switched_path_never_writes_the_source`,
+  `rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict` and
+  `rust_selected_command_without_a_related_command_runs_only_the_reaching_tests` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/mutation_switched.rs). They use the real toolchain.
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
@@ -3469,7 +3474,9 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `a_later_call_with_the_same_inputs_reuses_the_reach_map`,
   `verdicts_are_the_same_with_and_without_the_saved_reach_map`,
   `any_change_to_an_input_of_the_reach_map_builds_it_again` and
-  `a_saved_record_that_cannot_be_read_or_checked_is_built_again` in
+  `a_saved_record_that_cannot_be_read_or_checked_is_built_again`,
+  `a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant` and
+  `a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
   [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole

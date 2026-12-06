@@ -258,6 +258,9 @@ fn switched_contract_states_each_verdict_rule() {
         "Each file of the builder's tree and each switched text must still be in the copy with the same bytes, and the switch folder of the name must still be there. Otherwise the record is not reused.",
         "A saved name that is no switch name is never used.",
         "It keeps the folder after the reply, so a later one-off reply reuses the stages by the same rule. The folder is never in the repository.",
+        "When no related command applies, the full command is the selected command, and the reach map narrows it in the same way.",
+        "A one-off reply whose request does not name `switched` uses a saved build in that folder only when its record is `ready` and passes the checks above. Such a reply never runs or changes a stage.",
+        "With `\"switched\": false`, the reply uses no switched build.",
     ] {
         assert!(section.contains(rule), "contract must state: {rule}");
     }
@@ -316,6 +319,7 @@ fn switched_contract_names_its_checks() {
                 "rust_test_whose_name_starts_another_name_runs_alone",
                 "rust_switched_path_never_writes_the_source",
                 "rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict",
+                "rust_selected_command_without_a_related_command_runs_only_the_reaching_tests",
             ][..],
         ),
         (
@@ -353,6 +357,8 @@ fn switched_contract_names_its_checks() {
                 "verdicts_are_the_same_with_and_without_the_saved_reach_map",
                 "any_change_to_an_input_of_the_reach_map_builds_it_again",
                 "a_saved_record_that_cannot_be_read_or_checked_is_built_again",
+                "a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant",
+                "a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing",
             ][..],
         ),
         (
