@@ -122,6 +122,7 @@ fn script_related_contract_matches_typescript_pack() {
     // Each `exec` form that the core writes must be a related prefix of the pack.
     for prefix in [
         json!(["npm", "exec", "--no", "--"]),
+        json!(["npm", "-w", "{dir}", "exec", "--no", "--"]),
         json!(["pnpm", "exec"]),
         json!(["pnpm", "--dir", "{dir}", "exec"]),
         json!(["yarn", "exec", "--"]),
@@ -141,11 +142,19 @@ fn script_related_contract_matches_typescript_pack() {
         "The script's text is the same at the run base and in the working tree.",
         "The text holds only plain words and sets no variables.",
         "`npm test -- --findRelatedTests <file> --bail`",
-        "`npm exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`, `yarn exec --` or `bunx --no-install`",
+        "`npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,",
+        "`yarn exec --` or `bunx --no-install`",
         "`--no` and `--no-install` stop npm and bun from fetching a runner that the project lacks.",
         "The script must have no `pre` or `post` script, because `exec` leaves it out.",
-        "npm, yarn and bun have no `exec` form for another folder.",
-        "names no single script",
+        "yarn and bun have no `exec` form for another folder, and npm has one only for a workspace.",
+        "| `npm -w <dir> exec --no --` |",
+        "| `pnpm --dir <folder> exec` |",
+        "The core uses the folder only when the match is certain.",
+        "The value matches no package or more than one.",
+        "A pnpm filter is a selector, not a plain name or `./<dir>`",
+        "The command runs the script in more than one package or in the root",
+        "A workspace pattern uses negation",
+        "The mutated file is outside the selected folder.",
         "`mutation.related[].scriptOptions`",
     ] {
         assert!(contract.contains(text), "contract must describe {text}");

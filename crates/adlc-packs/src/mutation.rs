@@ -150,6 +150,7 @@ pub(crate) mod saved_baselines;
 pub(crate) mod switched;
 pub(crate) mod switched_workers;
 pub(crate) mod test_report;
+pub(crate) mod workspace;
 pub use switched::verdict_reply as switch_verdict_reply;
 
 /// True when a failed test command's captured output reports a test failure that proves
