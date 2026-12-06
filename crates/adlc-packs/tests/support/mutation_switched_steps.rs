@@ -308,7 +308,10 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
 
 /// How many times the classic baseline, the selected command alone, ran on the builder's tree.
 fn classic_baselines(calls: &[String]) -> usize {
-    calls.iter().filter(|call| *call == "tree||none|run").count()
+    calls
+        .iter()
+        .filter(|call| *call == "tree||none|run")
+        .count()
 }
 
 #[test]
@@ -369,13 +372,14 @@ fn a_classic_verdict_follows_the_classic_baseline_and_uses_its_limit() {
     let calls = fixture.calls();
     assert_eq!(classic_baselines(&calls), 1, "{calls:?}");
     let at = |prefix: &str| calls.iter().position(|call| call.starts_with(prefix));
-    let baseline_at = calls.iter().position(|call| call == "tree||none|run").unwrap();
+    let baseline_at = calls
+        .iter()
+        .position(|call| call == "tree||none|run")
+        .unwrap();
     let first_switch = calls
         .iter()
         .position(|call| {
-            call.starts_with("copy|")
-                && !call.starts_with("copy|0|")
-                && !call.starts_with("copy||")
+            call.starts_with("copy|") && !call.starts_with("copy|0|") && !call.starts_with("copy||")
         })
         .unwrap();
     assert!(first_switch < baseline_at, "{calls:?}");
@@ -453,12 +457,19 @@ fn a_cut_classic_baseline_resumes_on_the_next_done_call() {
     assert_eq!(fixture.check(), Verdict::Pass);
     let calls = fixture.calls()[first.len()..].to_vec();
     assert_eq!(classic_baselines(&calls), 1, "{calls:?}");
-    let baseline_at = calls.iter().position(|call| call == "tree||none|run").unwrap();
+    let baseline_at = calls
+        .iter()
+        .position(|call| call == "tree||none|run")
+        .unwrap();
     // The stages were saved, so nothing built again, and no mutant ran before the baseline.
     assert!(
-        calls[..baseline_at].iter().all(|call| !call.ends_with(" list")
-            && !call.starts_with("tree-mutant|")
-            && (call.starts_with("copy|0|") || call.starts_with("copy||") || call.starts_with("tree|"))),
+        calls[..baseline_at]
+            .iter()
+            .all(|call| !call.ends_with(" list")
+                && !call.starts_with("tree-mutant|")
+                && (call.starts_with("copy|0|")
+                    || call.starts_with("copy||")
+                    || call.starts_with("tree|"))),
         "{calls:?}"
     );
     let report = fixture.scenario.report();
@@ -472,17 +483,25 @@ fn a_cut_classic_baseline_resumes_on_the_next_done_call() {
 #[test]
 fn a_classic_outcome_without_the_classic_baseline_is_not_reused() {
     use crate::mutation::related::verified_kill;
-    let result = |baseline: Value| json!({"key": "k", "baselineMs": baseline, "relatedBaselines": {}});
-    let mutant = |outcome: &str, path: Value, carried: bool| {
-        json!({"id": "m", "outcome": outcome, "path": path, "carried": carried, "tests": "selected", "command": "c"})
-    };
+    let result =
+        |baseline: Value| json!({"key": "k", "baselineMs": baseline, "relatedBaselines": {}});
+    let mutant = |outcome: &str, path: Value, carried: bool| json!({"id": "m", "outcome": outcome, "path": path, "carried": carried, "tests": "selected", "command": "c"});
     for outcome in ["killed", "timeout", "unviable"] {
         for path in [Value::Null, json!("classic")] {
             // Without a classic baseline under the key, the outcome runs again.
-            assert!(!verified_kill(&result(Value::Null), &mutant(outcome, path.clone(), false)));
-            assert!(verified_kill(&result(json!(5)), &mutant(outcome, path.clone(), false)));
+            assert!(!verified_kill(
+                &result(Value::Null),
+                &mutant(outcome, path.clone(), false)
+            ));
+            assert!(verified_kill(
+                &result(json!(5)),
+                &mutant(outcome, path.clone(), false)
+            ));
             // A carried outcome had the classic baseline of its own key.
-            assert!(verified_kill(&result(Value::Null), &mutant(outcome, path, true)));
+            assert!(verified_kill(
+                &result(Value::Null),
+                &mutant(outcome, path, true)
+            ));
         }
     }
     // A recheck or a covering kill is a classic kill too, whatever its own records say.
@@ -492,5 +511,8 @@ fn a_classic_outcome_without_the_classic_baseline_is_not_reused() {
         assert!(!verified_kill(&result(Value::Null), &kill), "{tests}");
     }
     // A survivor removes nothing, so it needs no baseline.
-    assert!(verified_kill(&result(Value::Null), &mutant("survived", Value::Null, false)));
+    assert!(verified_kill(
+        &result(Value::Null),
+        &mutant("survived", Value::Null, false)
+    ));
 }

@@ -1075,7 +1075,12 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
     .unwrap();
     // Every mutant ran with the learned limit, so a timeout is a full-limit timeout.
     assert_eq!(runner.gates, mutants.len());
-    assert!(runner.timeouts.iter().all(|t| *t == Duration::from_secs(90)));
+    assert!(
+        runner
+            .timeouts
+            .iter()
+            .all(|t| *t == Duration::from_secs(90))
+    );
     for mutant in &mutants {
         assert_eq!(mutant.outcome, "timeout");
         assert_eq!(mutant.timeout_ms, 90_000);
@@ -1127,7 +1132,13 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
         &mut runner,
     )
     .unwrap();
-    assert!(runner.0.timeouts.iter().all(|t| *t == Duration::from_secs(30)));
+    assert!(
+        runner
+            .0
+            .timeouts
+            .iter()
+            .all(|t| *t == Duration::from_secs(30))
+    );
     for mutant in &mutants {
         assert_eq!(mutant.outcome, "timeout");
         assert_eq!(mutant.timeout_ms, 30_000);

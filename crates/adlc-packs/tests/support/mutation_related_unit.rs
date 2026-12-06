@@ -56,7 +56,7 @@ fn resume_runs_an_unrecorded_related_baseline_when_time_allows() {
             .map(String::as_str),
         Some(command)
     );
-    let saved = json!({"key":key,"relatedBaselines":records});
+    let saved = json!({"key":key,"baselineMs":5,"relatedBaselines":records});
     assert!(verified_kill(
         &saved,
         &json!({"outcome":"killed","tests":"related","command":command})
@@ -525,7 +525,7 @@ fn package_form_runs_the_nearest_package_after_matching_builds() {
     assert_eq!(commands["crates/core/src/lib.rs"], command);
     assert_eq!(commands["crates/core/src/deep/mod.rs"], command);
     assert_eq!(records[command]["sameBuild"], true, "{records:?}");
-    let saved = json!({"key":"key","relatedBaselines":records});
+    let saved = json!({"key":"key","baselineMs":5,"relatedBaselines":records});
     assert!(verified_kill(
         &saved,
         &json!({"outcome":"killed","tests":"related","command":command})
@@ -587,7 +587,7 @@ fn package_form_with_other_features_cannot_make_a_related_kill() {
             !calls(top).iter().any(|call| call.starts_with("test")),
             "{name}: the related baseline must not run"
         );
-        let saved = json!({"key":"key","relatedBaselines":records});
+        let saved = json!({"key":"key","baselineMs":5,"relatedBaselines":records});
         assert!(
             !verified_kill(
                 &saved,
