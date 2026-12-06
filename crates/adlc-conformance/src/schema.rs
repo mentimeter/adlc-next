@@ -3768,9 +3768,36 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("decision", DECISION),
             opt("reasonContains", Ty::Str),
             opt("nextContains", Ty::Str),
+            opt("windows", Ty::Obj),
         ],
         "expect",
-    )
+    )?;
+    check_windows_expectation(&v["expect"])
+}
+
+/// `expect.windows` replaces the expectation on Windows. It must say why, and it can only
+/// be equal or stricter: a vector that expects `deny` expects `deny` on Windows too.
+fn check_windows_expectation(expect: &Value) -> Result<(), String> {
+    let windows = &expect["windows"];
+    if windows.is_null() {
+        return Ok(());
+    }
+    check_fields(
+        windows,
+        &[
+            req("decision", DECISION),
+            opt("reasonContains", Ty::Str),
+            opt("nextContains", Ty::Str),
+            req("because", Ty::NonEmptyStr),
+        ],
+        "expect.windows",
+    )?;
+    if expect["decision"] == "deny" && windows["decision"] != "deny" {
+        return Err(
+            "expect.windows.decision must be \"deny\" when expect.decision is \"deny\"; a Windows expectation can only be equal or stricter".into(),
+        );
+    }
+    Ok(())
 }
 
 /// Fixture entries stay inside scratch; link targets start at the link's parent.
@@ -4320,6 +4347,45 @@ fn check_visual_check_vector(v: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_expectation_says_why_and_never_allows_a_denial() {
+        let file = "path-rules/tool-before.jsonl";
+        let vector = |expect: serde_json::Value| serde_json::json!({"id":"tool-before.schema","section":"8","context":{"harness":"opencode","step":"build","root":"/work/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},"request":{"tool":"bash","args":{"command":"ls"}},"expect":expect});
+        for expect in [
+            serde_json::json!({"decision":"allow","windows":{"decision":"deny","reasonContains":"x","because":"why"}}),
+            serde_json::json!({"decision":"allow","windows":{"decision":"allow","because":"why"}}),
+            serde_json::json!({"decision":"deny","windows":{"decision":"deny","nextContains":"y","because":"why"}}),
+        ] {
+            super::check_vector(file, &vector(expect.clone()))
+                .unwrap_or_else(|e| panic!("{expect}: {e}"));
+        }
+        for (expect, error) in [
+            (
+                serde_json::json!({"decision":"deny","windows":{"decision":"allow","because":"why"}}),
+                "equal or stricter",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":{"decision":"deny"}}),
+                "missing field \"because\"",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":{"decision":"deny","because":""}}),
+                "because",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":{"decision":"deny","because":"why","note":"x"}}),
+                "unknown field",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":"deny"}),
+                "must be Obj",
+            ),
+        ] {
+            let got = super::check_vector(file, &vector(expect.clone())).unwrap_err();
+            assert!(got.contains(error), "{expect}: {got}");
+        }
+    }
+
     #[test]
     fn lint_vector_unions_reject_malformed_parts_and_locations() {
         let file = "lint/synthetic.jsonl";

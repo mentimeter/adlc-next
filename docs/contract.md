@@ -13283,6 +13283,8 @@ The guard reads the home folder in a shell line as the shell does:
 
 - A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.
   The home folder is `HOME`, or `USERPROFILE` when `HOME` is not set.
+- On Windows, the guard writes the home folder as a shell does, without a `\\?\` prefix and with `/`, such as
+  `C:/Users/x`. It compares each path in both forms, so `\\?\C:\x` and `C:\x` name the same file.
 - A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.
 - A write target with an unresolved expansion is unproven. Examples are `$DEST`, `${DEST:-x}` and `~user`. The guard
   denies an unproven write, and the denial says "The guard cannot prove that this command leaves the adlc-next adapter
@@ -14977,7 +14979,8 @@ The personal-settings scan runs even without an open run. It treats these as pos
   repository. This holds even when its named target is a different file;
 - a prior or concurrent writer or unknown command together with a `git -C` writer;
 - an unreadable line that holds a `git -C` writer;
-- an ambiguous Windows folder.
+- an ambiguous Windows folder. A `\\?\` folder on a drive, such as `\\?\C:\x`, is one exact folder, not an ambiguous
+  one.
 
 These checks may deny a command that would not touch the settings file.
 
@@ -15162,15 +15165,21 @@ Short names: on a Windows host, a file or folder can also have a short 8.3 name,
   This includes the checks that hold when no run is open.
 - Other hosts do not look up short names.
 
-With a Windows root, a network path (`\\server\share\...`) or a device path (`\\?\...` or `\\.\...`) that is not
+With a Windows root, a device path to a drive or share, such as `\\?\C:\x`, `\\.\C:\x` or `\\?\UNC\server\share`, is
+first read in its plain form, such as `C:\x`. A network path (`\\server\share\...`) or a device path that is not
 inside the root is unproven. The guard denies a write to it, also when no run is open.
 
-With a Windows root, Git Bash reads a rooted path such as `/c/x`, `/cygdrive/c/x` or `/mnt/c/x` as the drive path
-`C:/x`. Other programs read it as `\c\x` on the current drive. When the drive path is inside the root, the guard denies
-the write and names the drive path.
+With a Windows root, Git Bash reads some rooted paths in another way. Other programs read them as a folder on the current
+drive, such as `\c\x`.
+
+- `/c/x`, `/cygdrive/c/x`, `/proc/cygdrive/c/x` and `/mnt/c/x` are the drive path `C:/x`.
+- `/tmp/x` is `x` in the user's temporary folder (`TEMP`, or `TMP`).
+- When that reading is inside the root, the guard denies the write and names the path inside the root.
+- The protected-file scans read shell paths in the same way.
 
 Known gaps: on a Windows host, the core does not follow existing links on disk at all. A short name without `~`, which
-only an administrator can set, and alternate data streams (`name::$DATA`) are known gaps too.
+only an administrator can set, and alternate data streams (`name::$DATA`) are known gaps too. Git Bash also reads `/`,
+`/usr`, `/bin`, `/etc` and other mounts as folders of its own install folder. The core does not read those mounts.
 
 #### Limits of the path rules
 

@@ -319,7 +319,19 @@ fn unreadable_lines_without_git_c_writers_keep_their_existing_behavior() {
         "git -C src/nested rm settings.json && cat src/readme",
         "git -C src/nested rm settings.json; touch src/other",
     ] {
-        assert_eq!(decision(&ctx, command), Decision::Allow, "{command}");
+        // On a Windows root the guard denies an unquoted backslash, such as the one in
+        // `\;`, before it reads the rest of the line. That is stricter, not weaker.
+        if cfg!(windows) && command.contains("\\;") {
+            assert!(
+                matches!(
+                    decision(&ctx, command),
+                    Decision::Deny { ref reason, .. } if reason.contains("unquoted `\\`")
+                ),
+                "{command}"
+            );
+        } else {
+            assert_eq!(decision(&ctx, command), Decision::Allow, "{command}");
+        }
         assert!(
             !writes_protected_file(root, &protected, "bash", &json!({"command": command})),
             "{command}"

@@ -126,17 +126,7 @@ pub(crate) fn normalise_with(
     }
     // A rooted path such as `/c/x` is outside a Windows root as written. Git Bash reads it
     // as a drive path, so check that reading too.
-    let unify = |text: &str| text.replace('\\', "/");
-    let rooted = |text: &str| text.starts_with('/') && !text.starts_with("//");
-    let written = unify(raw);
-    let drive_path = if rooted(&written) {
-        git_bash_drive(&written)
-    } else {
-        cwd.map(unify)
-            .filter(|cwd| rooted(cwd) && !has_drive(&written))
-            .and_then(|cwd| git_bash_drive(&format!("{cwd}/{written}")))
-    };
-    let Some(drive_path) = drive_path else {
+    let Some(drive_path) = git_bash_reading(cwd, raw) else {
         return result;
     };
     match place(root, None, &drive_path, long) {
@@ -166,9 +156,11 @@ fn place(
         }
         Ok(long(&text).map_err(|_| short_name())?.unwrap_or(text))
     };
+    // A `\\?\` or `\\.\` path to a drive or share is first read in its plain form, so a
+    // path inside the root stays inside.
     let unify = |text: &str| {
         if windows {
-            text.replace('\\', "/")
+            plain_device(&text.replace('\\', "/"))
         } else {
             text.to_string()
         }
@@ -203,7 +195,13 @@ fn place(
         let absolute = long_text(fold_drive(&joined, windows))?;
         match strip_root(&absolute, &root, windows) {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.to_string(),
-            _ if windows && absolute.starts_with("//") => {
+            // A network or device path, as written, that is not inside the root.
+            _ if windows
+                && (absolute.starts_with("//")
+                    || std::iter::once(raw)
+                        .chain(cwd)
+                        .any(|path| path.replace('\\', "/").starts_with("//"))) =>
+            {
                 return Err(PathError::NetworkPath {
                     raw: raw.to_string(),
                 });
@@ -256,11 +254,19 @@ fn share_of(path: &str) -> Option<(&str, &str)> {
         .then_some((server, share))
 }
 
-/// The drive path that Git Bash reads for a rooted path with `/`: `/c/x`, `/cygdrive/c/x` or
-/// `/mnt/c/x` is `c:/x`. `None` for other paths.
-fn git_bash_drive(path: &str) -> Option<String> {
+/// The path that Git Bash reads for a rooted path with `/`. `/c/x`, `/cygdrive/c/x`,
+/// `/proc/cygdrive/c/x` and `/mnt/c/x` are `c:/x`. `/tmp/x` is `x` in the temporary folder
+/// `temp`. `None` for other paths.
+fn git_bash_drive(path: &str, temp: Option<&str>) -> Option<String> {
     let rest = path.strip_prefix('/')?;
-    let rest = ["cygdrive/", "mnt/"]
+    if let Some(tail) =
+        strip_ascii_prefix(rest, "tmp").filter(|tail| tail.is_empty() || tail.starts_with('/'))
+        && let Some(temp) = temp
+    {
+        let temp = temp.replace('\\', "/");
+        return Some(format!("{}{tail}", temp.trim_end_matches('/')));
+    }
+    let rest = ["proc/cygdrive/", "cygdrive/", "mnt/"]
         .iter()
         .find_map(|prefix| {
             let after = rest.get(..prefix.len())?;
@@ -272,6 +278,56 @@ fn git_bash_drive(path: &str) -> Option<String> {
     let (letter, tail) = rest.split_once('/').unwrap_or((rest, ""));
     (letter.len() == 1 && letter.as_bytes()[0].is_ascii_alphabetic())
         .then(|| format!("{letter}:/{tail}"))
+}
+
+/// `text` without `prefix`, in any ASCII letter case.
+fn strip_ascii_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &text[prefix.len()..])
+}
+
+/// The Git Bash reading of a shell path with a Windows root: the drive path for a rooted
+/// `/c/x`, `/cygdrive/c/x`, `/proc/cygdrive/c/x` or `/mnt/c/x`, and the temporary folder for
+/// `/tmp`. A relative path counts from a rooted working folder `cwd`. `None` for other paths.
+pub(crate) fn git_bash_reading(cwd: Option<&str>, raw: &str) -> Option<String> {
+    // Git Bash keeps `/tmp` in the user's temporary folder.
+    let temp = std::env::var_os("TEMP")
+        .or_else(|| std::env::var_os("TMP"))
+        .map(|temp| temp.to_string_lossy().into_owned());
+    git_bash_reading_in(cwd, raw, temp.as_deref())
+}
+
+/// [`git_bash_reading`] with the temporary folder given.
+fn git_bash_reading_in(cwd: Option<&str>, raw: &str, temp: Option<&str>) -> Option<String> {
+    let unify = |text: &str| text.replace('\\', "/");
+    let rooted = |text: &str| text.starts_with('/') && !text.starts_with("//");
+    let written = unify(raw);
+    if rooted(&written) {
+        git_bash_drive(&written, temp)
+    } else {
+        cwd.map(unify)
+            .filter(|cwd| rooted(cwd) && !has_drive(&written))
+            .and_then(|cwd| git_bash_drive(&format!("{cwd}/{written}"), temp))
+    }
+}
+
+/// The plain form of a device path with `/`: `//?/C:/x` and `//./C:/x` are `C:/x`, and
+/// `//?/UNC/server/share` is `//server/share`. Other text is unchanged.
+fn plain_device(text: &str) -> String {
+    let Some(rest) = text
+        .strip_prefix("//?/")
+        .or_else(|| text.strip_prefix("//./"))
+    else {
+        return text.to_string();
+    };
+    if has_drive(rest) && rest.as_bytes().get(2) == Some(&b'/') {
+        return rest.to_string();
+    }
+    match strip_ascii_prefix(rest, "UNC/") {
+        Some(share) if !share.is_empty() && !share.starts_with('/') => format!("//{share}"),
+        _ => text.to_string(),
+    }
 }
 
 /// Whether `root` is a Windows root, such as `C:\work` or `\\server\share\repo`.
@@ -444,8 +500,8 @@ mod tests {
             r"\\localhost\C$\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
             r"\\127.0.0.1\share\x",
             r"\\server\share\x",
-            r"\\.\C:\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
-            r"\\?\C:\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
+            r"\\.\D:\x",
+            r"\\?\C:\Users\runneradmin\other\x",
             r"\\?\UNC\localhost\C$\Users\runneradmin\repo\x",
             r"\\.\UNC\localhost\C$\Users\runneradmin\repo\x",
             r"\\?\GLOBALROOT\Device\HarddiskVolume1\x",
@@ -455,6 +511,36 @@ mod tests {
             assert_eq!(error, PathError::NetworkPath { raw: raw.into() });
             assert!(super::unproven_place(&error.to_string()), "{error}");
         }
+        // A device path to a drive or share inside the root is read in its plain form first.
+        for raw in [
+            r"\\.\C:\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
+            r"\\?\C:\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
+            r"\\?\c:\USERS\runneradmin\repo\.git/adlc-next/judge/x.txt",
+        ] {
+            assert_eq!(
+                on_model_disk(root, None, raw).as_deref(),
+                Ok(".git/adlc-next/judge/x.txt"),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            on_model_disk(
+                r"\\?\C:\Users\runneradmin\repo",
+                None,
+                r"C:\Users\runneradmin\repo\a.rs"
+            )
+            .as_deref(),
+            Ok("a.rs")
+        );
+        assert_eq!(
+            on_model_disk(
+                r"\\server\share\repo",
+                None,
+                r"\\?\UNC\server\share\repo\a.rs"
+            )
+            .as_deref(),
+            Ok("a.rs")
+        );
         // A network root still holds its own paths.
         assert_eq!(
             on_model_disk(
@@ -473,6 +559,46 @@ mod tests {
     }
 
     #[test]
+    fn git_bash_readings_of_mounts() {
+        use super::git_bash_reading_in;
+        let temp = Some(r"C:\Users\runneradmin\AppData\Local\Temp");
+        for (cwd, raw, reading) in [
+            (None, "/c/x", Some("c:/x")),
+            (None, "/proc/cygdrive/d/x", Some("d:/x")),
+            (None, "/CYGDRIVE/c/x", Some("c:/x")),
+            (None, "/mnt/c", Some("c:/")),
+            (
+                None,
+                "/tmp/a/b",
+                Some("C:/Users/runneradmin/AppData/Local/Temp/a/b"),
+            ),
+            (
+                None,
+                "/tmp",
+                Some("C:/Users/runneradmin/AppData/Local/Temp"),
+            ),
+            (
+                Some("/tmp/repo"),
+                "a.rs",
+                Some("C:/Users/runneradmin/AppData/Local/Temp/repo/a.rs"),
+            ),
+            (None, "/tmpx/a", None),
+            (None, "/usr/bin/x", None),
+            (None, "//server/x", None),
+            (None, "C:/x", None),
+            (Some("/c/x"), "D:/y", None),
+            (None, "a/b", None),
+        ] {
+            assert_eq!(
+                git_bash_reading_in(cwd, raw, temp).as_deref(),
+                reading,
+                "{cwd:?} {raw}"
+            );
+        }
+        assert_eq!(git_bash_reading_in(None, "/tmp/a", None), None);
+    }
+
+    #[test]
     fn git_bash_drive_paths_name_the_drive_path() {
         let root = r"C:\Users\runneradmin\repo";
         for raw in [
@@ -480,6 +606,7 @@ mod tests {
             "/C/users/RUNNER~1/repo/.git/adlc-next/judge/x.txt",
             "/cygdrive/c/Users/runneradmin/repo/.git/adlc-next/judge/x.txt",
             "/mnt/c/Users/runneradmin/repo/.git/adlc-next/judge/x.txt",
+            "/proc/cygdrive/c/Users/runneradmin/repo/.git/adlc-next/judge/x.txt",
         ] {
             assert_eq!(
                 on_model_disk(root, None, raw),

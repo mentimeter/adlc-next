@@ -371,3 +371,55 @@ fn protected_files_count_paths_that_cannot_be_placed() {
     );
     assert_eq!(write(r"C:\work\repo\notes.txt"), None);
 }
+
+/// On a Windows host, the protected-file scan reads a Git Bash drive path in a shell line as
+/// the drive path, and a `\\?\` path inside a folder as that folder's path.
+#[cfg(windows)]
+#[test]
+fn protected_files_read_git_bash_and_verbatim_spellings() {
+    use adlc_paths::decide::{ProtectedWrite, protected_file_write};
+    let root = std::path::Path::new(r"C:\work\repo");
+    let protected = std::path::Path::new(r"C:\Users\x\.claude\settings.json");
+    let shell = |command: &str, workdir: Option<&str>| {
+        let mut args = json!({ "command": command });
+        if let Some(workdir) = workdir {
+            args["workdir"] = json!(workdir);
+        }
+        protected_file_write(root, protected, "bash", &args)
+    };
+    for command in [
+        "echo x > /c/Users/x/.claude/settings.json",
+        "echo x > /C/users/X/.claude/settings.json",
+        "echo x > /cygdrive/c/Users/x/.claude/settings.json",
+        "echo x > /proc/cygdrive/c/Users/x/.claude/settings.json",
+        "echo x > /mnt/c/Users/x/.claude/settings.json",
+    ] {
+        assert_eq!(
+            shell(command, None),
+            Some(ProtectedWrite::Named),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        shell("echo x > settings.json", Some("/c/Users/x/.claude")),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(shell("echo x > /c/work/repo/notes.txt", None), None);
+    assert_eq!(
+        shell("echo x > /d/Users/x/.claude/settings.json", None),
+        None
+    );
+    let write = |path: &str| {
+        protected_file_write(
+            root,
+            protected,
+            "write",
+            &json!({"filePath": path, "content": "x"}),
+        )
+    };
+    assert_eq!(
+        write(r"\\?\C:\Users\x\.claude\settings.json"),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(write(r"\\?\C:\work\repo\notes.txt"), None);
+}

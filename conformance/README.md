@@ -206,6 +206,7 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | Field | Meaning |
 |---|---|
 | `expect.reasonContains`, `expect.nextContains` | Optional strings. Both runners check them against the reply fields. |
+| `expect.windows` | Optional. On Windows, both runners check it in place of `expect`. It holds `decision`, `reasonContains`, `nextContains` and a required `because` that says why Windows differs. It can only be equal or stricter: when `expect.decision` is `deny`, it is `deny` too. |
 | `context.eval` | `true` models an open eval run. |
 | `context.testConfigRepair` | `true` uses the writable test-command repair guard. Omitted: the normal step guard. |
 | `context.restore` | A pending review restore: `source`, `paths`, `add` and `commit`. Omitted: no restore is pending. See [contract 8](../docs/contract.md#restores-that-a-review-refusal-asks-for). |

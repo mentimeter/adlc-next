@@ -67,7 +67,8 @@ fn tool_before_vectors_pass() {
         let _fixture =
             materialise_paths(&base, &mut input).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let reply = tool_before_reply(&input);
-        let want = case.get("expect")["decision"].as_str().unwrap_or("");
+        let expect = case.platform_expect();
+        let want = expect["decision"].as_str().unwrap_or("");
         if reply["id"].as_str() != Some(case.id()) {
             failures.push(format!("{}: wrong id in {reply}", case.at()));
         } else if reply["decision"].as_str() != Some(want) {
@@ -86,7 +87,7 @@ fn tool_before_vectors_pass() {
             }
         }
         for (key, field) in [("reason", "reasonContains"), ("next", "nextContains")] {
-            if let Some(expected) = case.get("expect")[field].as_str()
+            if let Some(expected) = expect[field].as_str()
                 && !reply[key]
                     .as_str()
                     .is_some_and(|text| text.contains(expected))
