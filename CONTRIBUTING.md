@@ -1,11 +1,12 @@
 # Contributing
 
-This project is maintainer-led. Issues and discussions are open to everyone.
+This project is maintainer-led. Issues are open to everyone.
 
 ## Report a bug
 
 Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml). Say what happened, what you expected and how to
-reproduce it. The form adds the `bug` label.
+reproduce it. The form adds the `needs-triage` label. A maintainer triages the report first and then
+replaces that label with `bug`.
 
 ## Report a security problem
 
