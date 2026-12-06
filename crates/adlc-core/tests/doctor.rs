@@ -1912,6 +1912,41 @@ fn doctor_shows_the_human_gate_table_only_with_a_section() {
     );
 }
 
+#[test]
+fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_one() {
+    let root = scratch_repo("doctor-proxy-answers");
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    let note = adlc_core::doctor::PROXY_ANSWERS_NOTE;
+    for (gates, shown) in [
+        (r#"{"level":"standard"}"#, false),
+        (r#"{"proxyAnswers":"off"}"#, false),
+        (r#"{"proxyAnswers":"allowed"}"#, true),
+    ] {
+        std::fs::write(
+            root.join(".adlc/config.json"),
+            format!(r#"{{"humanGates":{gates}}}"#),
+        )
+        .unwrap();
+        let output = model_doctor(&root, &stub, false);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(text.contains(note), shown, "{gates}: {text}");
+        assert_eq!(
+            text.contains("human-gates proxyAnswers: allowed\n"),
+            shown,
+            "{gates}: {text}"
+        );
+    }
+    for text in [
+        "only the Claude Code adlc_next tool can send a proxy answer",
+        "with action answer and the proxy's name as proxy",
+        "The shell answer verb and the OpenCode tool cannot.",
+        "never approves, stops, grants, waives or delegates",
+    ] {
+        assert!(note.contains(text), "{text}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_warns_when_the_machine_lock_cannot_be_opened() {

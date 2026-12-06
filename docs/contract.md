@@ -5055,6 +5055,9 @@ effective human gate table after the static-check lines. Without the section, do
   a person settles the others`.
 - Each human gate prints `human-gate <gate>: <value>; decider <decider>; source <source>`.
 - Then lines for `paths`, `floorPaths` and the number of `grantKeys`, when set.
+- Where `proxyAnswers` is `allowed`, a `human-gates proxyAnswers: note:` line follows. It says that only the Claude Code
+  `adlc_next` tool can send a proxy answer, and that the shell `answer` verb and the OpenCode tool cannot (§12, "Proxy
+  answers").
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
 
 **Worktrees.** In a repository, doctor prints one `worktrees:` line after the human gate lines. It reports the managed
@@ -19477,7 +19480,18 @@ A recorded proxy answer is marked everywhere:
   decisions").
 
 The Claude Code `adlc_next` tool takes `proxy` for `answer` and sends `source: proxy` with it (§8). The OpenCode tool
-has no such field.
+has no such field. The shell `answer` verb takes no `source` and no `proxy`, so only the tool can send a proxy answer.
+
+The questions packet tells the agent how to send one. The core adds a note to the `instruction` only when all of these
+hold: the run is open and not an eval run, the step is `questions`, an open planner question remains, and the run's
+trusted base allows proxy answers.
+
+- Under Claude Code, the note names the tool action and its fields: `adlc_next` with action `answer`, `question`,
+  `text` and `proxy`. It says that the shell `answer` verb cannot send one, and that a proxy answer never approves,
+  stops, grants, waives or delegates.
+- Under another adapter, such as OpenCode, the note says that only the Claude Code tool can send one, and asks the agent
+  to relay each question to the owner.
+- The note changes no rule. The core checks each proxy answer as above.
 
 #### Reading the config of the run base
 

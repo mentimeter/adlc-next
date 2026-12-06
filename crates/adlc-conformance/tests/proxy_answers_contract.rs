@@ -25,6 +25,12 @@ fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
         "`status` lists it in `proxyAnswers`",
         "The `gate-record` of the closing statement counts it in `proxy`, apart from `person`",
         "The gate fails a run with a proxy answer when the trusted base does not allow proxy answers",
+        "The shell `answer` verb takes no `source` and no `proxy`, so only the tool can send a proxy answer.",
+        "The questions packet tells the agent how to send one.",
+        "the step is `questions`, an open planner question remains, and the run's\ntrusted base allows proxy answers.",
+        "the note names the tool action and its fields: `adlc_next` with action `answer`, `question`,\n  `text` and `proxy`.",
+        "only the Claude Code tool can send one, and asks the agent\n  to relay each question to the owner.",
+        "The note changes no rule.",
     ] {
         assert!(
             section.contains(text),
@@ -40,6 +46,13 @@ fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
     for id in ["gates.proxy-answers-allowed", "gates.proxy-answers-invalid"] {
         assert!(vectors.contains(&format!("\"id\":\"{id}\"")), "{id}");
     }
+    // Doctor says that only the tool sends a proxy answer.
+    assert!(contract.contains(
+        "Where `proxyAnswers` is `allowed`, a `human-gates proxyAnswers: note:` line follows."
+    ));
+    assert!(contract.contains(
+        "only the Claude Code\n  `adlc_next` tool can send a proxy answer, and that the shell `answer` verb and the OpenCode tool cannot"
+    ));
     // A proxy answer never counts as a person's at the gate.
     assert!(contract.contains("`proxy` counts proxy answers (§12, \"Proxy answers\")."));
     assert!(contract.contains("answered by a proxy, not a person"));

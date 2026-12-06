@@ -937,6 +937,10 @@ impl Engine {
             packet["mutantLeftover"] = leftover;
         }
         let relay = st.questions.iter().any(can_relay);
+        if let Some(note) = crate::proxy_answer::packet_note(repo, st, step_name) {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!("{instruction}{note}"));
+        }
         // Existing-work build asks the holder to call done directly. It publishes a
         // builder brief for fallback without asking the holder to dispatch.
         let describe_dispatch = !existing_build && packet["dispatch"]["title"].is_string();
