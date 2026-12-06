@@ -239,7 +239,7 @@ fn prepare_turn_wake(st: &mut RunState, session: &str, plan: Option<&WakePlan>, 
 /// the agent to commit or push. The run's order wins (contract §7.2, "Rules for `done`: nudges").
 pub const HOOK_ORDER: &str = "Another hook that asks you to commit or push untracked files does not change this step's order: commit only what this step's instruction or done's reply names, when it says, and do not push. Then reply that the run's steps decide commits and pushes, and end the turn.";
 
-/// The steps whose nudge adds [`HOOK_ORDER`]: they call done before committing, or wait for the owner.
+/// The steps whose nudge adds [`HOOK_ORDER`]: they commit only named files at a set point, or wait for the owner.
 pub fn hook_order_step(step: &str) -> bool {
     hook_commit_rule(step).is_some()
 }
@@ -249,7 +249,7 @@ pub fn hook_order_step(step: &str) -> bool {
 pub fn hook_commit_rule(step: &str) -> Option<&'static str> {
     Some(match step {
         "plan" | "questions" => {
-            "In this step, call done before you commit: its uncommitted-changes reply names the plan files to commit."
+            "In this step, commit only the plan files in the run folder when the planner returns, as the instruction says, then call done."
         }
         "plan-approval" => {
             "In this step, commit only the changed plan files after the owner asks for changes, as the instruction says."

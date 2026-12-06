@@ -93,7 +93,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null.
-Return without committing or calling done.
+Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
@@ -319,11 +319,11 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
 }
 
 /// The `questions` step instruction, which relays planner questions to the owner.
-pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. When the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. Call done before committing, so the core updates run fields first. Fix other refusals without committing and call done again. On uncommitted-changes, run its command from the repository root, then call done again. For the whole run folder, that command is `git add -- .adlc/changes/{run} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
+        Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. When the planner returns, commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/{run} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
         Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet asks a planner question instead, relay it and submit the owner's answer with answer, as at the questions step. The planner then links the answer before a new approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
@@ -1167,6 +1167,37 @@ pub(crate) mod tests {
         assert!(without_action.contains(early), "{without_action}");
     }
 
+    /// The planner returns uncommitted, and the `plan` and `questions` instructions have the
+    /// coordinator commit the plan files before `done`, which accepts only committed files.
+    #[test]
+    fn planning_instructions_commit_before_done() {
+        assert!(
+            BRIEF.contains("Return uncommitted; coordinator commits, calls done."),
+            "{BRIEF}"
+        );
+        let steps = table();
+        for id in ["plan", "questions"] {
+            let text = steps
+                .steps()
+                .iter()
+                .find(|step| step.id == id)
+                .unwrap()
+                .instruction_for(RUN);
+            assert!(!text.contains("before committing"), "{id}: {text}");
+            let commit = text
+                .find("When the planner returns, commit")
+                .unwrap_or_else(|| panic!("{id}: {text}"));
+            let done = text
+                .find("then call done.")
+                .unwrap_or_else(|| panic!("{id}: {text}"));
+            assert!(commit < done, "{id}: {text}");
+            assert!(
+                text.contains("git commit -m \"chore(plan): update plan files\""),
+                "{id}: {text}"
+            );
+        }
+    }
+
     /// The uncommitted-changes refusal of a planning step gives one command for its paths,
     /// and the guard of that step allows it.
     #[test]
@@ -1836,7 +1867,7 @@ pub(crate) mod tests {
             "filters reject `--`",
             "plain words for product managers",
             "Read the full request verbatim in",
-            "Return without committing or calling done",
+            "Return uncommitted; coordinator commits, calls done.",
             "Require Intent, Done when, Out of scope, Checks",
         ] {
             assert!(rendered.contains(text), "Missing {text}: {rendered}");
