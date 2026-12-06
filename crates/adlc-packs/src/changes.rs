@@ -388,7 +388,9 @@ fn base_attributes(top: &Path, base: &str, input: &[u8]) -> Result<Vec<u8>, Pack
 }
 
 fn base_blobs(top: &Path, base: &str) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, PackError> {
-    let tree = success(git(top, &["ls-tree", "-r", "-z", base])?)?;
+    // The signal reader already listed this tree in the same snapshot read.
+    let args = ["ls-tree", "-r", "-z", base];
+    let tree = adlc_evidence::reuse_object_output(top, &args, || success(git(top, &args)?))?;
     let mut blobs = BTreeMap::new();
     for entry in tree.split(|b| *b == 0).filter(|entry| !entry.is_empty()) {
         let tab = entry
