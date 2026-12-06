@@ -73,11 +73,13 @@ impl Dispatch {
             .map_or(("request", request, request_file), |input| {
                 (input.label, input.text.as_str(), input.file.as_path())
             });
-        let path = request_file.to_string_lossy();
+        let path = crate::path_text::run_path(request_file);
+        let path = path.to_string_lossy();
         let premortem = request_file.with_file_name(crate::premortem_step::ITEMS_FILE);
-        let template = fill(template, run)
-            .replace("{requestFile}", &path)
-            .replace("{premortemFile}", &premortem.to_string_lossy());
+        let template = fill(template, run).replace("{requestFile}", &path).replace(
+            "{premortemFile}",
+            &crate::path_text::run_path(&premortem).to_string_lossy(),
+        );
         // Insert the shape last: signal reasons are data, not placeholders.
         let render = |request: &str| {
             let brief = template
@@ -124,7 +126,10 @@ impl Dispatch {
 
 /// The brief line that names the team rules file of the run base (contract 11.2).
 pub(crate) fn team_rules_line(path: &Path) -> String {
-    format!("Team rules (run base): `{}`.", path.display())
+    format!(
+        "Team rules (run base): `{}`.",
+        crate::path_text::run_path(path).display()
+    )
 }
 
 /// The brief placeholder for the plan text limits that the spec checks enforce.
@@ -323,7 +328,7 @@ impl StepTable {
                     "This run has no recorded step table. It may have been started by an older binary.",
                     format!(
                         "If the run state is readable and open, ask the owner to stop it with `confirm` kind `stop` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Do not guess its step table.",
-                        run_dir.display()
+                        crate::path_text::run_path(run_dir).display()
                     ),
                 ));
             }
@@ -568,7 +573,7 @@ pub(crate) fn is_fixture_table(name: &str) -> bool {
 fn fixture_table_next(name: &str, run_dir: &Path) -> String {
     format!(
         "If the run state is readable and open, ask the owner to stop it with `confirm` kind `stop` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
-        run_dir.display()
+        crate::path_text::run_path(run_dir).display()
     )
 }
 

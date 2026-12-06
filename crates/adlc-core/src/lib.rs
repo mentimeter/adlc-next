@@ -51,6 +51,7 @@ mod mutation_explanations;
 mod named_issue;
 mod native_question;
 pub mod node_version;
+mod path_text;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;

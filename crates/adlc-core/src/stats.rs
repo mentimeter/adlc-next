@@ -126,6 +126,7 @@ fn parse_line(text: &str) -> Option<Line> {
 }
 
 fn bad_line(file: &Path, line: usize) -> Refusal {
+    let file = crate::path_text::run_path(file);
     Refusal::new(
         "stats-bad-spend",
         format!(

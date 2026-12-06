@@ -37,6 +37,20 @@ The contract also describes designed behaviour that the binary does not have yet
 
 A change with no signal adds nothing to the commit.
 
+#### Paths in text
+
+These rules apply to paths in text for the agent or the owner: refusals, briefs, plan hygiene lists and doctor
+lines. The helpers are in [`path_text.rs`](../crates/adlc-core/src/path_text.rs).
+
+- A relative path uses `/` between its parts on every platform, such as `.adlc/changes/<id>/notes/a.md`.
+- An absolute path is a root in platform form, then `/` and the part below the root. On Windows, a run file reads
+  `D:\work\repo/.git/adlc-next/runs/<id>/request.txt`.
+- The root of a path in a run folder is the folder that holds the Git common folder when that folder is `.git`.
+  Otherwise the root is the Git common folder. The root of a shell completion script is the folder that the setting
+  names, such as `XDG_CONFIG_HOME`.
+- A root that starts with `\\?\` keeps `\` in all of the path, because Windows reads `/` there as part of a name.
+- The text form changes no path check. Containment and matching use the platform path.
+
 ## 3. The ticket
 
 The ticket holds the machine data of a run, so that the spec stays clean prose. It is JSON, validated against a
