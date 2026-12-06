@@ -9568,6 +9568,8 @@ Each step gets at most three end-of-turn nudges, then the handover.
   of `done` names, does not push, and ends its turn.
 - That nudge also names the commit that the step allows. It says that the core puts the run branch on origin after
   `done` and at the certificate step (§9.1, "The run branch at done").
+- A subagent that the holder dispatched for the open step can still edit the working tree at a Claude Code stop. Then
+  the stop does not let such a hook win. See "A Claude Code stop while a subagent works" below.
 - `turn_ended_nudges_again_after_progress` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) checks the
   progress rule.
 
@@ -9787,6 +9789,28 @@ A subagent that never returns still reaches the owner:
 
 The pinning tests are in [`dispatch_wait.rs`](../crates/adlc-core/tests/dispatch_wait.rs) and the conformance vector
 `serve.turn-ended-waits-for-a-dispatched-subagent` in
+[`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
+
+#### Rules for `done`: a Claude Code stop while a subagent works
+
+A subagent works for the open step when the holder's planner or builder record runs, or when the holder's dispatch is
+outstanding (both are defined above). The subagent then owns the working tree. Another Stop hook can ask the agent to
+commit or push at the same stop, and a commit then takes half-finished output.
+
+A `turn-ended` request with `harness` `claude-code` from the holder, while such a subagent works:
+
+- Without `stopHookActive`, it nudges with the wait nudge above, then `The subagent may still be editing the working
+  tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide
+  commits and pushes, and done's reply names what to commit.` This applies to each such stop, not only the first.
+- With `stopHookActive` set, it stays silent, so the agent can end its turn and wait.
+- It adds no try and spends no nudge. The reply carries `wakeAfterMs` as above.
+
+Turn ends from other harnesses keep the rules above. A stop outside a run, or after the subagent returns, is unchanged.
+The pinning tests are `claude_code_stop_while_child_runs_says_to_wait_not_to_commit` in
+[`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs),
+`a_claude_code_stop_while_the_subagent_works_says_to_wait_not_to_commit` in
+[`dispatch_wait.rs`](../crates/adlc-core/tests/dispatch_wait.rs) and the conformance vector
+`serve.turn-ended-claude-code-holds-commits-while-a-subagent-works` in
 [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
 
 #### Rules for `done`: mutation progress

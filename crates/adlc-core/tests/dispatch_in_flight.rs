@@ -8,6 +8,9 @@ use adlc_core::{
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
+/// What a Claude Code stop says while the child works.
+const HOLD: &str = "A subagent you dispatched is still working. To wait for it, end your turn now: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done. The subagent may still be editing the working tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide commits and pushes, and done's reply names what to commit.";
+
 fn planner(_: &CheckCtx) -> Option<Dispatch> {
     Some(Dispatch {
         role: "planner".into(),
@@ -1542,4 +1545,64 @@ fn another_holders_live_record_does_not_hold_back_the_handover() {
         "{reply}"
     );
     assert_eq!(f.question_text(), plain_handover(f.step));
+}
+
+#[test]
+fn claude_code_stop_while_child_runs_says_to_wait_not_to_commit() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::new(role);
+        f.tool("holder", None, "subagent");
+        f.tool("child", Some("holder"), "read");
+        // The first stop of a turn: another Stop hook may ask for a commit at the same time.
+        for _ in 0..2 {
+            let stop = f.ask("holder", "turn-ended", json!({"harness":"claude-code"}));
+            assert_eq!(stop["nudge"], HOLD, "{stop}");
+            assert!(stop["wakeAfterMs"].is_number(), "{stop}");
+            // The stop after that block passes, so the agent ends its turn and waits.
+            let blocked = f.ask(
+                "holder",
+                "turn-ended",
+                json!({"harness":"claude-code","stopHookActive":true}),
+            );
+            assert!(blocked["nudge"].is_null(), "{blocked}");
+            assert!(blocked["wakeAfterMs"].is_number(), "{blocked}");
+        }
+        // Another harness keeps the silent turn end.
+        let other = f.ask("holder", "turn-ended", json!({}));
+        assert!(other["nudge"].is_null(), "{other}");
+        assert_eq!(f.flail(), 0);
+        let st = state::load(&git::discover(&f.path).unwrap().common_dir, &f.run).unwrap();
+        assert!(st.nudges.is_empty(), "{:?}", st.nudges);
+        // Once the child returns, the stop nudges for the step as before.
+        f.ask("child", "turn-ended", json!({}));
+        let after = f.ask("holder", "turn-ended", json!({"harness":"claude-code"}));
+        let nudge = after["nudge"].as_str().unwrap();
+        assert!(nudge.contains(f.step), "{after}");
+        assert!(!nudge.contains("do not commit, stash or push"), "{after}");
+    }
+}
+
+#[test]
+fn claude_code_stop_outside_a_run_stays_silent() {
+    let scratch = support::scratch_repo("no-run");
+    let engine = Engine::new(
+        scratch.path.clone(),
+        StepTable::new(vec![Step {
+            id: "draft",
+            instruction: "Dispatch.",
+            may_write: &["**"],
+            why: "Test dispatch.",
+            check,
+            dispatch: Some(planner),
+        }])
+        .unwrap(),
+    );
+    for active in [false, true] {
+        let stop = support::handle(
+            &engine,
+            &json!({"op":"turn-ended","session":"holder","harness":"claude-code","stopHookActive":active}),
+        );
+        assert_eq!(stop["ok"], true, "{stop}");
+        assert!(stop["nudge"].is_null(), "{stop}");
+    }
 }
