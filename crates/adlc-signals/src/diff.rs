@@ -15,6 +15,28 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
     diff_between_matching(top, base, head, |_| true)
 }
 
+/// One git read of committed objects for [`diff_between_matching`].
+fn read_committed(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    let out = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(top)
+            .map_err(io::Error::other)?
+            // Keep this pure reader's tracing behavior: callers trace the gate
+            // and evidence commands, not every blob read used by signal rules.
+            .env_remove("GIT_TRACE2_EVENT")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .arg("--work-tree")
+            .arg(top)
+            .args(args),
+        &[],
+    )?;
+    if !out.status.success() {
+        return Err(io::Error::other(
+            "Cannot read committed diff objects; fetch the missing objects for the base and head, then retry.",
+        ));
+    }
+    Ok(out.stdout)
+}
+
 /// Filters committed paths before opening their blobs. Renames are read as a
 /// deletion at the old path and an addition at the new path.
 pub fn diff_between_matching(
@@ -25,25 +47,10 @@ pub fn diff_between_matching(
 ) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
+    // Each read names objects by full id once `base` and `head` are full ids,
+    // so one request reads the same committed diff once.
     let read = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let out = adlc_evidence::git_output(
-            adlc_evidence::git_read_command(top)
-                .map_err(io::Error::other)?
-                // Keep this pure reader's tracing behavior: callers trace the gate
-                // and evidence commands, not every blob read used by signal rules.
-                .env_remove("GIT_TRACE2_EVENT")
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .arg("--work-tree")
-                .arg(top)
-                .args(args),
-            &[],
-        )?;
-        if !out.status.success() {
-            return Err(io::Error::other(
-                "Cannot read committed diff objects; fetch the missing objects for the base and head, then retry.",
-            ));
-        }
-        Ok(out.stdout)
+        adlc_evidence::reuse_object_output(top, args, || read_committed(top, args))
     };
     let base = String::from_utf8(read(&[
         "rev-parse",
@@ -422,6 +429,18 @@ impl Git {
     }
 
     fn run_input(&self, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
+        // One snapshot reads the base tree several times. A read of an object by
+        // full id gives the same bytes each time, so a request reads it once.
+        // A disposable reader with its own object store always reads again.
+        if input.is_none() && self.objects.is_none() {
+            return adlc_evidence::reuse_object_output(&self.top, args, || {
+                self.run_uncached(args, None)
+            });
+        }
+        self.run_uncached(args, input)
+    }
+
+    fn run_uncached(&self, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
         let out = self.output_input(args, input)?;
         if !out.status.success() {
             return Err(self.context(args, &String::from_utf8_lossy(&out.stderr)));
@@ -1113,11 +1132,9 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     // Git treats gitlinks as opaque even when there is no nested repository.
     // Inspect both base and index links, since either can conceal plain files.
     let mut plain_links = HashSet::new();
-    for args in [
-        vec!["ls-tree", "-r", "-z", base],
-        vec!["ls-files", "--stage", "-z"],
-    ] {
-        let entries = git(&args)?;
+    // The index listing read above serves again: this reader never writes the index.
+    let base_entries = git(&["ls-tree", "-r", "-z", base])?;
+    for entries in [base_entries.as_slice(), staged.as_slice()] {
         for entry in entries
             .split(|b| *b == 0)
             .filter(|b| b.starts_with(b"160000 "))

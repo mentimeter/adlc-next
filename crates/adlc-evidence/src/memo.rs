@@ -19,6 +19,9 @@ pub(crate) struct SubjectKey {
 struct Memo {
     depth: usize,
     reads: HashMap<Key, Vec<u8>>,
+    /// Outputs of reuse_object_output. Like batch object bytes, they outlive a
+    /// check boundary and a program start: they name an object by full id.
+    outputs: HashMap<Key, Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
     commits: HashSet<(PathBuf, String)>,
     diffs: HashMap<DiffKey, Vec<u8>>,
@@ -39,6 +42,7 @@ impl Drop for Scope {
             memo.depth -= 1;
             if memo.depth == 0 {
                 memo.reads.clear();
+                memo.outputs.clear();
                 memo.subjects.clear();
                 memo.commits.clear();
                 memo.diffs.clear();
@@ -264,6 +268,75 @@ pub(crate) fn insert_diff(key: DiffKey, bytes: Vec<u8>) {
     MEMO.with_borrow_mut(|memo| memo.diffs.insert(key, bytes));
 }
 
+/// The raw diff of two committed trees, as `adlc_signals::diff_between` reads it.
+const TREE_DIFF: [&str; 8] = [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--ignore-submodules=none",
+    "--raw",
+    "--no-abbrev",
+    "-z",
+];
+
+/// The key of a read whose output depends only on objects that it names by full id.
+fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
+    if !active() {
+        return None;
+    }
+    let peeled = |spec: &str| {
+        spec.strip_suffix("^{tree}")
+            .or_else(|| spec.strip_suffix("^{commit}"))
+            .map(str::to_owned)
+    };
+    let oids: Vec<String> = match args {
+        ["cat-file", "commit" | "blob", oid]
+        | ["ls-tree", "-z", oid]
+        | ["ls-tree", "-r", "-z", oid]
+        | ["--literal-pathspecs", "ls-tree", "-l", "-z", oid, "--", _] => vec![(*oid).into()],
+        ["rev-parse", "--verify", spec] | ["rev-parse", "--verify", "--end-of-options", spec] => {
+            vec![peeled(spec)?]
+        }
+        [diff @ .., from, to, "--"] if *diff == TREE_DIFF => vec![(*from).into(), (*to).into()],
+        _ => return None,
+    };
+    if !oids.iter().all(|oid| crate::object_id(oid)) {
+        return None;
+    }
+    Some((
+        repo.to_path_buf(),
+        args.iter().map(|s| s.to_string()).collect(),
+    ))
+}
+
+/// Runs a git read once per request scope when its output depends only on
+/// objects that it names by full id: a blob, commit or tree listing, a tree or
+/// commit id peeled from a full id, and the raw diff of two full ids. Other
+/// reads, and reads outside a scope, always run. Git reads these without
+/// replace objects, so, like the batch's object bytes, the output stays for the
+/// whole request, across check boundaries and program starts. A failed read is
+/// not kept. `repo` is the folder that the read runs in, with the repository's
+/// own object store.
+pub fn reuse_object_output<E>(
+    repo: &Path,
+    args: &[&str],
+    read: impl FnOnce() -> Result<Vec<u8>, E>,
+) -> Result<Vec<u8>, E> {
+    let key = output_key(repo, args);
+    if let Some(bytes) = key
+        .as_ref()
+        .and_then(|key| MEMO.with_borrow(|memo| memo.outputs.get(key).cloned()))
+    {
+        return Ok(bytes);
+    }
+    let bytes = read()?;
+    if let Some(key) = key {
+        MEMO.with_borrow_mut(|memo| memo.outputs.insert(key, bytes.clone()));
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {
     MEMO.with_borrow(|memo| memo.reads.get(key).cloned())
 }
@@ -387,5 +460,112 @@ mod tests {
             let other = key(Path::new("other"), &["cat-file", "commit", &oid], &[]).unwrap();
             assert!(get(&other).is_none());
         });
+    }
+
+    /// Reads `args` through the memo and returns whether git would have run.
+    fn ran(repo: &Path, args: &[&str]) -> bool {
+        let mut ran = false;
+        reuse_object_output(repo, args, || {
+            ran = true;
+            Ok::<_, ()>(b"synthetic output".to_vec())
+        })
+        .unwrap();
+        ran
+    }
+
+    #[test]
+    fn object_outputs_need_full_ids_and_outlive_resets_but_not_the_request() {
+        let repo = Path::new("synthetic");
+        let oid = "a".repeat(40);
+        let to = "b".repeat(40);
+        let tree = format!("{oid}^{{tree}}");
+        let commit = format!("{oid}^{{commit}}");
+        let diff = |from: &str, to: &str| -> Vec<String> {
+            TREE_DIFF
+                .iter()
+                .map(|arg| (*arg).to_string())
+                .chain([from.to_string(), to.to_string(), "--".to_string()])
+                .collect()
+        };
+        let listing = ["ls-tree", "-r", "-z", oid.as_str()];
+        assert!(
+            ran(repo, &listing) && ran(repo, &listing),
+            "no request: always read"
+        );
+        reuse_object_reads(|| {
+            for width in [40, 64] {
+                let oid = "c".repeat(width);
+                let other = "d".repeat(width);
+                let tree = format!("{oid}^{{tree}}");
+                let path = ".adlc/config.json";
+                let diff = diff(&oid, &other);
+                let diff: Vec<&str> = diff.iter().map(String::as_str).collect();
+                for args in [
+                    vec!["cat-file", "blob", &oid],
+                    vec!["cat-file", "commit", &oid],
+                    vec!["ls-tree", "-z", &oid],
+                    vec!["ls-tree", "-r", "-z", &oid],
+                    vec![
+                        "--literal-pathspecs",
+                        "ls-tree",
+                        "-l",
+                        "-z",
+                        &oid,
+                        "--",
+                        path,
+                    ],
+                    vec!["rev-parse", "--verify", &tree],
+                    vec!["rev-parse", "--verify", "--end-of-options", &tree],
+                    diff,
+                ] {
+                    assert!(ran(repo, &args), "{args:?} first read");
+                    assert!(!ran(repo, &args), "{args:?} must be kept");
+                    reset_request_reads();
+                    check_boundary(|| assert!(!ran(repo, &args), "{args:?} must outlive resets"));
+                    assert!(ran(Path::new("other"), &args), "{args:?} other repository");
+                }
+            }
+            let head_diff = diff(&oid, "HEAD");
+            let extra_diff = [diff(&oid, &to), vec!["path".into()]].concat();
+            for args in [
+                vec!["cat-file", "blob", "HEAD"],
+                vec!["cat-file", "blob", &format!("{oid}:path")],
+                vec!["ls-tree", "-z", "HEAD"],
+                vec!["ls-tree", "-r", "-z", "refs/heads/main"],
+                vec!["ls-tree", "-r", "-z", &"a".repeat(39)],
+                vec!["ls-tree", "-r", "-z", &"A".repeat(40)],
+                vec!["ls-tree", "-r", "-z", "--name-only", &oid],
+                vec![
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-l",
+                    "-z",
+                    "HEAD",
+                    "--",
+                    "path",
+                ],
+                vec!["rev-parse", "--verify", "HEAD^{tree}"],
+                vec!["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
+                vec!["rev-parse", "--verify", &oid],
+                vec!["rev-parse", &tree],
+                vec!["rev-parse", "--verify", &format!("{oid}^{{blob}}")],
+                head_diff.iter().map(String::as_str).collect(),
+                extra_diff.iter().map(String::as_str).collect(),
+                vec!["ls-files", "--stage", "-z"],
+            ] {
+                assert!(ran(repo, &args), "{args:?} first read");
+                assert!(ran(repo, &args), "{args:?} must read again");
+            }
+            let commit = ["rev-parse", "--verify", "--end-of-options", commit.as_str()];
+            assert!(ran(repo, &commit) && !ran(repo, &commit));
+            // A failed read is not kept.
+            let failed = ["cat-file", "blob", to.as_str()];
+            assert!(reuse_object_output(repo, &failed, || Err::<Vec<u8>, _>("synthetic")).is_err());
+            assert!(ran(repo, &failed) && !ran(repo, &failed));
+            std::thread::scope(|scope| {
+                scope.spawn(|| reuse_object_reads(|| assert!(ran(repo, &failed))));
+            });
+        });
+        reuse_object_reads(|| assert!(ran(repo, &listing), "a new request reads again"));
     }
 }
