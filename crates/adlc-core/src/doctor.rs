@@ -1808,6 +1808,24 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
         }
+        let node = node_minimum(&repo.top).map(|minimum| {
+            let found = match tool_probes.iter().find(|(name, _)| name == "node") {
+                Some((_, Probe::Version(version))) => {
+                    crate::node_version::Found::Version(version.clone())
+                }
+                Some((_, Probe::NotRun)) => crate::node_version::Found::NotRun,
+                _ if lookup.find("node").is_err() => crate::node_version::Found::Absent,
+                _ => crate::node_version::Found::NoAnswer,
+            };
+            (minimum, found)
+        });
+        if let Some((minimum, found)) = &node {
+            writeln!(out, "{}", crate::node_version::line(*minimum, found))?;
+        } else if let Some(crate::node_version::Requirement::Unreadable(raw)) =
+            node_requirement(&repo.top)
+        {
+            writeln!(out, "{}", crate::node_version::unreadable_line(&raw))?;
+        }
         for line in external_pack_lines(&repo.top) {
             writeln!(out, "{line}")?;
         }
@@ -1820,6 +1838,11 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             Err(error) => writeln!(out, "static-check: warning: {error}")?,
         }
         if runs.base_tests {
+            if let Some((minimum, found)) = &node
+                && let Some(line) = base_tests_node_line(*minimum, found, lookup.find("node").ok())
+            {
+                writeln!(out, "{line}")?;
+            }
             crate::base_tests::doctor(repo, out)?;
         }
         let claude_code =
@@ -1917,6 +1940,10 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
             }
         }
     }
+    // The `node` line needs the version of `node` too, when the tests ask for one.
+    if top.and_then(node_minimum).is_some() && !programs.iter().any(|name| name == "node") {
+        programs.push("node".into());
+    }
     std::thread::scope(|scope| {
         let git = scope.spawn(move || {
             git.and_then(|mut git| {
@@ -1943,6 +1970,46 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
                 .collect(),
         )
     })
+}
+
+/// What `engines.node` in the root `package.json` of the repository at `top` asks for. `None`
+/// when the file is missing or asks for no Node version.
+fn node_requirement(top: &Path) -> Option<crate::node_version::Requirement> {
+    let text = adlc_paths::config::read_regular_to_string(&top.join("package.json")).ok()?;
+    crate::node_version::requirement(&text)
+}
+
+/// The Node major version that the tests of the repository at `top` need, when doctor can read it.
+fn node_minimum(top: &Path) -> Option<u64> {
+    match node_requirement(top)? {
+        crate::node_version::Requirement::Major(major) => Some(major),
+        crate::node_version::Requirement::Unreadable(_) => None,
+    }
+}
+
+/// The base test run's Node warning, with the newer Node installs that doctor finds in the usual
+/// install folders. Doctor looks for them only when the `node` on PATH is too old.
+fn base_tests_node_line(
+    minimum: u64,
+    found: &crate::node_version::Found,
+    on_path: Option<PathBuf>,
+) -> Option<String> {
+    use crate::node_version as node;
+    // Without a too-old version there is nothing to say, so doctor runs no probe.
+    node::base_tests_line(minimum, found, &[])?;
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    let candidates = node::candidates(&node::install_patterns(home.as_deref()));
+    let newer = node::newer_installs(candidates, on_path.as_deref(), minimum, |path| {
+        let mut command = std::process::Command::new(path);
+        command.arg("--version");
+        if let Some(folder) = path.parent() {
+            command.current_dir(folder);
+        }
+        first_line_within(command, node::PROBE_LIMIT)
+    });
+    node::base_tests_line(minimum, found, &newer)
 }
 
 /// Whether `opencode` is an executable file in a PATH folder.
