@@ -352,7 +352,9 @@ fn planning_dirty_handover_contract() {
 
 /// Contract 7.2: the `plan` packet names the add-and-commit command for the run folder up
 /// front. It is the command the `uncommitted-changes` refusal gives, with the run folder in
-/// place of the listed paths, and it commits the plan files so that `done` passes.
+/// place of the listed paths, and it commits the plan files so that `done` passes. An agent
+/// that calls `done` before it commits gets that refusal; the plan files never count
+/// uncommitted. `plan_brief_commit_order_contract` checks the commit-first order.
 #[test]
 fn plan_packet_commit_command_contract() {
     let Some(bin) = core::bin_or_skip("plan_packet_commit_command_contract") else {

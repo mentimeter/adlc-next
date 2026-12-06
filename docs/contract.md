@@ -10013,7 +10013,7 @@ content and never commits plan files for the agent, so an uncommitted or uncheck
 - An agent that calls `done` before it commits gets the `uncommitted-changes` refusal above, with no try spent.
 
 The pinning tests are `plan_step_that_follows_the_brief_passes_done_first` and
-`coordinator_checks_before_the_single_plan_commit` in
+`coordinator_commits_before_each_plan_done` in
 [`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs), and `plan_brief_commit_order_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
 
