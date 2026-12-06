@@ -9996,18 +9996,26 @@ Ticket bytes:
 - Equal values keep the planner's bytes, and the core seals those bytes.
 - The brief's ticket shape holds the core's current run fields.
 
-The commit flow for a new plan:
+The commit flow for a new plan, and for the planner's answer links at `questions`:
 
-1. The planner returns without committing.
-2. The agent calls `done`.
-3. On `uncommitted-changes`, the agent commits the resulting files.
-4. The agent calls `done` again.
+1. The planner returns without committing. The planner brief says that the coordinator commits, then calls `done`.
+2. The agent commits the plan files with the command that the step instruction names.
+3. The agent calls `done`. A draft that keeps the run fields of the brief's ticket shape passes on this first call.
+4. If the core updated run fields, `done` refuses `uncommitted-changes`. The agent commits the listed files and calls
+   `done` again.
 
-This lets the agent make one initial plan commit, even when the core updates run fields.
+The agent commits before `done` because `done` accepts only committed plan files. The core verifies the committed
+content and never commits plan files for the agent, so an uncommitted or unchecked file never counts.
 
+- After a refusal of the step check, the agent fixes the plan files, commits them and calls `done` again.
 - The workflow never amends a pushed or unrelated commit.
 - A later owner decision or plan revision may need its own commit.
-- A committed draft that keeps the supplied fields can still pass on its first `done`.
+- An agent that calls `done` before it commits gets the `uncommitted-changes` refusal above, with no try spent.
+
+The pinning tests are `plan_step_that_follows_the_brief_passes_done_first` and
+`coordinator_checks_before_the_single_plan_commit` in
+[`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs), and `plan_brief_commit_order_contract` in
+[`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
 
 The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
 `planning_dirty_counted_try_resets_marker`, `planning_dirty_normal_commit_then_pass_is_free`,

@@ -436,6 +436,84 @@ fn plan_packet_commit_command_contract() {
     assert_ne!(passed["step"], "plan", "{passed}");
 }
 
+/// Contract 7.2, "The commit flow for a new plan": the planner brief and the `plan`
+/// instruction both say that the coordinator commits before `done`. A coordinator that
+/// commits the planner's files with the packet's command passes `done` on the first call.
+#[test]
+fn plan_brief_commit_order_contract() {
+    let Some(bin) = core::bin_or_skip("plan_brief_commit_order_contract") else {
+        return;
+    };
+    let repo = fixture::Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let mut id = 0;
+    let started = ask(
+        &mut serve,
+        &mut id,
+        "start",
+        json!({"request":"Export synthetic rows"}),
+    );
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap();
+    let folder = format!(".adlc/changes/{run}");
+    let brief = started["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        brief.contains("Return uncommitted; coordinator commits, calls done."),
+        "{brief}"
+    );
+    let instruction = started["instruction"].as_str().unwrap();
+    let commit_at = instruction
+        .find("When the planner returns, commit the run folder")
+        .unwrap_or_else(|| panic!("{instruction}"));
+    let done_at = instruction
+        .find("then call done")
+        .unwrap_or_else(|| panic!("{instruction}"));
+    assert!(commit_at < done_at, "{instruction}");
+    let packet_command = instruction
+        .split("For the whole run folder, that command is `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .unwrap_or_else(|| panic!("no commit command in the plan packet: {instruction}"))
+        .to_owned();
+    // The planner fills the brief's ticket shape and keeps its run fields.
+    let start = brief.find("{\"schema\"").expect("inline ticket shape");
+    let mut ticket: Value = serde_json::Deserializer::from_str(&brief[start..])
+        .into_iter::<Value>()
+        .next()
+        .unwrap()
+        .unwrap();
+    ticket["title"] = json!("Synthetic plan");
+    ticket["request"]["text"] = json!("Export synthetic rows");
+    ticket["scope"] = json!(["src/**"]);
+    let change = repo.0.join(&folder);
+    std::fs::create_dir_all(&change).unwrap();
+    std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+    )
+    .unwrap();
+    let out = std::process::Command::new("sh")
+        .current_dir(&repo.0)
+        .args(["-c", &packet_command])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{packet_command}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let passed = ask(&mut serve, &mut id, "done", json!({}));
+    assert_eq!(passed["ok"], true, "{passed}");
+    assert_ne!(passed["step"], "plan", "{passed}");
+}
+
 /// Contract 7.2: a plan-rules refusal with only new problems adds no try, at
 /// most three times for each step. The handover lists each problem with its fix.
 #[test]
