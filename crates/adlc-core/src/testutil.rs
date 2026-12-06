@@ -56,22 +56,6 @@ pub fn temp_dir(label: &str) -> Scratch {
     Scratch::temp(label)
 }
 
-/// Report a Windows test that cannot run because the volume of `folder` makes no short 8.3
-/// names. GitHub-hosted runners make them, so there the test fails instead.
-#[cfg(windows)]
-pub fn skip_without_short_names(folder: &std::path::Path) {
-    let hosted = std::env::var("RUNNER_ENVIRONMENT").is_ok_and(|kind| kind == "github-hosted");
-    assert!(
-        !hosted,
-        "The volume of {} makes no short 8.3 names, but GitHub-hosted runners make them. Check the runner's temporary folder.",
-        folder.display()
-    );
-    eprintln!(
-        "SKIP: the volume of {} makes no short 8.3 names, so the short-name check did not run.",
-        folder.display()
-    );
-}
-
 /// A new git repository with no commit in it.
 pub fn temp_repo(label: &str) -> Scratch {
     let dir = temp_dir(label);

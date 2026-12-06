@@ -944,7 +944,7 @@ fn plain_path_risk(
             error,
             PathError::DriveRelative { .. }
                 | PathError::ShortName { .. }
-                | PathError::LocalShare { .. }
+                | PathError::NetworkPath { .. }
         ) {
             return Some(error.to_string());
         }

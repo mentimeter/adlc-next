@@ -1885,7 +1885,7 @@ mod tests {
         let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
         std::fs::create_dir_all(top.join(".git/adlc-next/claude-code")).unwrap();
         if !top.join(".git/ADLC-N~1").is_dir() {
-            crate::testutil::skip_without_short_names(&top);
+            adlc_paths::normalise::short_names::skip_without_short_names(&top);
             return;
         }
         let record = ".git/ADLC-N~1/claude-code/6f74686572.json";
@@ -1917,21 +1917,38 @@ mod tests {
                 format!(r"C:\Users\RunnerAdmin\REPO\{folder}\x.json"),
                 format!(r"C:\Users\other\..\runneradmin\repo\{folder}\x.json"),
                 format!(r"\\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\server\share\{folder}\x.json"),
+                format!(r"\\.\C:\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\C:\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\UNC\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\.\UNC\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\GLOBALROOT\Device\HarddiskVolume1\{folder}\x.json"),
+                format!("/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("/cygdrive/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("/mnt/c/Users/runneradmin/repo/{folder}/x.json"),
                 format!("{folder}/x.json"),
             ] {
                 assert!(writes(path.clone()), "{path}");
             }
-            let shell =
-                json!({"command": format!("echo x > C:/USERS/runneradmin/repo/{folder}/x.json")});
-            assert!(
-                writes_guarded_folder(root, parent, folder, "bash", &shell),
-                "{folder}"
-            );
+            for command in [
+                format!("echo x > C:/USERS/runneradmin/repo/{folder}/x.json"),
+                format!("echo x > /c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("echo x > /C/users/RunnerAdmin/repo/{folder}/x.json"),
+                format!("echo x > /cygdrive/c/Users/runneradmin/repo/{folder}/x.json"),
+            ] {
+                let shell = json!({ "command": command });
+                assert!(
+                    writes_guarded_folder(root, parent, folder, "bash", &shell),
+                    "{command}"
+                );
+            }
             for path in [
                 format!(r"{root}\notes.txt"),
                 format!(r"C:\Users\runneradmin\other\{folder}\x.json"),
                 format!(r"D:\Users\runneradmin\repo\{folder}\x.json"),
-                format!(r"\\server\share\{folder}\x.json"),
+                format!("/c/Users/runneradmin/other/{folder}/x.json"),
+                format!("/d/Users/runneradmin/repo/{folder}/x.json"),
+                "/c/Users/runneradmin/notes.txt".to_string(),
                 "notes.txt".to_string(),
             ] {
                 assert!(!writes(path.clone()), "{path}");

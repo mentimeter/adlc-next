@@ -15129,6 +15129,7 @@ Letter case:
 - A root on a case-insensitive file system, such as the macOS default, folds ASCII letter case the same way.
 - The core does not fold other Unicode case and normalisation differences. The gate's frozen-file check still covers
   them.
+- The checks that hold when no run is open do not fold them either.
 
 On a Windows root, the core denies any unquoted `\` escape in a shell command. Bash and cmd read it differently.
 
@@ -15147,9 +15148,12 @@ Short names: on a Windows host, a file or folder can also have a short 8.3 name,
   This includes the checks that hold when no run is open.
 - Other hosts do not look up short names.
 
-With a Windows root, a network path that can reach a local drive is unproven. Such a path names this machine
-(`localhost`, a `127.` address, `::1` or the computer's name), or an administrative share such as `C$`. The guard
-denies a write to it, also when no run is open.
+With a Windows root, a network path (`\\server\share\...`) or a device path (`\\?\...` or `\\.\...`) that is not
+inside the root is unproven. The guard denies a write to it, also when no run is open.
+
+With a Windows root, Git Bash reads a rooted path such as `/c/x`, `/cygdrive/c/x` or `/mnt/c/x` as the drive path
+`C:/x`. Other programs read it as `\c\x` on the current drive. When the drive path is inside the root, the guard denies
+the write and names the drive path.
 
 Known gaps: on a Windows host, the core does not follow existing links on disk at all. A short name without `~`, which
 only an administrator can set, and alternate data streams (`name::$DATA`) are known gaps too.

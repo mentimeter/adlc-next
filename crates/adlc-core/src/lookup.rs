@@ -788,7 +788,7 @@ mod tests {
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         std::fs::create_dir_all(top.join(".git/adlc-next/judge")).unwrap();
         if !top.join(".git/ADLC-N~1").is_dir() {
-            crate::testutil::skip_without_short_names(&top);
+            adlc_paths::normalise::short_names::skip_without_short_names(&top);
             return;
         }
         let packet = ".git/ADLC-N~1/judge/0123456789abcdef.txt";

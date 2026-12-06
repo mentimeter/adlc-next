@@ -8,10 +8,8 @@
 //! - Only a part that holds `~` is looked up. A part that does not exist keeps its text.
 //! - When a part with `~` exists, or may exist, but the lookup fails, the result is an
 //!   error. Callers treat the path as unproven, never as outside and allowed.
-//! - On other hosts, [`long_spelling`] changes nothing, unless a test sets a model disk
-//!   with [`with_model_disk`].
-
-use std::cell::RefCell;
+//! - On other hosts, [`long_spelling`] changes nothing. Tests can set a model disk with
+//!   `with_model_disk` (the `model-disk` feature).
 
 /// The answer of one lookup of a path whose last part holds `~`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +31,7 @@ pub struct Unproven;
 /// always `None`.
 pub fn long_spelling(path: &str) -> Result<Option<String>, Unproven> {
     let path = path.replace('\\', "/");
+    #[cfg(any(test, feature = "model-disk"))]
     if let Some(answer) =
         MODEL.with(|model| Some(expand_with(&path, &mut **model.borrow_mut().as_mut()?)))
     {
@@ -44,19 +43,22 @@ pub fn long_spelling(path: &str) -> Result<Option<String>, Unproven> {
     }
     #[cfg(not(windows))]
     {
+        let _ = path;
         Ok(None)
     }
 }
 
+#[cfg(any(test, feature = "model-disk"))]
 type ModelDisk = Box<dyn FnMut(&str) -> Lookup>;
 
+#[cfg(any(test, feature = "model-disk"))]
 thread_local! {
-    static MODEL: RefCell<Option<ModelDisk>> = const { RefCell::new(None) };
+    static MODEL: std::cell::RefCell<Option<ModelDisk>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Run `run` with `disk` in place of the host's lookup, on this thread only. Tests use it to
-/// check the fail-closed answers on any host. Production code never calls it.
-#[doc(hidden)]
+/// check the fail-closed answers on any host. Only test builds have it.
+#[cfg(any(test, feature = "model-disk"))]
 pub fn with_model_disk<R>(
     disk: impl FnMut(&str) -> Lookup + 'static,
     run: impl FnOnce() -> R,
@@ -74,6 +76,8 @@ pub fn with_model_disk<R>(
 
 /// [`long_spelling`] with the lookup given. `path` uses `/` between parts. The drive
 /// (`C:`) or share (`//server/share`) keeps its text.
+// Normal builds on other hosts never look names up.
+#[cfg_attr(not(any(windows, test, feature = "model-disk")), allow(dead_code))]
 pub(crate) fn expand_with(
     path: &str,
     lookup: &mut dyn FnMut(&str) -> Lookup,
@@ -127,6 +131,8 @@ pub(crate) fn expand_with(
 
 /// Split `C:/a/b` into `C:` and `/a/b`, and `//server/share/a` into `//server/share` and
 /// `/a`. A path without a drive or share has no prefix.
+// Normal builds on other hosts never look names up.
+#[cfg_attr(not(any(windows, test, feature = "model-disk")), allow(dead_code))]
 fn split_prefix(path: &str) -> Option<(&str, &str)> {
     let bytes = path.as_bytes();
     if bytes.len() >= 2
@@ -220,8 +226,8 @@ unsafe extern "system" {
 
 /// Report a Windows test that cannot run because the volume of `folder` makes no short
 /// names. GitHub-hosted runners make them, so there the test fails instead.
-#[cfg(all(test, windows))]
-pub(crate) fn skip_without_short_names(folder: &std::path::Path) {
+#[cfg(all(windows, any(test, feature = "model-disk")))]
+pub fn skip_without_short_names(folder: &std::path::Path) {
     let hosted = std::env::var("RUNNER_ENVIRONMENT").is_ok_and(|kind| kind == "github-hosted");
     assert!(
         !hosted,

@@ -15,13 +15,14 @@ pub mod short_names;
 pub const SHORT_NAME_UNPROVEN: &str =
     "has a part with `~` that the core cannot spell with its long Windows name";
 
-/// The text of a [`PathError::LocalShare`] denial. Guards treat it as [`SHORT_NAME_UNPROVEN`].
-pub const LOCAL_SHARE_UNPROVEN: &str = "names a local drive or an administrative share through a network path, so the core cannot place it";
+/// The text of a [`PathError::NetworkPath`] denial. Guards treat it as [`SHORT_NAME_UNPROVEN`].
+pub const NETWORK_PATH_UNPROVEN: &str =
+    "is a network or device path that the core cannot place inside the repository";
 
 /// Whether a denial `reason` says that the core cannot place a path. A guard that acts only on
 /// a named protected path acts on such a path too, so it fails closed.
 pub fn unproven_place(reason: &str) -> bool {
-    reason.contains(SHORT_NAME_UNPROVEN) || reason.contains(LOCAL_SHARE_UNPROVEN)
+    reason.contains(SHORT_NAME_UNPROVEN) || reason.contains(NETWORK_PATH_UNPROVEN)
 }
 
 /// Why a path cannot be made relative to the root.
@@ -37,9 +38,13 @@ pub enum PathError {
     DriveRelative { raw: String },
     /// A part with `~` may be a Windows short name, and the host cannot spell it in full.
     ShortName { raw: String },
-    /// A Windows network path names this machine or an administrative (`$`) share, so it
-    /// may reach any local drive.
-    LocalShare { raw: String },
+    /// With a Windows root, a network path (`\\server\share`) or a device path (`\\?\`,
+    /// `\\.\`) that is not inside the root. It may reach any drive, this one too.
+    NetworkPath { raw: String },
+    /// With a Windows root, a rooted path such as `/c/x`. Git Bash reads it as the drive path
+    /// `C:/x`, which is `relative` inside the root. Other programs read it as `\c\x` on the
+    /// current drive.
+    GitBashDrive { raw: String, relative: String },
 }
 
 impl fmt::Display for PathError {
@@ -61,7 +66,11 @@ impl fmt::Display for PathError {
                 )
             }
             PathError::ShortName { raw } => write!(f, "`{raw}` {SHORT_NAME_UNPROVEN}"),
-            PathError::LocalShare { raw } => write!(f, "`{raw}` {LOCAL_SHARE_UNPROVEN}"),
+            PathError::NetworkPath { raw } => write!(f, "`{raw}` {NETWORK_PATH_UNPROVEN}"),
+            PathError::GitBashDrive { raw, relative } => write!(
+                f,
+                "`{raw}` is `{relative}` in the repository for Git Bash, but another path for other programs"
+            ),
         }
     }
 }
@@ -106,6 +115,42 @@ pub fn normalise(root: &str, cwd: Option<&str>, raw: &str) -> Result<String, Pat
 
 /// [`normalise`] with the long-name lookup given, so tests can model a Windows disk.
 pub(crate) fn normalise_with(
+    root: &str,
+    cwd: Option<&str>,
+    raw: &str,
+    long: &mut dyn FnMut(&str) -> Result<Option<String>, short_names::Unproven>,
+) -> Result<String, PathError> {
+    let result = place(root, cwd, raw, long);
+    if !looks_like_windows(root) || !matches!(result, Err(PathError::OutsideRoot { .. })) {
+        return result;
+    }
+    // A rooted path such as `/c/x` is outside a Windows root as written. Git Bash reads it
+    // as a drive path, so check that reading too.
+    let unify = |text: &str| text.replace('\\', "/");
+    let rooted = |text: &str| text.starts_with('/') && !text.starts_with("//");
+    let written = unify(raw);
+    let drive_path = if rooted(&written) {
+        git_bash_drive(&written)
+    } else {
+        cwd.map(unify)
+            .filter(|cwd| rooted(cwd) && !has_drive(&written))
+            .and_then(|cwd| git_bash_drive(&format!("{cwd}/{written}")))
+    };
+    let Some(drive_path) = drive_path else {
+        return result;
+    };
+    match place(root, None, &drive_path, long) {
+        Ok(relative) => Err(PathError::GitBashDrive {
+            raw: raw.to_string(),
+            relative,
+        }),
+        Err(PathError::OutsideRoot { .. }) => result,
+        Err(error) => Err(error),
+    }
+}
+
+/// [`normalise_with`] without the Git Bash reading.
+fn place(
     root: &str,
     cwd: Option<&str>,
     raw: &str,
@@ -158,8 +203,8 @@ pub(crate) fn normalise_with(
         let absolute = long_text(fold_drive(&joined, windows))?;
         match strip_root(&absolute, &root, windows) {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.to_string(),
-            _ if windows && local_share(&absolute) => {
-                return Err(PathError::LocalShare {
+            _ if windows && absolute.starts_with("//") => {
+                return Err(PathError::NetworkPath {
                     raw: raw.to_string(),
                 });
             }
@@ -211,17 +256,22 @@ fn share_of(path: &str) -> Option<(&str, &str)> {
         .then_some((server, share))
 }
 
-/// Whether the network path `path` (with `/`) can reach a local drive: its server is this
-/// machine, or its share is an administrative share such as `C$`.
-fn local_share(path: &str) -> bool {
-    let Some((server, share)) = share_of(path) else {
-        return false;
-    };
-    let server = server.to_ascii_lowercase();
-    share.ends_with('$')
-        || matches!(server.as_str(), "localhost" | "::1" | "[::1]")
-        || server.starts_with("127.")
-        || std::env::var("COMPUTERNAME").is_ok_and(|name| name.eq_ignore_ascii_case(&server))
+/// The drive path that Git Bash reads for a rooted path with `/`: `/c/x`, `/cygdrive/c/x` or
+/// `/mnt/c/x` is `c:/x`. `None` for other paths.
+fn git_bash_drive(path: &str) -> Option<String> {
+    let rest = path.strip_prefix('/')?;
+    let rest = ["cygdrive/", "mnt/"]
+        .iter()
+        .find_map(|prefix| {
+            let after = rest.get(..prefix.len())?;
+            after
+                .eq_ignore_ascii_case(prefix)
+                .then(|| &rest[prefix.len()..])
+        })
+        .unwrap_or(rest);
+    let (letter, tail) = rest.split_once('/').unwrap_or((rest, ""));
+    (letter.len() == 1 && letter.as_bytes()[0].is_ascii_alphabetic())
+        .then(|| format!("{letter}:/{tail}"))
 }
 
 /// Whether `root` is a Windows root, such as `C:\work` or `\\server\share\repo`.
@@ -388,24 +438,71 @@ mod tests {
     }
 
     #[test]
-    fn windows_network_paths_to_this_machine_are_unproven() {
+    fn windows_network_and_device_paths_are_unproven() {
         let root = r"C:\Users\runneradmin\repo";
         for raw in [
             r"\\localhost\C$\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
-            r"\\LOCALHOST\c$\Users\runneradmin\repo\x",
             r"\\127.0.0.1\share\x",
-            r"\\[::1]\share\x",
-            r"\\other-host\D$\x",
+            r"\\server\share\x",
+            r"\\.\C:\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
+            r"\\?\C:\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
+            r"\\?\UNC\localhost\C$\Users\runneradmin\repo\x",
+            r"\\.\UNC\localhost\C$\Users\runneradmin\repo\x",
+            r"\\?\GLOBALROOT\Device\HarddiskVolume1\x",
+            "//server/share/x",
         ] {
             let error = on_model_disk(root, None, raw).expect_err(raw);
-            assert_eq!(error, PathError::LocalShare { raw: raw.into() });
+            assert_eq!(error, PathError::NetworkPath { raw: raw.into() });
             assert!(super::unproven_place(&error.to_string()), "{error}");
         }
-        // Other network paths, and device paths, keep their answer.
+        // A network root still holds its own paths.
+        assert_eq!(
+            on_model_disk(
+                r"\\server\share\repo",
+                None,
+                r"\\SERVER\share\repo\src\a.rs"
+            )
+            .unwrap(),
+            "src/a.rs"
+        );
+        // On a Unix root these are plain relative text.
+        assert_eq!(
+            normalise("/work/repo", None, r"\\localhost\C$\x").unwrap(),
+            r"\\localhost\C$\x"
+        );
+    }
+
+    #[test]
+    fn git_bash_drive_paths_name_the_drive_path() {
+        let root = r"C:\Users\runneradmin\repo";
         for raw in [
-            r"\\server\share\x",
-            r"\\?\C:\Users\runneradmin\repo\x",
-            r"\\.\C:\x",
+            "/c/Users/runneradmin/repo/.git/adlc-next/judge/x.txt",
+            "/C/users/RUNNER~1/repo/.git/adlc-next/judge/x.txt",
+            "/cygdrive/c/Users/runneradmin/repo/.git/adlc-next/judge/x.txt",
+            "/mnt/c/Users/runneradmin/repo/.git/adlc-next/judge/x.txt",
+        ] {
+            assert_eq!(
+                on_model_disk(root, None, raw),
+                Err(PathError::GitBashDrive {
+                    raw: raw.into(),
+                    relative: ".git/adlc-next/judge/x.txt".into()
+                }),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            on_model_disk(root, Some("/c/Users/runneradmin/repo/src"), "a.rs"),
+            Err(PathError::GitBashDrive {
+                raw: "a.rs".into(),
+                relative: "src/a.rs".into()
+            })
+        );
+        // A drive path outside the root, or a rooted path that is no drive, stays outside.
+        for raw in [
+            "/c/Users/other/x",
+            "/d/Users/runneradmin/repo/x",
+            "/work/x",
+            "/cygdrive/x",
         ] {
             assert!(
                 matches!(
@@ -415,11 +512,8 @@ mod tests {
                 "{raw}"
             );
         }
-        // On a Unix root these are plain relative text.
-        assert_eq!(
-            normalise("/work/repo", None, r"\\localhost\C$\x").unwrap(),
-            r"\\localhost\C$\x"
-        );
+        // A Unix root reads the same text as a plain path.
+        assert_eq!(normalise("/c/repo", None, "/c/repo/x").unwrap(), "x");
     }
 
     #[test]

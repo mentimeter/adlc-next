@@ -25,8 +25,10 @@ fn contract_states_that_windows_short_names_get_their_long_names() {
         "This includes the checks that hold when no run is open.",
         "Other hosts do not look up short names.",
         "With a Windows root, the root part of an absolute path matches in any ASCII case.",
-        "With a Windows root, a network path that can reach a local drive is unproven.",
-        "or an administrative share such as `C$`. The guard denies a write to it, also when no run is open.",
+        "a device path (`\\\\?\\...` or `\\\\.\\...`) that is not inside the root is unproven. The guard denies a write to it, also when no run is open.",
+        "Git Bash reads a rooted path such as `/c/x`, `/cygdrive/c/x` or `/mnt/c/x` as the drive path `C:/x`.",
+        "When the drive path is inside the root, the guard denies the write and names the drive path.",
+        "The checks that hold when no run is open do not fold them either.",
     ] {
         assert!(section.contains(text), "the section must say: {text}");
     }

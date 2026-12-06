@@ -282,12 +282,12 @@ fn protected_write(
     ) else {
         return None;
     };
-    // A Windows path that the core cannot place (a short name it cannot spell, or a local
-    // share) may name the file. Fail closed: such a file or written path counts as a match.
+    // A Windows path that the core cannot place (a short name it cannot spell, or a network
+    // or device path) may name the file. Fail closed: such a file or written path counts as a match.
     let short_name = |error: &ResolveError| {
         matches!(
             error,
-            ResolveError::Path(PathError::ShortName { .. } | PathError::LocalShare { .. })
+            ResolveError::Path(PathError::ShortName { .. } | PathError::NetworkPath { .. })
         )
     };
     let file = match resolve(volume, None, file) {
@@ -3187,7 +3187,7 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
             "Name the path without a part made only of dots and spaces.".into(),
         ),
         ResolveError::Path(
-            error @ (PathError::ShortName { .. } | PathError::LocalShare { .. }),
+            error @ (PathError::ShortName { .. } | PathError::NetworkPath { .. }),
         ) => deny(
             format!(
                 "{error}, so it is not known to be inside the repository {}.",
@@ -3195,6 +3195,13 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
             ),
             format!(
                 "Write the path with its long folder names, as `dir` shows them, inside {}.",
+                ctx.root
+            ),
+        ),
+        ResolveError::Path(error @ PathError::GitBashDrive { .. }) => deny(
+            format!("{error}."),
+            format!(
+                "Write the path with its drive letter, such as `C:/...`, inside {}.",
                 ctx.root
             ),
         ),

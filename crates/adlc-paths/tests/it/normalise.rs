@@ -180,7 +180,6 @@ fn a_windows_root_rejects_other_places() {
         "C:\\work\\repo2\\a.rs",
         "C:\\other\\a.rs",
         "..\\x",
-        "\\\\server\\share\\a.rs",
     ] {
         assert!(
             matches!(
@@ -190,4 +189,10 @@ fn a_windows_root_rejects_other_places() {
             "{raw:?}"
         );
     }
+    // A network path may reach this machine's drives, so it is unproven, not only outside.
+    let raw = "\\\\server\\share\\a.rs";
+    assert_eq!(
+        normalise(root, None, raw),
+        Err(PathError::NetworkPath { raw: raw.into() })
+    );
 }
