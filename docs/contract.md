@@ -9227,6 +9227,8 @@ name.
   no silent default.
   - The entry's next action is not a repair. The agent dispatches without a model, and the harness uses its own model.
   - When the `harness` report has `sessionModel`, the entry's reason names that model. The run state keeps the report.
+  - When a `harness` report has no `sessionModel`, the entry's reason says that the run records the model as unknown.
+    The core never guesses a model.
 
 #### Running planners and builders
 
@@ -11866,7 +11868,38 @@ denial do not ask the agent to relay an approval. They ask it to have the owner 
 - `usage`, `judgeDispatch`, `notifications`, `commandExpansion`: not built for this adapter.
 
 The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"defaultAgent":"general-purpose"}`,
-with `sessionModel` from `ADLC_NEXT_HARNESS_MODEL` when it is set.
+with `sessionModel` when a source of "The session model under Claude Code" gives it.
+
+##### The session model under Claude Code
+
+Claude Code hook inputs carry no model, the `SessionStart` input included. The session's **transcript** does. The
+transcript is the file that Claude Code names in the hook input's `transcript_path`. Each assistant message in it names
+the model that wrote it.
+
+- The `session-start` hook keeps `transcript_path` in the session-start record of the session. It keeps the path
+  only when the path has the shape in the table below.
+- `start` and `next` in the shell set `sessionModel` from the first source that gives a model:
+  1. `ADLC_NEXT_HARNESS_MODEL`, which the hook sets from the hook input's `model`.
+  2. The transcript that the session-start record of the calling session names.
+- The `adlc_next` tool's `start` and `next` set `sessionModel` from the transcript only.
+- When no source gives a model, `harness` has no `sessionModel`. The run records the model as unknown, and the model
+  entry of `dispatch.unmapped` says so.
+
+The core reads a model from the transcript only when all these rules hold. Otherwise the model is unknown.
+
+| Part | Rule |
+|---|---|
+| Session id | Only ASCII letters, digits, `-` and `_`. A subagent's child session `<session_id>:<agent_id>` has no session model. |
+| Path | Absolute, with no `.` or `..` part, and `<folder>/projects/<project>/<session_id>.jsonl`. The real path, after links, has the same shape. |
+| File | A regular file of at most 64 MiB. |
+| Lines | Each complete line is a JSON object. A last line without a line end is still being written, so the core skips it. |
+| Session of an entry | Each entry of `type` `user` or `assistant` has `sessionId` equal to the session id. |
+| Main thread | An entry with `isSidechain` set to `true` belongs to a subagent, and the core skips it. Any other `isSidechain` value than `true`, `false` or null breaks the rule. |
+| Model | Each main-thread `assistant` entry has `message.model`. The value is `<synthetic>`, which the core skips, or 1 to 128 ASCII letters, digits, `.`, `-`, `_`, `:`, `/` and `@`. |
+
+- The session model is the model of the last main-thread `assistant` entry.
+- The agent can write the transcript and the shell environment. So the session model is a note only. No gate, guard,
+  review, grant or step decision reads it.
 
 The agent calls the agent verbs through the `adlc_next` MCP tool (see "The `adlc_next` MCP tool" below). The
 **agent verbs** are `start`, `next`, `done`, `answer`, `status`, `why` and `rebase`. As a fallback, the agent runs them in the
@@ -12147,8 +12180,9 @@ The tool takes these text fields, and no others:
   the reason, `run` goes to `params.run`, and `files` makes it the unlock stage. Without `files`, it asks to accept
   the committed change. It never carries a reply, so it only asks: the owner answers in the prompt (§8, "Re-freeze
   through the prompt"). It takes no `request`, `step` or `question`, and no other action takes `files`.
-- `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object, without
-  `sessionModel`. The server does not see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get.
+- `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
+  see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get. So its `sessionModel` comes only from the transcript
+  (see "The session model under Claude Code").
 - The tool has one owner action, `approve`. It relays the owner's chat approval of a plan, and signs only where the
   run's trusted base allows it (see "Plan approval in the chat under Claude Code"). It takes only `session`, `action`,
   `run`, `question` and `reply`; the hook and the server deny any other field. The tool has no `confirm`, `stop`,
@@ -12311,6 +12345,13 @@ record of the current session. The line does not fail doctor, and doctor never w
   is not a valid record.
 - `claude-code-session: skipped: no Git repository here, …` outside a repository.
 
+When doctor knows the current session, it then prints one `claude-code-model:` line. It names the session model that
+`start` and `next` record, by the rules of "The session model under Claude Code". The line does not fail doctor.
+
+- `claude-code-model: ok (`<model>`, from ADLC_NEXT_HARNESS_MODEL)` when that variable is set.
+- `claude-code-model: ok (`<model>`, from the session transcript)` when the transcript gives the model.
+- `claude-code-model: unknown: <why>. …` otherwise. It says that a run records the session model as unknown.
+
 The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
 cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
 
@@ -12369,7 +12410,7 @@ the harness is unknown. This happens when the session-start hook did not run in 
 - The `agent` entry of `dispatch.unmapped`, when there is one, takes the same `reason` and `next`.
 - A refusal, and a reply outside Claude Code, have no `harnessUnknown`.
 
-The `harness:` line, the `claude-code-session:` line and `harnessUnknown` only inform. The agent's shell can set
+The `harness:` line, the `claude-code-session:` line, the `claude-code-model:` line and `harnessUnknown` only inform. The agent's shell can set
 `CLAUDECODE`, `OPENCODE`, `OPENCHAMBER_RUNTIME` and `CLAUDE_CODE_SESSION_ID`. So no gate, guard, grant, eval check or
 step decision reads these variables, and none of them changes what the core allows.
 

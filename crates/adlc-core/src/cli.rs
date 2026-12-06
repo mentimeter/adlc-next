@@ -997,7 +997,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             request["capabilities"] = crate::claude_code::capabilities();
         }
         if matches!(verb.as_str(), "start" | "next") {
-            request["harness"] = crate::claude_code::harness_report(claude.model.as_deref());
+            // The hook's model comes first. Without it, the session's transcript names it.
+            let model = claude.model.clone().or_else(|| {
+                let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
+                crate::claude_code::recorded_session_model(common_dir.as_deref(), &session).ok()
+            });
+            request["harness"] = crate::claude_code::harness_report(model.as_deref());
         }
     }
     let engine = engine()?
@@ -1841,7 +1846,19 @@ fn record_launch(input: &str) {
     let Some(repo) = cwd.and_then(|cwd| crate::git::discover(&cwd).ok()) else {
         return;
     };
-    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session, &repo.top) {
+    // Claude Code names the session's transcript in the hook input. The record keeps it, so
+    // that `start` and `next` can read the session model (contract §8).
+    let transcript = serde_json::from_str::<Value>(input).ok().and_then(|input| {
+        input["transcript_path"]
+            .as_str()
+            .map(std::path::PathBuf::from)
+    });
+    if let Err(error) = crate::launch_env::record_from_env(
+        &repo.common_dir,
+        &session,
+        &repo.top,
+        transcript.as_deref(),
+    ) {
         eprintln!(
             "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
             crate::launch_env::records_dir(&repo.common_dir).display()
@@ -1908,7 +1925,12 @@ fn mcp_stdio() -> i32 {
                     })
             });
         match engine {
-            Ok(engine) => engine.handle(request),
+            Ok(engine) => {
+                // The server does not see the hook's model. The session's transcript names it.
+                let mut request = request.clone();
+                crate::claude_code::add_session_model(&mut request, common_dir.as_deref());
+                engine.handle(&request)
+            }
             Err(refusal) => refusal.to_json(),
         }
     };

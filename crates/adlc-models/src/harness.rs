@@ -145,6 +145,10 @@ fn normalize_base(base: &str) -> Option<String> {
 /// The next action of the unmapped model without `modelPerDispatch`. It is not a repair.
 pub const MODEL_PER_DISPATCH_NEXT: &str = "No repair is needed. Dispatch without a model: the harness uses its own model, and the run records it when the adapter reports it.";
 
+/// The note of the model entry when the harness report has no `sessionModel`.
+pub const SESSION_MODEL_UNKNOWN: &str =
+    "The adapter did not report the session model, so the run records the model as unknown.";
+
 /// The note on a packet without a harness report, as in the plain CLI.
 fn self_dispatch_note(role: &str) -> String {
     format!("No harness agents: act as the {role} yourself, or start a subagent with this brief.")
@@ -165,9 +169,14 @@ pub fn harness_dispatch(
     let model = match (gateway_model, harness) {
         (None, _) => {
             // Not a blocker: the harness runs the dispatch on its own model.
-            let reason = match harness.and_then(|h| h.session_model.as_deref()) {
-                Some(model) => format!(
+            let reason = match harness.map(|h| h.session_model.as_deref()) {
+                Some(Some(model)) => format!(
                     "The harness does not support a model per dispatch. It runs the dispatch on its session model `{model}`."
+                ),
+                // The adapter reported the harness, but not its session model. The run does
+                // not guess one.
+                Some(None) => format!(
+                    "The harness does not support a model per dispatch. {SESSION_MODEL_UNKNOWN}"
                 ),
                 None => "The harness does not support a model per dispatch.".to_string(),
             };
@@ -314,6 +323,29 @@ mod tests {
         );
         assert_eq!(unmapped[0]["next"], MODEL_PER_DISPATCH_NEXT);
         assert!(!MODEL_PER_DISPATCH_NEXT.contains("start a new run"));
+    }
+
+    #[test]
+    fn without_a_session_model_the_model_entry_says_the_model_is_unknown() {
+        let harness = Harness::parse(&json!({
+            "modelNaming":"gateway", "agents":["general-purpose"],
+            "defaultAgent":"general-purpose"
+        }))
+        .unwrap();
+        assert!(harness.to_value().get("sessionModel").is_none());
+        let dispatch = harness_dispatch(Some(&harness), "planner", None, None, "Plan.");
+        let unmapped = dispatch["unmapped"].as_array().unwrap();
+        assert_eq!(unmapped.len(), 1, "{dispatch}");
+        let reason = unmapped[0]["reason"].as_str().unwrap();
+        assert!(reason.contains(SESSION_MODEL_UNKNOWN), "{reason}");
+        assert!(!reason.contains("session model `"), "{reason}");
+        assert_eq!(unmapped[0]["next"], MODEL_PER_DISPATCH_NEXT);
+        // Without a harness report, as in the plain CLI, the note stays as it was.
+        let plain = harness_dispatch(None, "planner", None, None, "Plan.");
+        assert_eq!(
+            plain["unmapped"][0]["reason"],
+            "The harness does not support a model per dispatch."
+        );
     }
 
     #[test]
