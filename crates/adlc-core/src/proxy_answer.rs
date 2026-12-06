@@ -75,17 +75,31 @@ pub(crate) fn doctor_line(top: &std::path::Path, claude_code: bool) -> String {
 }
 
 /// The packet note at the `questions` step for a run whose trusted base allows proxy answers
-/// and whose adapter is Claude Code: how to send one through the `adlc_next` tool.
-pub const TOOL_NOTE: &str = " The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner.";
+/// and whose adapter is Claude Code: how to send one through the `adlc_next` tool. It leads
+/// the instruction, and it keeps the owner's route for every question that no proxy answers.
+pub const TOOL_NOTE: &str = "The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner. For everything else, never answer for the owner: relay each question that no proxy answers to the owner, as follows.";
 
 /// The packet note for the same run under an adapter without the `proxy` field, such as
 /// OpenCode.
 pub const NO_TOOL_NOTE: &str = " The run base allows proxy answers (humanGates.proxyAnswers), but only the Claude Code adlc_next tool can send one. This harness's tool and the shell answer verb cannot, so relay each question to the owner.";
 
+/// Where [`packet_note`] goes in the instruction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotePlace {
+    /// Before the rest of the instruction: the proxy route comes first.
+    Lead,
+    /// After the rest of the instruction.
+    Tail,
+}
+
 /// The note on a proxy answer for the packet of `step`, or `None`. It shows only at the
 /// `questions` step of an open run, with an open planner question, where the run's trusted
 /// base allows proxy answers. It changes no rule: the core checks every proxy answer again.
-pub(crate) fn packet_note(repo: &Repo, st: &RunState, step: &str) -> Option<&'static str> {
+pub(crate) fn packet_note(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+) -> Option<(NotePlace, &'static str)> {
     if st.eval || st.status != RunStatus::Open || step != "questions" {
         return None;
     }
@@ -98,9 +112,9 @@ pub(crate) fn packet_note(repo: &Repo, st: &RunState, step: &str) -> Option<&'st
         return None;
     }
     Some(if crate::engine::no_approve_action(st) {
-        TOOL_NOTE
+        (NotePlace::Lead, TOOL_NOTE)
     } else {
-        NO_TOOL_NOTE
+        (NotePlace::Tail, NO_TOOL_NOTE)
     })
 }
 

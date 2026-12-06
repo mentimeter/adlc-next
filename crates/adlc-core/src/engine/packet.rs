@@ -807,6 +807,14 @@ impl Engine {
         } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
             packet["approvalPrompt"] = prompt;
         }
+        // Under Claude Code, where the trusted base allows a relayed chat approval, the chat
+        // route leads the instruction and the remote commands follow as a fallback (contract
+        // §8, "Plan approval in the chat under Claude Code").
+        let chat_route = step == "plan-approval"
+            && !st.eval
+            && st.status == RunStatus::Open
+            && st.questions.iter().any(|q| q.id.starts_with("approval-"))
+            && crate::chat_approval::relay_open(repo, st);
         if step == "plan-approval"
             && !st.eval
             && st.status == RunStatus::Open
@@ -817,8 +825,13 @@ impl Engine {
             && let Some(elsewhere) = crate::remote_decision::approve_elsewhere(repo, st)
         {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
+            let fallback = if chat_route {
+                format!("{} ", crate::chat_approval::FALLBACK)
+            } else {
+                String::new()
+            };
             packet["instruction"] = json!(format!(
-                "{instruction} {}",
+                "{instruction} {fallback}{}",
                 elsewhere["text"].as_str().unwrap_or_default()
             ));
             packet["approveElsewhere"] = elsewhere;
@@ -884,15 +897,12 @@ impl Engine {
                 // The approval prompt or notice would show here. Name the routes that work
                 // without a prompt (contract §8, "Plan approval through the prompt").
                 let instruction = packet["instruction"].as_str().unwrap_or_default();
-                let chat = if crate::chat_approval::relay_open(repo, st) {
-                    crate::chat_approval::NOT_ATTENDED
+                let routes = if chat_route {
+                    crate::chat_approval::NOT_ATTENDED_FALLBACK
                 } else {
-                    ""
-                };
-                packet["instruction"] = json!(format!(
-                    "{instruction} {}{chat}",
                     crate::native_question::NOT_ATTENDED_APPROVAL
-                ));
+                };
+                packet["instruction"] = json!(format!("{instruction} {routes}"));
             }
         } else if let Some(ask) = crate::native_question::packet(st, step_name, &state_dir) {
             let instruction = packet["instruction"].as_str().unwrap_or_default().replacen(
@@ -923,6 +933,18 @@ impl Engine {
             ));
             packet["nativeQuestion"] = notice;
         }
+        // The chat route leads, in place of the step's relay sentence. A plan review that
+        // blocks approval has no relay sentence, so it gets no chat route.
+        if chat_route
+            && let Some(instruction) = packet["instruction"].as_str()
+            && instruction.contains(super::RELAY_APPROVAL)
+        {
+            let rest = instruction
+                .replacen(&format!(" {}", super::RELAY_APPROVAL), "", 1)
+                .replacen(super::RELAY_APPROVAL, "", 1);
+            packet["instruction"] =
+                json!(format!("{} {rest}", crate::chat_approval::lead(attended)));
+        }
         if let Some(page) = question_page {
             packet["questionPage"] = page;
         }
@@ -937,9 +959,12 @@ impl Engine {
             packet["mutantLeftover"] = leftover;
         }
         let relay = st.questions.iter().any(can_relay);
-        if let Some(note) = crate::proxy_answer::packet_note(repo, st, step_name) {
+        if let Some((place, note)) = crate::proxy_answer::packet_note(repo, st, step_name) {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
-            packet["instruction"] = json!(format!("{instruction}{note}"));
+            packet["instruction"] = json!(match place {
+                crate::proxy_answer::NotePlace::Lead => format!("{note} {instruction}"),
+                crate::proxy_answer::NotePlace::Tail => format!("{instruction}{note}"),
+            });
         }
         // Existing-work build asks the holder to call done directly. It publishes a
         // builder brief for fallback without asking the holder to dispatch.

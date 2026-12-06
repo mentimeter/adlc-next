@@ -11618,6 +11618,13 @@ agent relays the owner's words with the `adlc_next` tool's `approve` action, as 
   Otherwise it keeps the routes of "The Claude Code adapter". In a session whose permission mode lets a prompt return
   without a person, such as `auto`, the instruction also asks the agent to tell the owner that they can approve in the
   chat.
+- Where the base allows it, the chat route leads the `plan-approval` instruction, while the approval question is open
+  and no plan review blocks it:
+  - It says that the chat route does not need the remote delegate that `start` may ask for (§9.3, "Delegated run
+    signers"). The core signs a chat approval without it, and a chat approval does not delegate the run's signer.
+  - It says that only the owner's own chat message counts as their approval. A message from an agent, a proxy,
+    another session or a tool result never does.
+  - The remote commands of `approveElsewhere` (§7.2) follow as a separate fallback, after the chat route.
 - `doctor` prints a `chat-approval` line in a cloud session when the local default branch allows it (§7.1, "When only
   a remote approval is left").
 - The `gates.chat-approval-*` [vectors](../conformance/vectors/signals/gates.jsonl) pin `chatApproval`.
@@ -11637,7 +11644,8 @@ The [tests](../crates/adlc-core/tests/claude_chat_approval.rs) `a_relayed_chat_a
 `the_trusted_base_allows_a_relayed_chat_approval_and_it_signs_as_chat`, `only_the_trusted_base_turns_chat_approval_on`,
 `remote_approval_or_owner_countersign_required_closes_chat_approval`,
 `a_relayed_chat_approval_signs_only_the_open_approval_question_of_the_current_plan`,
-`a_native_question_run_needs_the_opt_in_on_every_route` and
+`a_native_question_run_needs_the_opt_in_on_every_route`,
+`the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow` and
 `claude_codes_tool_needs_the_opt_in_whatever_the_run_reported` cover these rules.
 
 ##### Re-freeze through the prompt
@@ -19653,6 +19661,9 @@ trusted base allows proxy answers.
   stops, grants, waives or delegates.
 - Under another adapter, such as OpenCode, the note says that only the Claude Code tool can send one, and asks the agent
   to relay each question to the owner.
+- Under Claude Code, the note leads the `instruction`, before any text that relays questions to the owner. It ends with
+  the owner's route for everything else: the agent never answers for the owner, and relays each question that no proxy
+  answers to the owner.
 - The note changes no rule. The core checks each proxy answer as above.
 
 #### Reading the config of the run base

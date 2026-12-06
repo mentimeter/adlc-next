@@ -5356,6 +5356,15 @@ fn the_questions_packet_says_how_to_send_a_proxy_answer_only_where_the_base_allo
     }
     // The note changes no rule: the owner still answers, and a proxy still cannot stop.
     assert!(text.contains("Never answer for the owner."), "{text}");
+    // The proxy route leads the instruction, before any relay to the owner, and keeps the
+    // owner's route for everything else.
+    assert!(text.starts_with(tool), "{text}");
+    assert!(
+        text.contains(
+            "For everything else, never answer for the owner: relay each question that no proxy answers to the owner"
+        ),
+        "{text}"
+    );
     // With no open planner question left, the note goes.
     assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
     assert!(
@@ -5381,6 +5390,23 @@ fn the_questions_packet_says_how_to_send_a_proxy_answer_only_where_the_base_allo
             && text.contains("relay each question to the owner"),
         "{text}"
     );
+    // There the note is no route, so it does not lead.
+    assert!(!text.starts_with(no_tool.trim_start()), "{text}");
+
+    // After a proxy answer under Claude Code, the next packet still leads with the proxy
+    // route while a planner question stays open.
+    let (mut model, _run) = proxy_model_with(
+        "proxy-packet-after-proxy",
+        Some(json!({"proxyAnswers":"allowed"})),
+        json!({"nativeQuestion":true}),
+    );
+    let reply = proxy_answer(&mut model, "D1", "CSV");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let packet = model.one(Call::send("next"));
+    assert_eq!(packet["step"], "questions", "{packet}");
+    let text = instruction_of(&packet);
+    assert!(text.starts_with(tool), "{text}");
+    assert!(text.contains("Never answer for the owner."), "{text}");
 }
 
 fn proxy_answer(model: &mut Model, id: &str, text: &str) -> Value {
