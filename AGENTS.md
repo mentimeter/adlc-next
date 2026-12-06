@@ -4,9 +4,9 @@ This repository holds `adlc-next`, a tool that takes a code change from request 
 [How it works](docs/how-it-works.md) explains the design. [The contract](docs/contract.md) holds the exact rules.
 Read the contract sections that your change touches before you write code.
 
-## This repository will be public
+## This repository is public
 
-Write every file, commit message, issue and pull request as if it were public today. The history goes public too.
+Everyone can read every file, commit message, issue and pull request, and the whole history. Write for that reader.
 
 - No names of internal repositories, people, channels, tickets or customers.
 - No credentials, tokens or keys of any kind, and no credential-shaped test strings in committed files. Build such
