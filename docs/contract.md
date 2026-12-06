@@ -8569,6 +8569,7 @@ has these fields:
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, else `core` |
 | `source` | `owner`, `away`, `express`, `policy` or `proxy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
+| `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
 | `options` | The planner's options. Only for `planning` with options |
 | `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
@@ -12190,6 +12191,7 @@ The tool takes these text fields, and no others:
 | `reply` | Only for `answer` and `approve`: the owner's own words, as in the OpenCode tool. |
 | `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
+| `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
 - `refreeze` is not a shell verb. It becomes the core's `confirm` request of kind `refreeze-tests` (§7.2): `text` is
@@ -19669,6 +19671,9 @@ unattended dogfood run. It is never the owner's answer. The core accepts one onl
 - The run's trusted base sets `humanGates.proxyAnswers` to `allowed`, and no file of the base sets it to `off`. The core
   reads it only from the trusted base, never from the working tree. Eval runs never take one.
 - The request is `answer` with `source: proxy` and `proxy`: the proxy's name, one line of 1 to 100 characters.
+- The request has no `reply`. `reply` holds only the owner's own words, and a proxy is not the owner.
+- The request may have `proxyNote`: the proxy's own note on its answer, such as a condition that it adds to an
+  option. It is one line of 1 to 500 characters. The core scrubs it as it scrubs the proxy's name.
 - The question is an open planner question at the `questions` step. The planner's checked `questions.json` lists it.
 - The recorded answer is not `stop`, by its text or by its number.
 
@@ -19680,6 +19685,8 @@ Otherwise the core records nothing:
 | Any other question, the answer `stop`, or a question that is not open | `proxy-answer-not-allowed` |
 | Any other op with `source: proxy` or `proxy`, such as `approve`, `confirm` or `stop` | `proxy-answer-not-allowed` |
 | `source: proxy` without a valid `proxy`, or `proxy` without `source: proxy` | `bad-request` |
+| A proxy answer with `reply`, an invalid `proxyNote`, or `proxyNote` without `source: proxy` | `bad-request` |
+| Any other op with `proxyNote` | `proxy-answer-not-allowed` |
 
 So a proxy answer can never approve a plan, reopen a run, stop a run, grant, waive or delegate. It never makes a run
 certify: plan approval and every decision after the plan still need a person, the policy or a person's grant.
@@ -19691,15 +19698,21 @@ proxy count.
 A recorded proxy answer is marked everywhere:
 
 - Run state and the ticket record it `by: proxy`. Run state keeps the proxy's name in `proxySources`.
+- Run state keeps the proxy's note in `proxyNotes`, by question id, apart from the answer's `reply`. A proxy answer
+  has no `reply`. The note is the proxy's words, never the owner's, and it approves nothing.
 - The decision record entry has `source: proxy` and `proxy`, the proxy's name (§7.2, "The decision record").
-- `status` lists it in `proxyAnswers`: `question`, `text`, `proxy` and `at`. The key is absent without one.
-- The plan approval request lists it under "Answered by a proxy".
+- `status` lists it in `proxyAnswers`: `question`, `text`, `proxy` and `at`, and `proxyNote` when the proxy gave a
+  note. The key is absent without one.
+- The plan approval request lists it under "Answered by a proxy". A note shows there as "the proxy's note, in its own
+  words", inside the proxy's mark.
+- The decision record entry has `proxyNote` when the proxy gave a note.
 - The `gate-record` of the closing statement counts it in `proxy`, apart from `person` (§9.2, "Close evidence").
 - The gate fails a run with a proxy answer when the trusted base does not allow proxy answers (§10, "Human gate
   decisions").
 
-The Claude Code `adlc_next` tool takes `proxy` for `answer` and sends `source: proxy` with it (§8). The OpenCode tool
-has no such field. The shell `answer` verb takes no `source` and no `proxy`, so only the tool can send a proxy answer.
+The Claude Code `adlc_next` tool takes `proxy` and `proxyNote` for `answer` and sends `source: proxy` with them (§8).
+The OpenCode tool has no such field.
+The shell `answer` verb takes no `source` and no `proxy`, so only the tool can send a proxy answer.
 
 The questions packet tells the agent how to send one. The core adds a note to the `instruction` only when all of these
 hold: the run is open and not an eval run, the step is `questions`, an open planner question remains, and the run's
@@ -19710,6 +19723,7 @@ trusted base allows proxy answers.
   stops, grants, waives or delegates.
 - Under another adapter, such as OpenCode, the note says that only the Claude Code tool can send one, and asks the agent
   to relay each question to the owner.
+- Under Claude Code, the note also says to put the proxy's own words in `proxyNote`, never in `reply`.
 - Under Claude Code, the note leads the `instruction`, before any text that relays questions to the owner. It ends with
   the owner's route for everything else: the agent never answers for the owner, and relays each question that no proxy
   answers to the owner.
