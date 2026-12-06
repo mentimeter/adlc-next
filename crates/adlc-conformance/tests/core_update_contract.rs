@@ -77,6 +77,23 @@ fn the_contract_reserves_every_agent_update_form() {
 }
 
 #[test]
+fn the_contract_does_not_read_a_program_run_as_a_write_to_the_core() {
+    let contract = contract();
+    for rule in [
+        "- A program that a command runs is not a write target. Such a word starts a command: it is the first word of a line,",
+        "or it follows a `;`, `&` or `|` operator. The word before the operator must hold no quote, backslash, `$`, redirect",
+        "So `/usr/local/bin/node --version` does not name the core's folder, and `cd <repo> && adlc-next doctor` does",
+        "A program word in the folder still counts when it is the executable, a link to it, or a name that starts with",
+        "The same path as an argument, such as `cp x /usr/local/bin/node`, still counts.",
+        "- A denial of a named write adds the part of the call that matched, after \"Updating adlc-next is reserved for the",
+        "\"It names `<word>` with the writing program `<program>`.\", \"It redirects output into `<target>`.\",",
+        "\"After `cd` or `pushd`, it names the core's folder or file with the writing program `<program>`.\", or \"It writes",
+    ] {
+        assert!(contract.contains(rule), "the contract must state: {rule}");
+    }
+}
+
+#[test]
 fn the_contract_states_a_core_older_than_the_repository() {
     let contract = contract();
     for rule in [

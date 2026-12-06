@@ -694,3 +694,189 @@ fn a_checked_swap_installs_only_the_signed_bytes() {
     crate::update::swap_checked(&new, &target, &signed).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"signed");
 }
+
+#[test]
+fn a_program_run_from_the_core_folder_is_not_a_write_to_the_core() {
+    let home = Path::new("/home/owner");
+    let paths = vec![PathBuf::from("/usr/local/bin/adlc-next")];
+    for command in [
+        "cd /work/repo && adlc-next doctor --help 2>&1 | sed -n 40,120p; /usr/local/bin/node --version",
+        "/usr/local/bin/node --version; sed -n 1,5p notes.md",
+        "sed -n 1p a.txt; /usr/local/bin/python3 --version",
+        "/usr/local/bin/git --version && cp a b",
+        "cp a b || /usr/local/bin/git --version",
+        "/usr/local/bin/node --version | tee version.txt",
+        "cp a b &\n/usr/local/bin/node --version",
+        // Running the core after a `cd` is not a write to it.
+        "cd /work/repo && adlc-next doctor --help 2>&1 | sed -n 40,120p",
+        "cd /work/repo; ./adlc-next status | tee status.txt",
+    ] {
+        assert_eq!(
+            super::core_write(command, &paths, Some(home)),
+            None,
+            "{command}"
+        );
+    }
+    // The same holds below the home folder.
+    let paths = vec![PathBuf::from("/home/owner/.local/bin/adlc-next")];
+    for command in [
+        "~/.local/bin/rustc --version; sed -n 1p x",
+        "$HOME/.local/bin/rustc --version && cp a b",
+    ] {
+        assert_eq!(
+            super::core_write(command, &paths, Some(home)),
+            None,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn every_write_form_into_the_core_folder_stays_denied() {
+    let home = Path::new("/home/owner");
+    let paths = vec![PathBuf::from("/usr/local/bin/adlc-next")];
+    for command in [
+        // Plain writes to the executable and its folder.
+        "cp x /usr/local/bin/adlc-next",
+        "mv x /usr/local/bin/adlc-next",
+        "install -m 755 x /usr/local/bin/adlc-next",
+        "install -m 755 target/release/adlc-next /usr/local/bin/",
+        "ln -sf /tmp/x /usr/local/bin/adlc-next",
+        "ln -s adlc-next /usr/local/bin/node2",
+        "cp ./adlc-next /usr/local/bin/",
+        "cp x /usr/local/bin/node",
+        "cp x /usr/local/bin/./adlc-next",
+        "cp x /usr/local/bin/*",
+        "tee /usr/local/bin/adlc-next < x",
+        "echo x > /usr/local/bin/adlc-next",
+        "echo x >> /usr/local/bin/adlc-next",
+        "cargo install --path . --root /usr/local --force && cp ~/.cargo/bin/adlc-next /usr/local/bin/",
+        "tar -xzf core.tar.gz -C /usr/local/bin",
+        // Through wrappers.
+        "sudo cp x /usr/local/bin/adlc-next",
+        "sudo install x /usr/local/bin/",
+        "sudo tee /usr/local/bin/adlc-next < x",
+        "sudo sh -c 'cat x > /usr/local/bin/adlc-next'",
+        "env -i cp x /usr/local/bin/adlc-next",
+        "env PATH=/usr/bin mv x /usr/local/bin/adlc-next",
+        "sh -c 'cp x /usr/local/bin/adlc-next'",
+        "bash -c \"mv x /usr/local/bin/adlc-next\"",
+        "doas ln -sf x /usr/local/bin/adlc-next",
+        "nohup cp x /usr/local/bin/adlc-next &",
+        "timeout 60 install x /usr/local/bin/adlc-next",
+        // A program run from the folder does not hide a write in the same line.
+        "/usr/local/bin/node --version; cp x /usr/local/bin/adlc-next",
+        "/usr/local/bin/node --version && cp ./adlc-next /usr/local/bin/",
+        "/usr/local/bin/node --version | tee /usr/local/bin/adlc-next",
+        "/usr/local/bin/node --version > /usr/local/bin/adlc-next",
+        "/usr/local/bin/cp x /usr/local/bin/adlc-next",
+        "/usr/local/bin/install x /usr/local/bin/",
+        "/usr/local/bin/node --version; cd /usr/local/bin && cp /tmp/x .",
+        // After a `cd`, a write that names the core keeps counting next to a run of the core.
+        "cd /usr/local/bin && cp /tmp/x adlc-next",
+        "cd /tmp; adlc-next status; cp y adlc-next",
+        "cd /tmp && ./adlc-next --version; mv y ./adlc-next",
+        r"cd /tmp && cp y \;adlc-next",
+        "cd /tmp && cp y 'a;'adlc-next",
+        // A program word that is the core, or may be, keeps counting.
+        "/usr/local/bin/adlc-next --version; cp a b",
+        "/usr/local/bin/ADLC-NEXT --version; cp a b",
+        "/usr/local/bin/adlc-next.old --version; cp a b",
+        "/usr/local/bin/../bin/node --version; cp a b",
+        "/usr/local/bin/n* --version; cp a b",
+        "cp a b; \"/usr/local/bin/node\" --version",
+        "FOO=1 /usr/local/bin/node --version; cp a b",
+        "sudo /usr/local/bin/node --version; cp a b",
+        // An operator inside an argument does not start a command.
+        r"cp a x\; /usr/local/bin/node",
+        "cp a \"x;\" /usr/local/bin/node",
+        "cp a $x; /usr/local/bin/node",
+    ] {
+        assert!(super::writes_core(command, &paths, Some(home)), "{command}");
+    }
+}
+
+#[test]
+fn a_core_write_denial_names_the_part_that_matched() {
+    let home = Path::new("/home/owner");
+    let paths = vec![PathBuf::from("/usr/local/bin/adlc-next")];
+    for (command, part) in [
+        (
+            "cp x /usr/local/bin/adlc-next",
+            "It names `/usr/local/bin/adlc-next` with the writing program `cp`.",
+        ),
+        (
+            "/usr/local/bin/node --version; sudo install x /usr/local/bin/",
+            "It names `/usr/local/bin/` with the writing program `install`.",
+        ),
+        (
+            "echo x > /usr/local/bin/adlc-next",
+            "It redirects output into `/usr/local/bin/adlc-next`.",
+        ),
+        (
+            "cd /tmp && cp x ./adlc-next",
+            "After `cd` or `pushd`, it names the core's folder or file with the writing program `cp`.",
+        ),
+    ] {
+        assert_eq!(
+            super::core_write(command, &paths, Some(home)).as_deref(),
+            Some(part),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refuses() {
+    let f = fixture("core-update-folder-program");
+    let folder = f.exe.parent().unwrap().display().to_string();
+    let allowed = format!(
+        "cd /tmp && adlc-next doctor --help 2>&1 | sed -n 40,120p; {folder}/node --version"
+    );
+    let reply = f.tool("owner", "bash", json!({"command": allowed}));
+    assert_eq!(reply["decision"], "allow", "{allowed}: {reply}");
+    for (command, part) in [
+        (
+            format!("{folder}/node --version; cp x {}", f.exe.display()),
+            format!(
+                "It names `{}` with the writing program `cp`.",
+                f.exe.display()
+            ),
+        ),
+        (
+            format!("sudo cp ./adlc-next {folder}/"),
+            format!("It names `{folder}/` with the writing program `cp`."),
+        ),
+    ] {
+        let reply = f.tool("owner", "bash", json!({"command": command}));
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert_eq!(
+            reply["reason"],
+            format!("Updating adlc-next is reserved for the owner. {part}"),
+            "{command}: {reply}"
+        );
+    }
+    // The update verb and package installs keep their denial through wrappers.
+    for command in [
+        "adlc-next update",
+        "env adlc-next update v1.2.3",
+        "sudo adlc-next update",
+        "sh -c 'adlc-next update main'",
+        "sudo sh -c 'adlc-next update'",
+        "env -i sh -c 'adlc-next update'",
+        "cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core",
+        "sudo cargo install adlc-core",
+        "env CARGO_HOME=/tmp cargo install --path crates/adlc-core --force",
+        "sh -c 'cargo install adlc-core'",
+    ] {
+        let reply = f.tool("owner", "bash", json!({"command": command}));
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert!(
+            reply["reason"]
+                .as_str()
+                .unwrap()
+                .starts_with("Updating adlc-next is reserved for the owner."),
+            "{command}: {reply}"
+        );
+    }
+}
