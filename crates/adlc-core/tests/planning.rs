@@ -5810,3 +5810,36 @@ fn a_question_added_at_plan_approval_without_a_change_request_is_refused() {
         "{reply}"
     );
 }
+
+#[test]
+fn an_unanswered_question_added_after_the_approval_request_blocks_the_approval() {
+    struct Yes;
+    impl adlc_core::approve::Confirm for Yes {
+        fn confirm(&mut self, _: &str, _: &str) -> bool {
+            true
+        }
+    }
+    let (mut model, run) = start("approve-unanswered-question");
+    let reply = approval(&mut model, &run);
+    // The agent adds a planner question after the request and does not call done.
+    let shown = r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#;
+    let mut added: Value = serde_json::from_str(shown).unwrap();
+    added
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::from_str(ADDED_QUESTION).unwrap());
+    write(&mut model, &run, "questions.json", &added.to_string());
+    let repo = adlc_core::git::discover(&model.repo).unwrap();
+    let refusal = adlc_core::approve::approve(&repo, &run, &mut Yes).unwrap_err();
+    assert_eq!(refusal.code, "not-ready", "{refusal:?}");
+    assert!(
+        refusal.message.contains("Question D2 has no answer"),
+        "{refusal:?}"
+    );
+    assert!(refusal.next.contains("Call done"), "{refusal:?}");
+    assert!(!adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+    // Without the question, the same request is approved.
+    write(&mut model, &run, "questions.json", shown);
+    approve(&mut model, &reply);
+    assert!(adlc_core::planning::has_approval(&model.repo, &run).unwrap());
+}
