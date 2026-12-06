@@ -3293,7 +3293,8 @@ runs again.
   reuses the stages by the same rule. The folder is never in the repository.
 - A one-off reply whose request does not name `switched` uses a saved build in that folder only when its record is
   `ready` and passes the checks above. Such a reply never runs or changes a stage. A record that fails the copy check
-  starts again at the next reply that builds. With `"switched": false`, the reply uses no switched build.
+  starts again at the next reply that builds. When the folder cannot be worked out, such as for a repository at the
+  root of the file system, there is no saved build. With `"switched": false`, the reply uses no switched build.
 
 **A mutant that does not compile behind a switch.** When the build fails, the core runs the check command on the copy,
 with the form's `check.args`. The check command is the form's `check.command`, or else the pack's `syntaxCheck`. Each
@@ -3475,8 +3476,9 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `verdicts_are_the_same_with_and_without_the_saved_reach_map`,
   `any_change_to_an_input_of_the_reach_map_builds_it_again` and
   `a_saved_record_that_cannot_be_read_or_checked_is_built_again`,
-  `a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant` and
-  `a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing` in
+  `a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant`,
+  `a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing` and
+  `a_reply_without_switched_looks_for_a_saved_build_only_where_it_can_be` in
   [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 - `a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_without_a_rebuild` in
   [`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs). It runs the whole

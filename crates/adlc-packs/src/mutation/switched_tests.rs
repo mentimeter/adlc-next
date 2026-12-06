@@ -2421,3 +2421,33 @@ fn a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_not
     assert!(record.is_null(), "{record}");
     assert_eq!(world.calls().len(), built);
 }
+
+#[test]
+fn a_reply_without_switched_looks_for_a_saved_build_only_where_it_can_be() {
+    let world = World::new("switched-saved-folder");
+    let folder = one_off_switched(&world.top).unwrap();
+    // No saved record: no folder to use.
+    assert_eq!(saved_switched(&world.top, &Value::Null), None);
+    // A saved record of the one-off key is used only when the request does not name
+    // `switched`.
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("switched.json"),
+        json!({"key": "one-off", "status": "ready"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        saved_switched(&world.top, &Value::Null),
+        Some(folder.clone())
+    );
+    assert_eq!(saved_switched(&world.top, &json!(false)), None);
+    // A folder that cannot be worked out holds no saved build, and is no error: a
+    // repository at the root of the file system, or one whose path does not resolve.
+    assert_eq!(saved_switched(Path::new("/"), &Value::Null), None);
+    assert_eq!(
+        saved_switched(&world.top.join("missing"), &Value::Null),
+        None
+    );
+    assert!(one_off_switched(Path::new("/")).is_err());
+    fs::remove_dir_all(&folder).unwrap();
+}

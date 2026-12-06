@@ -260,6 +260,7 @@ fn switched_contract_states_each_verdict_rule() {
         "It keeps the folder after the reply, so a later one-off reply reuses the stages by the same rule. The folder is never in the repository.",
         "When no related command applies, the full command is the selected command, and the reach map narrows it in the same way.",
         "A one-off reply whose request does not name `switched` uses a saved build in that folder only when its record is `ready` and passes the checks above. Such a reply never runs or changes a stage.",
+        "When the folder cannot be worked out, such as for a repository at the root of the file system, there is no saved build.",
         "With `\"switched\": false`, the reply uses no switched build.",
     ] {
         assert!(section.contains(rule), "contract must state: {rule}");
@@ -359,6 +360,7 @@ fn switched_contract_names_its_checks() {
                 "a_saved_record_that_cannot_be_read_or_checked_is_built_again",
                 "a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant",
                 "a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing",
+                "a_reply_without_switched_looks_for_a_saved_build_only_where_it_can_be",
             ][..],
         ),
         (

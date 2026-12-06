@@ -1070,16 +1070,15 @@ pub fn mutate_reply(input: &Value) -> Value {
         // The folder lies beside the repository, so the reply leaves no file in it. It
         // stays after the reply: a later reply reuses its stages only when every input
         // of them is the same.
-        let folder = one_off_switched(top)?;
-        let saved = if input["switched"] == true || reuse_only {
-            switched::load_record(&folder, "one-off")
+        let folder = if input["switched"] == true {
+            Some(one_off_switched(top)?)
         } else {
-            Value::Null
+            saved_switched(top, &input["switched"])
         };
-        if input["switched"] == true || saved.is_object() {
+        if let Some(folder) = folder {
             let mut engine = builtin(id)?;
             let switched_started = Instant::now();
-            switched_record = saved;
+            switched_record = switched::load_record(&folder, "one-off");
             let prepared_stages = switched::prepare(
                 &switched::Prepare {
                     top,
@@ -1234,6 +1233,20 @@ impl StageTimes {
             "totalMs": ms(self.total),
         })
     }
+}
+
+/// The folder of a saved switched build that a one-off reply may use without asking for a
+/// build: only when the request does not name `switched` and the folder holds a saved record.
+/// A folder that cannot be worked out, such as for a repository at the root of the file
+/// system, holds no saved build.
+fn saved_switched(top: &Path, switched: &Value) -> Option<PathBuf> {
+    if !switched.is_null() {
+        return None;
+    }
+    let folder = one_off_switched(top).ok()?;
+    switched::load_record(&folder, "one-off")
+        .is_object()
+        .then_some(folder)
 }
 
 /// The state folder of the switched build of a one-off reply: a folder beside the repository.
