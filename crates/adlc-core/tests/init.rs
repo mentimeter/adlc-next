@@ -934,25 +934,11 @@ fn initialized_models_equal_builtin_role_choices() {
     );
 }
 
-/// Puts a stand-in `opencode` beside the binary under test, as the doctor tests do.
-fn opencode_beside_binary() {
-    #[cfg(unix)]
-    {
-        let stub = Path::new(BIN).parent().unwrap().join("opencode");
-        if !stub.is_file() {
-            // Write beside the binary, then rename, so a parallel test never sees a partial file.
-            let tmp = stub.with_extension(format!("tmp{}", std::process::id()));
-            support::write_executable_in_checkout(&tmp, "#!/bin/sh\nexit 0\n", 0o755);
-            fs::rename(&tmp, &stub).unwrap();
-        }
-    }
-}
-
 #[test]
 fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
     // `OK` needs an installed plugin, so doctor must find OpenCode on this PATH. The test
     // puts its own stand-in there and does not rely on another test program to do it.
-    opencode_beside_binary();
+    support::opencode_beside_binary();
     let r = Repo::new();
     for _ in 0..2 {
         let output = r

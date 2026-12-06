@@ -83,15 +83,7 @@ impl World {
             let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
             Some((key, public.trim().to_string()))
         };
-        let script = std::process::Command::new("script")
-            .arg("--version")
-            .output();
-        if !script.is_ok_and(|output| output.status.success()) {
-            adlc_conformance::test_env::skip(
-                "the remote decision tests",
-                "the program `script`",
-                "Install script (util-linux).",
-            );
+        if adlc_conformance::test_env::skip_without_script("the remote decision tests") {
             return None;
         }
         let (owner_key, owner_public) = key("owner")?;

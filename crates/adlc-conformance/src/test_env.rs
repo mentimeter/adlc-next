@@ -393,6 +393,33 @@ pub fn has_program(program: impl AsRef<std::ffi::OsStr>, probe: &[&str]) -> bool
     }
 }
 
+/// The words that a skip prints on Windows, where the program `script` does not exist.
+pub const NO_SCRIPT_ON_WINDOWS: &str = "Windows has no `script` program";
+
+/// Whether `test`, which types into a pseudo-terminal from the program `script` (util-linux), must
+/// skip. Returns `true` after it printed why.
+///
+/// - On Windows, `script` does not exist, so the test always skips, also in CI. It runs on Linux and
+///   macOS.
+/// - Elsewhere, a `script` that cannot run `script --version` is a [`skip`], which fails in CI.
+pub fn skip_without_script(test: &str) -> bool {
+    if cfg!(windows) {
+        eprintln!(
+            "Skipping {test}: {NO_SCRIPT_ON_WINDOWS}, so this test runs only on Linux and macOS."
+        );
+        return true;
+    }
+    let runs = Command::new("script")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if runs {
+        return false;
+    }
+    skip(test, "the program `script`", "Install script (util-linux).");
+    true
+}
+
 /// Whether a test that needs `program` must skip. Returns `true` after [`skip`] printed why.
 pub fn skip_without_program(test: &str, program: &str, probe: &[&str], fix: &str) -> bool {
     if has_program(program, probe) {

@@ -594,6 +594,34 @@ mod gate_tests {
         assert_eq!(ran.exit, Exit::Code(0));
     }
 
+    /// A package manager puts an extensionless Unix script next to its `.cmd` shim. The
+    /// runner starts the shim, and each argument stays one word through `cmd.exe`.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_shim_starts_with_its_arguments_kept_whole() {
+        let top = adlc_conformance::fixture::Scratch::temp("cmd-shim");
+        std::fs::write(top.join("tool"), "#!/bin/sh\necho synthetic\n").unwrap();
+        std::fs::write(top.join("tool.cmd"), "@echo off\r\necho(%*\r\n").unwrap();
+        let ran = run(
+            &top,
+            "./tool run 'two words' 'x & echo injected> pwned.txt' plain",
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(ran.exit, Exit::Code(0), "{}", ran.tail);
+        assert!(ran.tail.contains("two words"), "{}", ran.tail);
+        assert!(
+            ran.tail.contains("x & echo injected> pwned.txt"),
+            "{}",
+            ran.tail
+        );
+        assert!(ran.tail.contains("plain"), "{}", ran.tail);
+        assert!(
+            !top.join("pwned.txt").exists(),
+            "an argument ran as a command"
+        );
+    }
+
     #[test]
     fn closed_commands_do_not_start_and_report_the_try() {
         let top = adlc_conformance::fixture::Scratch::temp("gate-marker");
