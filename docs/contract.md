@@ -5026,11 +5026,12 @@ lowest counts.
 | `node: ok (node on PATH is <version>; the tests need Node <n> or newer (engines.node in package.json))` | The first number of `node --version`, after an optional `v`, is `<n>` or more. |
 | `node: warning: node on PATH is <version>, and the tests need Node <n> or newer … Fix: …` | The number is lower, or `node --version` printed no number. |
 | `node: missing: PATH holds no node, and the tests need Node <n> or newer … Fix: …` | PATH holds no `node`, or it did not answer. |
+| `node: warning: doctor cannot read a minimum Node version from engines.node "<value>" in package.json … Fix: …` | `engines.node` has no lower bound that doctor can read, such as `<24` or `latest`. |
 
 - This is the rule of the tests that run `node`: a version that the rule cannot read is too old.
 - Doctor runs `node --version` as it runs the pack tool probes. A `node` that doctor does not run gives a `warning`
   line that says doctor cannot tell.
-- A repository without `engines.node` gets no line. The line never fails doctor.
+- A repository without `engines.node`, or with `*`, gets no line. The line never fails doctor.
 - With `--run-base-tests` and a `node` that is too old, doctor prints a `base-tests: warning:` line before the base
   test run starts. It names the version found and the version needed, and says that adapter tests can fail for that
   reason and not for the code. It names each newer Node that it finds in the usual install folders, such as

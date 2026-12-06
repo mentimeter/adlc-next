@@ -1821,6 +1821,10 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         });
         if let Some((minimum, found)) = &node {
             writeln!(out, "{}", crate::node_version::line(*minimum, found))?;
+        } else if let Some(crate::node_version::Requirement::Unreadable(raw)) =
+            node_requirement(&repo.top)
+        {
+            writeln!(out, "{}", crate::node_version::unreadable_line(&raw))?;
         }
         for line in external_pack_lines(&repo.top) {
             writeln!(out, "{line}")?;
@@ -1968,11 +1972,19 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
     })
 }
 
-/// The Node major version that the tests of the repository at `top` need: `engines.node` in its
-/// root `package.json`. `None` when the repository asks for no Node version.
-fn node_minimum(top: &Path) -> Option<u64> {
+/// What `engines.node` in the root `package.json` of the repository at `top` asks for. `None`
+/// when the file is missing or asks for no Node version.
+fn node_requirement(top: &Path) -> Option<crate::node_version::Requirement> {
     let text = adlc_paths::config::read_regular_to_string(&top.join("package.json")).ok()?;
-    crate::node_version::minimum_major(&text)
+    crate::node_version::requirement(&text)
+}
+
+/// The Node major version that the tests of the repository at `top` need, when doctor can read it.
+fn node_minimum(top: &Path) -> Option<u64> {
+    match node_requirement(top)? {
+        crate::node_version::Requirement::Major(major) => Some(major),
+        crate::node_version::Requirement::Unreadable(_) => None,
+    }
 }
 
 /// The base test run's Node warning, with the newer Node installs that doctor finds in the usual

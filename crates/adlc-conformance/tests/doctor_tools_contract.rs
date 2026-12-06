@@ -52,7 +52,8 @@ fn doctor_checks_the_node_version_that_the_tests_need() {
         "| `node: warning: node on PATH is <version>, and the tests need Node <n> or newer … Fix: …` |",
         "| `node: missing: PATH holds no node, and the tests need Node <n> or newer … Fix: …` |",
         "This is the rule of the tests that run `node`: a version that the rule cannot read is too old.",
-        "A repository without `engines.node` gets no line. The line never fails doctor.",
+        "| `node: warning: doctor cannot read a minimum Node version from engines.node \"<value>\" in package.json … Fix: …` |",
+        "A repository without `engines.node`, or with `*`, gets no line. The line never fails doctor.",
         "With `--run-base-tests` and a `node` that is too old, doctor prints a `base-tests: warning:` line before the base test run starts.",
         "The base test run still starts.",
     ] {

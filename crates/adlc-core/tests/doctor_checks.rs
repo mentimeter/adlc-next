@@ -703,3 +703,15 @@ fn newer_node_installs_are_found_in_install_folders_and_probed() {
         vec![(dir.join("node24/bin/node"), "v24.2.0".to_string())]
     );
 }
+
+#[test]
+fn an_unreadable_engines_node_gives_a_warning_that_names_it() {
+    use adlc_core::node_version::{Requirement, requirement, unreadable_line};
+    let Some(Requirement::Unreadable(raw)) = requirement(r#"{"engines":{"node":"latest"}}"#) else {
+        panic!("latest has no lower bound");
+    };
+    assert_eq!(
+        unreadable_line(&raw),
+        "node: warning: doctor cannot read a minimum Node version from engines.node \"latest\" in package.json, so it cannot check the node on PATH. Fix: set engines.node to a range with a lower bound, such as >=24, then run adlc-next doctor again"
+    );
+}

@@ -7,15 +7,30 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The Node major version that `engines.node` in `package_json` asks for, or `None` when the
-/// file sets no such range or doctor cannot read a lower bound from it.
+/// What `engines.node` in the root `package.json` asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Requirement {
+    /// Node of this major version or newer.
+    Major(u64),
+    /// A value that doctor cannot read a lower bound from, as the file writes it.
+    Unreadable(String),
+}
+
+/// What `engines.node` in `package_json` asks for, or `None` when the file is not JSON or sets
+/// no `engines.node`. `*`, `x` and an empty range ask for no version, so they give `None` too.
 ///
 /// `>=24`, `^24.1`, `~24`, `24.x` and `v24` give 24. With alternatives (`^22 || >=24`), the lowest
-/// bound counts. A range with an upper bound alone, such as `<24`, gives `None`.
-pub fn minimum_major(package_json: &str) -> Option<u64> {
+/// bound counts. A range with an upper bound alone, such as `<24`, is unreadable.
+pub fn requirement(package_json: &str) -> Option<Requirement> {
     let value: serde_json::Value = serde_json::from_str(package_json).ok()?;
-    let range = value.get("engines")?.get("node")?.as_str()?;
-    range
+    let node = value.get("engines")?.get("node")?;
+    let Some(range) = node.as_str() else {
+        return Some(Requirement::Unreadable(node.to_string()));
+    };
+    if matches!(range.trim(), "" | "*" | "x") {
+        return None;
+    }
+    let lowest = range
         .split("||")
         .map(|alternative| {
             let alternative = alternative.trim();
@@ -26,9 +41,28 @@ pub fn minimum_major(package_json: &str) -> Option<u64> {
             let digits = bound.bytes().take_while(u8::is_ascii_digit).count();
             bound[..digits].parse::<u64>().ok()
         })
-        .collect::<Option<Vec<u64>>>()?
-        .into_iter()
-        .min()
+        .collect::<Option<Vec<u64>>>()
+        .and_then(|majors| majors.into_iter().min());
+    Some(match lowest {
+        Some(major) => Requirement::Major(major),
+        None => Requirement::Unreadable(range.to_owned()),
+    })
+}
+
+/// The Node major version that `engines.node` in `package_json` asks for, or `None` when it asks
+/// for none or doctor cannot read it.
+pub fn minimum_major(package_json: &str) -> Option<u64> {
+    match requirement(package_json)? {
+        Requirement::Major(major) => Some(major),
+        Requirement::Unreadable(_) => None,
+    }
+}
+
+/// Doctor's `node` line when it cannot read `raw`, the value of `engines.node`. Never `ok`.
+pub fn unreadable_line(raw: &str) -> String {
+    format!(
+        "node: warning: doctor cannot read a minimum Node version from engines.node {raw:?} in package.json, so it cannot check the node on PATH. Fix: set engines.node to a range with a lower bound, such as >=24, then run adlc-next doctor again"
+    )
 }
 
 /// The first number of `version`, the output of `node --version`, read as the tests read it: an
@@ -255,16 +289,31 @@ mod tests {
             ("24.x", Some(24)),
             ("v20", Some(20)),
             ("^22 || >=24", Some(22)),
-            ("<24", None),
-            ("*", None),
-            ("latest", None),
         ] {
             let json = format!(r#"{{"engines":{{"node":"{range}"}}}}"#);
             assert_eq!(minimum_major(&json), minimum, "{range}");
         }
-        assert_eq!(minimum_major(r#"{"name":"app"}"#), None);
-        assert_eq!(minimum_major(r#"{"engines":{"npm":">=10"}}"#), None);
-        assert_eq!(minimum_major("not json"), None);
+        for range in ["<24", "latest", "lts/*", ">=x"] {
+            let json = format!(r#"{{"engines":{{"node":"{range}"}}}}"#);
+            assert_eq!(
+                requirement(&json),
+                Some(Requirement::Unreadable(range.into())),
+                "{range}"
+            );
+        }
+        assert_eq!(
+            requirement(r#"{"engines":{"node":24}}"#),
+            Some(Requirement::Unreadable("24".into()))
+        );
+        for json in [
+            r#"{"name":"app"}"#,
+            r#"{"engines":{"npm":">=10"}}"#,
+            r#"{"engines":{"node":"*"}}"#,
+            r#"{"engines":{"node":""}}"#,
+            "not json",
+        ] {
+            assert_eq!(requirement(json), None, "{json}");
+        }
     }
 
     #[test]
