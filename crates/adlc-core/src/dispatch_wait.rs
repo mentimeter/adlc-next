@@ -17,6 +17,16 @@ pub const WAIT_LIMIT_MS: u64 = 30 * 60_000;
 /// The nudge of the first turn end while the dispatch is outstanding.
 pub const WAIT_NUDGE: &str = "A subagent you dispatched is still working. To wait for it, end your turn now: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done.";
 
+/// What a Claude Code stop adds to [`WAIT_NUDGE`] while the subagent still works: it owns the
+/// working tree, so another Stop hook's request to commit or push waits for the run's order.
+pub const HOLD_ORDER: &str = "The subagent may still be editing the working tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide commits and pushes, and done's reply names what to commit.";
+
+/// The nudge of a Claude Code stop while a subagent that the holder dispatched for the open
+/// step still works.
+pub fn hold_nudge() -> String {
+    format!("{WAIT_NUDGE} {HOLD_ORDER}")
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Wait {
