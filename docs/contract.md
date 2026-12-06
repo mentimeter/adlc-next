@@ -12903,6 +12903,14 @@ The core denies these forms:
   `adlc-next` or the executable's file name. The folder that `cd` or `pushd` names is not such a word. So a
   repository folder or a run folder whose path contains `adlc-next` does not count. Running the core by its path
   stays allowed.
+- A program that a command runs is not a write target. Such a word starts a command: it is the first word of a line,
+  or it follows a `;`, `&` or `|` operator. The word before the operator must hold no quote, backslash, `$`, redirect
+  or glob. The word itself must be plain: letters, digits and `/`, `.`, `_`, `-`, `+` or `,`.
+  - So `/usr/local/bin/node --version` does not name the core's folder, and `cd <repo> && adlc-next doctor` does
+    not name the core.
+  - A program word in the folder still counts when it is the executable, a link to it, or a name that starts with
+    `adlc` in any case. A name with a further `/` counts too.
+  - The same path as an argument, such as `cp x /usr/local/bin/node`, still counts.
 - A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
   tree of a linked worktree.
 - An `adlc-next` command with a dynamic verb or a dynamic global option value before the verb, and a command that
@@ -12925,6 +12933,10 @@ Rules for the denials:
   core.
 - Claude Code's question prompt does not offer a core update. A process that the guard does not see could forge
   its hooks (§8, "Plan approval through the prompt"), and an install runs code on the machine.
+- A denial of a named write adds the part of the call that matched, after "Updating adlc-next is reserved for the
+  owner.": "It names `<word>` with the writing program `<program>`.", "It redirects output into `<target>`.",
+  "After `cd` or `pushd`, it names the core's folder or file with the writing program `<program>`.", or "It writes
+  `<path>`." for a file tool.
 - An unreadable form says "Cannot establish that this command does not update adlc-next."
 - `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
   such as `answer handover-build update`.
