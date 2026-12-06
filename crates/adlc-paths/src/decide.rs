@@ -282,10 +282,14 @@ fn protected_write(
     ) else {
         return None;
     };
-    // A Windows short name that the host cannot spell in full may name the file. Fail
-    // closed: such a protected file, or such a written path, counts as a match.
-    let short_name =
-        |error: &ResolveError| matches!(error, ResolveError::Path(PathError::ShortName { .. }));
+    // A Windows path that the core cannot place (a short name it cannot spell, or a local
+    // share) may name the file. Fail closed: such a file or written path counts as a match.
+    let short_name = |error: &ResolveError| {
+        matches!(
+            error,
+            ResolveError::Path(PathError::ShortName { .. } | PathError::LocalShare { .. })
+        )
+    };
     let file = match resolve(volume, None, file) {
         Ok(file) => Some(file),
         Err(error) if short_name(&error) => None,
@@ -3182,7 +3186,9 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
             format!("{error}."),
             "Name the path without a part made only of dots and spaces.".into(),
         ),
-        ResolveError::Path(error @ PathError::ShortName { .. }) => deny(
+        ResolveError::Path(
+            error @ (PathError::ShortName { .. } | PathError::LocalShare { .. }),
+        ) => deny(
             format!(
                 "{error}, so it is not known to be inside the repository {}.",
                 ctx.root

@@ -24,6 +24,9 @@ fn contract_states_that_windows_short_names_get_their_long_names() {
         "When the host cannot give the long name of a part with `~`, the path is unproven. The guard denies a write to it.",
         "This includes the checks that hold when no run is open.",
         "Other hosts do not look up short names.",
+        "With a Windows root, the root part of an absolute path matches in any ASCII case.",
+        "With a Windows root, a network path that can reach a local drive is unproven.",
+        "or an administrative share such as `C$`. The guard denies a write to it, also when no run is open.",
     ] {
         assert!(section.contains(text), "the section must say: {text}");
     }

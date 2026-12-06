@@ -195,7 +195,7 @@ pub(crate) fn guard_denial(
     tool: &str,
     args: &Value,
 ) -> Option<adlc_paths::decide::Decision> {
-    use adlc_paths::decide::{Decision, StepContext, decide};
+    use adlc_paths::decide::Decision;
     let common = repo
         .common_dir
         .canonicalize()
@@ -208,26 +208,13 @@ pub(crate) fn guard_denial(
         .to_string_lossy()
         .replace('\\', "/");
     let folder = format!("{parent}/judge");
-    let context = StepContext {
-        harness: "opencode".into(),
-        root: repo.top.to_string_lossy().into_owned(),
-        step: "start".into(),
-        may_write: vec!["**".into()],
-        frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
-        harness_owned: vec![],
-        scratchpad: None,
-    };
-    // The step guard names the protected path it would change. Act only on the judge folder,
-    // or on a Windows short name that the guard cannot place (it may name the folder).
-    let Decision::Deny { reason, .. } = decide(&context, tool, args) else {
-        return None;
-    };
-    (reason.contains(&format!("`{folder}"))
-        || reason.contains(&format!("`{parent}`"))
-        || reason.contains(adlc_paths::normalise::SHORT_NAME_UNPROVEN))
-    .then(|| Decision::Deny {
-        reason: "Agents must not write the signal judge's packet folder.".into(),
-        next: "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
-            .into(),
+    let root = crate::launch_env::plain_root(&repo.top);
+    crate::launch_env::writes_guarded_folder(&root, &parent, &folder, tool, args).then(|| {
+        Decision::Deny {
+            reason: "Agents must not write the signal judge's packet folder.".into(),
+            next:
+                "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
+                    .into(),
+        }
     })
 }

@@ -8,13 +8,14 @@
 //! - Only a part that holds `~` is looked up. A part that does not exist keeps its text.
 //! - When a part with `~` exists, or may exist, but the lookup fails, the result is an
 //!   error. Callers treat the path as unproven, never as outside and allowed.
-//! - On other hosts, [`long_spelling`] changes nothing.
+//! - On other hosts, [`long_spelling`] changes nothing, unless a test sets a model disk
+//!   with [`with_model_disk`].
+
+use std::cell::RefCell;
 
 /// The answer of one lookup of a path whose last part holds `~`.
-// Only Windows looks names up; tests on other hosts use a model disk.
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Lookup {
+pub enum Lookup {
     /// The path exists. The text is the long name of its last part.
     Long(String),
     /// The path does not exist, so its last part is only text.
@@ -31,21 +32,48 @@ pub struct Unproven;
 /// no part changes. A relative path never changes. On hosts other than Windows, this is
 /// always `None`.
 pub fn long_spelling(path: &str) -> Result<Option<String>, Unproven> {
+    let path = path.replace('\\', "/");
+    if let Some(answer) =
+        MODEL.with(|model| Some(expand_with(&path, &mut **model.borrow_mut().as_mut()?)))
+    {
+        return answer;
+    }
     #[cfg(windows)]
     {
-        expand_with(&path.replace('\\', "/"), &mut os_lookup)
+        expand_with(&path, &mut os_lookup)
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
         Ok(None)
     }
 }
 
+type ModelDisk = Box<dyn FnMut(&str) -> Lookup>;
+
+thread_local! {
+    static MODEL: RefCell<Option<ModelDisk>> = const { RefCell::new(None) };
+}
+
+/// Run `run` with `disk` in place of the host's lookup, on this thread only. Tests use it to
+/// check the fail-closed answers on any host. Production code never calls it.
+#[doc(hidden)]
+pub fn with_model_disk<R>(
+    disk: impl FnMut(&str) -> Lookup + 'static,
+    run: impl FnOnce() -> R,
+) -> R {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            MODEL.with(|model| model.borrow_mut().take());
+        }
+    }
+    MODEL.with(|model| *model.borrow_mut() = Some(Box::new(disk)));
+    let _reset = Reset;
+    run()
+}
+
 /// [`long_spelling`] with the lookup given. `path` uses `/` between parts. The drive
 /// (`C:`) or share (`//server/share`) keeps its text.
-// Only Windows looks names up; tests on other hosts use a model disk.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn expand_with(
     path: &str,
     lookup: &mut dyn FnMut(&str) -> Lookup,
@@ -99,8 +127,6 @@ pub(crate) fn expand_with(
 
 /// Split `C:/a/b` into `C:` and `/a/b`, and `//server/share/a` into `//server/share` and
 /// `/a`. A path without a drive or share has no prefix.
-// Only Windows looks names up; tests on other hosts use a model disk.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn split_prefix(path: &str) -> Option<(&str, &str)> {
     let bytes = path.as_bytes();
     if bytes.len() >= 2
@@ -127,14 +153,17 @@ fn os_lookup(path: &str) -> Lookup {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
-    // Windows error codes for a place that does not exist or cannot be a name.
-    const MISSING: [i32; 5] = [
+    // Windows error codes that say the place does not exist. Any other code is unproven.
+    const MISSING: [i32; 3] = [
         2,   // ERROR_FILE_NOT_FOUND
         3,   // ERROR_PATH_NOT_FOUND
-        123, // ERROR_INVALID_NAME, such as a glob character
-        161, // ERROR_BAD_PATHNAME
         267, // ERROR_DIRECTORY: a part is a file, not a folder
     ];
+    // ERROR_INVALID_NAME means a missing place only when the name cannot exist.
+    const INVALID_NAME: i32 = 123;
+    // Without `\\?\`, Windows reads at most this many UTF-16 units, so a longer path can
+    // give "not found" for a place that exists.
+    const MAX_PATH: usize = 260;
     if path.contains('\0') {
         return Lookup::Failed;
     }
@@ -142,6 +171,11 @@ fn os_lookup(path: &str) -> Lookup {
         .encode_wide()
         .chain(std::iter::once(0))
         .collect();
+    if wide.len() > MAX_PATH {
+        return Lookup::Failed;
+    }
+    let last = path.rsplit('/').next().unwrap_or_default();
+    let impossible_name = last.contains(['*', '?', '"', '<', '>', '|', ':']);
     let mut buffer = vec![0u16; 512];
     for _ in 0..4 {
         let Ok(capacity) = u32::try_from(buffer.len()) else {
@@ -153,7 +187,9 @@ fn os_lookup(path: &str) -> Lookup {
             unsafe { GetLongPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), capacity) } as usize;
         if written == 0 {
             let code = std::io::Error::last_os_error().raw_os_error();
-            return if code.is_some_and(|code| MISSING.contains(&code)) {
+            return if code.is_some_and(|code| {
+                MISSING.contains(&code) || (code == INVALID_NAME && impossible_name)
+            }) {
                 Lookup::Missing
             } else {
                 Lookup::Failed
@@ -180,6 +216,22 @@ fn os_lookup(path: &str) -> Lookup {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetLongPathNameW(short: *const u16, long: *mut u16, length: u32) -> u32;
+}
+
+/// Report a Windows test that cannot run because the volume of `folder` makes no short
+/// names. GitHub-hosted runners make them, so there the test fails instead.
+#[cfg(all(test, windows))]
+pub(crate) fn skip_without_short_names(folder: &std::path::Path) {
+    let hosted = std::env::var("RUNNER_ENVIRONMENT").is_ok_and(|kind| kind == "github-hosted");
+    assert!(
+        !hosted,
+        "The volume of {} makes no short 8.3 names, but GitHub-hosted runners make them. Check the runner's temporary folder.",
+        folder.display()
+    );
+    eprintln!(
+        "SKIP: the volume of {} makes no short 8.3 names, so the short-name check did not run.",
+        folder.display()
+    );
 }
 
 #[cfg(test)]
@@ -242,6 +294,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_model_disk_replaces_the_host_lookup_on_this_thread() {
+        let model = |path: &str| {
+            if path.ends_with("~1") {
+                Lookup::Long("long-name".into())
+            } else {
+                Lookup::Missing
+            }
+        };
+        let answer = super::with_model_disk(model, || super::long_spelling(r"C:\a\SHORT~1\b"));
+        assert_eq!(answer, Ok(Some("C:/a/long-name/b".into())));
+        let failed = super::with_model_disk(|_| Lookup::Failed, || super::long_spelling("C:/x~2"));
+        assert_eq!(failed, Err(Unproven));
+        // The model ends with the call.
+        #[cfg(not(windows))]
+        assert_eq!(super::long_spelling("C:/a/SHORT~1"), Ok(None));
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_host_spells_a_generated_short_name_in_full() {
@@ -256,7 +326,10 @@ mod tests {
         match super::long_spelling(&short).unwrap() {
             Some(long) => assert_eq!(long, format!("{long_base}/a-folder-with-a-long-name/file")),
             // The volume may not make short names. Then the part is plain text.
-            None => assert!(!std::path::Path::new(&format!("{long_base}/A-FOLD~1")).exists()),
+            None => {
+                assert!(!std::path::Path::new(&format!("{long_base}/A-FOLD~1")).exists());
+                super::skip_without_short_names(&base);
+            }
         }
     }
 }

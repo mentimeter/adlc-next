@@ -15,6 +15,15 @@ pub mod short_names;
 pub const SHORT_NAME_UNPROVEN: &str =
     "has a part with `~` that the core cannot spell with its long Windows name";
 
+/// The text of a [`PathError::LocalShare`] denial. Guards treat it as [`SHORT_NAME_UNPROVEN`].
+pub const LOCAL_SHARE_UNPROVEN: &str = "names a local drive or an administrative share through a network path, so the core cannot place it";
+
+/// Whether a denial `reason` says that the core cannot place a path. A guard that acts only on
+/// a named protected path acts on such a path too, so it fails closed.
+pub fn unproven_place(reason: &str) -> bool {
+    reason.contains(SHORT_NAME_UNPROVEN) || reason.contains(LOCAL_SHARE_UNPROVEN)
+}
+
 /// Why a path cannot be made relative to the root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PathError {
@@ -28,6 +37,9 @@ pub enum PathError {
     DriveRelative { raw: String },
     /// A part with `~` may be a Windows short name, and the host cannot spell it in full.
     ShortName { raw: String },
+    /// A Windows network path names this machine or an administrative (`$`) share, so it
+    /// may reach any local drive.
+    LocalShare { raw: String },
 }
 
 impl fmt::Display for PathError {
@@ -49,6 +61,7 @@ impl fmt::Display for PathError {
                 )
             }
             PathError::ShortName { raw } => write!(f, "`{raw}` {SHORT_NAME_UNPROVEN}"),
+            PathError::LocalShare { raw } => write!(f, "`{raw}` {LOCAL_SHARE_UNPROVEN}"),
         }
     }
 }
@@ -143,8 +156,13 @@ pub(crate) fn normalise_with(
     let rest = if is_absolute(&joined) {
         let root = long_text(root_text())?;
         let absolute = long_text(fold_drive(&joined, windows))?;
-        match absolute.strip_prefix(&root) {
+        match strip_root(&absolute, &root, windows) {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => rest.to_string(),
+            _ if windows && local_share(&absolute) => {
+                return Err(PathError::LocalShare {
+                    raw: raw.to_string(),
+                });
+            }
             _ => return Err(outside()),
         }
     } else {
@@ -166,12 +184,64 @@ pub(crate) fn normalise_with(
     if windows && parts.iter().any(|part| part.contains('~')) {
         let root = long_text(root_text())?;
         let full = long_text(format!("{root}/{relative}"))?;
-        return match full.strip_prefix(&root) {
+        return match strip_root(&full, &root, windows) {
             Some(rest) => Ok(rest.trim_start_matches('/').to_string()),
             None => Err(short_name()),
         };
     }
     Ok(relative)
+}
+
+/// `text` without the prefix `root`. Windows names ignore ASCII letter case, so with a
+/// Windows root the prefix does too. The rest keeps its case.
+fn strip_root<'a>(text: &'a str, root: &str, windows: bool) -> Option<&'a str> {
+    if !windows {
+        return text.strip_prefix(root);
+    }
+    let head = text.get(..root.len())?;
+    head.eq_ignore_ascii_case(root).then(|| &text[root.len()..])
+}
+
+/// The server and share of a network path such as `//server/share/x`. A device path, such as
+/// `//?/C:/x` or `//./C:/x`, is not a network path.
+fn share_of(path: &str) -> Option<(&str, &str)> {
+    let mut parts = path.strip_prefix("//")?.split('/');
+    let (server, share) = (parts.next()?, parts.next()?);
+    (!server.is_empty() && !share.is_empty() && !matches!(server, "?" | "."))
+        .then_some((server, share))
+}
+
+/// Whether the network path `path` (with `/`) can reach a local drive: its server is this
+/// machine, or its share is an administrative share such as `C$`.
+fn local_share(path: &str) -> bool {
+    let Some((server, share)) = share_of(path) else {
+        return false;
+    };
+    let server = server.to_ascii_lowercase();
+    share.ends_with('$')
+        || matches!(server.as_str(), "localhost" | "::1" | "[::1]")
+        || server.starts_with("127.")
+        || std::env::var("COMPUTERNAME").is_ok_and(|name| name.eq_ignore_ascii_case(&server))
+}
+
+/// Whether `root` is a Windows root, such as `C:\work` or `\\server\share\repo`.
+pub fn is_windows_root(root: &str) -> bool {
+    looks_like_windows(root)
+}
+
+/// For a Windows root below a drive or a network share, that drive root (`C:\`) or share
+/// (`\\server\share`), and the root's path below it with long names. Guards use it to read
+/// every path on the same drive. `None` for other roots, and for a root that is the drive.
+pub fn volume_of(root: &str) -> Option<(String, String)> {
+    let unified = root.replace('\\', "/");
+    let volume = if has_drive(&unified) && unified.as_bytes().get(2) == Some(&b'/') {
+        format!("{}\\", &unified[..2])
+    } else {
+        let (server, share) = share_of(&unified)?;
+        format!("\\\\{server}\\{share}")
+    };
+    let below = normalise(&volume, None, root).ok()?;
+    (!below.is_empty()).then_some((volume, below))
 }
 
 /// True for a root such as `C:\work` or `\\server\share`, where `\` also
@@ -288,6 +358,92 @@ mod tests {
             let error = on_model_disk(root, None, raw).expect_err(raw);
             assert_eq!(error, PathError::ShortName { raw: raw.into() });
             assert!(error.to_string().contains(super::SHORT_NAME_UNPROVEN));
+        }
+    }
+
+    #[test]
+    fn windows_roots_match_in_any_ascii_case() {
+        let root = r"C:\Users\runneradmin\repo";
+        for raw in [
+            r"C:\USERS\runneradmin\repo\.git\adlc-next\judge\x.txt",
+            r"C:\Users\RunnerAdmin\repo\.git/adlc-next/judge/x.txt",
+            r"c:/users/RUNNER~1/REPO/.git/adlc-next/judge/x.txt",
+        ] {
+            assert_eq!(
+                on_model_disk(root, None, raw).unwrap(),
+                ".git/adlc-next/judge/x.txt",
+                "{raw}"
+            );
+        }
+        // Only the root ignores case. The rest keeps its spelling.
+        assert_eq!(
+            on_model_disk(root, None, r"C:\USERS\runneradmin\repo\Src\A.rs").unwrap(),
+            "Src/A.rs"
+        );
+        // A name that only starts like the root is still outside.
+        assert!(matches!(
+            on_model_disk(root, None, r"C:\Users\runneradmin\REPO2\x"),
+            Err(PathError::OutsideRoot { .. })
+        ));
+    }
+
+    #[test]
+    fn windows_network_paths_to_this_machine_are_unproven() {
+        let root = r"C:\Users\runneradmin\repo";
+        for raw in [
+            r"\\localhost\C$\Users\runneradmin\repo\.git\adlc-next\judge\x.txt",
+            r"\\LOCALHOST\c$\Users\runneradmin\repo\x",
+            r"\\127.0.0.1\share\x",
+            r"\\[::1]\share\x",
+            r"\\other-host\D$\x",
+        ] {
+            let error = on_model_disk(root, None, raw).expect_err(raw);
+            assert_eq!(error, PathError::LocalShare { raw: raw.into() });
+            assert!(super::unproven_place(&error.to_string()), "{error}");
+        }
+        // Other network paths, and device paths, keep their answer.
+        for raw in [
+            r"\\server\share\x",
+            r"\\?\C:\Users\runneradmin\repo\x",
+            r"\\.\C:\x",
+        ] {
+            assert!(
+                matches!(
+                    on_model_disk(root, None, raw),
+                    Err(PathError::OutsideRoot { .. })
+                ),
+                "{raw}"
+            );
+        }
+        // On a Unix root these are plain relative text.
+        assert_eq!(
+            normalise("/work/repo", None, r"\\localhost\C$\x").unwrap(),
+            r"\\localhost\C$\x"
+        );
+    }
+
+    #[test]
+    fn volumes_of_windows_roots() {
+        use super::{is_windows_root, volume_of};
+        assert!(is_windows_root(r"C:\work") && is_windows_root(r"\\server\share"));
+        assert!(!is_windows_root("/work/repo"));
+        assert_eq!(
+            volume_of(r"C:\Users\runneradmin\repo"),
+            Some((r"C:\".into(), "Users/runneradmin/repo".into()))
+        );
+        assert_eq!(volume_of("c:/work"), Some((r"c:\".into(), "work".into())));
+        assert_eq!(
+            volume_of(r"\\server\share\repo"),
+            Some((r"\\server\share".into(), "repo".into()))
+        );
+        for root in [
+            r"C:\",
+            "C:",
+            "/work/repo",
+            r"\\?\C:\repo",
+            r"\\server\share",
+        ] {
+            assert_eq!(volume_of(root), None, "{root}");
         }
     }
 

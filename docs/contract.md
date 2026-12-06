@@ -15123,6 +15123,8 @@ stays allowed.
 
 Letter case:
 
+- With a Windows root, the root part of an absolute path matches in any ASCII case. The rest of the path keeps its
+  case.
 - With a Windows root, frozen patterns match a path in any ASCII case. `mayWrite` keeps its case.
 - A root on a case-insensitive file system, such as the macOS default, folds ASCII letter case the same way.
 - The core does not fold other Unicode case and normalisation differences. The gate's frozen-file check still covers
@@ -15144,6 +15146,10 @@ Short names: on a Windows host, a file or folder can also have a short 8.3 name,
 - When the host cannot give the long name of a part with `~`, the path is unproven. The guard denies a write to it.
   This includes the checks that hold when no run is open.
 - Other hosts do not look up short names.
+
+With a Windows root, a network path that can reach a local drive is unproven. Such a path names this machine
+(`localhost`, a `127.` address, `::1` or the computer's name), or an administrative share such as `C$`. The guard
+denies a write to it, also when no run is open.
 
 Known gaps: on a Windows host, the core does not follow existing links on disk at all. A short name without `~`, which
 only an administrator can set, and alternate data streams (`name::$DATA`) are known gaps too.

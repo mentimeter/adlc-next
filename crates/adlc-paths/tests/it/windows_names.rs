@@ -324,7 +324,7 @@ fn windows_short_folder_names_get_the_long_name_decision() {
     std::fs::create_dir_all(long.join("src")).unwrap();
     let short = base.join("A-REPO~1");
     if !short.is_dir() {
-        // The volume makes no short names, so there is no second spelling to check.
+        normalise::short_names::skip_without_short_names(&base);
         return;
     }
     let (long, short) = (long.to_string_lossy(), short.to_string_lossy());
@@ -341,4 +341,33 @@ fn windows_short_folder_names_get_the_long_name_decision() {
             );
         }
     }
+}
+
+/// The protected-file scan counts a written path that the core cannot place, on a Windows host.
+#[cfg(windows)]
+#[test]
+fn protected_files_count_paths_that_cannot_be_placed() {
+    use adlc_paths::decide::{ProtectedWrite, protected_file_write};
+    use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+    let root = std::path::Path::new(r"C:\work\repo");
+    let protected = std::path::Path::new(r"C:\Users\x\.claude\settings.json");
+    let write = |path: &str| {
+        protected_file_write(
+            root,
+            protected,
+            "write",
+            &json!({"filePath": path, "content": "x"}),
+        )
+    };
+    let failed = with_model_disk(|_| Lookup::Failed, || write(r"C:\Users\LOCKED~1\x.json"));
+    assert_eq!(failed, Some(ProtectedWrite::Named));
+    assert_eq!(
+        write(r"\\localhost\C$\Users\x\.claude\settings.json"),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(
+        write(r"C:\USERS\X\.claude\settings.json"),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(write(r"C:\work\repo\notes.txt"), None);
 }
