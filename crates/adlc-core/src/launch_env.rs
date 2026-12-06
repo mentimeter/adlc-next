@@ -679,6 +679,7 @@ pub fn check_routes(
     if changed.is_empty() {
         return Ok(());
     }
+    let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
     Err(refuse(
         &changed,
         format!("The session-start hook of session `{session}` saw other values."),
@@ -1389,6 +1390,38 @@ mod tests {
         )
         .unwrap();
         assert!(check_routes(Some(&*dir), "bad", &launched).is_err());
+    }
+
+    #[test]
+    fn new_proxy_credentials_pass_the_launch_check_and_a_new_proxy_port_refuses() {
+        let dir = temp_dir("launch-proxy");
+        let proxy = |token: &str, port: &str| {
+            format!(
+                "http://agent:{}@127.0.0.1:{port}",
+                ["synthetic", "proxy", token].join("-")
+            )
+        };
+        let launched = routes(&[("HTTPS_PROXY", &proxy("one", "3128"))]);
+        record(
+            &dir,
+            "s",
+            &Launch {
+                routes: launched.clone(),
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        let rotated = routes(&[("HTTPS_PROXY", &proxy("two", "3128"))]);
+        assert!(check_routes(Some(&*dir), "s", &rotated).is_ok());
+        let moved = routes(&[("HTTPS_PROXY", &proxy("one", "3129"))]);
+        let error = check_routes(Some(&*dir), "s", &moved).unwrap_err();
+        assert_eq!(error.code, "launch-environment");
+        assert!(
+            error.message.contains("HTTPS_PROXY (port)"),
+            "{}",
+            error.message
+        );
+        assert!(!error.message.contains("synthetic"), "{}", error.message);
     }
 
     #[test]

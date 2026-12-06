@@ -90,6 +90,16 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "The core starts curl by that path.",
         "a gateway that cannot be built refuses `route-unusable` for the owner.",
         "Review never moves to the harness route while the pin holds the key.",
+        "for `HTTPS_PROXY` and `ALL_PROXY`, of the scheme, host and port only.",
+        "The proxy address is the scheme, the host and the port.",
+        "It does not hold the credentials, so new credentials do not change the pin.",
+        "Nothing follows but an optional `/`.",
+        "A missing port differs from a written port",
+        "The core holds any other value as the SHA-256 of the whole value.",
+        "Curl reads the path of a SOCKS proxy as a Unix socket",
+        "A new scheme, host or port refuses, also a new loopback port",
+        "it names the parts that changed, such as `HTTPS_PROXY (port)`.",
+        "The refusal holds no value.",
     ] {
         assert!(routes.contains(text), "§8 Route variables must say {text}");
     }

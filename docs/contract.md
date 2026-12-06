@@ -12749,7 +12749,7 @@ reviewer with "no findings". So the core pins them.
 |---|---|---|
 | `ADLC_CURL` | The curl program for the gateway, the judge endpoint and the advisory database. | SHA-256 |
 | `curl-program` | Not a variable: the curl program that the core runs. See the list below the table. | SHA-256 of the path and the file |
-| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends packets and keys through. | SHA-256 |
+| `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends packets and keys through. | SHA-256; for `HTTPS_PROXY` and `ALL_PROXY`, of the scheme, host and port only. See the list below the table. |
 | `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that curl trusts. | SHA-256 |
 | `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
 | `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
@@ -12767,6 +12767,29 @@ The core holds a set variable as the SHA-256 of its value, or as `true` for a se
 An unset or empty variable is left out, so a variable that was unset at start must stay unset. The home folder is
 pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
 read it, because shell files name it for many reasons.
+
+A cloud platform can change the credentials in its proxy URL while a run waits. So the core holds a **proxy address**
+for `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY` and `all_proxy`, and not the whole value:
+
+- The proxy address is the scheme, the host and the port. The core holds the SHA-256 of each. It does not hold the
+  credentials, so new credentials do not change the pin.
+- The core reads a proxy address only from a value in a strict form. The value has only printable ASCII and no `\`.
+  It has a scheme of `http`, `https`, `socks4`, `socks4a`, `socks5` or `socks5h`, in any case, then `://`.
+  Credentials, if any, are unreserved characters, `%` with two hex digits and `:`, before one `@`. The host is
+  letters, digits, `.` and `-`, or an IPv6 literal in brackets. An optional port has one to five digits. Nothing
+  follows but an optional `/`.
+- The core holds the host and the port as written, and the scheme in lower case. A missing port differs from a
+  written port, because curl and `gh` take different default ports.
+- The core holds any other value as the SHA-256 of the whole value. Curl reads the path of a SOCKS proxy as a Unix
+  socket, and `\@` in the authority as a separator. So a value with a path, a query, a fragment, two `@` or a `\`
+  can choose another destination behind the same scheme, host and port.
+- A pin from an older core holds the whole value. It differs from a proxy address, so such a run refuses when a proxy
+  is set.
+
+This is enough, because the scheme, host and port choose where curl sends packets and keys. The credentials only
+prove the client to that same proxy, and the CA variables and `curl-program` stay pinned. So new credentials cannot
+send packets elsewhere or read them. A new scheme, host or port refuses, also a new loopback port: another process can
+listen on it.
 
 The core never starts curl by a bare name, because the agent's shell can change the program search path. The
 `curl-program` entry pins the program that the core starts:
@@ -12787,7 +12810,9 @@ The core never starts curl by a bare name, because the agent's shell can change 
 - `start` holds the route variables of its process in the run state, under `routes`. It leaves out
   `ADLC_NEXT_STEP_TABLE`, because the run already binds its step table.
 - `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
-  start. The refusal names the variables. `status` and `stop` stay open.
+  start. The refusal names the variables. For a proxy address, it names the parts that changed, such as
+  `HTTPS_PROXY (port)`. A variable that is set on one side only is named with `(added)` or `(removed)`. The refusal
+  holds no value. `status` and `stop` stay open.
 - A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
   gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
 
