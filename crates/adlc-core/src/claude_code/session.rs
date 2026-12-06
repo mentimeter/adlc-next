@@ -223,8 +223,27 @@ pub fn remote(get: &dyn Fn(&str) -> Option<String>) -> bool {
 pub enum McpAtStart {
     /// A config file that Claude Code reads at the start names the `adlc-next` server.
     Loaded,
-    /// No such file names the server. The text says why.
+    /// A cloud session, and `.mcp.json` at the repository root does not name the server.
+    /// The session can still give the tool, often as a deferred tool, so the agent tries to
+    /// load it before it uses the shell. The text says why the core is not sure.
+    Unsure(String),
+    /// No such file names the server, outside a cloud session. The text says why.
     Missing(String),
+}
+
+/// The query of Claude Code's `ToolSearch` that loads the `adlc_next` tool when the session
+/// holds it as a deferred tool.
+pub fn mcp_tool_query() -> String {
+    format!("select:{}", super::mcp_tool_name())
+}
+
+/// What the agent does in a cloud session when the core cannot see whether the session has
+/// the `adlc_next` tool.
+fn cloud_load_hint() -> String {
+    format!(
+        "A cloud session can still give the agent the {MCP_TOOL} tool, often as a deferred tool. To load it, the agent calls ToolSearch with query `{}`. When ToolSearch finds no such tool, the agent runs the agent verbs in the shell",
+        mcp_tool_query()
+    )
 }
 
 /// Whether Claude Code loads the `adlc-next` MCP server when a session starts, by the rule
@@ -244,15 +263,18 @@ pub fn mcp_at_start(
         || "the user's config file".to_string(),
         |(path, _)| path.display().to_string(),
     );
-    McpAtStart::Missing(match (in_user, cloud) {
-        (true, false) => return McpAtStart::Loaded,
-        (true, true) => format!(
-            "this Claude Code cloud session does not load MCP servers from {file} when it starts"
-        ),
-        (false, _) => format!(
+    match (in_user, cloud) {
+        (true, false) => McpAtStart::Loaded,
+        (true, true) => McpAtStart::Unsure(format!(
+            "the `{MCP_SERVER}` server is only in {file}, and a cloud session does not always load that file when it starts"
+        )),
+        (false, true) => McpAtStart::Unsure(format!(
             "no MCP server `{MCP_SERVER}` is in .mcp.json at the repository root or in {file}"
-        ),
-    })
+        )),
+        (false, false) => McpAtStart::Missing(format!(
+            "no MCP server `{MCP_SERVER}` is in .mcp.json at the repository root or in {file}"
+        )),
+    }
 }
 
 /// Whether the Claude Code adapter gives the owner a way to approve in the chat.
@@ -278,8 +300,9 @@ fn names_mcp_server(text: Option<&str>) -> bool {
 /// Doctor's `claude-code-mcp` line: whether Claude Code loads the `adlc-next` MCP server, and so
 /// gives the agent the `adlc_next` tool. `user` is the user's config file and `project` is the
 /// repository's `.mcp.json`, each with its text when it could be read. A Claude Code cloud
-/// session does not load MCP servers from the user's config file, even when `claude mcp list`
-/// shows them. `None` outside Claude Code when no file names the server.
+/// session does not always load MCP servers from the user's config file, and can give the tool
+/// as a deferred tool, so in a cloud session the line never says that the tool is absent.
+/// `None` outside Claude Code when no file names the server.
 pub fn mcp_line(
     get: &dyn Fn(&str) -> Option<String>,
     user: (&Path, Option<&str>),
@@ -295,11 +318,14 @@ pub fn mcp_line(
     Some(match (in_user, cloud_session(get)) {
         (true, false) => format!("claude-code-mcp: ok ({})", user.0.display()),
         (true, true) => format!(
-            "claude-code-mcp: not loaded: this is a Claude Code cloud session, and it does not load MCP servers from {}. `claude mcp list` reads that file and shows adlc-next, but the agent gets no {MCP_TOOL} tool. Fix: {CLOUD_MCP_FIX}",
-            user.0.display()
+            "claude-code-mcp: unsure: this is a Claude Code cloud session, and the `{MCP_SERVER}` server is only in {}, which a cloud session does not always load when it starts. {}. To load the server in every cloud session: {CLOUD_MCP_FIX}",
+            user.0.display(),
+            cloud_load_hint()
         ),
         (false, true) => format!(
-            "claude-code-mcp: missing: no MCP server `{MCP_SERVER}` in .mcp.json at the repository root, and a Claude Code cloud session loads no other, so the agent gets no {MCP_TOOL} tool. Fix: {CLOUD_MCP_FIX}"
+            "claude-code-mcp: missing: no MCP server `{MCP_SERVER}` in .mcp.json at the repository root or in {}. {}. Fix: {CLOUD_MCP_FIX}",
+            user.0.display(),
+            cloud_load_hint()
         ),
         (false, false) if inside => format!(
             "claude-code-mcp: missing: no MCP server `{MCP_SERVER}` in {}, so the agent gets no {MCP_TOOL} tool and runs the agent verbs in the shell. Fix: a person runs adlc-next enable, then starts a new Claude Code session",

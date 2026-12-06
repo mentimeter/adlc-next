@@ -38,7 +38,7 @@ session and ask the agent to run `adlc-next doctor`. Four lines are about Claude
 | `claude-code-hooks:` | Whether all four hooks are in place and can run. `not active` means that a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs` is not at the path that the settings name. |
 | `harness:` | The harness whose shell runs doctor. In Claude Code it is `claude-code`. |
 | `claude-code-session:` | Whether the session-start hook ran in this session. `missing` means that the session started before the hooks were in place. |
-| `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. `not loaded` means a cloud session; see [cloud sessions](#cloud-sessions). |
+| `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. `unsure` means a cloud session that may hold the tool as a deferred tool; see [the tool in a cloud session](#the-adlc_next-tool-in-a-cloud-session). |
 
 ## Cloud sessions
 
@@ -80,17 +80,22 @@ than the repository, or may be older. See [a core older than the repository](../
 
 ### The `adlc_next` tool in a cloud session
 
-A cloud session does not load MCP servers from `~/.claude.json`. So the server that `enable` adds there gives the
-agent no `adlc_next` tool, even though `claude mcp list` shows it as connected. The agent then runs the agent verbs in
-the shell, which also works.
+A cloud session does not always load MCP servers from `~/.claude.json`. When it does, it often gives the agent the
+`adlc_next` tool as a deferred tool. A deferred tool is in the session's list of deferred tools, and the agent loads it
+with `ToolSearch` before the first call. The core cannot see that list.
+
+So when only `~/.claude.json` names the server, the session-start context and doctor do not say that the tool is
+absent. They tell the agent to load it:
+
+1. Call `ToolSearch` with query `select:mcp__adlc-next__adlc_next`.
+2. If the tool loads, call it with the session id that the context names.
+3. If `ToolSearch` finds no such tool, run the agent verbs in the shell, which also works.
 
 Claude Code reads its MCP servers once, when it starts. A worker restart in the middle of a run can then load the
-server, so the tool can appear late. Do not rely on that. The session-start context names the `adlc_next` tool only
-when `.mcp.json` names the server. Otherwise it tells the agent to use the shell verbs, so the agent does not search for
-a tool that it does not have.
+server, so the tool can appear late.
 
-Doctor's `claude-code-mcp` line says `not loaded` in this case. To give the agent the tool, add the server to the
-repository's `.mcp.json`, which a cloud session loads:
+Doctor's `claude-code-mcp` line says `unsure` in this case. To load the server in every cloud session, add it to the
+repository's `.mcp.json`, which a cloud session always loads:
 
 1. In a terminal in the repository, run `adlc-next enable --only claude-code --project`. It adds the `adlc-next`
    entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root, and keeps the other

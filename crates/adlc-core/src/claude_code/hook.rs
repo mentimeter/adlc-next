@@ -530,6 +530,11 @@ fn session_start(
             "{guards} Call the {MCP_TOOL} tool with `session` set to `{}` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. Without the tool, run the verbs in the shell as {verbs}. Where a packet or reply says to call {MCP_TOOL} with action X, use action X, or run the verb X. {relay}",
             session.replace('`', "'")
         ),
+        McpAtStart::Unsure(why) => format!(
+            "{guards} This Claude Code cloud session may hold the {MCP_TOOL} tool as a deferred tool, or may not have it, because {why}. To load it, call ToolSearch with query `{query}`. Then call the {MCP_TOOL} tool with `session` set to `{}` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. When ToolSearch finds no such tool, run the agent verbs in the shell as {verbs}. Where a packet or reply says to call {MCP_TOOL} with action X, use action X, or run the verb X. {relay}",
+            session.replace('`', "'"),
+            query = mcp_tool_query(),
+        ),
         McpAtStart::Missing(why) => format!(
             "{guards} This session has no {MCP_TOOL} tool, because {why}. Do not search for the tool. Run the agent verbs in the shell as {verbs}. Where a packet or reply says to call {MCP_TOOL} with action X, run the verb X in the shell. {relay}"
         ),
