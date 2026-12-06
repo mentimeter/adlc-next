@@ -1040,8 +1040,16 @@ fn clone_signing_program(
     (program && path).then_some((name, true))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read the identity and signing settings for a write.
+    pub(crate) static WRITER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Writer {
     pub(crate) fn new(repo: &Path) -> Result<Self, Error> {
+        #[cfg(test)]
+        WRITER_READS.set(WRITER_READS.get() + 1);
         let trusted = trusted_program_on_path(
             "git",
             repo,
@@ -1165,8 +1173,10 @@ fn write_error(stderr: &str) -> Error {
 /// Build trusted git for local evidence writes. It runs no clone hooks and no program from the
 /// clone. A signed write refuses a signing program path from clone config. It keeps the person's
 /// identity and signing settings from every config scope.
+///
+/// Inside a request or one local write, the writes share one read of those settings.
 pub fn git_write_command(repo: &Path) -> Result<Command, Error> {
-    Ok(Writer::new(repo)?.command())
+    Ok(crate::memo::writer(repo, || Writer::new(repo))?.command())
 }
 
 /// Refuse a signed evidence write when clone-local or worktree config names a signing program

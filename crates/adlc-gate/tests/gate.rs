@@ -8882,7 +8882,8 @@ fn countersign_report(
     // The closing statement at the chain's tip, its parent and the certificate before the
     // feedback round, if any.
     let tip = git(&f.repo.0, &["rev-parse", &format!("refs/adlc/cert/{ID}")]);
-    let chain = read_chain(&f.repo.0, ID).unwrap();
+    // One read scope reads the chain's objects through one batch.
+    let chain = reuse_object_reads(|| read_chain(&f.repo.0, ID)).unwrap();
     let certificates: Vec<&String> = chain
         .iter()
         .filter(|(_, bytes)| {

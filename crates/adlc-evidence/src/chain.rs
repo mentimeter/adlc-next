@@ -671,8 +671,29 @@ fn append_actor(
     append_actor_by(repo, ticket, st, signer, actor, source, None, publish)
 }
 
+/// One statement is one local write: its git writes share one read of the identity and
+/// signing settings, and it reads the chain's objects through one batch, as a request
+/// does. Inside a request, both scopes are the request's own.
 #[allow(clippy::too_many_arguments)]
 fn append_actor_by(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+    actor: &str,
+    source: Option<ApprovalSource>,
+    approver: Option<sign::Approver>,
+    publish: bool,
+) -> Result<String, Error> {
+    crate::memo::reuse_writes(|| {
+        crate::reuse_object_reads(|| {
+            append_statement(repo, ticket, st, signer, actor, source, approver, publish)
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_statement(
     repo: &Path,
     ticket: &str,
     mut st: Statement,
