@@ -388,3 +388,196 @@ fn the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow() {
         "{instruction}"
     );
 }
+
+// Stop in the chat under Claude Code (contract §8, "Stop in the chat under Claude Code"): the
+// agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action, under
+// the same opt-in, session and question binding as a relayed chat approval.
+
+const STOP_WORDS: &str = "Stop. Do not go on with this run.";
+
+fn chat_stop(engine: &Engine, session: &str, question: &str, reply: &str) -> Value {
+    engine.handle(&json!({"session":session,"op":"chat-stop","question":question,"reply":reply}))
+}
+
+fn stopped(at: &AtApproval) -> bool {
+    load(&at.repo, &at.run).status == state::RunStatus::Stopped
+}
+
+fn log_entries(at: &AtApproval) -> Vec<Value> {
+    let dir = state::run_dir(&git::discover(&at.repo).unwrap().common_dir, &at.run);
+    std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect()
+}
+
+/// Whether the run log records a plan approval. A stop clears the open questions, so
+/// [`signed`] does not apply to a stopped run.
+fn approval_logged(at: &AtApproval) -> bool {
+    log_entries(at)
+        .iter()
+        .any(|entry| entry["event"] == "plan-approved")
+}
+
+fn assert_not_stopped(at: &AtApproval, reply: &Value, code: &str) {
+    assert_refusal(reply, code);
+    assert!(!stopped(at), "{reply}");
+    assert!(!signed(at), "{reply}");
+}
+
+#[test]
+fn the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words() {
+    let at = at_plan_approval("chat-stop-allowed", native(), allowed());
+    // The owner wait names the chat stop next to the chat approval.
+    let instruction = at.packet["instruction"].as_str().unwrap();
+    let approval = instruction
+        .find("call adlc_next with action approve")
+        .unwrap_or_else(|| panic!("{instruction}"));
+    let stop = instruction
+        .find("call adlc_next with action chat-stop, the open approval question id as question and their words verbatim as reply")
+        .unwrap_or_else(|| panic!("{instruction}"));
+    assert!(approval < stop, "{instruction}");
+    let reply = chat_stop(&mcp(&at.repo), "owner", &at.question, STOP_WORDS);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["status"], "stopped", "{reply}");
+    assert!(reply["notice"].is_string(), "{reply}");
+    assert!(stopped(&at));
+    assert!(!approval_logged(&at));
+    let st = load(&at.repo, &at.run);
+    assert_eq!(st.stopped.as_ref().unwrap()["by"], "owner", "{st:?}");
+    assert!(st.questions.is_empty(), "{st:?}");
+    let entry = log_entries(&at)
+        .into_iter()
+        .find(|entry| entry["request"]["op"] == "stop")
+        .expect("a stop entry");
+    assert_eq!(entry["request"]["source"], "chat", "{entry}");
+    assert_eq!(entry["request"]["words"], STOP_WORDS, "{entry}");
+    assert_eq!(
+        entry["request"]["question"],
+        at.question.as_str(),
+        "{entry}"
+    );
+    assert_eq!(entry["request"]["session"], "owner", "{entry}");
+    assert_eq!(entry["request"]["holder"], "owner", "{entry}");
+    // The stopped run takes no second stop.
+    let again = chat_stop(&mcp(&at.repo), "owner", &at.question, STOP_WORDS);
+    assert_refusal(&again, "run-stopped");
+}
+
+#[test]
+fn without_the_opt_in_a_chat_stop_changes_nothing() {
+    for (label, gates) in [
+        ("chat-stop-unset", None),
+        ("chat-stop-off", Some(json!({"chatApproval":"off"}))),
+        (
+            "chat-stop-remote-required",
+            Some(json!({"chatApproval":"allowed","remoteApproval":"required"})),
+        ),
+        (
+            "chat-stop-countersign-required",
+            Some(json!({"chatApproval":"allowed","ownerCountersign":"required"})),
+        ),
+    ] {
+        let at = at_plan_approval(label, native(), gates);
+        let instruction = at.packet["instruction"].as_str().unwrap();
+        assert!(!instruction.contains("chat-stop"), "{instruction}");
+        let reply = chat_stop(&mcp(&at.repo), "owner", &at.question, STOP_WORDS);
+        assert_not_stopped(&at, &reply, "chat-approval-off");
+        let text = reply["refusal"].to_string();
+        assert!(text.contains("humanGates.chatApproval"), "{reply}");
+        assert!(text.contains("adlc-next stop in their terminal"), "{reply}");
+    }
+    // The working tree never turns it on: only the trusted base does.
+    let at = at_plan_approval("chat-stop-working-tree", native(), None);
+    std::fs::write(at.repo.join(".adlc/config.json"), config(allowed())).unwrap();
+    git_cmd(&at.repo, &["add", "--", ".adlc/config.json"]);
+    git_cmd(&at.repo, &["commit", "--no-gpg-sign", "-m", "allow chat"]);
+    let reply = chat_stop(&mcp(&at.repo), "owner", &at.question, STOP_WORDS);
+    assert_not_stopped(&at, &reply, "chat-approval-off");
+}
+
+#[test]
+fn a_stop_that_is_not_the_owners_stops_nothing() {
+    let at = at_plan_approval("chat-stop-not-owner", native(), allowed());
+    let engine = mcp(&at.repo);
+    // Another session, such as a peer or a proxy session, does not hold the run.
+    let reply = chat_stop(&engine, "stranger", &at.question, STOP_WORDS);
+    assert_not_stopped(&at, &reply, "stop-session-changed");
+    // A stale or unknown question binds to nothing; the refusal names the open question.
+    for question in ["approval-0123456789ab", "handover-build", "D1"] {
+        let reply = chat_stop(&engine, "owner", question, STOP_WORDS);
+        assert_not_stopped(&at, &reply, "stale-stop");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(&at.question),
+            "{reply}"
+        );
+    }
+    // Without the owner's words or the question, nothing stops.
+    for request in [
+        json!({"session":"owner","op":"chat-stop","question":at.question}),
+        json!({"session":"owner","op":"chat-stop","question":at.question,"reply":"  "}),
+        json!({"session":"owner","op":"chat-stop","reply":STOP_WORDS}),
+    ] {
+        assert_not_stopped(&at, &engine.handle(&request), "bad-request");
+    }
+    // An agent answer of `stop` is not the owner's stop.
+    let reply = engine
+        .handle(&json!({"session":"owner","op":"answer","question":at.question,"text":"stop"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(!stopped(&at), "{reply}");
+    // Only Claude Code's tool has the op: any other route, such as OpenCode's tool or serve,
+    // stops a run as before.
+    for other in [
+        Engine::new(at.repo.path.clone(), steps::planning()),
+        Engine::new(at.repo.path.clone(), steps::planning()).with_serve(),
+    ] {
+        let reply = chat_stop(&other, "owner", &at.question, STOP_WORDS);
+        assert_not_stopped(&at, &reply, "unknown-op");
+    }
+    // The refusals reach the run log with the words scrubbed, and no stop is logged.
+    assert!(
+        log_entries(&at)
+            .iter()
+            .all(|entry| entry["request"]["op"] != "stop"),
+        "{:?}",
+        log_entries(&at)
+    );
+    // The owner's own stop from the chat that holds the run still stops it.
+    assert_eq!(
+        chat_stop(&engine, "owner", &at.question, STOP_WORDS)["ok"],
+        true
+    );
+    assert!(stopped(&at));
+}
+
+#[test]
+fn a_chat_stop_is_accepted_after_route_changed() {
+    let at = at_plan_approval("chat-stop-route-changed", native(), allowed());
+    // Pin routes that differ from this process, as if a route variable changed after start.
+    let common = git::discover(&at.repo).unwrap().common_dir;
+    let dir = state::run_dir(&common, &at.run);
+    let mut st = load(&at.repo, &at.run);
+    let mut pinned = adlc_core::routes::for_run();
+    if pinned.remove("ADLC_CURL").is_none() {
+        pinned.insert("ADLC_CURL".into(), json!("/synthetic/own-curl"));
+    }
+    st.routes = Some(pinned);
+    state::save_atomic(&dir, &st).unwrap();
+    let engine = mcp(&at.repo);
+    // Everything else is refused for the changed route.
+    let reply = approve(&engine, &at.question, WORDS);
+    assert_nothing_signed(&at, &reply, "route-changed");
+    assert_refusal(
+        &engine.handle(&json!({"session":"owner","op":"next"})),
+        "route-changed",
+    );
+    // The stop is not: it only ends the run.
+    let reply = chat_stop(&engine, "owner", &at.question, STOP_WORDS);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(stopped(&at));
+    assert!(!approval_logged(&at));
+}
