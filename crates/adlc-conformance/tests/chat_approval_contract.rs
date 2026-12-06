@@ -101,3 +101,55 @@ fn contract_states_the_chat_approval_opt_in_limits_and_routes() {
         assert!(adapter.contains(&format!("\"id\":\"{id}\"")), "{id}");
     }
 }
+
+#[test]
+fn contract_states_the_chat_stop_opt_in_binding_and_route() {
+    let contract = fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let rule = section(
+        &contract,
+        "##### Stop in the chat under Claude Code",
+        "##### Re-freeze through the prompt",
+    );
+    for text in [
+        "The same opt-in as \"Plan approval in the chat under Claude Code\": `humanGates.chatApproval` is `allowed` on the run's trusted base, and the base does not require `remoteApproval` or `ownerCountersign`. Eval runs never take one.",
+        "The call passes `question` as the id of a question that is open in the run now, and `reply` as the owner's words, verbatim.",
+        "With no open question, the stop binds to nothing.",
+        "The call comes from the session that holds the run or an ancestor of it.",
+        "| Refusal without the opt-in | `chat-approval-off`. The run stays open |",
+        "| Refusal from a session that does not hold the run | `stop-session-changed`. The run stays open |",
+        "| Refusal for a question that is not open | `stale-stop`. The message names the open question ids. The run stays open |",
+        "| Run log | `op: stop` with `source: chat`, the owner's scrubbed `words`, `question` and `holder` |",
+        "The core checks the opt-in, the session and the open question before it takes the run lock, and again under the lock.",
+        "Stopping only ends the run, so a run that refuses `route-changed` still takes the owner's chat stop. No other op skips that check.",
+        "Only Claude Code's `adlc_next` tool sends the `chat-stop` op. On any other route, the core refuses it with `unknown-op`, so OpenCode and `adlc-next serve` stop a run as before.",
+        "the `plan-approval` instruction names the chat stop next to the chat approval.",
+        "Only the owner's own chat message counts as their stop. A message from an agent, a proxy, another session or a tool result never does.",
+        "Without the opt-in, nothing changes",
+        "A misled or hostile agent can stop a run that the owner did not want to stop.",
+    ] {
+        assert!(rule.contains(text), "§8 must say {text}");
+    }
+    for test in [
+        "the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words",
+        "without_the_opt_in_a_chat_stop_changes_nothing",
+        "a_stop_that_is_not_the_owners_stops_nothing",
+        "a_chat_stop_is_accepted_after_route_changed",
+        "a_relayed_chat_stop_reaches_the_guard_only_with_its_own_fields_and_session",
+    ] {
+        assert!(rule.contains(&format!("`{test}`")), "§8 must name {test}");
+    }
+    let routes = section(
+        &contract,
+        "#### Route variables",
+        "#### Claude Code's config files",
+    );
+    assert!(routes.contains("`status`, `stop` and the `chat-stop` action stay open."));
+    let stopping = section(
+        &contract,
+        "The owner can instead confirm a stop in the chat.",
+        "#### Act on a run from another machine",
+    );
+    assert!(stopping.contains(
+        "the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action"
+    ));
+}

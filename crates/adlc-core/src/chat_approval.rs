@@ -2,7 +2,8 @@
 //! chat under Claude Code"). The agent may relay the owner's chat approval with the
 //! `adlc_next` tool's `approve` action only where the run's trusted base sets
 //! `humanGates.chatApproval` to `allowed`. The core signs it as a `chat` approval, as for
-//! any agent-relayed approval.
+//! any agent-relayed approval. The same opt-in lets the agent relay the owner's word to stop
+//! the run with the `chat-stop` action (contract §8, "Stop in the chat under Claude Code").
 use crate::{git::Repo, refusal::Refusal, state::RunState};
 
 /// The refusal code when the run's trusted base does not allow a relayed chat approval.
@@ -56,7 +57,7 @@ pub const NOT_ATTENDED_FALLBACK: &str = "This session's last known permission mo
 /// can reach the owner in this session.
 pub fn lead(attended: bool) -> String {
     let tell = if attended { "" } else { TELL_OWNER };
-    format!("{LEAD}{tell}{ROUTE}")
+    format!("{LEAD}{tell}{ROUTE}{STOP_ROUTE}")
 }
 
 /// The refusal of a relayed chat approval that the run's trusted base does not allow.
@@ -66,4 +67,125 @@ pub fn off() -> Refusal {
         "The run's trusted base does not allow a relayed chat approval for this run (humanGates.chatApproval), so nothing was signed. It is off by default, and never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
         "Ask the owner to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. To allow chat approvals, a maintainer sets humanGates.chatApproval to allowed in .adlc/config.json on the base branch, and the owner starts a new run.",
     )
+}
+
+/// The core op of the `adlc_next` tool's `chat-stop` action (contract §8, "Stop in the chat
+/// under Claude Code"). Only Claude Code's MCP server sends it.
+pub const STOP_OP: &str = "chat-stop";
+
+/// The chat stop in the `plan-approval` instruction, next to the chat approval.
+const STOP_ROUTE: &str = " If the owner says in their own chat message that they want to stop the run, call adlc_next with action chat-stop, the open approval question id as question and their words verbatim as reply. The same holds for the open question at any later owner wait.";
+
+/// The refusal of a relayed chat stop that the run's trusted base does not allow.
+pub fn stop_off() -> Refusal {
+    Refusal::new(
+        OFF,
+        "The run's trusted base does not allow a relayed chat approval or chat stop for this run (humanGates.chatApproval), so the run was not stopped. It is off by default, and never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
+        "Ask the owner to stop the run with adlc-next stop in their terminal, or with adlc-next stop --remote --run ID from their own clone. To allow chat stops, a maintainer sets humanGates.chatApproval to allowed in .adlc/config.json on the base branch, and the owner starts a new run.",
+    )
+}
+
+fn stop_session_changed() -> Refusal {
+    Refusal::new(
+        "stop-session-changed",
+        "This chat does not hold the run, so the run was not stopped.",
+        "Relay the owner's stop from the chat that holds the run. A message from another session never counts as the owner's stop.",
+    )
+}
+
+fn stale_stop(st: &RunState, question: &str) -> Refusal {
+    let open: Vec<String> = st.questions.iter().map(|q| format!("`{}`", q.id)).collect();
+    let message = if open.is_empty() {
+        format!(
+            "No owner question is open in run {}, so the chat stop of `{question}` binds to nothing and the run was not stopped.",
+            st.run
+        )
+    } else {
+        format!(
+            "`{question}` is not open in run {}, so the run was not stopped. The open question ids are {}.",
+            st.run,
+            open.join(", ")
+        )
+    };
+    Refusal::new(
+        "stale-stop",
+        message,
+        "Show the owner the current owner question. When the owner says stop while a question is open, relay their words with that question's id. Without an open question, ask the owner to stop the run with adlc-next stop in their terminal, or with adlc-next stop --remote --run ID from their own clone.",
+    )
+}
+
+/// The checks of a relayed chat stop. They run before the run lock and again under it:
+/// the trusted base's opt-in, the session that holds the run, and the open question.
+fn check_stop(repo: &Repo, st: &RunState, session: &str, question: &str) -> Result<(), Refusal> {
+    if st.eval {
+        return Err(eval_stop());
+    }
+    if !allowed_by_base(repo, st) {
+        return Err(stop_off());
+    }
+    if !crate::state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
+        return Err(stop_session_changed());
+    }
+    if !st.questions.iter().any(|q| q.id == question) {
+        return Err(stale_stop(st, question));
+    }
+    Ok(())
+}
+
+fn eval_stop() -> Refusal {
+    Refusal::new(
+        "eval-confirm",
+        "An eval run cannot be stopped from the chat.",
+        crate::approve::EVAL_STOP_NEXT,
+    )
+}
+
+/// Stops the run at the owner's word in the chat, relayed by the agent with the `adlc_next`
+/// tool's `chat-stop` action. It stops the run as a confirmed owner stop, with the `chat`
+/// source and the owner's scrubbed words. It never needs the run's routes: stopping only
+/// ends the run.
+pub(crate) fn stop(
+    repo: &Repo,
+    st: &RunState,
+    session: &str,
+    obj: &serde_json::Map<String, serde_json::Value>,
+    eval: bool,
+) -> Result<serde_json::Value, Refusal> {
+    if eval {
+        return Err(eval_stop());
+    }
+    let field = |key: &str| {
+        obj.get(key)
+            .and_then(serde_json::Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+    };
+    let (Some(question), Some(reply)) = (field("question"), field("reply")) else {
+        return Err(Refusal::new(
+            "bad-request",
+            "chat-stop needs a `question` and a nonempty `reply`.",
+            "Pass the id of the question that is open in the run as question and the owner's words verbatim as reply.",
+        ));
+    };
+    crate::stop::require_open(st)?;
+    check_stop(repo, st, session, question)?;
+    let dir = crate::state::run_dir(&repo.common_dir, &st.run);
+    crate::mutant_leftover::check_stop(repo, st, &dir)?;
+    let words = crate::approve::relay_words(reply);
+    let mut recheck = |now: &RunState| check_stop(repo, now, session, question);
+    let mut reply = crate::stop::stop_confirmed(
+        repo,
+        &dir,
+        &st.run,
+        None,
+        crate::stop::StopSource::ChatRelay {
+            session,
+            question,
+            words: &words,
+            check: &mut recheck,
+        },
+    )?;
+    reply["text"] = serde_json::json!(
+        "The core stopped the run at the owner's word in the chat. Tell the owner that the run is stopped, and give them the notice. Make no further adlc_next call for this run."
+    );
+    Ok(reply)
 }

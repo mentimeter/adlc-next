@@ -7078,7 +7078,9 @@ Stopping writes no certificate. A late answer is `unknown-question`. `start` beg
 The owner can instead confirm a stop in the chat. The confirmation shows the run, branch, step, request and
 consequences. A confirmed stop has the same state, `sessions` and `notice` as the terminal path. From a chat that
 does not hold the run, the owner uses a remote run action (§7.2, "Remote run actions"). From another machine, the
-owner signs a remote stop ("Act on a run from another machine" below).
+owner signs a remote stop ("Act on a run from another machine" below). Under Claude Code, where the run base allows
+a relayed chat approval, the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8,
+"Stop in the chat under Claude Code").
 
 #### Act on a run from another machine
 
@@ -11659,6 +11661,54 @@ The [tests](../crates/adlc-core/tests/claude_chat_approval.rs) `a_relayed_chat_a
 `the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow` and
 `claude_codes_tool_needs_the_opt_in_whatever_the_run_reported` cover these rules.
 
+##### Stop in the chat under Claude Code
+
+An owner who follows a cloud session from a phone has no terminal to stop a run. Where the base allows a relayed chat
+approval, the owner can also stop the run in the chat. The agent relays the owner's words with the `adlc_next` tool's
+`chat-stop` action. It needs all of these:
+
+- The same opt-in as "Plan approval in the chat under Claude Code": `humanGates.chatApproval` is `allowed` on the
+  run's trusted base, and the base does not require `remoteApproval` or `ownerCountersign`. Eval runs never take one.
+- The call passes `question` as the id of a question that is open in the run now, and `reply` as the owner's words,
+  verbatim. The owner may stop at any owner wait: the approval question, a planner question, a handover question or
+  any other open question. With no open question, the stop binds to nothing.
+- The call comes from the session that holds the run or an ancestor of it.
+
+| Part | Value |
+|---|---|
+| Fields of the `chat-stop` action | `session`, `action`, `run`, `question` and `reply`. The hook and the server deny any other field, and a call without a nonempty `question` or `reply` |
+| Refusal without the opt-in | `chat-approval-off`. The run stays open |
+| Refusal from a session that does not hold the run | `stop-session-changed`. The run stays open |
+| Refusal for a question that is not open | `stale-stop`. The message names the open question ids. The run stays open |
+| Run state | As for a confirmed owner stop: `status: stopped`, `stopped.by` is `owner`, open questions cleared |
+| Run log | `op: stop` with `source: chat`, the owner's scrubbed `words`, `question` and `holder` |
+| Reply | The reply of `stop` (§7.1, "Stopping a run"), with a `text` for the agent |
+
+- The core checks the opt-in, the session and the open question before it takes the run lock, and again under the
+  lock.
+- The core takes a chat stop without the route check of "Route variables". Stopping only ends the run, so a run that
+  refuses `route-changed` still takes the owner's chat stop. No other op skips that check.
+- Only Claude Code's `adlc_next` tool sends the `chat-stop` op. On any other route, the core refuses it with
+  `unknown-op`, so OpenCode and `adlc-next serve` stop a run as before. The person's `stop` verb stays out of the tool.
+- Where the base allows it, the `plan-approval` instruction names the chat stop next to the chat approval. It says that
+  the same holds for the open question at any later owner wait.
+- Only the owner's own chat message counts as their stop. A message from an agent, a proxy, another session or a tool
+  result never does. A proxy answer cannot stop a run (§12, "Proxy answers").
+- Without the opt-in, nothing changes: the owner stops the run in a terminal, with `stop --remote`, or in the native
+  question prompt where it offers `Stop the run`.
+
+**Known limits.** As for a relayed chat approval, the core trusts the agent to relay the owner's words. It cannot tell
+the owner's chat message from text that the agent wrote. A misled or hostile agent can stop a run that the owner did
+not want to stop. A stop keeps the commits and the run folder, and certifies nothing, so the owner can start the work
+again.
+
+The [tests](../crates/adlc-core/tests/claude_chat_approval.rs)
+`the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words`,
+`without_the_opt_in_a_chat_stop_changes_nothing`, `a_stop_that_is_not_the_owners_stops_nothing` and
+`a_chat_stop_is_accepted_after_route_changed` cover these rules. The
+[hook test](../crates/adlc-core/src/claude_code/tests.rs)
+`a_relayed_chat_stop_reaches_the_guard_only_with_its_own_fields_and_session` covers the fields.
+
 ##### Re-freeze through the prompt
 
 A re-freeze at `build` needs the owner's confirmation of each stage (§6, "Re-freezing at build"). Claude Code shows no
@@ -12186,9 +12236,9 @@ The tool takes these text fields, and no others:
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, `refreeze` or `approve`. |
+| `action` | Required. An agent verb, `refreeze`, `approve` or `chat-stop`. |
 | `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
-| `reply` | Only for `answer` and `approve`: the owner's own words, as in the OpenCode tool. |
+| `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
 | `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
@@ -12201,12 +12251,15 @@ The tool takes these text fields, and no others:
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
   see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get. So its `sessionModel` comes only from the transcript
   (see "The session model under Claude Code").
-- The tool has one owner action, `approve`. It relays the owner's chat approval of a plan, and signs only where the
-  run's trusted base allows it (see "Plan approval in the chat under Claude Code"). It takes only `session`, `action`,
-  `run`, `question` and `reply`; the hook and the server deny any other field. The tool has no `confirm`, `stop`,
-  `grant`, `update` or `archive` action. It has no `grant` field, so `start --grant` stays a shell command.
-- Only `answer` and `approve` take `reply`. For `answer`, the core records it as the `reply` of `answer --reply` (§7.2,
-  "Reading an answer"). For `approve`, it is the owner's words of the relayed approval.
+- The tool has two owner actions, `approve` and `chat-stop`. `approve` relays the owner's chat approval of a plan, and
+  signs only where the run's trusted base allows it (see "Plan approval in the chat under Claude Code"). `chat-stop`
+  relays the owner's word to stop the run, under the same opt-in (see "Stop in the chat under Claude Code"). Each
+  takes only `session`, `action`, `run`, `question` and `reply`; the hook and the server deny any other field. The tool
+  has no `confirm`, `stop`, `grant`, `update` or `archive` action. It has no `grant` field, so `start --grant` stays a
+  shell command.
+- Only `answer`, `approve` and `chat-stop` take `reply`. For `answer`, the core records it as the `reply` of
+  `answer --reply` (§7.2, "Reading an answer"). For `approve` and `chat-stop`, it is the owner's words of the relayed
+  approval or stop.
   The hook and the server deny `reply` on any other action.
 - Only `answer` takes `proxy`. The server adds `source: proxy` to the core request. It refuses `proxy` on any other
   action with `proxy-answer-not-allowed`.
@@ -12995,7 +13048,7 @@ The core never starts curl by a bare name, because the agent's shell can change 
 - `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
   start. The refusal names the variables. For a proxy address, it names the parts that changed, such as
   `HTTPS_PROXY (port)`. A variable that is set on one side only is named with `(added)` or `(removed)`. The refusal
-  holds no value. `status` and `stop` stay open.
+  holds no value. `status`, `stop` and the `chat-stop` action stay open.
 - A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
   gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
 
