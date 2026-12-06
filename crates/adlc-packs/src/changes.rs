@@ -649,25 +649,36 @@ pub(crate) fn blob_contents(
     if selected.is_empty() {
         return Ok(BTreeMap::new());
     }
-    let input: Vec<_> = selected
+    let ids: Vec<&[u8]> = selected.iter().map(|(_, oid)| oid.as_slice()).collect();
+    let bytes = adlc_evidence::reuse_blob_bytes(top, &ids, |ids| read_blobs(top, ids))?;
+    Ok(selected
+        .into_iter()
+        .map(|(path, _)| path.clone())
+        .zip(bytes)
+        .collect())
+}
+
+/// The bytes of each blob in `ids`, in order, through one `cat-file --batch`.
+fn read_blobs(top: &Path, ids: &[&[u8]]) -> Result<Vec<Vec<u8>>, PackError> {
+    let input: Vec<_> = ids
         .iter()
-        .flat_map(|(_, oid)| oid.iter().copied().chain([b'\n']))
+        .flat_map(|oid| oid.iter().copied().chain([b'\n']))
         .collect();
     let batch = git_input(top, &["cat-file", "--batch"], &input)?;
     let mut rest = batch.as_slice();
-    let mut contents = BTreeMap::new();
+    let mut contents = Vec::with_capacity(ids.len());
     let invalid =
         || error("Cannot read base blobs; fetch missing objects and retry the diff.".into());
-    for (path, _) in selected {
+    for oid in ids {
         let newline = rest.iter().position(|b| *b == b'\n').ok_or_else(invalid)?;
         let header = std::str::from_utf8(&rest[..newline]).map_err(|_| invalid())?;
         let fields: Vec<_> = header.split_whitespace().collect();
-        if fields.len() != 3 || fields[1] != "blob" {
+        if fields.len() != 3 || fields[0].as_bytes() != *oid || fields[1] != "blob" {
             return Err(invalid());
         }
         let size = fields[2].parse::<usize>().map_err(|_| invalid())?;
         rest = &rest[newline + 1..];
-        contents.insert(path.clone(), rest.get(..size).ok_or_else(invalid)?.to_vec());
+        contents.push(rest.get(..size).ok_or_else(invalid)?.to_vec());
         rest = rest
             .get(size..)
             .and_then(|r| r.strip_prefix(b"\n"))
