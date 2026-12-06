@@ -100,6 +100,8 @@ fn contract_states_that_only_the_claude_code_launch_environment_grants() {
         "A new scheme, host or port refuses, also a new loopback port",
         "it names the parts that changed, such as `HTTPS_PROXY (port)`.",
         "The refusal holds no value.",
+        "other credentials at the same scheme, host and port are a route change that the pin does not see.",
+        "An owner with such a proxy must not rely on the route pin for that change.",
     ] {
         assert!(routes.contains(text), "§8 Route variables must say {text}");
     }

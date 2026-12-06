@@ -12791,6 +12791,10 @@ prove the client to that same proxy, and the CA variables and `curl-program` sta
 send packets elsewhere or read them. A new scheme, host or port refuses, also a new loopback port: another process can
 listen on it.
 
+The pin has a limit. Some proxies choose a route, an exit or a policy from the user name or the token. With such a
+proxy, other credentials at the same scheme, host and port are a route change that the pin does not see. An owner
+with such a proxy must not rely on the route pin for that change.
+
 The core never starts curl by a bare name, because the agent's shell can change the program search path. The
 `curl-program` entry pins the program that the core starts:
 
