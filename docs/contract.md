@@ -12652,7 +12652,7 @@ A denial names the step's write limit. When `mayWrite` has more than 8 entries (
   `mayWriteTestModules`. A denial that names no path only points to the packet.
 
 The `tool-before.test-first-long-write-list-*` vectors and
-[long_write_list.rs](../crates/adlc-paths/tests/long_write_list.rs) pin this rule.
+[long_write_list.rs](../crates/adlc-paths/tests/it/long_write_list.rs) pin this rule.
 
 #### Arithmetic in expansions
 
@@ -14509,7 +14509,7 @@ root".
 The vectors include `tool-before.chmod-recursive-frozen-folder-denied` and
 `tool-before.write-tool-frozen-folder-denied` in
 [`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl). The tests are in
-[`held_frozen.rs`](../crates/adlc-paths/tests/held_frozen.rs).
+[`held_frozen.rs`](../crates/adlc-paths/tests/it/held_frozen.rs).
 
 #### Existing tests
 
