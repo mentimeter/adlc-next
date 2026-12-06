@@ -245,7 +245,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_host_spells_a_generated_short_name_in_full() {
-        let base = std::env::temp_dir().join(format!("adlc-long-names-{}", std::process::id()));
+        let scratch = adlc_conformance::fixture::Scratch::temp("long-names");
+        let base = scratch.path.clone();
         let folder = base.join("a-folder-with-a-long-name");
         std::fs::create_dir_all(&folder).unwrap();
         let long_base = super::long_spelling(&base.to_string_lossy())
@@ -257,6 +258,5 @@ mod tests {
             // The volume may not make short names. Then the part is plain text.
             None => assert!(!std::path::Path::new(&format!("{long_base}/A-FOLD~1")).exists()),
         }
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

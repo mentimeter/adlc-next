@@ -317,14 +317,14 @@ fn physical_resolution_keeps_a_real_trailing_dot_file() {
 #[cfg(windows)]
 #[test]
 fn windows_short_folder_names_get_the_long_name_decision() {
-    let base = std::env::temp_dir().join(format!("adlc-short-names-{}", std::process::id()));
+    let scratch = adlc_conformance::fixture::Scratch::temp("short-names");
+    let base = scratch.path.clone();
     let long = base.join("a-repository-with-a-long-name");
     std::fs::create_dir_all(long.join("tests")).unwrap();
     std::fs::create_dir_all(long.join("src")).unwrap();
     let short = base.join("A-REPO~1");
     if !short.is_dir() {
         // The volume makes no short names, so there is no second spelling to check.
-        let _ = std::fs::remove_dir_all(&base);
         return;
     }
     let (long, short) = (long.to_string_lossy(), short.to_string_lossy());
@@ -341,5 +341,4 @@ fn windows_short_folder_names_get_the_long_name_decision() {
             );
         }
     }
-    let _ = std::fs::remove_dir_all(&base);
 }
