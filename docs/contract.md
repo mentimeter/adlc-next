@@ -5080,6 +5080,8 @@ tree (§12, "Proxy answers").
 | `proxy-answers: off (no default branch ref to read)` | No default branch ref is found. |
 | `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |
 
+- When this line and the working-tree `human-gates proxyAnswers` line disagree, this line decides: the core reads
+  the base.
 - An off line suggests nothing. The line does not fail doctor.
 
 **Worktrees.** In a repository, doctor prints one `worktrees:` line after the human gate lines. It reports the managed

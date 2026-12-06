@@ -60,6 +60,7 @@ fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
         "| `proxy-answers: off on <ref>` | The base sets `off`, or does not set the key. |",
         "| `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |",
         "An off line suggests nothing.",
+        "When this line and the working-tree `human-gates proxyAnswers` line disagree, this line decides",
     ] {
         assert!(
             contract.contains(text),
