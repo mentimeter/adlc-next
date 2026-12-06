@@ -3783,3 +3783,30 @@ fn terminal_prompts_show_hidden_characters_as_escapes() {
         "{waiver:?}"
     );
 }
+
+#[test]
+fn a_chat_approval_is_refused_while_a_planner_question_has_no_answer() {
+    let (engine, repo, run, packet) = setup();
+    std::fs::write(
+        repo.join(format!(".adlc/changes/{run}/questions.json")),
+        r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+    )
+    .unwrap();
+    let request = json!({"question":packet["questions"][0]["id"], "reply":"Looks good"});
+    let reply = ask(&engine, "approve", request.clone());
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Question D1 has no answer"),
+        "{reply}"
+    );
+    assert!(!planning::has_approval(&repo, &run).unwrap());
+    assert!(read_chain(&repo, &run).unwrap().is_empty());
+    // Without the question, the same chat approval is recorded.
+    std::fs::remove_file(repo.join(format!(".adlc/changes/{run}/questions.json"))).unwrap();
+    assert_eq!(ask(&engine, "approve", request)["ok"], true);
+    assert!(planning::has_approval(&repo, &run).unwrap());
+}

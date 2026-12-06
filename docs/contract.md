@@ -6361,6 +6361,9 @@ A re-plan after the owner chooses `change` can add a planner question to `questi
   shows a new approval request.
 - Without an open change request, the core refuses a planner question without an answer at `plan-approval`. The
   planner removes it, or the owner first chooses `change`.
+- No path records a plan approval while `questions.json` lists a planner question without an answer. This holds for
+  the terminal, the chat, the prompt, a remote approval, express approval, eval and the human gate policy. The agent
+  calls `done`, so the core asks the question first.
 
 #### Plan approval in the terminal
 

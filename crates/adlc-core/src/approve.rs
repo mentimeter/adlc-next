@@ -1963,7 +1963,28 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
     }
     planning::check_answer_sources(&repo.top, run, &st.answers)?;
     planning::check_shown_questions(&repo.top, run, &st.answers, &st.planning_questions)?;
+    check_no_unanswered_question(&plan, st)?;
     Ok(plan)
+}
+
+/// No path records a plan approval while `questions.json` lists a question without an answer:
+/// the core asks it before a new approval request (contract §8, "Plan approval").
+fn check_no_unanswered_question(plan: &plan::Plan, st: &state::RunState) -> Result<(), Refusal> {
+    let questions = plan::questions(plan).map_err(planning::problems)?;
+    let Some(question) = questions
+        .iter()
+        .find(|q| !st.answers.iter().any(|a| a.question == q.id))
+    else {
+        return Ok(());
+    };
+    let id = &question.id;
+    Err(Refusal::new(
+        "not-ready",
+        format!("questions.json: Question {id} has no answer, so no plan approval is recorded."),
+        format!(
+            "Call done so the core asks {id} before a new approval request. To drop the question, remove it from questions.json, then call done."
+        ),
+    ))
 }
 
 #[cfg(test)]
@@ -2182,6 +2203,37 @@ mod express_tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn an_unanswered_question_blocks_every_approval_path() {
+        let (_scratch, repo, st, settings) = fixture(|_, _| {});
+        assert!(check_plan_and_answers(&repo, &st).is_ok());
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_some()
+        );
+        let folder = repo.top.join(".adlc/changes").join(&st.run);
+        fs::write(
+            folder.join("questions.json"),
+            r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+        )
+        .unwrap();
+        let refusal = check_plan_and_answers(&repo, &st).err().unwrap();
+        assert_eq!(refusal.code, "not-ready");
+        assert!(
+            refusal.message.contains("Question D1 has no answer"),
+            "{refusal:?}"
+        );
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+        // A malformed questions file also records no approval.
+        fs::write(folder.join("questions.json"), "{").unwrap();
+        assert!(check_plan_and_answers(&repo, &st).is_err());
     }
 
     macro_rules! blocks_signal {
