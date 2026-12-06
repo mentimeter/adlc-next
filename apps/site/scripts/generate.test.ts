@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { brokenLinks, inside, type Site } from "./check-links.ts";
-import { buildPages, code, fence, readRuleSources, rewriteLinks, sitePath, splitTitle } from "./generate.ts";
+import { buildPages, code, dateInWords, fence, readPost, readPosts, readRuleSources, rewriteLinks, sitePath, splitTitle } from "./generate.ts";
 
 const noDirs = () => false;
 
@@ -38,6 +38,7 @@ test("a new lint rule gets its own page with no change to the site", () => {
       "contract.md",
       "decisions/sample.md",
       "guides/getting-started.md",
+      "posts/index.md",
       "rules/common/sample-rule.md",
       "rules/demo/sample-rule.md",
       "rules/index.md",
@@ -55,6 +56,54 @@ test("a new lint rule gets its own page with no change to the site", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a new post file gets its own page with no change to the site", () => {
+  const root = fixture();
+  try {
+    const before = buildPages(root);
+    assert.match(before.find((entry) => entry.path === "posts/index.md")!.text, /There are no posts yet\./);
+    mkdirSync(join(root, "apps/site/posts"), { recursive: true });
+    writeFileSync(join(root, "apps/site/posts/2026-01-02-first-post.md"), "# A first post\n\nRead [the contract](../../../docs/contract.md).\n");
+    writeFileSync(join(root, "apps/site/posts/2026-03-04-second-post.md"), "# A second post\n\nSee [code](../../../crates/a/src/lib.rs).\n");
+    const pages = buildPages(root);
+    const paths = pages.map((page) => page.path);
+    assert.ok(paths.includes("posts/first-post.md"));
+    assert.ok(paths.includes("posts/second-post.md"));
+    const first = pages.find((entry) => entry.path === "posts/first-post.md")!.text;
+    assert.match(first, /^title: "A first post"$/m);
+    assert.doesNotMatch(first, /^# A first post/m);
+    assert.match(first, /Posted on 2 January 2026\./);
+    assert.match(first, /\]\(\/contract\/\)/);
+    assert.match(first, /edit\/main\/apps\/site\/posts\/2026-01-02-first-post\.md/);
+    const second = pages.find((entry) => entry.path === "posts/second-post.md")!.text;
+    assert.match(second, /\]\(https:\/\/github\.com\/mentimeter\/adlc-next\/blob\/main\/crates\/a\/src\/lib\.rs\)/);
+    // The newest post comes first, in the index and in the sidebar.
+    const index = pages.find((entry) => entry.path === "posts/index.md")!.text;
+    assert.ok(index.indexOf("(/posts/second-post/)") < index.indexOf("(/posts/first-post/)"));
+    assert.match(second, /^sidebar: \{"order":1\}$/m);
+    assert.match(first, /^sidebar: \{"order":2\}$/m);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a post with a bad name, front matter, no title or a repeated name fails with the next action", () => {
+  assert.throws(() => readPost("apps/site/posts/first-post.md", "# T\n"), /Name it apps\/site\/posts\/YYYY-MM-DD-name\.md/);
+  assert.throws(() => readPost("apps/site/posts/2026-02-30-x.md", "# T\n"), /with a real date/);
+  assert.throws(() => readPost("apps/site/posts/2026-01-02-Big.md", "# T\n"), /a lowercase name/);
+  assert.throws(() => readPost("apps/site/posts/2026-01-02-x.md", "---\ntitle: T\n---\n# T\n"), /has front matter\. Remove it/);
+  assert.throws(() => readPost("apps/site/posts/2026-01-02-x.md", "No heading.\n"), /has no title\./);
+  const root = mkdtempSync(join(tmpdir(), "site-posts-"));
+  try {
+    mkdirSync(join(root, "apps/site/posts"), { recursive: true });
+    writeFileSync(join(root, "apps/site/posts/2026-01-02-same.md"), "# One\n");
+    writeFileSync(join(root, "apps/site/posts/2026-05-06-same.md"), "# Two\n");
+    assert.throws(() => readPosts(root), /Two posts have the name same\. Rename one/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  assert.equal(dateInWords("2026-12-06"), "6 December 2026");
 });
 
 test("a rule page shows the message, the fix and the matcher", () => {
@@ -133,6 +182,8 @@ test("site paths", () => {
   assert.equal(sitePath("crates/adlc-packs/schema/adlc.pack-1.schema.json"), "/schemas/adlc-pack-1/");
   assert.equal(sitePath("packs/rust/lint.json"), "/rules/");
   assert.equal(sitePath("packs/rust/pack.json"), undefined);
+  assert.equal(sitePath("apps/site/posts/2026-12-06-the-website.md"), "/posts/the-website/");
+  assert.equal(sitePath("apps/site/posts/README.md"), undefined);
 });
 
 test("fences and inline code hold any backticks", () => {

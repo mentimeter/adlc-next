@@ -11,9 +11,9 @@ JavaScript package, and CI ran every job for every change, even a change to one 
 - The website is a static site made with [Astro](https://astro.build) and the
   [Starlight](https://starlight.astro.build) docs theme. It lives in [`apps/site`](../../apps/site/README.md).
 - [generate.ts](../../apps/site/scripts/generate.ts) writes the pages from the repository before each build: one page
-  per lint rule from its data, the contract, the guides in `docs/`, the decisions in `docs/decisions/` and the pack
-  schemas. Git keeps only the home page.
-- A new lint rule, document or schema gets its page with no change to the site.
+  per lint rule from its data, the contract, the guides in `docs/`, the decisions in `docs/decisions/`, the pack
+  schemas and the Markdown posts in [`apps/site/posts/`](../../apps/site/posts). Git keeps only the home page.
+- A new lint rule, document, schema or post gets its page with no change to the site.
   [check-links.ts](../../apps/site/scripts/check-links.ts) checks every internal link and anchor of the built site.
 - The look is a set of design tokens as CSS variables over Starlight: colors, type scale, spacing and radius.
   [tokens.css](../../apps/site/src/styles/tokens.css) holds them. No private design system is used or copied.
