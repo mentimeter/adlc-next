@@ -1394,13 +1394,12 @@ fn hook_stops_when_its_parent_dies() {
     }
     // The shell starts the core with a stdin that never ends, prints its pid and exits.
     let script = r#"sleep 20 > "$1" 2>/dev/null & "$2" hook stop < "$1" > /dev/null 2>&1 & echo $!; sleep 1"#;
-    let shell = support::command();
-    let out = std::process::Command::new("sh")
+    // The shell gives the core its whole environment, so it starts with an empty one.
+    let out = adlc_conformance::core::clean_command("sh")
         .args(["-c", script, "sh"])
         .arg(&fifo)
         .arg(BIN)
         .current_dir(&repo)
-        .envs(shell.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))))
         .output()
         .unwrap();
     let pid = String::from_utf8_lossy(&out.stdout).trim().to_string();

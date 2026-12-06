@@ -11,7 +11,6 @@ use adlc_evidence::{CloseRun, EvidenceKind, Namespace, Signer};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::process::Command;
 
 #[test]
 fn propose_vectors_pass() {
@@ -497,7 +496,7 @@ fn a_signed_default_branch_needs_the_host_to_check_signers() {
         &json!({"signing": {"mode": "git", "emailDomain": "example.test"}}).to_string(),
     );
     // No origin on a host: the identity check cannot run, so nothing is counted unchecked.
-    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+    let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
         .args(["learn", "report"])
         .current_dir(&repo.dir)
         .env_remove("GH_TOKEN")
@@ -701,7 +700,7 @@ fn the_cli_checks_flags_and_needs_a_base() {
     let scratch = support::scratch_repo("learn-propose-cli");
     let dir = &scratch.path;
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
             .arg("learn")
             .args(args)
             .current_dir(dir)
@@ -742,7 +741,7 @@ fn an_agent_harness_cannot_open_a_learn_pull_request_or_write_a_statement() {
             &["propose", "--statement", statement],
             &["propose", "--retire", "--open-pr"],
         ] {
-            let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+            let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
                 .arg("learn")
                 .args(args)
                 .current_dir(dir)
@@ -759,7 +758,7 @@ fn an_agent_harness_cannot_open_a_learn_pull_request_or_write_a_statement() {
     }
     assert!(!std::path::Path::new(statement).exists());
     // Without a harness, the same form goes on to its own checks: here, no default branch.
-    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+    let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
         .args(["learn", "propose", "--open-pr"])
         .current_dir(dir)
         .env_remove("CLAUDECODE")

@@ -114,35 +114,15 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
     }
     let mut contents = BTreeMap::new();
     if !blobs.is_empty() {
-        let input: Vec<_> = blobs
-            .values()
-            .flat_map(|oid| oid.iter().copied().chain([b'\n']))
-            .collect();
-        let batch = reader.run_input(&["cat-file", "--batch"], Some(&input))?;
-        let mut rest = batch.as_slice();
-        for path in blobs.keys() {
-            let newline = rest
-                .iter()
-                .position(|b| *b == b'\n')
-                .ok_or_else(|| io::Error::other("Missing batch blob header; retry the diff."))?;
-            let header = std::str::from_utf8(&rest[..newline]).map_err(io::Error::other)?;
-            let fields: Vec<_> = header.split_whitespace().collect();
-            if fields.len() != 3 || fields[1] != "blob" {
-                return Err(io::Error::other(
-                    "Cannot read base blobs; fetch missing objects and retry the diff.",
-                ));
-            }
-            let size = fields[2].parse::<usize>().map_err(io::Error::other)?;
-            rest = &rest[newline + 1..];
-            let bytes = rest
-                .get(..size)
-                .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
-            contents.insert(path.clone(), bytes.to_vec());
-            rest = rest
-                .get(size..)
-                .and_then(|r| r.strip_prefix(b"\n"))
-                .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
-        }
+        let ids: Vec<&[u8]> = blobs.values().map(Vec::as_slice).collect();
+        // The bytes of a full blob id cannot change, so the snapshots of one request
+        // read each base blob once. A reader with its own object store reads again.
+        let bytes = if reader.objects.is_none() {
+            adlc_evidence::reuse_blob_bytes(&reader.top, &ids, |ids| read_blobs(reader, ids))?
+        } else {
+            read_blobs(reader, &ids)?
+        };
+        contents.extend(blobs.keys().cloned().zip(bytes));
     }
     let mut files = Vec::new();
     for path in &paths {
@@ -214,4 +194,39 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
             untracked: visible,
         }),
     }))
+}
+
+/// The bytes of each blob in `ids`, in order, through one `cat-file --batch`.
+fn read_blobs(reader: &Git, ids: &[&[u8]]) -> io::Result<Vec<Vec<u8>>> {
+    let input: Vec<_> = ids
+        .iter()
+        .flat_map(|oid| oid.iter().copied().chain([b'\n']))
+        .collect();
+    let batch = reader.run_input(&["cat-file", "--batch"], Some(&input))?;
+    let mut rest = batch.as_slice();
+    let mut contents = Vec::with_capacity(ids.len());
+    for oid in ids {
+        let newline = rest
+            .iter()
+            .position(|b| *b == b'\n')
+            .ok_or_else(|| io::Error::other("Missing batch blob header; retry the diff."))?;
+        let header = std::str::from_utf8(&rest[..newline]).map_err(io::Error::other)?;
+        let fields: Vec<_> = header.split_whitespace().collect();
+        if fields.len() != 3 || fields[0].as_bytes() != *oid || fields[1] != "blob" {
+            return Err(io::Error::other(
+                "Cannot read base blobs; fetch missing objects and retry the diff.",
+            ));
+        }
+        let size = fields[2].parse::<usize>().map_err(io::Error::other)?;
+        rest = &rest[newline + 1..];
+        let bytes = rest
+            .get(..size)
+            .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
+        contents.push(bytes.to_vec());
+        rest = rest
+            .get(size..)
+            .and_then(|r| r.strip_prefix(b"\n"))
+            .ok_or_else(|| io::Error::other("Incomplete batch blob; retry the diff."))?;
+    }
+    Ok(contents)
 }

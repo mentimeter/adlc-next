@@ -25,6 +25,9 @@ struct Memo {
     /// The full object id width of each repository that `outputs` keys, or none
     /// when git could not name the object format.
     widths: HashMap<PathBuf, Option<usize>>,
+    /// Blob bytes of reuse_blob_bytes, for each repository and full blob id. They
+    /// outlive a check boundary and a program start, as `outputs` do.
+    blobs: HashMap<(PathBuf, Vec<u8>), Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
     commits: HashSet<(PathBuf, String)>,
     diffs: HashMap<DiffKey, Vec<u8>>,
@@ -54,6 +57,7 @@ impl Drop for Scope {
                 memo.reads.clear();
                 memo.outputs.clear();
                 memo.widths.clear();
+                memo.blobs.clear();
                 memo.subjects.clear();
                 memo.commits.clear();
                 memo.diffs.clear();
@@ -490,6 +494,60 @@ pub fn reuse_object_output<E>(
     Ok(bytes)
 }
 
+/// The bytes of each blob in `ids`, in order, read once per request scope. A blob is
+/// kept only when its id has the full width of `repo`'s object format, so an
+/// abbreviation is never a key. Its bytes cannot change: git reads them without replace
+/// objects. Like [`reuse_object_output`], they stay across check boundaries and program
+/// starts. `read` runs git for the ids that are not kept yet, each id once, and returns
+/// their bytes in the order that it got them. Outside a scope, `read` gets every id. A
+/// failure is never kept. `repo` is the folder that the read runs in, with the
+/// repository's own object store.
+pub fn reuse_blob_bytes<E>(
+    repo: &Path,
+    ids: &[&[u8]],
+    read: impl FnOnce(&[&[u8]]) -> Result<Vec<Vec<u8>>, E>,
+) -> Result<Vec<Vec<u8>>, E> {
+    if !active() {
+        return read(ids);
+    }
+    let key = |id: &[u8]| (repo.to_path_buf(), id.to_vec());
+    let kept = |id: &[u8]| MEMO.with_borrow(|memo| memo.blobs.get(&key(id)).cloned());
+    let mut missing: Vec<&[u8]> = Vec::new();
+    for id in ids {
+        if kept(id).is_none() && !missing.contains(id) {
+            missing.push(id);
+        }
+    }
+    let mut fresh: HashMap<&[u8], Vec<u8>> = HashMap::new();
+    if !missing.is_empty() {
+        let bytes = read(&missing)?;
+        assert_eq!(bytes.len(), missing.len(), "one result for each blob id");
+        if let Some(width) = full_width(repo) {
+            let full = |id: &[u8]| {
+                id.len() == width && std::str::from_utf8(id).is_ok_and(crate::object_id)
+            };
+            MEMO.with_borrow_mut(|memo| {
+                for (id, bytes) in missing.iter().zip(&bytes) {
+                    if full(id) {
+                        memo.blobs.insert(key(id), bytes.clone());
+                    }
+                }
+            });
+        }
+        fresh.extend(missing.into_iter().zip(bytes));
+    }
+    Ok(ids
+        .iter()
+        .map(|id| {
+            fresh
+                .get(id)
+                .cloned()
+                .or_else(|| kept(id))
+                .expect("a kept or fresh blob")
+        })
+        .collect())
+}
+
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {
     MEMO.with_borrow(|memo| memo.reads.get(key).cloned())
 }
@@ -842,6 +900,99 @@ mod tests {
             });
             reuse_object_reads(|| assert!(ran(repo, &listing), "a new request reads again"));
         }
+    }
+
+    /// Reads the bytes of `ids` through the memo and returns the ids that git read.
+    fn blobs_read(repo: &Path, ids: &[&str]) -> Vec<String> {
+        let ids: Vec<&[u8]> = ids.iter().map(|id| id.as_bytes()).collect();
+        let mut asked = Vec::new();
+        let bytes = reuse_blob_bytes(repo, &ids, |missing| {
+            asked.extend(
+                missing
+                    .iter()
+                    .map(|id| String::from_utf8(id.to_vec()).unwrap()),
+            );
+            Ok::<_, ()>(
+                missing
+                    .iter()
+                    .map(|id| [b"bytes of ", *id].concat())
+                    .collect(),
+            )
+        })
+        .unwrap();
+        for (id, bytes) in ids.iter().zip(bytes) {
+            assert_eq!(
+                bytes,
+                [b"bytes of ", *id].concat(),
+                "bytes in the asked order"
+            );
+        }
+        asked
+    }
+
+    #[test]
+    fn blob_bytes_need_full_ids_and_outlive_resets_but_not_the_request() {
+        let owner = crate::git::fixtures::Repo::empty();
+        for (format, width) in [("sha1", 40), ("sha256", 64)] {
+            let repo = repository(&owner.0, format);
+            let repo = repo.as_path();
+            let (a, b) = ("a".repeat(width), "b".repeat(width));
+            assert_eq!(
+                blobs_read(repo, &[&a, &a]),
+                [a.as_str(), a.as_str()],
+                "no request: always read"
+            );
+            reuse_object_reads(|| {
+                assert_eq!(
+                    blobs_read(repo, &[&a, &b, &a]),
+                    [a.as_str(), b.as_str()],
+                    "each id once"
+                );
+                assert!(blobs_read(repo, &[&b, &a]).is_empty(), "{format} kept");
+                reset_request_reads();
+                check_boundary(|| {
+                    assert!(
+                        blobs_read(repo, &[&a]).is_empty(),
+                        "{format} outlives resets"
+                    )
+                });
+                assert_eq!(
+                    blobs_read(&owner.0, &[&a]),
+                    [a.as_str()],
+                    "another repository"
+                );
+                // The other format's width is an abbreviation or not an id here.
+                let short = "e".repeat(104 - width);
+                for id in [short.as_str(), "HEAD", &"A".repeat(width), &a[1..]] {
+                    assert_eq!(blobs_read(repo, &[id]), [id]);
+                    assert_eq!(blobs_read(repo, &[id]), [id], "{format} {id} read again");
+                }
+                // A failed read is not kept.
+                let c = "c".repeat(width);
+                let ids = [c.as_bytes()];
+                assert!(reuse_blob_bytes(repo, &ids, |_| Err::<Vec<Vec<u8>>, _>(())).is_err());
+                assert_eq!(blobs_read(repo, &[&c]), [c.as_str()]);
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        reuse_object_reads(|| assert_eq!(blobs_read(repo, &[&c]), [c.as_str()]))
+                    });
+                });
+            });
+            reuse_object_reads(|| {
+                assert_eq!(
+                    blobs_read(repo, &[&a]),
+                    [a.as_str()],
+                    "a new request reads again"
+                )
+            });
+        }
+        // A folder without an object format keeps nothing.
+        let missing = owner.0.join("missing");
+        let a = "a".repeat(40);
+        reuse_object_reads(|| {
+            assert_eq!(blobs_read(&missing, &[&a]), [a.as_str()]);
+            assert_eq!(blobs_read(&missing, &[&a]), [a.as_str()]);
+        });
     }
 
     #[test]

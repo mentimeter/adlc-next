@@ -6325,7 +6325,7 @@ impl Owner {
             line.push(' ');
             line.push_str(&quote(arg));
         }
-        let mut child = isolated_git(&mut std::process::Command::new("script"))
+        let mut child = isolated_git(&mut adlc_conformance::core::clean_command("script"))
             .args(["-q", "-e", "-c", &line, "/dev/null"])
             .current_dir(clone)
             .env("GIT_SSH_COMMAND", ssh)

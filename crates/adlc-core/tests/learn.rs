@@ -6,7 +6,6 @@ use adlc_core::learn::{self, Fingerprint, Record, RunInput};
 use adlc_evidence::{CloseRun, EvidenceKind, Namespace, Signer};
 use serde_json::{Value, json};
 use std::path::Path;
-use std::process::Command;
 
 #[test]
 fn findings_vectors_pass() {
@@ -223,7 +222,7 @@ fn record(fingerprints: &[(&str, &str, &str, Option<&str>)]) -> Value {
 }
 
 fn report(dir: &Path, args: &[&str]) -> (i32, Value) {
-    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+    let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
         .args(["learn", "report"])
         .args(args)
         .current_dir(dir)
@@ -303,7 +302,7 @@ fn report_refuses_bad_flags_and_a_missing_base() {
         let (code, _) = report(dir, args);
         assert_eq!(code, 2, "{args:?}");
     }
-    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+    let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
         .args(["learn"])
         .current_dir(dir)
         .output()
@@ -531,7 +530,7 @@ fn premortem_cover_vectors_pass() {
 }
 
 fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+    let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
         .arg("stats")
         .args(args)
         .current_dir(dir)

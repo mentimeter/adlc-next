@@ -276,7 +276,7 @@ impl World {
             line.push_str(&shell_quote(arg));
         }
         use std::io::Write;
-        let mut child = isolated(&mut std::process::Command::new("script"))
+        let mut child = isolated(&mut adlc_conformance::core::clean_command("script"))
             .args(["-q", "-e", "-c", &line, "/dev/null"])
             .current_dir(clone)
             .env("GIT_SSH_COMMAND", &self.ssh)
@@ -780,7 +780,7 @@ fn the_owner_stops_and_archives_a_run_and_a_replayed_decision_is_refused() {
 
 #[test]
 fn the_owner_command_needs_a_terminal() {
-    let output = std::process::Command::new(support::BIN)
+    let output = adlc_conformance::core::clean_command(support::BIN)
         .args(["stop", "--remote", "--run", OTHER_RUN])
         .stdin(std::process::Stdio::null())
         .output()
@@ -794,7 +794,7 @@ fn the_owner_command_needs_a_terminal() {
 
 #[test]
 fn the_owner_reopen_needs_a_terminal_and_item_ids() {
-    let output = std::process::Command::new(support::BIN)
+    let output = adlc_conformance::core::clean_command(support::BIN)
         .args([
             "reopen",
             "--remote",
@@ -826,7 +826,7 @@ fn the_owner_reopen_needs_a_terminal_and_item_ids() {
             "check-31",
         ],
     ] {
-        let output = std::process::Command::new(support::BIN)
+        let output = adlc_conformance::core::clean_command(support::BIN)
             .args(&args)
             .stdin(std::process::Stdio::null())
             .output()
@@ -1113,7 +1113,7 @@ fn a_typed_word_other_than_the_answer_signs_nothing() {
 
 #[test]
 fn the_owner_answer_needs_a_terminal_and_one_question_and_answer() {
-    let output = std::process::Command::new(support::BIN)
+    let output = adlc_conformance::core::clean_command(support::BIN)
         .args([
             "answer",
             "--remote",
@@ -1194,7 +1194,7 @@ fn the_owner_answer_needs_a_terminal_and_one_question_and_answer() {
             "retry",
         ],
     ] {
-        let output = std::process::Command::new(support::BIN)
+        let output = adlc_conformance::core::clean_command(support::BIN)
             .args(&args)
             .stdin(std::process::Stdio::null())
             .output()
@@ -1643,7 +1643,7 @@ esac
 
     #[test]
     fn the_owner_update_command_needs_a_terminal_a_target_and_a_release_tag() {
-        let output = std::process::Command::new(support::BIN)
+        let output = adlc_conformance::core::clean_command(support::BIN)
             .args([
                 "update",
                 "--remote",
@@ -1694,7 +1694,7 @@ esac
                 "v1.2.3",
             ],
         ] {
-            let output = std::process::Command::new(support::BIN)
+            let output = adlc_conformance::core::clean_command(support::BIN)
                 .args(&args)
                 .stdin(std::process::Stdio::null())
                 .output()

@@ -593,3 +593,127 @@ fn doctor_names_the_missing_judge_only_in_a_cloud_session() {
     assert!(judge_line(&[("CLAUDECODE", "1")]).is_empty());
     assert!(judge_line(&[]).is_empty());
 }
+
+#[test]
+fn node_line_names_the_version_found_and_the_version_needed() {
+    use adlc_core::node_version::{Found, line};
+    let version = |text: &str| Found::Version(text.into());
+    assert_eq!(
+        line(24, &version("v24.1.0")),
+        "node: ok (node on PATH is v24.1.0; the tests need Node 24 or newer (engines.node in package.json))"
+    );
+    assert_eq!(
+        line(24, &version("v22.11.0")),
+        "node: warning: node on PATH is v22.11.0, and the tests need Node 24 or newer (engines.node in package.json). Tests that run node can fail for that reason. Fix: install Node 24 or newer and put it first on PATH, then run adlc-next doctor again"
+    );
+    assert_eq!(
+        line(24, &Found::Absent),
+        "node: missing: PATH holds no node, and the tests need Node 24 or newer (engines.node in package.json). Fix: install Node 24 or newer and put it first on PATH, then run adlc-next doctor again"
+    );
+    assert!(
+        line(24, &version("node")).starts_with("node: warning: node --version printed \"node\"")
+    );
+    assert!(line(24, &Found::NoAnswer).starts_with("node: missing: node on PATH did not answer"));
+    assert!(line(24, &Found::NotRun).starts_with("node: warning: doctor cannot tell"));
+}
+
+#[test]
+fn base_test_run_names_a_too_old_node_before_it_starts_and_points_to_a_newer_one() {
+    use adlc_core::node_version::{Found, base_tests_line};
+    use std::path::PathBuf;
+    let old = Found::Version("v22.11.0".into());
+    let newer = vec![
+        (PathBuf::from("/opt/node24/bin/node"), "v24.2.0".to_string()),
+        (PathBuf::from("/usr/local/bin/node"), "v24.0.0".to_string()),
+    ];
+    assert_eq!(
+        base_tests_line(24, &old, &newer).unwrap(),
+        "base-tests: warning: node on PATH is v22.11.0, and the tests need Node 24 or newer (engines.node in package.json). Adapter tests and other tests that run node can fail for that reason and not for the code. A newer Node is at /opt/node24/bin/node (v24.2.0). Doctor also found /usr/local/bin/node (v24.0.0). Fix: put /opt/node24/bin first on PATH, then run adlc-next doctor --run-base-tests again"
+    );
+    assert_eq!(
+        base_tests_line(24, &old, &[]).unwrap(),
+        "base-tests: warning: node on PATH is v22.11.0, and the tests need Node 24 or newer (engines.node in package.json). Adapter tests and other tests that run node can fail for that reason and not for the code. Doctor found no newer Node in the usual install folders. Fix: install Node 24 or newer and put it first on PATH, then run adlc-next doctor --run-base-tests again"
+    );
+    // A new enough Node, or none at all, adds no line: tests that need node then skip or run.
+    assert_eq!(
+        base_tests_line(24, &Found::Version("v24.0.0".into()), &newer),
+        None
+    );
+    assert_eq!(base_tests_line(24, &Found::Absent, &newer), None);
+    assert_eq!(base_tests_line(24, &Found::NotRun, &newer), None);
+}
+
+/// Doctor reads the minimum and the version with the rule of the tests that run `node`.
+#[test]
+fn node_check_uses_the_rule_of_the_tests() {
+    use adlc_conformance::test_env::{NODE_MINIMUM_MAJOR, node_version_problem};
+    use adlc_core::node_version::{minimum_major, new_enough};
+    let root = adlc_conformance::vectors::repo_root();
+    let package = std::fs::read_to_string(root.join("package.json")).unwrap();
+    assert_eq!(minimum_major(&package), Some(NODE_MINIMUM_MAJOR));
+    for version in [
+        "v24.0.0",
+        "v24.11.1\n",
+        "v25.2.0",
+        "v100.0.0",
+        "v23.9.1",
+        "v22.11.0",
+        "v0.12.0",
+        "",
+        "node",
+        "vX.1.0",
+        "24abc",
+        "24.1.0",
+    ] {
+        assert_eq!(
+            new_enough(version, NODE_MINIMUM_MAJOR),
+            node_version_problem("a node test", version).is_none(),
+            "{version:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn newer_node_installs_are_found_in_install_folders_and_probed() {
+    use adlc_core::node_version::{candidates, newer_installs};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = adlc_conformance::fixture::Scratch::temp("doctor-node-installs");
+    for (folder, version) in [("node22", "v22.11.0"), ("node24", "v24.2.0")] {
+        let bin = dir.join(folder).join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("node"), format!("#!/bin/sh\necho {version}\n")).unwrap();
+        std::fs::set_permissions(bin.join("node"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let on_path = dir.join("node22/bin/node");
+    let found = newer_installs(
+        candidates(&[dir.join("*/bin/node")]),
+        Some(&on_path),
+        24,
+        |path| {
+            // The fake installs are shell scripts.
+            let output = std::process::Command::new("sh")
+                .arg(path)
+                .arg("--version")
+                .output()
+                .ok()?;
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        },
+    );
+    assert_eq!(
+        found,
+        vec![(dir.join("node24/bin/node"), "v24.2.0".to_string())]
+    );
+}
+
+#[test]
+fn an_unreadable_engines_node_gives_a_warning_that_names_it() {
+    use adlc_core::node_version::{Requirement, requirement, unreadable_line};
+    let Some(Requirement::Unreadable(raw)) = requirement(r#"{"engines":{"node":"latest"}}"#) else {
+        panic!("latest has no lower bound");
+    };
+    assert_eq!(
+        unreadable_line(&raw),
+        "node: warning: doctor cannot read a minimum Node version from engines.node \"latest\" in package.json, so it cannot check the node on PATH. Fix: set engines.node to a range with a lower bound, such as >=24, then run adlc-next doctor again"
+    );
+}

@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 use support::git;
 
@@ -618,7 +617,7 @@ fn the_cli_checks_retire_flags() {
     let scratch = support::scratch_repo("learn-retire-cli");
     let dir = &scratch.path;
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
             .arg("learn")
             .args(args)
             .current_dir(dir)
@@ -1138,7 +1137,7 @@ fn the_cli_checks_learn_verify_flags() {
     let scratch = support::scratch_repo("learn-verify-cli");
     let dir = &scratch.path;
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_adlc-next"))
+        adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
             .arg("learn")
             .args(args)
             .current_dir(dir)

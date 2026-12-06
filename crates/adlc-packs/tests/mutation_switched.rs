@@ -641,6 +641,103 @@ fn rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict(
     assert!(survived(&third) < survived(&first), "{third}");
 }
 
+/// `cargo test -p base` tests only the mutated package, so no related command applies. The
+/// reach map still runs each mutant against only the tests that reach it, with the outcome of
+/// the selected command. A later reply that does not name `switched` uses the saved build
+/// only while every input of it is the same, and never builds one.
+#[test]
+fn rust_selected_command_without_a_related_command_runs_only_the_reaching_tests() {
+    let scratch = workspace("switched-cargo-selected", SOURCE, &[("fees.rs", FEES)]);
+    let top = &scratch.path;
+    let lines = FEE.chain(UNUSED).collect::<Vec<_>>();
+    let reply = |switched: Option<bool>| {
+        let mut request = json!({"repo":top,"pack":"rust","testCommand":RELATED,
+            "changed":[{"file":"base/src/lib.rs","lines":lines}]});
+        if let Some(switched) = switched {
+            request["switched"] = json!(switched);
+        }
+        let result = mutate_reply(&request);
+        assert!(result["mutants"].is_array(), "{result}");
+        result
+    };
+    let outcomes = |result: &Value| {
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mutant| (mutant["id"].clone(), mutant["outcome"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let classic = reply(Some(false));
+    assert!(classic["switched"].is_null(), "{classic}");
+    let first = reply(Some(true));
+    // No related command: the selected command is the full command of the reach map.
+    assert_eq!(first["relatedBaselines"], json!({}), "{first}");
+    assert_eq!(first["switched"]["status"], "ready", "{first}");
+    assert_eq!(outcomes(&first), outcomes(&classic));
+    let mutants = first["mutants"].as_array().unwrap();
+    assert!(mutants.iter().any(|m| m["outcome"] == "killed"), "{first}");
+    for mutant in mutants {
+        assert_eq!(mutant["path"], "switch", "{mutant}");
+        assert_eq!(mutant["reach"]["complete"], true, "{mutant}");
+        // The mutant keeps the selected command and its selection.
+        assert_eq!(mutant["tests"], "selected", "{mutant}");
+        assert_eq!(mutant["command"], RELATED, "{mutant}");
+        let line = mutant["line"].as_u64().unwrap();
+        if FEE.contains(&line) {
+            let reach = mutant["reach"]["command"].as_str().unwrap();
+            assert!(
+                reach.starts_with("cargo test -p base --test fees"),
+                "{mutant}"
+            );
+        } else {
+            // No test reaches `unused`: it survives without a run.
+            assert!(UNUSED.contains(&line), "{mutant}");
+            assert_eq!(mutant["reach"]["units"], 0, "{mutant}");
+            assert_eq!(mutant["outcome"], "survived", "{mutant}");
+        }
+    }
+    // A reply that does not name `switched` reuses the saved build, with every verdict.
+    let second = reply(None);
+    assert_eq!(second["switched"], first["switched"]);
+    let verdicts = |result: &Value| {
+        result["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mutant| {
+                let mut mutant = mutant.clone();
+                let fields = mutant.as_object_mut().unwrap();
+                fields.remove("ms");
+                fields.remove("timeoutMs");
+                mutant
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(verdicts(&second), verdicts(&first));
+    // After a change to the tree, such a reply uses no saved build and builds none.
+    fs::write(
+        top.join("base/tests/unused.rs"),
+        "#[test]\nfn unused() {\n    assert_eq!(base::unused(1), 2);\n}\n",
+    )
+    .unwrap();
+    let third = reply(None);
+    assert!(third["switched"].is_null(), "{third}");
+    for mutant in third["mutants"].as_array().unwrap() {
+        assert_ne!(mutant["path"], "switch", "{mutant}");
+        assert!(mutant["reach"].is_null(), "{mutant}");
+    }
+    // The new test kills a mutant of `unused` that survived before.
+    assert!(
+        third["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| UNUSED.contains(&m["line"].as_u64().unwrap()) && m["outcome"] == "killed"),
+        "{third}"
+    );
+}
+
 /// `inside` passes only when the nearest folder with `.git` above the package is the root of
 /// its workspace, as a Git reader that looks for the clone of its working folder needs.
 const CLONE: &str = "#[test]
