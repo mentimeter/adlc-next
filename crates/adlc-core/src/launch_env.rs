@@ -70,7 +70,14 @@ pub fn records_dir(common_dir: &Path) -> PathBuf {
 /// Records the values of this process's environment for `session`. Only the session-start
 /// hook calls it: Claude Code starts the hook with its own launch environment.
 /// `project` is the real top-level folder of the project's repository.
-pub fn record_from_env(common_dir: &Path, session: &str, project: &Path) -> std::io::Result<()> {
+/// `transcript` is the hook input's `transcript_path`, kept only when it has the shape of the
+/// transcript of `session` ([`crate::claude_code::transcript::check_path`]).
+pub fn record_from_env(
+    common_dir: &Path,
+    session: &str,
+    project: &Path,
+    transcript: Option<&Path>,
+) -> std::io::Result<()> {
     let grant = std::env::var_os(crate::grant::VARIABLE);
     let eval = crate::eval::process_env();
     let env_file = std::env::var_os("CLAUDE_ENV_FILE").map(PathBuf::from);
@@ -83,6 +90,8 @@ pub fn record_from_env(common_dir: &Path, session: &str, project: &Path) -> std:
             env_file: env_file.as_deref(),
             routes: crate::routes::from_env(),
             project: Some(project),
+            transcript: transcript
+                .filter(|path| crate::claude_code::transcript::check_path(path, session).is_ok()),
         },
     )
 }
@@ -113,6 +122,9 @@ pub struct Launch<'a> {
     /// The real top-level folder of the project's repository, which the hook names in
     /// [`crate::claude_code::PROJECT_ENV`].
     pub project: Option<&'a Path>,
+    /// The session's transcript, which Claude Code names in the hook input. `start` and
+    /// `next` read the session model from it ([`crate::claude_code::transcript`]).
+    pub transcript: Option<&'a Path>,
 }
 
 /// Records what the session-start hook of `session` saw. A later record replaces an
@@ -128,6 +140,7 @@ pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io:
         "routes": launch.routes,
         "harness": crate::claude_code::HARNESS,
         "project": launch.project.and_then(Path::to_str),
+        "transcript": launch.transcript.and_then(Path::to_str),
     });
     let path = record_file(common_dir, session);
     adlc_evidence::write_atomic(&path, body.to_string().as_bytes())
@@ -156,7 +169,7 @@ pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Val
     };
     // A record from an older core has no `routes`. It still holds the grant and eval digests.
     let routes_ok = record.get("routes").is_none_or(crate::routes::valid);
-    // A record from an older core has no `harness` and no `project`.
+    // A record from an older core has no `harness`, `project` or `transcript`.
     let text_ok = |key: &str| record[key].is_null() || record[key].is_string();
     if record["schema"] != SCHEMA
         || !field_ok("grant")
@@ -164,6 +177,7 @@ pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Val
         || !routes_ok
         || !text_ok("harness")
         || !text_ok("project")
+        || !text_ok("transcript")
     {
         return Err(format!("{} is not a session-start record", path.display()));
     }
@@ -369,6 +383,22 @@ pub(crate) fn adapter_write_denial(
         reason: "The guard cannot prove that this command leaves the adlc-next adapter files and the harness config that loads them alone, so it did not run the command.".into(),
         next: "Write each target as a literal path and run the command again. Do not retry it in another form to reach those files. To change them, ask the person to run adlc-next enable or adlc-next doctor outside the agent.".into(),
     })
+}
+
+/// The transcript that the session-start hook of `session` recorded. `Err` says why there is
+/// none.
+pub(crate) fn recorded_transcript(common_dir: &Path, session: &str) -> Result<PathBuf, String> {
+    match read_record(common_dir, session)? {
+        None => Err(format!(
+            "the session-start hook did not record session `{session}`"
+        )),
+        Some(record) => record["transcript"]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                format!("the session-start record of session `{session}` names no transcript")
+            }),
+    }
 }
 
 /// The shell environment file that the session-start hook of `session` recorded.
@@ -1068,6 +1098,7 @@ mod tests {
             env_file: Some(Path::new("/home/u/.claude/session-env/s/env.sh")),
             routes: Default::default(),
             project: None,
+            transcript: None,
         }
     }
 

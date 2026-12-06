@@ -1832,6 +1832,17 @@ fn dispatch_vectors_pass() {
             })
             .collect();
         assert_eq!(json!(fields), expected["unmappedFields"], "{v}: {reply}");
+        if let Some(text) = expected["modelReasonContains"].as_str() {
+            let entry = unmapped
+                .into_iter()
+                .flatten()
+                .find(|entry| entry["field"] == "model")
+                .unwrap_or_else(|| panic!("{v}: no model entry: {reply}"));
+            assert!(
+                entry["reason"].as_str().unwrap().contains(text),
+                "{v}: {reply}"
+            );
+        }
         if fields.is_empty() {
             assert!(dispatch["unmapped"].is_null(), "{v}: {reply}");
         }

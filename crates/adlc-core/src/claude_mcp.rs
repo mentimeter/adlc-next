@@ -138,7 +138,8 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
         request["capabilities"] = crate::claude_code::capabilities();
     }
     if matches!(verb, "start" | "next") {
-        // The server does not see the session model, which only shell commands get.
+        // The server does not see the hook's model. The server's call adds the model of the
+        // session's transcript (`claude_code::add_session_model`).
         request["harness"] = crate::claude_code::harness_report(None);
     }
     Ok(request)

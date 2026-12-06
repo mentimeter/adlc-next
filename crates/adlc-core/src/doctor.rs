@@ -1673,6 +1673,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     if let Some(line) = crate::claude_code::session_line(&env, common_dir.as_deref()) {
         writeln!(out, "{line}")?;
     }
+    if let Some(line) = crate::claude_code::model_line(&env, common_dir.as_deref()) {
+        writeln!(out, "{line}")?;
+    }
     if let Ok(target) = crate::claude_install::target(env) {
         let read = |path: &Path| std::fs::read_to_string(path).ok();
         let user = read(&target.config_file);

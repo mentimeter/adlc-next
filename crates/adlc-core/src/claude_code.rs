@@ -9,11 +9,13 @@
 //!   one JSON object on stdin. The core maps the event to its own requests and prints
 //!   Claude Code's hook output.
 //! - `doctor`: doctor's `claude-code-hooks` line.
+//! - `transcript`: the session model, read from the session's own transcript.
 
 mod doctor;
 mod hook;
 mod session;
 mod tools;
+pub mod transcript;
 
 pub use doctor::*;
 pub use hook::*;

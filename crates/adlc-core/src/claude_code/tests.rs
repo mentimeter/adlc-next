@@ -1962,3 +1962,314 @@ fn live_run_maps_start_dispatch_denied_write_and_done() {
         "deny"
     );
 }
+
+/// A synthetic transcript of the live run's session, in the shape that Claude Code writes:
+/// main-thread entries, a subagent's sidechain entry with another model, entries without a
+/// message, and a closing synthetic message. Its main-thread model is `claude-synthetic-1`.
+const LIVE_TRANSCRIPT: &str = include_str!("../../tests/fixtures/claude-code/transcript.jsonl");
+
+/// The live session-start input: its session id and transcript path.
+fn live_session() -> (String, std::path::PathBuf) {
+    let records = live_hooks();
+    let input = &records[0].1;
+    (
+        input["session_id"].as_str().unwrap().to_string(),
+        std::path::PathBuf::from(input["transcript_path"].as_str().unwrap()),
+    )
+}
+
+/// Writes `text` where Claude Code keeps the transcript of `session`, below `root`, with the
+/// project folder name of the live path.
+fn place_transcript(root: &Path, session: &str, text: &str) -> std::path::PathBuf {
+    let (_, live) = live_session();
+    let project = live.parent().unwrap().file_name().unwrap();
+    let dir = root.join("projects").join(project);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{session}.jsonl"));
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn every_live_hook_names_the_transcript_of_its_session() {
+    for (event, input) in live_hooks() {
+        let session = input["session_id"].as_str().unwrap();
+        let path = Path::new(input["transcript_path"].as_str().unwrap());
+        assert_eq!(transcript::check_path(path, session), Ok(()), "{event}");
+        // The path of one session is not the transcript of another.
+        assert!(transcript::check_path(path, "another-session").is_err());
+    }
+}
+
+#[test]
+fn the_live_session_reads_its_model_from_its_transcript() {
+    let (session, _) = live_session();
+    let root = crate::testutil::temp_dir("transcript-live");
+    let path = place_transcript(&root, &session, LIVE_TRANSCRIPT);
+    // The subagent's model and the synthetic model do not count.
+    assert_eq!(
+        transcript::session_model(&path, &session),
+        Ok("claude-synthetic-1".to_string())
+    );
+    assert!(transcript::session_model(&path, &format!("{session}:agent")).is_err());
+}
+
+#[test]
+fn the_transcript_model_is_the_last_main_thread_model() {
+    let session = "s-1";
+    let line = |model: &str, sidechain: bool| {
+        json!({"type":"assistant","sessionId":session,"isSidechain":sidechain,
+            "message":{"role":"assistant","model":model}})
+        .to_string()
+    };
+    let text = format!(
+        "{}\n{}\n{}\n",
+        line("model-a", false),
+        line("model-b", false),
+        line("model-c", true)
+    );
+    assert_eq!(
+        transcript::model_in(text.as_bytes(), session),
+        Ok("model-b".to_string())
+    );
+    // A last line without a line end is still being written, so it does not count.
+    let partial = format!("{text}{}", line("model-d", false));
+    assert_eq!(
+        transcript::model_in(partial.as_bytes(), session),
+        Ok("model-b".to_string())
+    );
+}
+
+#[test]
+fn a_doubtful_transcript_gives_no_model() {
+    let session = "s-1";
+    let assistant = |extra: Value| {
+        let mut entry = json!({"type":"assistant","sessionId":session,
+            "message":{"role":"assistant","model":"model-a"}});
+        for (key, value) in extra.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        format!("{entry}\n")
+    };
+    let cases = [
+        ("no assistant message", String::new()),
+        (
+            "only a user message",
+            format!("{}\n", json!({"type":"user","sessionId":session})),
+        ),
+        (
+            "a line that is not JSON",
+            format!("{}not json\n", assistant(json!({}))),
+        ),
+        (
+            "a JSON line that is not an object",
+            format!("{}[1]\n", assistant(json!({}))),
+        ),
+        ("another session", assistant(json!({"sessionId":"s-2"}))),
+        ("no session", assistant(json!({"sessionId":null}))),
+        (
+            "a user entry of another session",
+            format!(
+                "{}{}",
+                assistant(json!({})),
+                json!({"type":"user","sessionId":"s-2"})
+            ) + "\n",
+        ),
+        (
+            "no model",
+            assistant(json!({"message":{"role":"assistant"}})),
+        ),
+        (
+            "a model with whitespace",
+            assistant(json!({"message":{"model":"model a"}})),
+        ),
+        (
+            "a model that is too long",
+            assistant(json!({"message":{"model":"m".repeat(129)}})),
+        ),
+        (
+            "a model that is not text",
+            assistant(json!({"message":{"model":7}})),
+        ),
+        (
+            "a sidechain flag that is text",
+            assistant(json!({"isSidechain":"no"})),
+        ),
+        (
+            "only the synthetic model",
+            assistant(json!({"message":{"model":"<synthetic>"}})),
+        ),
+        (
+            "only a subagent's message",
+            assistant(json!({"isSidechain":true})),
+        ),
+    ];
+    for (case, text) in cases {
+        assert!(
+            transcript::model_in(text.as_bytes(), session).is_err(),
+            "{case}: {text}"
+        );
+    }
+    assert!(transcript::model_in(&[0xff, b'\n'], session).is_err());
+}
+
+#[test]
+fn a_transcript_path_of_another_shape_gives_no_model() {
+    let session = "s-1";
+    let root = crate::testutil::temp_dir("transcript-paths");
+    let good = place_transcript(
+        &root,
+        session,
+        &format!(
+            "{}\n",
+            json!({"type":"assistant","sessionId":session,"message":{"model":"model-a"}})
+        ),
+    );
+    assert_eq!(
+        transcript::session_model(&good, session),
+        Ok("model-a".into())
+    );
+    let project = good.parent().unwrap();
+    for path in [
+        // Relative, or with a `..` part.
+        std::path::PathBuf::from(format!("projects/p/{session}.jsonl")),
+        project
+            .join("..")
+            .join(project.file_name().unwrap())
+            .join(format!("{session}.jsonl")),
+        // Another file name, or not below a `projects` folder.
+        project.join("s-2.jsonl"),
+        project.join(format!("{session}.json")),
+        root.join(format!("{session}.jsonl")),
+    ] {
+        assert!(
+            transcript::check_path(&path, session).is_err(),
+            "{}",
+            path.display()
+        );
+        assert!(
+            transcript::session_model(&path, session).is_err(),
+            "{}",
+            path.display()
+        );
+    }
+    // A session id that cannot name a file has no transcript.
+    for bad in ["", "a/b", "s:agent", "..", "s 1"] {
+        assert!(transcript::check_path(&good, bad).is_err(), "{bad}");
+    }
+    // A folder is not a transcript.
+    let folder = project.join("s-3.jsonl");
+    std::fs::create_dir_all(&folder).unwrap();
+    assert!(transcript::session_model(&folder, "s-3").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_transcript_link_to_another_file_gives_no_model() {
+    let session = "s-1";
+    let root = crate::testutil::temp_dir("transcript-link");
+    let text = format!(
+        "{}\n",
+        json!({"type":"assistant","sessionId":session,"message":{"model":"model-a"}})
+    );
+    let elsewhere = root.join("notes.jsonl");
+    std::fs::write(&elsewhere, &text).unwrap();
+    let dir = root.join("projects").join("p");
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join(format!("{session}.jsonl"));
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    assert!(transcript::check_path(&link, session).is_ok());
+    assert!(transcript::session_model(&link, session).is_err());
+}
+
+#[test]
+fn start_and_next_take_the_model_of_the_recorded_transcript() {
+    let (session, live) = live_session();
+    let repo = crate::testutil::temp_repo("transcript-record");
+    let common = crate::git::discover(&repo).unwrap().common_dir;
+    let home = crate::testutil::temp_dir("transcript-home");
+    let path = place_transcript(&home, &session, LIVE_TRANSCRIPT);
+    // Without a record, or without a transcript in it, the model is unknown.
+    assert!(recorded_session_model(Some(&common), &session).is_err());
+    assert!(recorded_session_model(None, &session).is_err());
+    crate::launch_env::record_from_env(&common, &session, &repo, None).unwrap();
+    let why = recorded_session_model(Some(&common), &session).unwrap_err();
+    assert!(why.contains("names no transcript"), "{why}");
+    // The hook keeps only a path with the shape of the session's transcript.
+    crate::launch_env::record_from_env(&common, &session, &repo, Some(Path::new("/tmp/x.jsonl")))
+        .unwrap();
+    assert!(recorded_session_model(Some(&common), &session).is_err());
+    // The live path has the right shape, but no file is there.
+    crate::launch_env::record_from_env(&common, &session, &repo, Some(&live)).unwrap();
+    assert!(recorded_session_model(Some(&common), &session).is_err());
+    crate::launch_env::record_from_env(&common, &session, &repo, Some(&path)).unwrap();
+    assert_eq!(
+        recorded_session_model(Some(&common), &session),
+        Ok("claude-synthetic-1".to_string())
+    );
+
+    // The adlc_next tool's start and next get the model; other actions stay as they are.
+    for action in ["start", "next"] {
+        let mut request = crate::claude_mcp::core_request(
+            &json!({"session":session,"action":action,"request":"Synthetic change"}),
+        )
+        .unwrap();
+        assert!(
+            request["harness"].get("sessionModel").is_none(),
+            "{request}"
+        );
+        add_session_model(&mut request, Some(&common));
+        assert_eq!(
+            request["harness"],
+            harness_report(Some("claude-synthetic-1"))
+        );
+    }
+    let mut status =
+        crate::claude_mcp::core_request(&json!({"session":session,"action":"status"})).unwrap();
+    let before = status.clone();
+    add_session_model(&mut status, Some(&common));
+    assert_eq!(status, before);
+    // A subagent's child session has no model of its own here.
+    let mut child = crate::claude_mcp::core_request(
+        &json!({"session":format!("{session}:agent"),"action":"next"}),
+    )
+    .unwrap();
+    add_session_model(&mut child, Some(&common));
+    assert!(child["harness"].get("sessionModel").is_none(), "{child}");
+}
+
+#[test]
+fn doctor_says_where_the_session_model_comes_from_or_why_it_is_unknown() {
+    let (session, _) = live_session();
+    let repo = crate::testutil::temp_repo("transcript-doctor");
+    let common = crate::git::discover(&repo).unwrap().common_dir;
+    let env = |pairs: Vec<(&'static str, String)>| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.clone())
+        }
+    };
+    let outside = env(vec![(SESSION_ENV, session.clone())]);
+    assert_eq!(model_line(&outside, Some(&common)), None);
+    let no_session = env(vec![(CLAUDE_CODE_ENV, "1".into())]);
+    assert_eq!(model_line(&no_session, Some(&common)), None);
+    let inside = env(vec![
+        (CLAUDE_CODE_ENV, "1".into()),
+        (SESSION_ENV, session.clone()),
+    ]);
+    let line = model_line(&inside, Some(&common)).unwrap();
+    assert!(line.starts_with("claude-code-model: unknown: "), "{line}");
+    assert!(
+        line.contains("records the session model as unknown"),
+        "{line}"
+    );
+    let home = crate::testutil::temp_dir("transcript-doctor-home");
+    let path = place_transcript(&home, &session, LIVE_TRANSCRIPT);
+    crate::launch_env::record_from_env(&common, &session, &repo, Some(&path)).unwrap();
+    assert_eq!(
+        model_line(&inside, Some(&common)).unwrap(),
+        "claude-code-model: ok (`claude-synthetic-1`, from the session transcript)"
+    );
+}

@@ -1213,6 +1213,8 @@ pub const SPECS: &[Spec] = &[
                     req("effort", nullable("effort")),
                     req("rolePrompt", Ty::Bool),
                     req("unmappedFields", Ty::StrList),
+                    // Text that the reason of the `model` entry of `unmapped` contains.
+                    opt("modelReasonContains", Ty::NonEmptyStr),
                 ],
                 "expect",
             )?;

@@ -366,7 +366,9 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 ## Limits
 
 - Claude Code cannot pick an exact model per subagent. Planners and builders run on the model that Claude Code picks.
-  The run records the session model when Claude Code reports it.
+  Claude Code hooks carry no model, so the core reads the session model from the session's own transcript. When it
+  cannot, the run records the model as unknown. See "The session model under Claude Code" in
+  [the contract](../../docs/contract.md).
 - A hook cannot replace a tool result or keep a secret from the agent. So plan approval happens in the owner's
   terminal, `adlc-next approve`, or from another machine, `approve --remote`. Where the base allows it, the agent
   relays the owner's approval from the chat.

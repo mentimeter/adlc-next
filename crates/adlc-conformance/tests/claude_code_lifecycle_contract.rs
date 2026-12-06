@@ -48,6 +48,48 @@ fn contract_states_enable_only() {
 }
 
 #[test]
+fn contract_states_the_session_model_source_under_claude_code() {
+    let contract = &fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
+    let start = contract
+        .find("##### The session model under Claude Code")
+        .unwrap();
+    let end = start
+        + contract[start..]
+            .find("The agent calls the agent verbs")
+            .unwrap();
+    let section = &contract[start..end];
+    for text in [
+        "The `session-start` hook keeps `transcript_path` in the session-start record of the session.",
+        "1. `ADLC_NEXT_HARNESS_MODEL`, which the hook sets from the hook input's `model`.",
+        "2. The transcript that the session-start record of the calling session names.",
+        "The `adlc_next` tool's `start` and `next` set `sessionModel` from the transcript only.",
+        "When no source gives a model, `harness` has no `sessionModel`. The run records the model as unknown",
+        "| Path | Absolute, with no `.` or `..` part, and `<folder>/projects/<project>/<session_id>.jsonl`. The real path, after links, has the same shape. |",
+        "| Session of an entry | Each entry of `type` `user` or `assistant` has `sessionId` equal to the session id. |",
+        "The session model is the model of the last main-thread `assistant` entry.",
+        "So the session model is a note only. No gate, guard,\n  review, grant or step decision reads it.",
+    ] {
+        assert!(
+            section.contains(text),
+            "The session model section must say {text}"
+        );
+    }
+    let doctor_start = contract.find("#### The Claude Code adapter").unwrap();
+    let doctor_end = contract.find("#### Chat approval").unwrap();
+    let doctor = &contract[doctor_start..doctor_end];
+    for text in [
+        "- `claude-code-model: ok (`<model>`, from the session transcript)` when the transcript gives the model.",
+        "It says that a run records the session model as unknown.",
+        "the `claude-code-model:` line and `harnessUnknown` only inform.",
+    ] {
+        assert!(
+            doctor.contains(text),
+            "The Claude Code adapter section must say {text}"
+        );
+    }
+}
+
+#[test]
 fn contract_states_the_harness_and_session_lines_of_doctor() {
     let contract = &fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
     let start = contract.find("#### The Claude Code adapter").unwrap();

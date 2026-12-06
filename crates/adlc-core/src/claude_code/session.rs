@@ -40,6 +40,31 @@ pub fn harness_report(model: Option<&str>) -> Value {
     report
 }
 
+/// The session model of `session`, from the transcript that its session-start record names
+/// ([`super::transcript`]). `Err` says why the model is unknown. A subagent's child session
+/// has no transcript of its own here, so its model is unknown. The value is a note only: it
+/// never changes a gate decision.
+pub fn recorded_session_model(common_dir: Option<&Path>, session: &str) -> Result<String, String> {
+    let common_dir = common_dir.ok_or_else(|| {
+        "there is no Git repository here, so no session-start record names the transcript"
+            .to_string()
+    })?;
+    let transcript = crate::launch_env::recorded_transcript(common_dir, session)?;
+    super::transcript::session_model(&transcript, session)
+}
+
+/// Adds the session model to the `harness` report of an `adlc_next` tool request for
+/// `start` or `next`, when the session's transcript names it. Other requests stay as they are.
+pub fn add_session_model(request: &mut Value, common_dir: Option<&Path>) {
+    if !request["harness"].is_object() || request["harness"].get("sessionModel").is_some() {
+        return;
+    }
+    let session = request["session"].as_str().unwrap_or_default();
+    if let Ok(model) = recorded_session_model(common_dir, session) {
+        request["harness"] = harness_report(Some(&model));
+    }
+}
+
 /// The Claude Code facts that the `session-start` hook left in the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliHarness {
@@ -195,6 +220,31 @@ pub fn session_line(
         ),
         Err(error) => format!(
             "claude-code-session: missing: the session-start record of session `{session}` is unusable: {error}. Fix: {SESSION_START_FIX}"
+        ),
+    })
+}
+
+/// Doctor's `claude-code-model` line: the session model that `start` and `next` record, and
+/// its source, or why it is unknown. `None` outside Claude Code or without a session id, where
+/// the `claude-code-session` line already says what is missing.
+pub fn model_line(
+    get: &dyn Fn(&str) -> Option<String>,
+    common_dir: Option<&Path>,
+) -> Option<String> {
+    if !inside_claude_code(get) {
+        return None;
+    }
+    let text = |name: &str| get(name).filter(|value| !value.trim().is_empty());
+    let session = text(SESSION_ENV).or_else(|| text(CLAUDE_SESSION_ENV))?;
+    if let Some(model) = text(MODEL_ENV) {
+        return Some(format!(
+            "claude-code-model: ok (`{model}`, from {MODEL_ENV})"
+        ));
+    }
+    Some(match recorded_session_model(common_dir, &session) {
+        Ok(model) => format!("claude-code-model: ok (`{model}`, from the session transcript)"),
+        Err(why) => format!(
+            "claude-code-model: unknown: {why}. A run records the session model as unknown; this changes no gate decision"
         ),
     })
 }
