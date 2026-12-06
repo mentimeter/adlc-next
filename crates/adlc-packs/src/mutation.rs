@@ -2252,9 +2252,10 @@ fn check_inner(
     packs: &[Pack],
     read: &mut impl FnMut(&Pack, &str) -> Result<Vec<u8>, PackError>,
 ) -> Result<Value, PackError> {
-    // One check boundary: its snapshots share the reads that a full object id keys. The
-    // commands of each mutant run between snapshots, so every other read is fresh.
-    adlc_evidence::share_base_reads(|| {
+    // The snapshots of a mutation call share the reads that a full object id keys, also
+    // when no request opened a scope. Inside a request this scope is the request's own.
+    // Each mutant's command starts after a check boundary, so every other read is fresh.
+    adlc_evidence::reuse_object_reads(|| {
         crate::steps::removing_check_outputs(ctx, || mutation_check(ctx, packs, read))
     })
 }

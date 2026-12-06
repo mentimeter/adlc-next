@@ -26,6 +26,11 @@ fn scrub(text: &str) -> String {
 
 /// Trusted git for reads: clone config cannot run programs.
 fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    // Several steps of one request read the same base entries and blobs.
+    adlc_evidence::reuse_object_output(top, args, || uncached_git(top, args))
+}
+
+fn uncached_git(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut command =
         adlc_evidence::git_read_command(top).map_err(|e| format!("{} {}", e.message, e.next))?;
     let output = command

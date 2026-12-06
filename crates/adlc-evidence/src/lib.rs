@@ -1,6 +1,5 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
 mod atomic;
-mod base_reads;
 mod batch;
 mod chain;
 mod close;
@@ -41,7 +40,6 @@ pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
-pub use base_reads::{base_blobs, base_listing, share_base_reads};
 pub use chain::{
     append, append_express, append_feedback_round, append_local, append_person, append_person_from,
     append_person_local, append_policy, append_waiver, chain_signals, check_chain,
@@ -82,8 +80,8 @@ pub use identity::*;
 pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{
-    check_boundary, once_per_request, reset_request_reads, reuse_ancestry, reuse_commit,
-    reuse_object_reads,
+    check_boundary, once_per_request, reset_request_reads, reuse_ancestry, reuse_blob_bytes,
+    reuse_commit, reuse_object_output, reuse_object_reads,
 };
 pub use program::{
     GitReader, gh_auth_command, gh_read_command, git_checkout_command, git_publish_command,

@@ -27,16 +27,7 @@ pub fn read_diff_snapshot(top: &Path, base: &str) -> io::Result<DiffSnapshot> {
 }
 
 fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> {
-    // The listing and the blob bytes are keyed by full object ids, so the snapshots of
-    // one check can share them. The other reads below see the clone as it is now.
-    let shared = reader.objects.is_none() && reader.index.is_none();
-    let tree = if shared {
-        adlc_evidence::base_listing(&reader.top, base, || {
-            reader.run(&["ls-tree", "-r", "-z", base])
-        })?
-    } else {
-        reader.run(&["ls-tree", "-r", "-z", base])?
-    };
+    let tree = reader.run(&["ls-tree", "-r", "-z", base])?;
     let mut blobs = BTreeMap::new();
     let mut modes = BTreeMap::new();
     for entry in tree.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -124,8 +115,10 @@ fn plain_snapshot(reader: &Git, base: &str) -> io::Result<Option<DiffSnapshot>> 
     let mut contents = BTreeMap::new();
     if !blobs.is_empty() {
         let ids: Vec<&[u8]> = blobs.values().map(Vec::as_slice).collect();
-        let bytes = if shared {
-            adlc_evidence::base_blobs(&reader.top, &ids, |ids| read_blobs(reader, ids))?
+        // The bytes of a full blob id cannot change, so the snapshots of one request
+        // read each base blob once. A reader with its own object store reads again.
+        let bytes = if reader.objects.is_none() {
+            adlc_evidence::reuse_blob_bytes(&reader.top, &ids, |ids| read_blobs(reader, ids))?
         } else {
             read_blobs(reader, &ids)?
         };

@@ -19,6 +19,15 @@ pub(crate) struct SubjectKey {
 struct Memo {
     depth: usize,
     reads: HashMap<Key, Vec<u8>>,
+    /// Outputs of reuse_object_output. Like batch object bytes, they outlive a
+    /// check boundary and a program start: they name an object by full id.
+    outputs: HashMap<Key, Vec<u8>>,
+    /// The full object id width of each repository that `outputs` keys, or none
+    /// when git could not name the object format.
+    widths: HashMap<PathBuf, Option<usize>>,
+    /// Blob bytes of reuse_blob_bytes, for each repository and full blob id. They
+    /// outlive a check boundary and a program start, as `outputs` do.
+    blobs: HashMap<(PathBuf, Vec<u8>), Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
     commits: HashSet<(PathBuf, String)>,
     diffs: HashMap<DiffKey, Vec<u8>>,
@@ -46,6 +55,9 @@ impl Drop for Scope {
             memo.depth -= 1;
             if memo.depth == 0 {
                 memo.reads.clear();
+                memo.outputs.clear();
+                memo.widths.clear();
+                memo.blobs.clear();
                 memo.subjects.clear();
                 memo.commits.clear();
                 memo.diffs.clear();
@@ -87,8 +99,6 @@ pub fn reset_request_reads() {
 
 /// Read helpers inside a step may open another batch. Close those helpers too
 /// when the step returns, including on unwind; publication then starts fresh.
-/// The step's working-tree snapshots share their base reads, which a full object id
-/// keys, until the step returns ([`crate::share_base_reads`]).
 pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
     struct Finished;
     impl Drop for Finished {
@@ -99,7 +109,7 @@ pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
     }
     reset_request_reads();
     let _finished = Finished;
-    crate::share_base_reads(f)
+    f()
 }
 
 pub(crate) fn active() -> bool {
@@ -388,6 +398,156 @@ pub(crate) fn insert_diff(key: DiffKey, bytes: Vec<u8>) {
     MEMO.with_borrow_mut(|memo| memo.diffs.insert(key, bytes));
 }
 
+/// The raw diff of two committed trees, as `adlc_signals::diff_between` reads it.
+const TREE_DIFF: [&str; 8] = [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--ignore-submodules=none",
+    "--raw",
+    "--no-abbrev",
+    "-z",
+];
+
+/// The key of a read whose output depends only on objects that it names by full id.
+fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
+    if !active() {
+        return None;
+    }
+    let peeled = |spec: &str| {
+        spec.strip_suffix("^{tree}")
+            .or_else(|| spec.strip_suffix("^{commit}"))
+            .map(str::to_owned)
+    };
+    let oids: Vec<String> = match args {
+        ["cat-file", "commit" | "blob", oid]
+        | ["ls-tree", "-z", oid]
+        | ["ls-tree", "-r", "-z", oid]
+        | ["--literal-pathspecs", "ls-tree", "-l", "-z", oid, "--", _] => vec![(*oid).into()],
+        ["rev-parse", "--verify", spec] | ["rev-parse", "--verify", "--end-of-options", spec] => {
+            vec![peeled(spec)?]
+        }
+        [diff @ .., from, to, "--"] if *diff == TREE_DIFF => vec![(*from).into(), (*to).into()],
+        _ => return None,
+    };
+    // A 40-character id is an abbreviation in a SHA-256 repository, so only
+    // the repository's own full width qualifies.
+    let width = full_width(repo)?;
+    if !oids
+        .iter()
+        .all(|oid| oid.len() == width && crate::object_id(oid))
+    {
+        return None;
+    }
+    Some((
+        repo.to_path_buf(),
+        args.iter().map(|s| s.to_string()).collect(),
+    ))
+}
+
+/// The length of a full object id in `repo`: 40 for SHA-1 and 64 for SHA-256.
+/// Git names the object format once per request. Without an answer, no read of
+/// `repo` is kept.
+fn full_width(repo: &Path) -> Option<usize> {
+    if let Some(width) = MEMO.with_borrow(|memo| memo.widths.get(repo).copied()) {
+        return width;
+    }
+    let width = crate::git_read_command(repo).ok().and_then(|mut command| {
+        let out = crate::git_output(command.args(["rev-parse", "--show-object-format"]), &[])
+            .ok()
+            .filter(|out| out.status.success())?;
+        match out.stdout.as_slice() {
+            b"sha1\n" => Some(40),
+            b"sha256\n" => Some(64),
+            _ => None,
+        }
+    });
+    MEMO.with_borrow_mut(|memo| memo.widths.insert(repo.to_path_buf(), width));
+    width
+}
+
+/// Runs a git read once per request scope when its output depends only on
+/// objects that it names by full id: a blob, commit or tree listing, a tree or
+/// commit id peeled from a full id, and the raw diff of two full ids. Other
+/// reads, and reads outside a scope, always run. Git reads these without
+/// replace objects, so, like the batch's object bytes, the output stays for the
+/// whole request, across check boundaries and program starts. A failed read is
+/// not kept. `repo` is the folder that the read runs in, with the repository's
+/// own object store.
+pub fn reuse_object_output<E>(
+    repo: &Path,
+    args: &[&str],
+    read: impl FnOnce() -> Result<Vec<u8>, E>,
+) -> Result<Vec<u8>, E> {
+    let key = output_key(repo, args);
+    if let Some(bytes) = key
+        .as_ref()
+        .and_then(|key| MEMO.with_borrow(|memo| memo.outputs.get(key).cloned()))
+    {
+        return Ok(bytes);
+    }
+    let bytes = read()?;
+    if let Some(key) = key {
+        MEMO.with_borrow_mut(|memo| memo.outputs.insert(key, bytes.clone()));
+    }
+    Ok(bytes)
+}
+
+/// The bytes of each blob in `ids`, in order, read once per request scope. A blob is
+/// kept only when its id has the full width of `repo`'s object format, so an
+/// abbreviation is never a key. Its bytes cannot change: git reads them without replace
+/// objects. Like [`reuse_object_output`], they stay across check boundaries and program
+/// starts. `read` runs git for the ids that are not kept yet, each id once, and returns
+/// their bytes in the order that it got them. Outside a scope, `read` gets every id. A
+/// failure is never kept. `repo` is the folder that the read runs in, with the
+/// repository's own object store.
+pub fn reuse_blob_bytes<E>(
+    repo: &Path,
+    ids: &[&[u8]],
+    read: impl FnOnce(&[&[u8]]) -> Result<Vec<Vec<u8>>, E>,
+) -> Result<Vec<Vec<u8>>, E> {
+    if !active() {
+        return read(ids);
+    }
+    let key = |id: &[u8]| (repo.to_path_buf(), id.to_vec());
+    let kept = |id: &[u8]| MEMO.with_borrow(|memo| memo.blobs.get(&key(id)).cloned());
+    let mut missing: Vec<&[u8]> = Vec::new();
+    for id in ids {
+        if kept(id).is_none() && !missing.contains(id) {
+            missing.push(id);
+        }
+    }
+    let mut fresh: HashMap<&[u8], Vec<u8>> = HashMap::new();
+    if !missing.is_empty() {
+        let bytes = read(&missing)?;
+        assert_eq!(bytes.len(), missing.len(), "one result for each blob id");
+        if let Some(width) = full_width(repo) {
+            let full = |id: &[u8]| {
+                id.len() == width && std::str::from_utf8(id).is_ok_and(crate::object_id)
+            };
+            MEMO.with_borrow_mut(|memo| {
+                for (id, bytes) in missing.iter().zip(&bytes) {
+                    if full(id) {
+                        memo.blobs.insert(key(id), bytes.clone());
+                    }
+                }
+            });
+        }
+        fresh.extend(missing.into_iter().zip(bytes));
+    }
+    Ok(ids
+        .iter()
+        .map(|id| {
+            fresh
+                .get(id)
+                .cloned()
+                .or_else(|| kept(id))
+                .expect("a kept or fresh blob")
+        })
+        .collect())
+}
+
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {
     MEMO.with_borrow(|memo| memo.reads.get(key).cloned())
 }
@@ -608,6 +768,240 @@ mod tests {
             assert_eq!(get(&first).unwrap(), b"synthetic bytes");
             let other = key(Path::new("other"), &["cat-file", "commit", &oid], &[]).unwrap();
             assert!(get(&other).is_none());
+        });
+    }
+
+    /// Reads `args` through the memo and returns whether git would have run.
+    fn ran(repo: &Path, args: &[&str]) -> bool {
+        let mut ran = false;
+        reuse_object_output(repo, args, || {
+            ran = true;
+            Ok::<_, ()>(b"synthetic output".to_vec())
+        })
+        .unwrap();
+        ran
+    }
+
+    /// A new repository with `format` objects, in its own folder of `owner`.
+    fn repository(owner: &Path, format: &str) -> PathBuf {
+        let path = owner.join(format);
+        crate::git::fixtures::git(
+            owner,
+            &[
+                "init",
+                "--quiet",
+                &format!("--object-format={format}"),
+                path.to_str().unwrap(),
+            ],
+        );
+        path
+    }
+
+    #[test]
+    fn object_outputs_need_full_ids_and_outlive_resets_but_not_the_request() {
+        let owner = crate::git::fixtures::Repo::empty();
+        for (format, width) in [("sha1", 40), ("sha256", 64)] {
+            let repo = repository(&owner.0, format);
+            let repo = repo.as_path();
+            let oid = "c".repeat(width);
+            let other = "d".repeat(width);
+            let tree = format!("{oid}^{{tree}}");
+            let commit = format!("{oid}^{{commit}}");
+            let diff = |from: &str, to: &str| -> Vec<String> {
+                TREE_DIFF
+                    .iter()
+                    .map(|arg| (*arg).to_string())
+                    .chain([from.to_string(), to.to_string(), "--".to_string()])
+                    .collect()
+            };
+            let listing = ["ls-tree", "-r", "-z", oid.as_str()];
+            assert!(
+                ran(repo, &listing) && ran(repo, &listing),
+                "no request: always read"
+            );
+            reuse_object_reads(|| {
+                let path = ".adlc/config.json";
+                let full_diff = diff(&oid, &other);
+                for args in [
+                    vec!["cat-file", "blob", &oid],
+                    vec!["cat-file", "commit", &oid],
+                    vec!["ls-tree", "-z", &oid],
+                    vec!["ls-tree", "-r", "-z", &oid],
+                    vec![
+                        "--literal-pathspecs",
+                        "ls-tree",
+                        "-l",
+                        "-z",
+                        &oid,
+                        "--",
+                        path,
+                    ],
+                    vec!["rev-parse", "--verify", &tree],
+                    vec!["rev-parse", "--verify", "--end-of-options", &tree],
+                    vec!["rev-parse", "--verify", "--end-of-options", &commit],
+                    full_diff.iter().map(String::as_str).collect(),
+                ] {
+                    assert!(ran(repo, &args), "{format} {args:?} first read");
+                    assert!(!ran(repo, &args), "{format} {args:?} must be kept");
+                    reset_request_reads();
+                    check_boundary(|| {
+                        assert!(!ran(repo, &args), "{format} {args:?} must outlive resets")
+                    });
+                    assert!(ran(&owner.0, &args), "{format} {args:?} other repository");
+                }
+                // The other format's width is an abbreviation or not an id here.
+                let short = "e".repeat(104 - width);
+                let short_tree = format!("{short}^{{tree}}");
+                let head_diff = diff(&oid, "HEAD");
+                let short_diff = diff(&oid, &short);
+                let extra_diff = [diff(&oid, &other), vec!["path".into()]].concat();
+                for args in [
+                    vec!["cat-file", "blob", short.as_str()],
+                    vec!["ls-tree", "-r", "-z", &short],
+                    vec!["rev-parse", "--verify", &short_tree],
+                    short_diff.iter().map(String::as_str).collect(),
+                    vec!["cat-file", "blob", "HEAD"],
+                    vec!["cat-file", "blob", &format!("{oid}:path")],
+                    vec!["ls-tree", "-z", "HEAD"],
+                    vec!["ls-tree", "-r", "-z", "refs/heads/main"],
+                    vec!["ls-tree", "-r", "-z", &"a".repeat(width - 1)],
+                    vec!["ls-tree", "-r", "-z", &"A".repeat(width)],
+                    vec!["ls-tree", "-r", "-z", "--name-only", &oid],
+                    vec![
+                        "--literal-pathspecs",
+                        "ls-tree",
+                        "-l",
+                        "-z",
+                        "HEAD",
+                        "--",
+                        "path",
+                    ],
+                    vec!["rev-parse", "--verify", "HEAD^{tree}"],
+                    vec!["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
+                    vec!["rev-parse", "--verify", &oid],
+                    vec!["rev-parse", &tree],
+                    vec!["rev-parse", "--verify", &format!("{oid}^{{blob}}")],
+                    head_diff.iter().map(String::as_str).collect(),
+                    extra_diff.iter().map(String::as_str).collect(),
+                    vec!["ls-files", "--stage", "-z"],
+                ] {
+                    assert!(ran(repo, &args), "{format} {args:?} first read");
+                    assert!(ran(repo, &args), "{format} {args:?} must read again");
+                }
+                // A failed read is not kept.
+                let failed = ["cat-file", "blob", other.as_str()];
+                assert!(
+                    reuse_object_output(repo, &failed, || Err::<Vec<u8>, _>("synthetic")).is_err()
+                );
+                assert!(ran(repo, &failed) && !ran(repo, &failed));
+                std::thread::scope(|scope| {
+                    scope.spawn(|| reuse_object_reads(|| assert!(ran(repo, &failed))));
+                });
+            });
+            reuse_object_reads(|| assert!(ran(repo, &listing), "a new request reads again"));
+        }
+    }
+
+    /// Reads the bytes of `ids` through the memo and returns the ids that git read.
+    fn blobs_read(repo: &Path, ids: &[&str]) -> Vec<String> {
+        let ids: Vec<&[u8]> = ids.iter().map(|id| id.as_bytes()).collect();
+        let mut asked = Vec::new();
+        let bytes = reuse_blob_bytes(repo, &ids, |missing| {
+            asked.extend(
+                missing
+                    .iter()
+                    .map(|id| String::from_utf8(id.to_vec()).unwrap()),
+            );
+            Ok::<_, ()>(
+                missing
+                    .iter()
+                    .map(|id| [b"bytes of ", *id].concat())
+                    .collect(),
+            )
+        })
+        .unwrap();
+        for (id, bytes) in ids.iter().zip(bytes) {
+            assert_eq!(
+                bytes,
+                [b"bytes of ", *id].concat(),
+                "bytes in the asked order"
+            );
+        }
+        asked
+    }
+
+    #[test]
+    fn blob_bytes_need_full_ids_and_outlive_resets_but_not_the_request() {
+        let owner = crate::git::fixtures::Repo::empty();
+        for (format, width) in [("sha1", 40), ("sha256", 64)] {
+            let repo = repository(&owner.0, format);
+            let repo = repo.as_path();
+            let (a, b) = ("a".repeat(width), "b".repeat(width));
+            assert_eq!(
+                blobs_read(repo, &[&a, &a]),
+                [a.as_str(), a.as_str()],
+                "no request: always read"
+            );
+            reuse_object_reads(|| {
+                assert_eq!(
+                    blobs_read(repo, &[&a, &b, &a]),
+                    [a.as_str(), b.as_str()],
+                    "each id once"
+                );
+                assert!(blobs_read(repo, &[&b, &a]).is_empty(), "{format} kept");
+                reset_request_reads();
+                check_boundary(|| {
+                    assert!(
+                        blobs_read(repo, &[&a]).is_empty(),
+                        "{format} outlives resets"
+                    )
+                });
+                assert_eq!(
+                    blobs_read(&owner.0, &[&a]),
+                    [a.as_str()],
+                    "another repository"
+                );
+                // The other format's width is an abbreviation or not an id here.
+                let short = "e".repeat(104 - width);
+                for id in [short.as_str(), "HEAD", &"A".repeat(width), &a[1..]] {
+                    assert_eq!(blobs_read(repo, &[id]), [id]);
+                    assert_eq!(blobs_read(repo, &[id]), [id], "{format} {id} read again");
+                }
+                // A failed read is not kept.
+                let c = "c".repeat(width);
+                let ids = [c.as_bytes()];
+                assert!(reuse_blob_bytes(repo, &ids, |_| Err::<Vec<Vec<u8>>, _>(())).is_err());
+                assert_eq!(blobs_read(repo, &[&c]), [c.as_str()]);
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        reuse_object_reads(|| assert_eq!(blobs_read(repo, &[&c]), [c.as_str()]))
+                    });
+                });
+            });
+            reuse_object_reads(|| {
+                assert_eq!(
+                    blobs_read(repo, &[&a]),
+                    [a.as_str()],
+                    "a new request reads again"
+                )
+            });
+        }
+        // A folder without an object format keeps nothing.
+        let missing = owner.0.join("missing");
+        let a = "a".repeat(40);
+        reuse_object_reads(|| {
+            assert_eq!(blobs_read(&missing, &[&a]), [a.as_str()]);
+            assert_eq!(blobs_read(&missing, &[&a]), [a.as_str()]);
+        });
+    }
+
+    #[test]
+    fn a_folder_without_an_object_format_keeps_no_output() {
+        let owner = crate::git::fixtures::Repo::empty();
+        let missing = owner.0.join("missing");
+        let args = ["ls-tree", "-r", "-z", &"a".repeat(40)];
+        reuse_object_reads(|| {
+            assert!(ran(&missing, &args) && ran(&missing, &args));
         });
     }
 }

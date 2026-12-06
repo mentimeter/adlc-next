@@ -1,4 +1,4 @@
-// Each way the core can fail gets its own message: a missed time limit, an exit, or a bad reply.
+// Each way the core can fail gets its own message: a missed time limit, an exit, a refusal, or a bad reply.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { copyFile, mkdtemp, rm } from "node:fs/promises";
@@ -16,6 +16,7 @@ const causes = {
   timeout: /did not answer after its time limit/,
   exit: /adlc-next exited/,
   reply: /sent a reply that is not JSON or breaks the protocol/,
+  refusal: /adlc-next refused to serve:/,
 };
 
 async function exercise(t, mode, args) {
@@ -98,4 +99,13 @@ test("a reply for an unknown request is a bad reply", async t => {
   const message = await failure(t, "unknown-id", { action: "status" });
   only(message, "reply");
   assert.match(message, recovery);
+});
+
+test("a core that refuses at start shows its refusal text", async t => {
+  for (const action of ["status", "start"]) {
+    const message = await failure(t, "refuse-start", { action, request: "Edit README.md" });
+    only(message, "refusal");
+    assert.match(message, /^adlc-next refused to serve: Synthetic launch refusal\. Start OpenCode from a clean shell\./);
+    assert.match(message, recovery);
+  }
 });

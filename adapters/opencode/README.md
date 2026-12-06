@@ -59,6 +59,7 @@ The error names the cause, so you can tell the failures apart:
 |---|---|
 | `adlc-next did not answer after its time limit` | The core is running but sent no reply in time. The plugin stopped it. |
 | `adlc-next exited` | The core crashed or exited. The error gives the exit code or signal when the plugin can read it. |
+| `adlc-next refused to serve:` | The core refused before it read a request, for example at its launch check. The error quotes the core's reason and its next action. |
 | `adlc-next sent a reply that is not JSON or breaks the protocol` | The core sent a line that the plugin cannot use. The plugin stopped it. |
 
 Run `adlc-next doctor` if the problem continues.

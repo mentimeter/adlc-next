@@ -176,7 +176,7 @@ fn git(top: &std::path::Path, args: &[&str]) {
 fn snapshots_in_one_check_read_the_clone_fresh_after_each_command() {
     let s = Scenario::new();
     let (top, state) = (&s.scratch.path, &s.state);
-    adlc_evidence::share_base_reads(|| {
+    adlc_evidence::reuse_object_reads(|| {
         let first = read(top, state).unwrap();
         assert_eq!(first, fresh(top, state).unwrap());
         // Each step stands for a command that runs between two snapshots of one check.
@@ -259,7 +259,7 @@ fn snapshots_in_one_check_reuse_the_base_listing_and_blobs() {
         move_objects(&moved, &objects);
         (shared, outside)
     };
-    adlc_evidence::share_base_reads(|| {
+    adlc_evidence::reuse_object_reads(|| {
         let first = read(top, state).unwrap();
         // Without the objects, only reads keyed by a full object id can still answer.
         let (shared, outside) = without_objects();
