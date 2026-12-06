@@ -18,10 +18,14 @@ pub const CONFIRM_WORD: &str = "repin";
 
 /// How the owner decided a re-pin.
 pub enum Route<'a> {
-    /// `adlc-next repin` in the owner's own terminal.
-    Terminal,
-    /// A signed remote decision, by its id.
-    Remote { decision: &'a str },
+    /// `adlc-next repin` in the owner's own terminal, with the new proxy addresses that the
+    /// owner read.
+    Terminal { addresses: &'a [String] },
+    /// A signed remote decision, by its id, with the new proxy addresses that it signs.
+    Remote {
+        decision: &'a str,
+        addresses: &'a [String],
+    },
     /// The owner's own words in the chat, relayed where the run base allows chat approval.
     /// The relaying call must carry the pending values.
     Chat { reply: String, now: &'a Snapshot },
@@ -30,7 +34,7 @@ pub enum Route<'a> {
 impl Route<'_> {
     fn name(&self) -> &'static str {
         match self {
-            Self::Terminal => "terminal",
+            Self::Terminal { .. } => "terminal",
             Self::Remote { .. } => "remote",
             Self::Chat { .. } => "chat",
         }
@@ -128,6 +132,12 @@ pub(crate) fn apply(
     if pending.question != question || digest.is_some_and(|digest| digest != pending.digest) {
         return Err(stale(run, &pending.question));
     }
+    if let Route::Terminal { addresses } | Route::Remote { addresses, .. } = &route
+        && let Some(pinned) = st.routes.as_ref()
+        && let Err(reason) = routes::check_addresses(pinned, &pending.routes, addresses)
+    {
+        return Err(address_refusal(&reason));
+    }
     if let Route::Chat { now, .. } = &route
         && **now != pending.routes
     {
@@ -141,8 +151,8 @@ pub(crate) fn apply(
     let routes = pending.routes.clone();
     let at = crate::engine::now_millis();
     let (decision, reply) = match &route {
-        Route::Terminal => (None, None),
-        Route::Remote { decision } => (Some((*decision).to_string()), None),
+        Route::Terminal { .. } => (None, None),
+        Route::Remote { decision, .. } => (Some((*decision).to_string()), None),
         Route::Chat { reply, .. } => (None, Some(reply.clone())),
     };
     let entry = RouteRepin {
@@ -242,11 +252,23 @@ pub(crate) fn chat(
     }))
 }
 
-/// The text that the owner reads before a re-pin: the run, the changed parts and the digests.
-pub fn describe(run: &str, offer: &routes::Repin) -> String {
+/// The refusal of proxy addresses that are not the ones that the re-pin offers.
+pub fn address_refusal(reason: &str) -> Refusal {
+    Refusal::new(
+        "repin-address",
+        format!("The proxy addresses do not match the re-pin offer, so nothing changed. {reason}"),
+        "Copy the repin command with its --address values from the agent's latest route-changed refusal, check each address, then run it again.",
+    )
+    .for_owner()
+}
+
+/// The text that the owner reads before a re-pin: the run, the new proxy addresses that the
+/// core checked against the offer, the changed parts and the digests.
+pub fn describe(run: &str, offer: &routes::Repin, addresses: &[String]) -> String {
     format!(
-        "Run {run} started with other route values. The agent's calls now carry new values of {}.\nRe-pin {}: the run's routes move from {} to {}.\nAccept only when you know why the values changed, such as a proxy port that the platform moved. The CA variables, the curl program and the gateway variables stay pinned.",
+        "Run {run} started with other route values. The agent's calls now carry new values of {}.\nNew proxy address: {}\nOld proxy address: held only as a digest since run start, so it cannot be shown. Compare the new address with the one that you expect.\nRe-pin {}: the run's routes move from {} to {}.\nAccept only when you know why the values changed, such as a proxy port that the platform moved. The CA variables, the curl program and the gateway variables stay pinned.",
         offer.changed.join(", "),
+        addresses.join(", "),
         offer.question,
         offer.from,
         offer.to,
@@ -258,6 +280,7 @@ pub fn describe(run: &str, offer: &routes::Repin) -> String {
 pub fn terminal(
     repo: &Repo,
     run: Option<&str>,
+    addresses: &[String],
     confirm: &mut dyn FnMut(&str) -> bool,
 ) -> Result<Value, Refusal> {
     let st = match run {
@@ -285,7 +308,16 @@ pub fn terminal(
         return Err(none_pending(&st.run));
     };
     let (question, digest) = (pending.question.clone(), pending.digest.clone());
-    if !confirm(&describe(&st.run, &offer)) {
+    // The owner sees only addresses that hold the offered parts.
+    let checked = st
+        .routes
+        .as_ref()
+        .ok_or_else(|| none_pending(&st.run))
+        .and_then(|pinned| {
+            routes::check_addresses(pinned, &pending.routes, addresses)
+                .map_err(|reason| address_refusal(&reason))
+        })?;
+    if !confirm(&describe(&st.run, &offer, &checked)) {
         return Err(Refusal::new(
             "repin-declined",
             "The re-pin was not confirmed, so the routes did not change.",
@@ -293,7 +325,15 @@ pub fn terminal(
         )
         .for_owner());
     }
-    let entry = apply(repo, &st.run, &question, Some(&digest), Route::Terminal)?;
+    let entry = apply(
+        repo,
+        &st.run,
+        &question,
+        Some(&digest),
+        Route::Terminal {
+            addresses: &checked,
+        },
+    )?;
     Ok(json!({
         "ok": true,
         "run": st.run,
@@ -361,11 +401,18 @@ mod tests {
     }
 
     #[test]
-    fn the_description_holds_no_value() {
+    fn the_description_shows_the_checked_new_address_and_no_old_value() {
         let offer = routes::repin(&snapshot("9"), &snapshot("10")).unwrap();
-        let text = describe("T-01ARZ3NDEKTSV4RRFFQ69G5FAV", &offer);
+        let shown = ["HTTPS_PROXY=http://127.0.0.1:10".to_string()];
+        let text = describe("T-01ARZ3NDEKTSV4RRFFQ69G5FAV", &offer, &shown);
         assert!(text.contains("HTTPS_PROXY (port)"), "{text}");
-        assert!(!text.contains("127.0.0.1"), "{text}");
-        assert!(!text.contains(":10"), "{text}");
+        assert!(
+            text.contains("New proxy address: HTTPS_PROXY=http://127.0.0.1:10"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Old proxy address: held only as a digest"),
+            "{text}"
+        );
     }
 }

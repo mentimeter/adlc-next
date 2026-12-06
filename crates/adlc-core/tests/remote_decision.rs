@@ -2217,6 +2217,7 @@ fn the_owner_signs_a_re_pin_of_a_new_proxy_port_from_another_clone() {
         .as_secs();
     let forged = json!({"schema":"adlc.remote/1","repository":"acme/app","run":run,
         "action":"repin","question":question,"routes":digest,
+        "addresses":["HTTPS_PROXY=http://127.0.0.1:10"],
         "nonce":"44444444444444444444444444444444",
         "issued":adlc_evidence::timestamp_at(now - 60),
         "expires":adlc_evidence::timestamp_at(now + 3600)});
@@ -2229,10 +2230,43 @@ fn the_owner_signs_a_re_pin_of_a_new_proxy_port_from_another_clone() {
     // The owner signs the re-pin from their own clone; the run reads it and moves its pin.
     let clone = world.owner_clone("repin");
     let key = world.owner_key.to_str().unwrap();
+    // A signed address that is not the offered one moves nothing.
+    let wrong = world.owner(
+        &clone,
+        &[
+            "repin",
+            "--remote",
+            "--run",
+            &run,
+            "--routes",
+            &digest,
+            "--address",
+            "HTTPS_PROXY=http://127.0.0.1:11",
+            "--key",
+            key,
+        ],
+        "repin",
+    );
+    assert_eq!(wrong["ok"], true, "{wrong}");
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["repin-address"], "{reply}");
+    assert!(
+        next.contains("--address HTTPS_PROXY=http://127.0.0.1:10"),
+        "{next}"
+    );
     let signed = world.owner(
         &clone,
         &[
-            "repin", "--remote", "--run", &run, "--routes", &digest, "--key", key,
+            "repin",
+            "--remote",
+            "--run",
+            &run,
+            "--routes",
+            &digest,
+            "--address",
+            "HTTPS_PROXY=http://127.0.0.1:10",
+            "--key",
+            key,
         ],
         "repin",
     );
@@ -2255,4 +2289,32 @@ fn the_owner_signs_a_re_pin_of_a_new_proxy_port_from_another_clone() {
         !reply["refusal"]["next"].as_str().unwrap().contains(&digest),
         "{reply}"
     );
+
+    // One decision applies once: the same decision under a newer ref name is a replay.
+    let name = signed["ref"].as_str().unwrap().rsplit('/').next().unwrap();
+    let commit = run_git(
+        &world.bare,
+        &[],
+        &["rev-parse", &format!("refs/adlc/remote/{run}/{name}")],
+    );
+    let id = signed["decision"].as_str().unwrap();
+    run_git(
+        &world.bare,
+        &[],
+        &[
+            "update-ref",
+            &format!("refs/adlc/remote/{run}/29990101T000000Z-{id}"),
+            &commit,
+        ],
+    );
+    let reply = model.one(Call::send("status"));
+    assert_eq!(outcomes(&reply), ["remote-used"], "{reply}");
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    let repins = model
+        .log(&run)
+        .iter()
+        .filter(|event| event["event"] == "route-repin")
+        .count();
+    assert_eq!(repins, 1);
 }

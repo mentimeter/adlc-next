@@ -706,7 +706,10 @@ fn apply(
             run,
             &decision.question,
             decision.routes.as_deref(),
-            crate::repin::Route::Remote { decision: id },
+            crate::repin::Route::Remote {
+                decision: id,
+                addresses: decision.addresses.as_deref().unwrap_or_default(),
+            },
         )
         .map(|_| (Action::Repin, false))
         .map_err(|error| (error.code, format!("{} {}", error.message, error.next))),
@@ -994,6 +997,9 @@ pub struct Request<'a> {
     pub downgrade: bool,
     /// The re-pin digest from the run's `route-changed` refusal. Required for a re-pin.
     pub routes: Option<&'a str>,
+    /// The new proxy addresses from the refusal, `NAME=scheme://host[:port]`. Required for a
+    /// re-pin.
+    pub addresses: &'a [String],
 }
 
 /// Asks the person to type a word.
@@ -1325,6 +1331,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         binary: None,
         downgrade: None,
         routes: None,
+        addresses: None,
         nonce: String::new(),
         issued: String::new(),
         expires: String::new(),
@@ -1526,11 +1533,26 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
                         "Copy the repin --remote command from the agent's route-changed refusal.",
                     )
                 })?;
+            let shown_ok = !request.addresses.is_empty()
+                && request.addresses.iter().all(|entry| {
+                    remote::proxy_address(entry)
+                        && entry.split_once('=').is_some_and(|(_, value)| {
+                            crate::routes::address(value).as_deref() == Some(value)
+                        })
+                });
+            if !shown_ok {
+                return Err(usage(
+                    "Each --address must be NAME=scheme://host:port for a changed proxy variable, without credentials, path or query.",
+                    "Copy the repin --remote command with its --address values from the agent's route-changed refusal.",
+                ));
+            }
             decision.question = remote::repin_question(routes).unwrap_or_default();
             decision.routes = Some(routes.to_string());
+            decision.addresses = Some(request.addresses.to_vec());
             format!(
-                "Run: {run}\nRepository: {repository}\nAction: re-pin the run's routes, re-pin {question}.\nRe-pin digest: {routes}\nThe agent's core moves the run's pin to the route values of its refused call only while that call's offer has this digest. The core offers a re-pin only for a new proxy scheme, host or port; the CA variables, the curl program and the gateway variables stay pinned. Sign only when you know why the values changed, such as a proxy port that the platform moved.",
+                "Run: {run}\nRepository: {repository}\nAction: re-pin the run's routes, re-pin {question}.\nNew proxy address: {shown}\nOld proxy address: held only as a digest since run start, so it cannot be shown. Compare the new address with the one that you expect.\nRe-pin digest: {routes}\nThe agent's core checks that these addresses are the ones of its offer, and moves the run's pin to the route values of its refused call only while that call's offer has this digest. The core offers a re-pin only for a new proxy scheme, host or port; the CA variables, the curl program and the gateway variables stay pinned. Sign only when you know why the values changed, such as a proxy port that the platform moved.",
                 question = decision.question,
+                shown = request.addresses.join(", "),
             )
         }
         Action::Stop => format!(

@@ -361,6 +361,17 @@ pub fn changed(pinned: &Snapshot, now: &Snapshot, name: &str) -> Option<String> 
 /// Checks the route variables of this process against the snapshot that run `run` took at
 /// its start. A run from before the pin has none, and passes.
 pub fn check_run(run: &str, pinned: Option<&Snapshot>, now: &Snapshot) -> Result<(), Refusal> {
+    check_run_with(run, pinned, now, |name| std::env::var_os(name))
+}
+
+/// [`check_run`], where `get` reads the variables that `now` holds. The refusal names the new
+/// proxy addresses of a re-pin offer from `get`.
+pub fn check_run_with(
+    run: &str,
+    pinned: Option<&Snapshot>,
+    now: &Snapshot,
+    get: impl Fn(&str) -> Option<OsString>,
+) -> Result<(), Refusal> {
     let Some(pinned) = pinned else {
         return Ok(());
     };
@@ -375,7 +386,7 @@ pub fn check_run(run: &str, pinned: Option<&Snapshot>, now: &Snapshot) -> Result
     );
     if let Some(offer) = repin(pinned, now) {
         next.push(' ');
-        next.push_str(&offer.next(run));
+        next.push_str(&offer.next(run, &new_addresses(pinned, now, get)));
     }
     Err(Refusal::new(
         "route-changed",
@@ -421,10 +432,16 @@ pub struct Repin {
 }
 
 impl Repin {
-    /// The sentence of a `route-changed` refusal that names the owner's re-pin.
-    pub fn next(&self, run: &str) -> String {
+    /// The sentence of a `route-changed` refusal that names the owner's re-pin. `addresses`
+    /// are the new proxy addresses, as [`new_addresses`] gives them.
+    pub fn next(&self, run: &str, addresses: &[String]) -> String {
+        let args: String = addresses
+            .iter()
+            .map(|address| format!(" --address {address}"))
+            .collect();
         format!(
-            "Or the owner accepts the new values for this run as an owner decision, re-pin `{question}`: `adlc-next repin --run {run}` in their own terminal in this repository, `adlc-next repin --remote --run {run} --routes {digest}` from their own clone, or, only where the run base allows chat approval (humanGates.chatApproval), their own words in this chat, which the agent relays with action approve, question `{question}` and the words verbatim as reply. The agent never re-pins, and a proxy or another session never decides it.",
+            "Or the owner accepts the new proxy address {shown} for this run as an owner decision, re-pin `{question}`: `adlc-next repin --run {run}{args}` in their own terminal in this repository, `adlc-next repin --remote --run {run} --routes {digest}{args}` from their own clone, or, only where the run base allows chat approval (humanGates.chatApproval), their own words in this chat, which the agent relays with action approve, question `{question}` and the words verbatim as reply. The agent never re-pins, and a proxy or another session never decides it.",
+            shown = addresses.join(", "),
             question = self.question,
             digest = self.digest,
         )
@@ -464,6 +481,88 @@ pub fn repin(pinned: &Snapshot, now: &Snapshot) -> Option<Repin> {
         to: snapshot_digest(now),
         changed: names,
     })
+}
+
+/// The names of the proxy variables whose address differs between `pinned` and `now`.
+fn changed_proxies(pinned: &Snapshot, now: &Snapshot) -> Vec<&'static str> {
+    VARIABLES
+        .iter()
+        .filter(|(name, pin)| *pin == Pin::Proxy && changed(pinned, now, name).is_some())
+        .map(|(name, _)| *name)
+        .collect()
+}
+
+/// The proxy address `scheme://host[:port]` of the proxy URL `value`, without its credentials,
+/// or `None` outside the strict form of [`proxy_parts`].
+pub fn address(value: &str) -> Option<String> {
+    let (scheme, host, port) = proxy_parts(value)?;
+    Some(if port.is_empty() {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    })
+}
+
+/// The new proxy addresses of a re-pin offer from `pinned` to `now`, as `NAME=scheme://host[:port]`,
+/// read with `get`, in the order of [`VARIABLES`]. A value that `get` no longer gives, or that
+/// does not hold the offered parts, is left out, so the owner's check then refuses.
+pub fn new_addresses(
+    pinned: &Snapshot,
+    now: &Snapshot,
+    get: impl Fn(&str) -> Option<OsString>,
+) -> Vec<String> {
+    changed_proxies(pinned, now)
+        .into_iter()
+        .filter_map(|name| {
+            let value = get(name)?;
+            let shown = address(value.to_str()?)?;
+            (now.get(name) == Some(&proxy_held(std::ffi::OsStr::new(&shown))))
+                .then(|| format!("{name}={shown}"))
+        })
+        .collect()
+}
+
+/// Checks the owner's `given` addresses of a re-pin from `pinned` to `now`: each is
+/// `NAME=scheme://host[:port]` with no credentials, path or query, names a changed proxy
+/// variable once, and holds exactly the parts that `now` holds. Together they name every
+/// changed proxy variable. Returns them in the order of [`VARIABLES`], or the reason.
+pub fn check_addresses(
+    pinned: &Snapshot,
+    now: &Snapshot,
+    given: &[String],
+) -> Result<Vec<String>, String> {
+    let wanted = changed_proxies(pinned, now);
+    let mut seen: BTreeMap<&str, String> = BTreeMap::new();
+    for entry in given {
+        let Some((name, value)) = entry.split_once('=') else {
+            return Err(format!("`{entry}` is not NAME=scheme://host:port."));
+        };
+        let Some(name) = wanted.iter().copied().find(|wanted| *wanted == name) else {
+            return Err(format!(
+                "{name} is not a proxy variable that this re-pin changes."
+            ));
+        };
+        if address(value).as_deref() != Some(value) {
+            return Err(format!(
+                "`{value}` is not a proxy address scheme://host:port without credentials, path or query."
+            ));
+        }
+        if now.get(name) != Some(&proxy_held(std::ffi::OsStr::new(value))) {
+            return Err(format!(
+                "{name}={value} is not the address that the re-pin offers."
+            ));
+        }
+        if seen.insert(name, entry.clone()).is_some() {
+            return Err(format!("{name} is named twice."));
+        }
+    }
+    if let Some(missing) = wanted.iter().find(|name| !seen.contains_key(*name)) {
+        return Err(format!("The address of {missing} is missing."));
+    }
+    Ok(wanted
+        .into_iter()
+        .filter_map(|name| seen.remove(name))
+        .collect())
 }
 
 /// Whether `held` is a valid snapshot, as [`valid`] reads it.
@@ -1285,12 +1384,80 @@ mod tests {
             ("https_proxy", &at("11")),
         ]));
         assert_ne!(repin(&pinned, &other).unwrap().digest, offer.digest);
-        // The refusal names the offer, and holds no value.
-        let refusal = check_run("r1", Some(&pinned), &moved).unwrap_err();
+        // The refusal names the offer and the new addresses, never the credentials.
+        let secret = ["synthetic", "token"].join("-");
+        let with_login = format!("http://agent:{secret}@127.0.0.1:10");
+        let refusal = check_run_with(
+            "r1",
+            Some(&pinned),
+            &moved,
+            env(&[("HTTPS_PROXY", &with_login), ("https_proxy", &ten)]),
+        )
+        .unwrap_err();
         assert!(refusal.next.contains(&offer.question), "{}", refusal.next);
         assert!(refusal.next.contains(&offer.digest), "{}", refusal.next);
         assert!(refusal.next.contains("stops this run"), "{}", refusal.next);
-        assert!(!refusal.next.contains("127.0.0.1"), "{}", refusal.next);
+        assert!(
+            refusal.next.contains(
+                "--address HTTPS_PROXY=http://127.0.0.1:10 --address https_proxy=http://127.0.0.1:10"
+            ),
+            "{}",
+            refusal.next
+        );
+        assert!(!refusal.next.contains(&secret), "{}", refusal.next);
+        assert!(!refusal.next.contains("127.0.0.1:9"), "{}", refusal.next);
+
+        // The owner's addresses must hold exactly the offered parts.
+        let given = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            check_addresses(
+                &pinned,
+                &moved,
+                &given(&[
+                    "https_proxy=http://127.0.0.1:10",
+                    "HTTPS_PROXY=http://127.0.0.1:10"
+                ])
+            ),
+            Ok(given(&[
+                "HTTPS_PROXY=http://127.0.0.1:10",
+                "https_proxy=http://127.0.0.1:10"
+            ]))
+        );
+        for wrong in [
+            given(&["HTTPS_PROXY=http://127.0.0.1:10"]),
+            given(&[
+                "HTTPS_PROXY=http://127.0.0.1:11",
+                "https_proxy=http://127.0.0.1:10",
+            ]),
+            given(&[
+                "HTTPS_PROXY=http://127.0.0.2:10",
+                "https_proxy=http://127.0.0.1:10",
+            ]),
+            given(&[
+                "HTTPS_PROXY=http://127.0.0.1:10",
+                "https_proxy=http://127.0.0.1:10",
+                "HTTPS_PROXY=http://127.0.0.1:10",
+            ]),
+            given(&[
+                "HTTPS_PROXY=http://a:b@127.0.0.1:10",
+                "https_proxy=http://127.0.0.1:10",
+            ]),
+            given(&[
+                "HTTPS_PROXY=http://127.0.0.1:10/",
+                "https_proxy=http://127.0.0.1:10",
+            ]),
+            given(&[
+                "HTTPS_PROXY=http://127.0.0.1:10",
+                "https_proxy=http://127.0.0.1:10",
+                "ALL_PROXY=http://127.0.0.1:10",
+            ]),
+            given(&["HTTPS_PROXY", "https_proxy=http://127.0.0.1:10"]),
+        ] {
+            assert!(
+                check_addresses(&pinned, &moved, &wrong).is_err(),
+                "{wrong:?}"
+            );
+        }
         // No change, no offer.
         assert!(repin(&pinned, &pinned).is_none());
 

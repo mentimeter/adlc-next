@@ -330,13 +330,20 @@ fn the_owner_re_pins_a_new_proxy_port_and_a_later_change_refuses_again() {
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(next.contains("stops this run"), "{next}");
     assert!(next.contains("adlc-next repin"), "{next}");
-    assert!(!next.contains("127.0.0.1"), "{next}");
+    assert!(
+        next.contains("--address HTTPS_PROXY=http://127.0.0.1:10"),
+        "{next}"
+    );
     let st = state(&repo, &run_id);
     assert_eq!(st["routesPending"]["question"], question.as_str(), "{st}");
 
     // The agent cannot re-pin: its shell has no terminal, an answer is refused before it is
     // read, a proxy cannot act for approve, and another session does not hold the run.
-    let (code, reply) = run(&repo, &["repin"], &borrow(&moved_env));
+    let (code, reply) = run(
+        &repo,
+        &["repin", "--address", "HTTPS_PROXY=http://127.0.0.1:10"],
+        &borrow(&moved_env),
+    );
     assert_ne!(code, 0, "{reply}");
     assert_eq!(reply["refusal"]["code"], "person-repin-required", "{reply}");
     let reply = serve(
@@ -427,4 +434,105 @@ fn a_relayed_re_pin_needs_a_base_that_allows_chat_approval() {
     assert_eq!(reply["refusal"]["code"], "chat-approval-off", "{reply}");
     let (_, reply) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
     assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+}
+
+/// Runs `adlc-next args` in `repo` in a pseudo-terminal from `script`, as the owner does, and
+/// types `word`. Returns the JSON reply, or `None` when `script` is not installed.
+fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
+    use std::io::Write;
+    let script = std::process::Command::new("script")
+        .arg("--version")
+        .output();
+    if !script.is_ok_and(|output| output.status.success()) {
+        adlc_conformance::test_env::skip(
+            "the terminal re-pin test",
+            "the program `script`",
+            "Install script (util-linux).",
+        );
+        return None;
+    }
+    let mut line = adlc_paths::quote::shell_quote(support::BIN);
+    for arg in args {
+        line.push(' ');
+        line.push_str(&adlc_paths::quote::shell_quote(arg));
+    }
+    let mut child = adlc_conformance::core::clean_command("script")
+        .args(["-q", "-e", "-c", &line, "/dev/null"])
+        .current_dir(repo)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_COUNT", "0")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(format!("{word}\n").as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout).replace('\r', "");
+    Some(
+        text.lines()
+            .rev()
+            .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+            .unwrap_or_else(|| panic!("no JSON reply: {text}")),
+    )
+}
+
+#[test]
+fn the_owner_re_pins_in_their_terminal_only_for_the_offered_address() {
+    let repo = scratch_repo("route-repin-terminal");
+    let at = |port: &str| format!("http://127.0.0.1:{port}");
+    let (nine, ten) = (at("9"), at("10"));
+    let (code, started) = run(&repo, &["start", "Export rows"], &[("HTTPS_PROXY", &nine)]);
+    assert_eq!(code, 0, "{started}");
+    let run_id = started["run"].as_str().unwrap().to_string();
+    let (_, refused) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
+    let question = offered(&refused).expect("a re-pin offer");
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    let offered_address = format!("HTTPS_PROXY={ten}");
+    assert!(
+        next.contains(&format!("--address {offered_address}")),
+        "{next}"
+    );
+
+    // An address that is not the offered one is refused before the owner is asked.
+    let wrong = format!("HTTPS_PROXY={}", at("11"));
+    let Some(reply) = owner_terminal(
+        &repo,
+        &["repin", "--run", &run_id, "--address", &wrong],
+        "repin",
+    ) else {
+        return;
+    };
+    assert_eq!(reply["refusal"]["code"], "repin-address", "{reply}");
+    // Another typed word accepts nothing.
+    let reply = owner_terminal(
+        &repo,
+        &["repin", "--run", &run_id, "--address", &offered_address],
+        "yes",
+    )
+    .unwrap();
+    assert_eq!(reply["refusal"]["code"], "repin-declined", "{reply}");
+    let (_, reply) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+
+    // The owner reads the offered address and types repin.
+    let reply = owner_terminal(
+        &repo,
+        &["repin", "--run", &run_id, "--address", &offered_address],
+        "repin",
+    )
+    .unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["repin"], question.as_str(), "{reply}");
+    let (_, reply) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
+    assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
+    let st = state(&repo, &run_id);
+    assert_eq!(st["routeRepins"][0]["route"], "terminal", "{st}");
+    assert!(!st.to_string().contains("127.0.0.1"), "{st}");
 }

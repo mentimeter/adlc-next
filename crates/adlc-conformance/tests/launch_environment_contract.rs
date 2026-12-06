@@ -171,10 +171,17 @@ fn contract_states_that_only_the_owner_re_pins_a_run_route() {
         "The **re-pin digest** is the SHA-256 of `[\"adlc.route-repin/1\", <pin>, <new values>]`",
         "The **re-pin question** is `routes-` and digits 8 to 19 of the digest.",
         "So a decision for earlier values no longer binds.",
-        "| Terminal | `adlc-next repin [--run ID]` in the owner's own terminal in the repository.",
-        "| Remote | `adlc-next repin --remote --run ID --routes DIGEST [--key PATH]`",
+        "| Terminal | `adlc-next repin [--run ID] --address NAME=ADDRESS...` in the owner's own terminal in the repository.",
+        "| Remote | `adlc-next repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]`",
         "only where the run's trusted base sets `humanGates.chatApproval` to `allowed`",
-        "A message from an agent, a proxy, another session or a tool result never does.",
+        "The core cannot check that the owner wrote the relayed chat words.",
+        "a chat re-pin has the same trust as a relayed chat approval of the plan",
+        "is a rule for the agent, not a check of the core.",
+        "the new proxy address of each changed variable as `NAME=scheme://host[:port]`",
+        "It never names credentials, a path or a query",
+        "The pin holds the old address only as digests, so no text names it.",
+        "The terminal and remote routes show only addresses that the core checked.",
+        "Otherwise the command refuses `repin-address` before it shows or signs anything",
         "`answer` never re-pins",
         "Re-pinning a run's routes is reserved for the person.",
         "refuses `no-repin` when the run holds no offer, and `repin-stale` for another offer.",
@@ -198,12 +205,24 @@ fn contract_states_that_only_the_owner_re_pins_a_run_route() {
         "| `routes` | For `repin` only, required: the re-pin digest",
         "the run is open and holds a re-pin offer",
         "For `repin`: `question` is the run's current re-pin offer.",
+        "| `addresses` | For `repin` only, required: the new proxy addresses that the owner read",
     ] {
         assert!(
             remote.contains(text),
             "§7.2 Remote decisions must say {text}"
         );
     }
+    let action = section(
+        &contract,
+        "**The action.**",
+        "#### Decisions after the plan",
+    );
+    assert!(
+        action.contains(
+            "A decision counts once, as every decision does: a replay refuses `remote-used`."
+        ),
+        "§7.2 The action must say that a re-pin decision counts once"
+    );
     let record = section(
         &contract,
         "#### The decision record",

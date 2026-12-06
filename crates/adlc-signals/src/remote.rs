@@ -137,6 +137,9 @@ pub struct Decision {
     /// The re-pin digest from the run's `route-changed` refusal, `sha256:` and 64 lowercase
     /// hex digits. For a repin only.
     pub routes: Option<String>,
+    /// The new proxy addresses that the owner read, `NAME=scheme://host[:port]`, one per changed
+    /// proxy variable. For a repin only; the agent's core checks them against its offer.
+    pub addresses: Option<Vec<String>>,
     /// 32 lowercase hex digits.
     pub nonce: String,
     /// UTC times `YYYY-MM-DDTHH:MM:SSZ`. The decision holds from `issued` until before
@@ -256,6 +259,30 @@ pub fn countersign_question(commit: &str) -> Option<String> {
 /// the digest, as the core names it in a `route-changed` refusal.
 pub fn repin_question(routes: &str) -> Option<String> {
     sha256_digest(routes).then(|| format!("routes-{}", &routes[7..19]))
+}
+
+/// The proxy variables whose address a re-pin may change.
+pub const PROXY_VARIABLES: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"];
+
+/// Whether `entry` reads as `NAME=scheme://host[:port]` for a proxy variable: printable ASCII
+/// of at most 300 characters, with no credentials, path, query or fragment. The agent's core
+/// checks the address itself against its offer.
+pub fn proxy_address(entry: &str) -> bool {
+    let Some((name, value)) = entry.split_once('=') else {
+        return false;
+    };
+    let Some((scheme, rest)) = value.split_once("://") else {
+        return false;
+    };
+    PROXY_VARIABLES.contains(&name)
+        && entry.len() <= 300
+        && entry.bytes().all(|b| b.is_ascii_graphic())
+        && !scheme.is_empty()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && !rest.is_empty()
+        && !rest.contains(['@', '/', '?', '#', '\\'])
 }
 
 /// The answers that a remote answer decision may give.
@@ -456,6 +483,7 @@ impl Decision {
                     | "binary"
                     | "downgrade"
                     | "routes"
+                    | "addresses"
                     | "nonce"
                     | "issued"
                     | "expires"
@@ -495,6 +523,38 @@ impl Decision {
         let routes = digest("routes")?;
         if routes.is_some() && action != Action::Repin {
             return Err(invalid("decision that is not a repin names routes"));
+        }
+        let addresses = match value.get("addresses") {
+            None => None,
+            Some(list) => {
+                let list = list
+                    .as_array()
+                    .filter(|list| (1..=PROXY_VARIABLES.len()).contains(&list.len()))
+                    .ok_or_else(|| invalid("addresses is not a list of 1 to 4 proxy addresses"))?;
+                let mut entries: Vec<String> = Vec::with_capacity(list.len());
+                for item in list {
+                    let entry = item
+                        .as_str()
+                        .filter(|entry| proxy_address(entry))
+                        .ok_or_else(|| {
+                            invalid("addresses holds a value that is not NAME=scheme://host:port")
+                        })?;
+                    let name = entry.split_once('=').map(|(name, _)| name);
+                    if entries
+                        .iter()
+                        .any(|seen| seen.split_once('=').map(|(name, _)| name) == name)
+                    {
+                        return Err(invalid("addresses names a variable twice"));
+                    }
+                    entries.push(entry.to_string());
+                }
+                Some(entries)
+            }
+        };
+        if addresses.is_some() != (action == Action::Repin) {
+            return Err(invalid(
+                "addresses must come with a repin, and only with a repin",
+            ));
         }
         let signals = match value.get("signals") {
             None => None,
@@ -815,6 +875,7 @@ impl Decision {
             binary,
             downgrade,
             routes,
+            addresses,
             nonce: nonce_text.into(),
             issued: issued.into(),
             expires: expires.into(),
@@ -869,6 +930,9 @@ impl Decision {
         }
         if let Some(routes) = &self.routes {
             fields.push(("routes", quote(routes)));
+        }
+        if let Some(addresses) = &self.addresses {
+            fields.push(("addresses", Value::from(addresses.clone()).to_string()));
         }
         fields.push(("nonce", quote(&self.nonce)));
         fields.push(("issued", quote(&self.issued)));
@@ -1669,6 +1733,7 @@ mod tests {
     fn repin() -> Value {
         json!({"schema":DECISION_SCHEMA,"repository":"acme/app","run":RUN,"action":"repin",
             "question":"routes-cccccccccccc","routes":format!("sha256:{}", "c".repeat(64)),
+            "addresses":["HTTPS_PROXY=http://127.0.0.1:10"],
             "nonce":"0123456789abcdef0123456789abcdef",
             "issued":"2026-12-01T00:00:00Z","expires":"2026-12-02T00:00:00Z"})
     }
@@ -1690,6 +1755,20 @@ mod tests {
             ("plan", json!(plan())),
             ("round", json!(1)),
             ("signer", json!(format!("ssh-ed25519 {}", "A".repeat(68)))),
+            ("addresses", json!([])),
+            (
+                "addresses",
+                json!(["HTTPS_PROXY=http://agent:secret@127.0.0.1:10"]),
+            ),
+            ("addresses", json!(["NO_PROXY=http://127.0.0.1:10"])),
+            (
+                "addresses",
+                json!(["HTTPS_PROXY=http://127.0.0.1:10/tmp/own.sock"]),
+            ),
+            (
+                "addresses",
+                json!(["HTTPS_PROXY=http://a:1", "HTTPS_PROXY=http://b:2"]),
+            ),
         ] {
             let mut decision = repin();
             decision[key] = value;
@@ -1701,6 +1780,9 @@ mod tests {
         let mut bare = repin();
         bare.as_object_mut().unwrap().remove("routes");
         assert!(Decision::parse(bare.to_string().as_bytes()).is_err());
+        let mut unshown = repin();
+        unshown.as_object_mut().unwrap().remove("addresses");
+        assert!(Decision::parse(unshown.to_string().as_bytes()).is_err());
         // Another action never names routes.
         let mut stop = repin();
         stop["action"] = json!("stop");
