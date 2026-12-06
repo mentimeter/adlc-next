@@ -3,6 +3,9 @@ pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index
 pub const OPENCODE_UNDO: &str = include_str!("../../../adapters/opencode/undo.mjs");
 pub const REPORT_SKILL: &str =
     include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
+/// How a proxy answer is sent where the repository allows proxy answers (contract §12,
+/// "Proxy answers").
+pub const PROXY_ANSWERS_NOTE: &str = "human-gates proxyAnswers: note: only the Claude Code adlc_next tool can send a proxy answer, with action answer and the proxy's name as proxy, for an open planner question. The shell answer verb and the OpenCode tool cannot. A proxy answer never approves, stops, grants, waives or delegates.";
 pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve or answer the chat approval prompt. Use a signing key that needs a touch or a passphrase for each signature to close that.";
 /// Where the signing note sends the reader for key setup.
 pub const SIGNING_KEYS_DOC: &str = "docs/signing-keys.md";
@@ -1851,6 +1854,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             Ok(Some(table)) => {
                 for line in table.lines() {
                     writeln!(out, "{line}")?;
+                }
+                if table.proxy_answers_allowed {
+                    writeln!(out, "{PROXY_ANSWERS_NOTE}")?;
                 }
             }
             Ok(None) => {}

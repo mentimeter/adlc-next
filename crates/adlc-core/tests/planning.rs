@@ -5228,6 +5228,106 @@ fn proxy_model(label: &str, gates: Option<Value>, questions: Value) -> (Model, S
     (model, run)
 }
 
+/// Like [`proxy_model`], for a run whose adapter reports `capabilities` at start.
+fn proxy_model_with(label: &str, gates: Option<Value>, capabilities: Value) -> (Model, String) {
+    let mut model = Model::builtin(label).with_personal_settings();
+    if let Some(gates) = gates {
+        let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":gates});
+        std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+        support::planning::commit(&model.repo, ".adlc/config.json");
+    }
+    let started = model.one(Call::send_with(
+        "start",
+        json!({"request":"Export rows","capabilities":capabilities}),
+    ));
+    let run = started["run"].as_str().unwrap().to_owned();
+    option_questions(&mut model, &run, two_formats());
+    (model, run)
+}
+
+fn instruction_of(packet: &Value) -> String {
+    packet["instruction"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn the_questions_packet_says_how_to_send_a_proxy_answer_only_where_the_base_allows_one() {
+    let tool = adlc_core::proxy_answer::TOOL_NOTE;
+    let no_tool = adlc_core::proxy_answer::NO_TOOL_NOTE;
+    let claude = json!({"nativeQuestion":true});
+    // Off: no file sets it, another key only, or `off`. The packet names no proxy route.
+    for (label, gates) in [
+        ("proxy-packet-missing", None),
+        ("proxy-packet-no-key", Some(json!({"level":"strict"}))),
+        ("proxy-packet-off", Some(json!({"proxyAnswers":"off"}))),
+    ] {
+        for (harness, capabilities) in [("claude", claude.clone()), ("opencode", json!({}))] {
+            let label = format!("{label}-{harness}");
+            let (mut model, _run) = proxy_model_with(&label, gates.clone(), capabilities);
+            let packet = model.one(Call::send("next"));
+            assert_eq!(packet["step"], "questions", "{packet}");
+            let text = instruction_of(&packet);
+            assert!(!text.contains("proxyAnswers"), "{label}: {text}");
+            assert!(!text.contains(tool) && !text.contains(no_tool), "{label}");
+        }
+    }
+    // The opt-in on the run branch is the agent's own tree, not the trusted base.
+    let (mut model, _run) = proxy_model_with("proxy-packet-working-tree", None, claude.clone());
+    let config = json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"humanGates":{"proxyAnswers":"allowed"}});
+    std::fs::write(model.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    let text = instruction_of(&model.one(Call::send("next")));
+    assert!(!text.contains("proxyAnswers"), "{text}");
+
+    // On, under Claude Code: the packet names the tool action and its fields.
+    let (mut model, run) = proxy_model_with(
+        "proxy-packet-on",
+        Some(json!({"proxyAnswers":"allowed"})),
+        claude,
+    );
+    let packet = model.one(Call::send("next"));
+    let text = instruction_of(&packet);
+    assert!(text.contains(tool), "{text}");
+    for part in [
+        "The run base allows proxy answers (humanGates.proxyAnswers).",
+        "send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy.",
+        "Only the tool can send a proxy answer: the shell answer verb cannot.",
+        "never the owner's",
+        "never approves a plan, stops the run, grants, waives or delegates",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // The note changes no rule: the owner still answers, and a proxy still cannot stop.
+    assert!(text.contains("Never answer for the owner."), "{text}");
+    // With no open planner question left, the note goes.
+    assert_eq!(answer(&mut model, "D1", "CSV")["ok"], true);
+    assert!(
+        instruction_of(&model.one(Call::send("next"))).contains(tool),
+        "D2 is still open"
+    );
+    assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+    let after = model.one(Call::send("next"));
+    assert!(!instruction_of(&after).contains("proxyAnswers"), "{after}");
+    assert_eq!(answers_of(&model, &run).len(), 2);
+
+    // On, under an adapter without the `proxy` field, such as OpenCode: relay to the owner.
+    let (mut model, _run) = proxy_model_with(
+        "proxy-packet-on-opencode",
+        Some(json!({"proxyAnswers":"allowed"})),
+        json!({}),
+    );
+    let text = instruction_of(&model.one(Call::send("next")));
+    assert!(text.contains(no_tool), "{text}");
+    assert!(!text.contains(tool), "{text}");
+    assert!(
+        text.contains("only the Claude Code adlc_next tool can send one")
+            && text.contains("relay each question to the owner"),
+        "{text}"
+    );
+}
+
 fn proxy_answer(model: &mut Model, id: &str, text: &str) -> Value {
     model.one(Call::send_with(
         "answer",
