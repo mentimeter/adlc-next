@@ -43,6 +43,7 @@ fn classic_baseline_contract_states_each_rule() {
         "A classic baseline that fails refuses with the cause `baseline-failed`, wherever it runs.",
         "the result saves `\"classicNeeded\": true`, and the next call runs the classic baseline after the stages, before the mutants.",
         "So a call whose switched build decides every mutant runs no classic baseline.",
+        "An `invalid` mutant never runs, so it needs no classic baseline.",
     ] {
         assert!(section.contains(rule), "contract must state: {rule}");
     }
@@ -73,6 +74,10 @@ fn classic_baseline_contract_names_its_checks() {
                 "a_cut_classic_baseline_resumes_on_the_next_done_call",
                 "a_classic_outcome_without_the_classic_baseline_is_not_reused",
             ][..],
+        ),
+        (
+            "crates/adlc-packs/src/mutation/switched_tests.rs",
+            &["the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant"][..],
         ),
         (
             "crates/adlc-mutator/tests/run_loop.rs",

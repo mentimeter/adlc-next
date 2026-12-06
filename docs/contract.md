@@ -2777,6 +2777,7 @@ path decides (see "Mutation: switched build"). The switched build never uses the
 - Otherwise it runs after the stages of the switched build, before the coverage measurement, when any of these holds:
   the switched build is not ready or not used, a pending mutant has no switch in the build, a mutant holds an outcome
   that the switched build did not decide under this key, such as a carried kill, or an earlier call of the key owed it.
+  An `invalid` mutant never runs, so it needs no classic baseline.
 - Otherwise it runs in the mutant loop, before the first mutant that the core writes into the source. That is a
   mutant that falls through to the classic path. The source holds its original bytes then.
 - A call that has not run it saves `"baselineMs": null`. Until it runs, the mutants get a **provisional limit** of
@@ -2799,7 +2800,9 @@ So a call whose switched build decides every mutant runs no classic baseline. Th
 `a_failing_base_refuses_when_the_classic_baseline_runs`,
 `a_cut_classic_baseline_resumes_on_the_next_done_call` and
 `a_classic_outcome_without_the_classic_baseline_is_not_reused` in
-[`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs), and
+[`mutation_switched_steps.rs`](../crates/adlc-packs/tests/support/mutation_switched_steps.rs),
+`the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
 `a_classic_mutant_gets_the_limit_that_before_classic_sets` in
 [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
 

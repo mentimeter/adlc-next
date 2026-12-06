@@ -2258,3 +2258,52 @@ fn a_saved_record_that_cannot_be_read_or_checked_is_built_again() {
         fs::remove_dir_all(world.state.join("switched").join(name_of(record))).unwrap();
     });
 }
+
+#[test]
+fn the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant() {
+    let world = World::new("switched-classic-owed");
+    let record = world.ready();
+    let build = Build::new(
+        &world.state,
+        &prepared(),
+        SELECTED,
+        &world.mutants,
+        KEY,
+        &record,
+    )
+    .unwrap();
+    let (planned, unplanned): (Vec<Mutant>, Vec<Mutant>) = world
+        .mutants
+        .iter()
+        .cloned()
+        .partition(|mutant| build.plans.contains_key(&mutant.id));
+    assert!(!planned.is_empty());
+    // Every pending mutant has a plan: the switched build may decide them all.
+    assert!(switched_decides_all(Some(&build), &planned));
+    // Without a build, the classic baseline is owed.
+    assert!(!switched_decides_all(None, &planned));
+    // A pending mutant without a plan runs the classic way.
+    if let Some(extra) = unplanned.first() {
+        let mut mutants = planned.clone();
+        mutants.push(extra.clone());
+        assert!(!switched_decides_all(Some(&build), &mutants));
+    }
+    let with = |outcome: &str, path: Option<adlc_mutator::DecidedBy>, carried: bool| {
+        let mut mutants = planned.clone();
+        mutants[0].outcome = outcome.into();
+        mutants[0].path = path;
+        mutants[0].carried = carried;
+        switched_decides_all(Some(&build), &mutants)
+    };
+    use adlc_mutator::DecidedBy::{Classic, Switch, SwitchWhole};
+    // An outcome of the switched build under this key needs no classic baseline.
+    assert!(with("killed", Some(Switch), false));
+    assert!(with("survived", Some(SwitchWhole), false));
+    // A carried kill, a classic outcome or an outcome without a path needs it.
+    assert!(!with("killed", Some(Switch), true));
+    assert!(!with("killed", None, true));
+    assert!(!with("killed", Some(Classic), false));
+    assert!(!with("timeout", None, false));
+    // A mutant that does not apply never runs.
+    assert!(with("invalid", None, false));
+}

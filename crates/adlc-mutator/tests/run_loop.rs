@@ -1080,6 +1080,59 @@ fn a_classic_mutant_gets_the_limit_that_before_classic_sets() {
         assert_eq!(mutant.outcome, "timeout");
         assert_eq!(mutant.timeout_ms, 90_000);
     }
+    // A learned limit below the loop's limit is the full limit too: a timeout with it is
+    // caught, not cut. The gate's time is no part of a mutant's time.
+    struct Slow(Gate);
+    impl Runner for Slow {
+        fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError> {
+            self.0.run(timeout)
+        }
+        fn switches(&self, _: &Mutant) -> bool {
+            true
+        }
+        fn run_switched(
+            &mut self,
+            mutant: &Mutant,
+            timeout: Duration,
+        ) -> Result<Option<RunResult>, MutatorError> {
+            self.0.run_switched(mutant, timeout)
+        }
+        fn limit(&self, default: Duration) -> Duration {
+            self.0.learned.unwrap_or(default)
+        }
+        fn before_classic(&mut self, deadline: Instant) -> Result<bool, MutatorError> {
+            if self.0.gates == 0 {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            self.0.before_classic(deadline)?;
+            self.0.learned = Some(Duration::from_secs(30));
+            Ok(true)
+        }
+    }
+    let (scratch, mut mutants, source, fake) = setup("mutator-before-classic-lower");
+    let mut runner = Slow(Gate {
+        file: fake.file.clone(),
+        source: source.clone(),
+        gates: 0,
+        go: true,
+        learned: None,
+        timeouts: Vec::new(),
+    });
+    adlc_mutator::run(
+        &scratch.path,
+        &scratch.path.join("state"),
+        &mut mutants,
+        Instant::now() + Duration::from_secs(600),
+        Duration::from_secs(60),
+        &mut runner,
+    )
+    .unwrap();
+    assert!(runner.0.timeouts.iter().all(|t| *t == Duration::from_secs(30)));
+    for mutant in &mutants {
+        assert_eq!(mutant.outcome, "timeout");
+        assert_eq!(mutant.timeout_ms, 30_000);
+        assert!(mutant.ms < 1500, "{}", mutant.ms);
+    }
     // A gate that says no writes no mutant and leaves every mutant pending.
     let (scratch, mut mutants, source, fake) = setup("mutator-before-classic-cut");
     let mut runner = Gate {

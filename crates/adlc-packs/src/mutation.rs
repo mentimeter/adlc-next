@@ -853,8 +853,9 @@ fn run_classic(
 }
 
 /// True when the switched build can decide every mutant without the classic baseline: each
-/// mutant is pending with a plan in a ready build, or was decided on that build under this
-/// key. A carried mutant, or any other outcome, needs the classic baseline of the key.
+/// mutant is pending with a plan in a ready build, was decided on that build under this key,
+/// or is `invalid`. A carried mutant, or any other outcome, needs the classic baseline of the
+/// key.
 fn switched_decides_all(build: Option<&switched::Build>, mutants: &[Mutant]) -> bool {
     let Some(build) = build else {
         return false;
@@ -862,6 +863,9 @@ fn switched_decides_all(build: Option<&switched::Build>, mutants: &[Mutant]) -> 
     mutants.iter().all(|mutant| {
         if mutant.outcome == "pending" {
             build.plans.contains_key(&mutant.id)
+        } else if mutant.outcome == "invalid" && mutant.path.is_none() {
+            // A mutant that does not apply never runs, so it needs no baseline.
+            true
         } else {
             !mutant.carried
                 && matches!(
@@ -1338,12 +1342,21 @@ pub fn mutate_reply(input: &Value) -> Value {
         );
         // A baseline that the loop ran is a stage of its own.
         stages.mutants = mutants_started.elapsed().saturating_sub(runner.classic.spent);
-        if runner.classic.ran.is_some() {
+        if runner.classic.ran.is_some() || runner.classic.cut {
             stages.baseline = runner.classic.spent;
             stages.baseline_ran = true;
         }
         stages.recheck = runner.rechecks.proof_time;
+        let cut = runner.classic.cut;
         ran.map_err(|error| runner.into_pack_error(error))?;
+        // A cut selected baseline ends the reply, wherever it runs.
+        if cut {
+            return Err(PackError::new(
+                "The mutation step budget ran out before the baseline could finish.",
+                "Make the test command finish within the step budget, then send the request again.",
+            )
+            .with_cause("budget-exhausted"));
+        }
         stages.total = started.elapsed();
         Ok(
             json!({"mutants":generated.mutants,"skipped":generated.skipped,"unmatched":generated.unmatched,"relatedBaselines":related_baselines,"coverage":coverage,"switched":switched_record,"byWorkers":by_workers,"stages":stages.to_json()}),
@@ -2958,6 +2971,7 @@ fn mutation_check(
             let baseline = run_classic(ctx, &command, packs, &frozen, &before)?;
             value["baselineMs"] = json!(baseline.took.as_millis());
             value["passedTests"] = json!(baseline.passed);
+            value["classicNeeded"] = json!(false);
             adlc_mutator::save(&state, &value).map_err(engine_error)?;
             classic = Some(baseline);
         }

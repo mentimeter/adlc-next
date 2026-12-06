@@ -2394,8 +2394,6 @@ impl CommandRunner<'_> {
     }
 }
 
-/// The part of the step summary about the switched build. Empty when no command has a
-/// switch form.
 /// The time of the baseline on the switched copy of a ready record: for each full command,
 /// the whole command, or else each unit alone and the `rest` run. The longest of the full
 /// commands. `None` without a ready record.
@@ -2422,6 +2420,8 @@ pub(crate) fn baseline_ms(record: &Value) -> Option<u64> {
         .max()
 }
 
+/// The part of the step summary about the switched build. Empty when no command has a
+/// switch form.
 pub(crate) fn summary(result: &Value) -> String {
     let record = &result["switched"];
     if !record.is_object() {
