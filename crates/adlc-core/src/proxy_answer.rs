@@ -33,6 +33,47 @@ pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
         .is_some_and(|table| table.proxy_answers_allowed)
 }
 
+/// Doctor's `proxy-answers` line (contract §7.1, "Check the setup"). It reads the setting from the
+/// local default branch ref, as a run reads its trusted base, and never from the working tree.
+/// `claude_code` only picks the route text of a config error.
+pub(crate) fn doctor_line(top: &std::path::Path, claude_code: bool) -> String {
+    let adlc_evidence::DefaultBase::Found(reference) =
+        adlc_evidence::default_base(top).unwrap_or(adlc_evidence::DefaultBase::Missing)
+    else {
+        return "proxy-answers: off (no default branch ref to read)".into();
+    };
+    let Ok(commit) = crate::git::git(
+        top,
+        &["rev-parse", "--verify", "--end-of-options", reference],
+    ) else {
+        return format!("proxy-answers: off ({reference} cannot be read)");
+    };
+    match adlc_gate::policy::BasePolicy::read(top, commit.trim(), None) {
+        Ok(policy)
+            if policy
+                .human_gates
+                .as_ref()
+                .is_some_and(|t| t.proxy_answers_allowed) =>
+        {
+            format!(
+                "proxy-answers: allowed on {reference}; a proxy answer never approves, stops, grants, waives or delegates"
+            )
+        }
+        Ok(_) => format!("proxy-answers: off on {reference}"),
+        Err(error) => {
+            let error = crate::stale_core::explain(
+                Refusal::new("config", error.message, error.next),
+                top,
+                claude_code,
+            );
+            format!(
+                "proxy-answers: config error on {reference}: {} Fix: {}",
+                error.message, error.next
+            )
+        }
+    }
+}
+
 /// The packet note at the `questions` step for a run whose trusted base allows proxy answers
 /// and whose adapter is Claude Code: how to send one through the `adlc_next` tool.
 pub const TOOL_NOTE: &str = " The run base allows proxy answers (humanGates.proxyAnswers). When a relayed proxy, such as an advisor session, answers an open planner question in place of the owner, send its answer with the adlc_next tool: action answer, the question id as question, the proxy's answer as text, and the proxy's name as proxy. Only the tool can send a proxy answer: the shell answer verb cannot. The core records it as the proxy's answer, never the owner's. A proxy answer never approves a plan, stops the run, grants, waives or delegates; those stay with the owner.";

@@ -53,6 +53,20 @@ fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
     assert!(contract.contains(
         "only the Claude Code\n  `adlc_next` tool can send a proxy answer, and that the shell `answer` verb and the OpenCode tool cannot"
     ));
+    // Doctor reads the setting from the base and says allowed, off or a config error.
+    for text in [
+        "doctor prints one `proxy-answers:` line after the human gate lines. It reads\n`humanGates.proxyAnswers` from the local default branch ref, as a run reads its trusted base, and never from the working\ntree",
+        "| `proxy-answers: allowed on <ref>; a proxy answer never approves, stops, grants, waives or delegates` |",
+        "| `proxy-answers: off on <ref>` | The base sets `off`, or does not set the key. |",
+        "| `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |",
+        "An off line suggests nothing.",
+        "When this line and the working-tree `human-gates proxyAnswers` line disagree, this line decides",
+    ] {
+        assert!(
+            contract.contains(text),
+            "The doctor section must say {text}"
+        );
+    }
     // A proxy answer never counts as a person's at the gate.
     assert!(contract.contains("`proxy` counts proxy answers (§12, \"Proxy answers\")."));
     assert!(contract.contains("answered by a proxy, not a person"));
