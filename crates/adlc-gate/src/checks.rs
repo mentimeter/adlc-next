@@ -130,7 +130,7 @@ pub(crate) fn diff_signals(
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
     let mut signals = SignalSet::default();
     signals.merge(rules.raised);
-    let manifests = git::text(top, &["merge-base", &view.base, &view.head])
+    let manifests = git::merge_base(top, &view.base, &view.head)
         .ok()
         .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
     signals.merge(adlc_signals::wide_change(
@@ -2458,7 +2458,7 @@ fn config_only_exemption(
     recorded: &str,
     run: &str,
 ) -> Result<bool, Error> {
-    let merge = git::text(top, &["merge-base", base, head])?;
+    let merge = git::merge_base(top, base, head)?;
     let config_only = |to| {
         adlc_signals::config_only_between(top, &merge, to, run).map_err(|_| {
             error(
@@ -2496,7 +2496,7 @@ fn frozen(
     findings: &mut Vec<String>,
     secret: &Secret,
 ) -> Result<bool, Error> {
-    let merge = git::text(top, &["merge-base", change.base, first])?;
+    let merge = git::merge_base(top, change.base, first)?;
     let diff = adlc_signals::diff_between(top, &merge, first).map_err(|_| {
         error(
             format!("Cannot read frozen test objects; fetch the {step} commit."),

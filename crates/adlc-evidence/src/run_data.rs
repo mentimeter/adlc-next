@@ -260,7 +260,9 @@ pub(crate) fn commit_diff(repo: &Path, head: &str, change: Change<'_>) -> Result
 }
 
 fn build_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
-    let base = git::text(repo, &["merge-base", change.base, head], &[])?;
+    let base = crate::memo::reuse_merge_base(repo, change.base, head, || {
+        git::text(repo, &["merge-base", change.base, head], &[])
+    })?;
     let entries = raw(repo, &base, head, &[])?;
     let (kept, exclusions) = if disables_run_data_exemption(repo, head)? {
         (entries.clone(), Vec::new())

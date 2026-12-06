@@ -23,10 +23,10 @@ pub(crate) fn check(
     let recorded = work["head"].as_str().unwrap();
     let patch = work["patchId"].as_str().unwrap();
     let top = &view.path;
-    let merge = git::text(top, &["merge-base", &view.base, &view.head])?;
+    let merge = git::merge_base(top, &view.base, &view.head)?;
     let original = git::resolve(top, recorded).ok();
     if let Some(original) = &original {
-        let Ok(trusted) = git::text(top, &["merge-base", &view.base, original]) else {
+        let Ok(trusted) = git::merge_base(top, &view.base, original) else {
             findings.push("Existing-work recorded head is outside this pull request's history; restart the run for this pull request.".into());
             return Ok(None);
         };

@@ -36,6 +36,8 @@ struct Memo {
     publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
     /// Ancestry answers between two commit ids that git resolved in this scope.
     ancestry: HashMap<(PathBuf, String, String), bool>,
+    /// Merge bases of two full commit ids in this read phase.
+    merge_bases: HashMap<(PathBuf, String, String), String>,
     /// Keys of request steps that [`once_per_request`] finished.
     done: HashSet<String>,
     /// Open [`reuse_writes`] scopes.
@@ -65,6 +67,7 @@ impl Drop for Scope {
                 memo.objects.clear();
                 memo.publishers.clear();
                 memo.ancestry.clear();
+                memo.merge_bases.clear();
                 memo.done.clear();
                 if memo.write_depth == 0 {
                     memo.writers.clear();
@@ -91,6 +94,7 @@ pub fn reset_request_reads() {
         memo.publishers.clear();
         memo.writers.clear();
         memo.ancestry.clear();
+        memo.merge_bases.clear();
         memo.done.clear();
         // Successful raw bytes keyed by full object id remain immutable. Keep
         // those request-local bytes, not a process or configuration snapshot.
@@ -362,6 +366,33 @@ pub fn reuse_ancestry<E>(
     Ok(answer)
 }
 
+/// The merge base of `base` and `head` in `repo`, as `git merge-base <base> <head>` prints
+/// it. Inside a request, the answer is kept until the next check boundary when git already
+/// printed both ids as commits in this repository, the same rule as [`reuse_ancestry`]:
+/// the history of two commit objects cannot change within one read phase. Other text, such
+/// as a ref name, an abbreviation or a full-width id that git did not print, runs git every
+/// time. `read` runs git. A failure is never kept.
+pub fn reuse_merge_base<E>(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    read: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
+    let key = (known_commit(repo, base) && known_commit(repo, head))
+        .then(|| (repo.to_path_buf(), base.to_string(), head.to_string()));
+    if let Some(merge) = key
+        .as_ref()
+        .and_then(|key| MEMO.with_borrow(|memo| memo.merge_bases.get(key).cloned()))
+    {
+        return Ok(merge);
+    }
+    let merge = read()?;
+    if let Some(key) = key {
+        MEMO.with_borrow_mut(|memo| memo.merge_bases.insert(key, merge.clone()));
+    }
+    Ok(merge)
+}
+
 /// Runs `step` once per request for `key`, for a step whose success holds for the rest of
 /// the request, such as copying a ref into a request's own view. Outside a request, or
 /// after a failure, `step` runs on every call.
@@ -624,6 +655,75 @@ mod tests {
             runs.set(0);
             reuse_commit(repo, &a, counted(&runs, a.clone())).unwrap();
             assert_eq!(runs.get(), 1);
+        });
+    }
+
+    #[test]
+    fn a_request_keeps_merge_bases_only_of_commit_ids_that_git_printed() {
+        let repo = Path::new("synthetic");
+        let other = Path::new("other");
+        let (a, b, c, m) = (
+            "a".repeat(40),
+            "b".repeat(40),
+            "c".repeat(40),
+            "d".repeat(40),
+        );
+        let runs = std::cell::Cell::new(0);
+        let merge_base = |repo: &Path, base: &str, head: &str| {
+            reuse_merge_base(repo, base, head, counted(&runs, m.clone())).unwrap()
+        };
+        merge_base(repo, &a, &b);
+        merge_base(repo, &a, &b);
+        assert_eq!(runs.get(), 2, "outside a request every call runs");
+        reuse_object_reads(|| {
+            runs.set(0);
+            // Full-width hex text that git did not print as a commit is never kept.
+            merge_base(repo, &a, &b);
+            merge_base(repo, &a, &b);
+            assert_eq!(runs.get(), 2);
+            reuse_commit(repo, &a, counted(&runs, a.clone())).unwrap();
+            merge_base(repo, &a, &b);
+            merge_base(repo, &a, &b);
+            assert_eq!(runs.get(), 5, "one known id is not enough");
+            // Git printed both ids: one answer for the pair, in this repository only.
+            reuse_commit(repo, &b, counted(&runs, b.clone())).unwrap();
+            runs.set(0);
+            assert_eq!(merge_base(repo, &a, &b), m);
+            let kept = reuse_merge_base(repo, &a, &b, counted(&runs, c.clone())).unwrap();
+            assert_eq!(kept, m, "the kept answer");
+            assert_eq!(runs.get(), 1);
+            merge_base(other, &a, &b);
+            merge_base(repo, &b, &a);
+            assert_eq!(
+                runs.get(),
+                3,
+                "another repository or the reverse pair runs git"
+            );
+            // A ref name or an abbreviation runs git every time.
+            for name in ["main", &a[..39]] {
+                merge_base(repo, name, &b);
+                merge_base(repo, name, &b);
+            }
+            assert_eq!(runs.get(), 7);
+            // A failure is never kept.
+            runs.set(0);
+            let failed: Result<String, ()> = reuse_merge_base(repo, &b, &b, || Err(()));
+            assert!(failed.is_err());
+            merge_base(repo, &b, &b);
+            merge_base(repo, &b, &b);
+            assert_eq!(runs.get(), 1);
+            // A check boundary drops the kept answers and the printed ids.
+            reset_request_reads();
+            merge_base(repo, &a, &b);
+            merge_base(repo, &a, &b);
+            assert_eq!(runs.get(), 3);
+        });
+        // A new request starts empty.
+        reuse_object_reads(|| {
+            runs.set(0);
+            merge_base(repo, &a, &b);
+            merge_base(repo, &a, &b);
+            assert_eq!(runs.get(), 2);
         });
     }
 

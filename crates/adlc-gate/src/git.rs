@@ -237,6 +237,12 @@ pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Resul
     })
 }
 
+/// The merge base of `base` and `head`. Inside one verify, the answer for two full ids is
+/// kept until the next check boundary.
+pub(crate) fn merge_base(top: &Path, base: &str, head: &str) -> Result<String, Error> {
+    adlc_evidence::reuse_merge_base(top, base, head, || text(top, &["merge-base", base, head]))
+}
+
 fn ancestry(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Error> {
     let status = command(top)?
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
