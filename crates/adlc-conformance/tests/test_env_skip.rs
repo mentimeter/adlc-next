@@ -68,17 +68,14 @@ fn script_child() {
 
 /// The script child, in CI and with a `PATH` where no program is found.
 fn script_child_in_ci() -> Output {
-    let empty = std::env::temp_dir().join(format!("adlc-no-programs-{}", std::process::id()));
-    std::fs::create_dir_all(&empty).unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let empty = adlc_conformance::fixture::Scratch::temp("no-programs");
+    Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "script_child", "--nocapture"])
         .env(SCRIPT_CHILD, "1")
         .env("CI", "true")
-        .env("PATH", &empty)
+        .env("PATH", &empty.path)
         .output()
-        .unwrap();
-    std::fs::remove_dir_all(&empty).unwrap();
-    output
+        .unwrap()
 }
 
 #[cfg(unix)]
