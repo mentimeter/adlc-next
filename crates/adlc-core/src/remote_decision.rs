@@ -1069,6 +1069,10 @@ struct RemoteRoute {
     /// Whether the base lets a person approve through the native question prompt. A base
     /// that requires remote approvals accepts no prompt approval.
     prompt: bool,
+    /// Whether the base lets the agent relay the owner's chat approval under an adapter
+    /// without its own chat approval (`humanGates.chatApproval`). A base that requires
+    /// remote approvals or the owner's countersignature accepts no chat approval.
+    chat: bool,
 }
 
 fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
@@ -1079,11 +1083,15 @@ fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
             keys: table.grant_key_values.len(),
             required: table.remote_approval_required,
             prompt: table.prompt_approval_allowed && !table.remote_approval_required,
+            chat: table.chat_approval_allowed
+                && !table.remote_approval_required
+                && !table.owner_countersign_required,
         },
         None => RemoteRoute {
             keys: 0,
             required: false,
             prompt: false,
+            chat: false,
         },
     })
 }
@@ -1107,7 +1115,7 @@ fn only_remote(required: bool, chat: bool, prompt: bool, cloud: bool) -> Option<
 }
 
 /// The other fix in a cloud session: let the owner approve in Claude's own question prompt.
-const PROMPT_APPROVAL_FIX: &str = " Or, if the owner accepts prompt approvals, set humanGates.promptApproval to allowed on the default branch.";
+const PROMPT_APPROVAL_FIX: &str = " Or, if the owner accepts prompt approvals, set humanGates.promptApproval to allowed on the default branch. Or, if the owner accepts that the agent relays their approval from the chat, set humanGates.chatApproval to allowed on the default branch.";
 
 /// The `start` notice when the owner has no route to approve the plan (contract §7.1, "Act
 /// on a run from another machine"): only a remote approval can approve it, and the run base
@@ -1124,7 +1132,10 @@ pub(crate) fn no_route_notice(repo: &Repo, st: &RunState, cloud: bool) -> Option
         return None;
     }
     let prompt = route.prompt && st.capabilities.get("nativeQuestion") == Some(&true);
-    let why = only_remote(route.required, chat_approval(st), prompt, cloud)?;
+    // The relayed chat approval of an adapter without its own (contract §8, "Plan approval
+    // in the chat under Claude Code").
+    let chat = chat_approval(st) || (route.chat && crate::engine::no_approve_action(st));
+    let why = only_remote(route.required, chat, prompt, cloud)?;
     let other = if route.required {
         ""
     } else {
@@ -1161,9 +1172,16 @@ pub(crate) fn approval_route_line(
         Err(_) => return None,
     };
     let prompt = route.prompt && crate::claude_code::native_question();
+    let relay = route.chat && crate::claude_code::native_question();
+    if cloud && relay {
+        // A cloud owner, in `auto` mode too, can approve in the chat.
+        return Some(format!(
+            "chat-approval: ok (humanGates.chatApproval on {reference} allows it: the owner approves the plan in this chat, in their own words, and the agent relays them)"
+        ));
+    }
     let why = only_remote(
         route.required,
-        crate::claude_code::chat_approval(),
+        crate::claude_code::chat_approval() || relay,
         prompt,
         cloud,
     )?;

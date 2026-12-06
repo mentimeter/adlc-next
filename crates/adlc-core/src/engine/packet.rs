@@ -835,7 +835,7 @@ impl Engine {
         }
         if step == "plan-approval" {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
-            packet["instruction"] = json!(approval_text(st, instruction));
+            packet["instruction"] = json!(approval_text(repo, st, instruction));
         }
         // A signed plan approval whose push failed: say so, so the agent calls done, which
         // publishes it again (contract §8, "Plan approval through the prompt").
@@ -884,8 +884,13 @@ impl Engine {
                 // The approval prompt or notice would show here. Name the routes that work
                 // without a prompt (contract §8, "Plan approval through the prompt").
                 let instruction = packet["instruction"].as_str().unwrap_or_default();
+                let chat = if crate::chat_approval::relay_open(repo, st) {
+                    crate::chat_approval::NOT_ATTENDED
+                } else {
+                    ""
+                };
                 packet["instruction"] = json!(format!(
-                    "{instruction} {}",
+                    "{instruction} {}{chat}",
                     crate::native_question::NOT_ATTENDED_APPROVAL
                 ));
             }

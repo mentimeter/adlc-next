@@ -110,7 +110,8 @@ record must hold what Claude Code started with, not what the agent's shell holds
 ### Plan approval in a cloud session
 
 The owner has no terminal in a cloud session. Unless the base allows `humanGates.promptApproval`, Claude's question
-prompt cannot approve the plan either. Then the owner approves with `adlc-next approve --remote` from their own clone.
+prompt cannot approve the plan either. Unless the base allows `humanGates.chatApproval`, the chat cannot approve it.
+Then the owner approves with `adlc-next approve --remote` from their own clone.
 The signing key must be in `humanGates.grantKeys` of the run base. See
 [when only a remote approval is left](../../docs/contract.md#when-only-a-remote-approval-is-left).
 
@@ -262,7 +263,8 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
 - The prompt counts only in a permission mode where it waits for you: `default`, `acceptEdits` or `plan`. In any
   other mode, such as `auto` or `bypassPermissions`, the prompt can return without you. The core then records
   nothing, signs nothing and does not ask through the prompt again. The agent asks you in the chat, and you answer
-  there in your own words. For plan approval, use `adlc-next approve --remote` or the approval page.
+  there in your own words. For plan approval, use `adlc-next approve --remote` or the approval page, or the chat
+  where the base allows it (see below).
 - A dogfood repository can let a relayed proxy, such as an advisor session, answer planner questions in an
   unattended run. Its trusted base sets `"humanGates": {"proxyAnswers": "allowed"}`. The agent then calls `adlc_next`
   with action `answer` and `proxy` set to the proxy's name. The core records the answer as `proxy`, never as yours,
@@ -285,6 +287,16 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   - The record is weaker than `approve --remote`: it shows that the prompt was answered, not that a person answered
     it. A process in the container that the guard does not see could forge it.
   - See [plan approval through the prompt](../../docs/contract.md#plan-approval-through-the-prompt).
+- If you follow a cloud session from the Claude app in `auto` mode, the prompt cannot approve. The run's trusted base
+  can set `"humanGates": {"chatApproval": "allowed"}`. An `off` in either file wins, and the setting never holds where
+  `remoteApproval` or `ownerCountersign` is `required`. Then:
+  - You approve the plan in the chat, in your own words. The agent relays them with `adlc_next` action `approve`, the
+    open approval question id and your words verbatim.
+  - The core signs a `chat` approval, as for OpenCode's relayed approval. It signs only the open approval of the
+    current plan, and the action can do nothing else.
+  - The core trusts the agent to relay your words. It cannot tell them from text that the agent wrote. Opt in only
+    where that risk is acceptable.
+  - See [plan approval in the chat under Claude Code](../../docs/contract.md#plan-approval-in-the-chat-under-claude-code).
 - In a cloud container, when the express lane or the human gate policy approves the plan, no person's approval
   carries the run's signer key. The start reply then gives `adlc-next delegate --remote --run <id>`. Run it in your
   own clone right after the run starts, with a key in `humanGates.grantKeys`. The gate then certifies the run's
@@ -327,10 +339,12 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
 
 - Each call names the caller's session id in `session`. The session context gives the id. A subagent uses its own id,
   which a denial names.
-- The `PreToolUse` hook judges every call. It denies an owner action, such as `approve`, `confirm`, `stop`, `grant` or
-  `update`, and a call that names another session.
+- The `PreToolUse` hook judges every call. It denies an owner action, such as `confirm`, `stop`, `grant` or `update`,
+  and a call that names another session. `approve` relays your chat approval, and the core signs it only where the
+  base allows `humanGates.chatApproval`.
 - The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
-- `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. No other action takes `reply`.
+- `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. Only `approve` also takes
+  `reply`.
 - A call that runs longer than 45 s replies `running` in time, and the core goes on. The same call again waits for
   its reply. `status` answers in time while it runs.
 - An agent command that starts `adlc-next mcp` itself is denied.
@@ -349,7 +363,8 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 - Claude Code cannot pick an exact model per subagent. Planners and builders run on the model that Claude Code picks.
   The run records the session model when Claude Code reports it.
 - A hook cannot replace a tool result or keep a secret from the agent. So plan approval happens in the owner's
-  terminal, `adlc-next approve`, or from another machine, `approve --remote`.
+  terminal, `adlc-next approve`, or from another machine, `approve --remote`. Where the base allows it, the agent
+  relays the owner's approval from the chat.
 - A hook cannot set a timer. A planning wait is reported at the next stop.
 - The guard reads commands, not the files they run. In a step that writes and runs files, a script or a test can run
   `adlc-next hook` with a forged input. See "Owner questions under Claude Code" in [the contract](../../docs/contract.md).

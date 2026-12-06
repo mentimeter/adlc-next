@@ -724,6 +724,11 @@ fn ascii_one_symbol() {
     }
 }
 
+/// The Claude Code session that [`colour_only_ignores_the_session_variables_of_the_test_process`]
+/// names. The colour test records it in its repository, as a session-start hook of an outer
+/// Claude Code session would.
+const OUTER_SESSION: &str = "synthetic-outer-session";
+
 #[test]
 fn colour_only_on_terminal_and_no_color() {
     for terminal in [false, true] {
@@ -748,6 +753,12 @@ fn colour_only_on_terminal_and_no_color() {
         assert!(!Style::detect(true, false, ascii, Some(term), Some(locale)).emoji);
     }
     let path = support::scratch_repo("render-pipe");
+    // A session-start record of an outer session. A core that sees that session id without the
+    // harness marker refuses, so the record shows that no session id reaches the core.
+    let records = adlc_core::launch_env::records_dir(&path.join(".git"));
+    std::fs::create_dir_all(&records).unwrap();
+    let name: String = OUTER_SESSION.bytes().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(records.join(format!("{name}.json")), "{}").unwrap();
     let run = "T-00000000000000000000000001";
     let dir = path.join(".git/adlc-next/runs").join(run);
     std::fs::create_dir_all(&dir).unwrap();
@@ -811,7 +822,8 @@ fn colour_only_on_terminal_and_no_color() {
         }
         probe.unwrap();
         for value in [None, Some("1"), Some("")] {
-            let mut command = Command::new("script");
+            // `script` gives the core its whole environment, so it starts with an empty one.
+            let mut command = adlc_conformance::core::clean_command("script");
             if cfg!(target_os = "macos") {
                 command.args(["-q", "/dev/null", support::BIN, "dashboard", "--once"]);
             } else {
@@ -824,13 +836,9 @@ fn colour_only_on_terminal_and_no_color() {
                 .env("LC_ALL", "C.UTF-8")
                 .env("COLUMNS", "80")
                 .env("HOME", &path)
-                .env("XDG_STATE_HOME", path.join("state"))
-                .env("ADLC_NEXT_REPOS", "")
-                .env("ADLC_NEXT_SETTINGS", "");
+                .env("XDG_STATE_HOME", path.join("state"));
             if let Some(value) = value {
                 command.env("NO_COLOR", value);
-            } else {
-                command.env_remove("NO_COLOR");
             }
             let out = command.output().unwrap();
             assert!(out.status.success(), "{out:?}");
@@ -845,6 +853,55 @@ fn colour_only_on_terminal_and_no_color() {
                 "NO_COLOR={value:?}: {text:?}"
             );
         }
+    }
+}
+
+/// An agent session sets harness and session variables, and can add git config with
+/// `GIT_CONFIG_COUNT`. A test process started in such a session must not hand them to the cores
+/// that the colour test starts. Each case runs the colour test in a child test process that has
+/// one of them, or all of them, set.
+#[test]
+fn colour_only_ignores_the_session_variables_of_the_test_process() {
+    const TEST: &str = "colour_only_on_terminal_and_no_color";
+    let scratch = support::scratch_repo("render-pipe-outer-env");
+    // An injected global ignore that covers the run documents: a core that reads it refuses to start.
+    let ignore = scratch.join("outer-ignore");
+    std::fs::write(&ignore, ".adlc/\n").unwrap();
+    let ignore = ignore.to_str().unwrap();
+    let git_config = [
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "core.excludesFile"),
+        ("GIT_CONFIG_VALUE_0", ignore),
+    ];
+    let all = [
+        ("CLAUDECODE", "1"),
+        ("CLAUDE_CODE_SESSION_ID", OUTER_SESSION),
+        ("ADLC_NEXT_HARNESS", "claude-code"),
+        ("ADLC_NEXT_SESSION", OUTER_SESSION),
+        git_config[0],
+        git_config[1],
+        git_config[2],
+    ];
+    let cases: [&[(&str, &str)]; 6] = [
+        &[("CLAUDECODE", "1")],
+        &[("CLAUDE_CODE_SESSION_ID", OUTER_SESSION)],
+        &[("ADLC_NEXT_HARNESS", "claude-code")],
+        &[("ADLC_NEXT_SESSION", OUTER_SESSION)],
+        &git_config,
+        &all,
+    ];
+    for case in cases {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .envs(case.iter().copied())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{case:?}: {out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("1 passed"),
+            "{case:?}: the colour test did not run: {stdout}"
+        );
     }
 }
 

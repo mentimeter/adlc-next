@@ -7,7 +7,8 @@
 //! gets a `running` reply and goes on in the background, so the client never gives up on it.
 
 use crate::claude_code::{
-    MCP_FIELDS, MCP_REFREEZE, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, mcp_actions,
+    MCP_APPROVE, MCP_FIELDS, MCP_REFREEZE, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, mcp_actions,
+    takes_reply,
 };
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
@@ -39,9 +40,9 @@ pub fn tool() -> Value {
             "run": text("A run id, when more than one run could match."),
             "request": text("The request text for start, word for word."),
             "step": text("A step id, for done or why."),
-            "question": text("The question id, for answer."),
+            "question": text("The question id, for answer. For approve: the open approval question id of the plan the owner approved."),
             "text": text("The answer text, for answer. For done at build: the builder's report that a frozen test is wrong, which asks the owner. For refreeze, the reason (unlock) or a short note (accept)."),
-            "reply": text("Only for answer: the owner's own words, word for word. Never your own summary or paraphrase. Without text, the core uses reply as the answer text."),
+            "reply": text("Only for answer and approve: the owner's own words, word for word. Never your own summary or paraphrase. Without text, the core uses reply as the answer text. approve signs only where the run base sets humanGates.chatApproval to allowed."),
             "files": text("For refreeze at build: the frozen test files to change, one path per line. Leave it out to ask the owner to accept the committed change."),
             "proxy": text("Only for answer, and only where the run base sets humanGates.proxyAnswers to allowed: the name of the relayed proxy that gave this answer, never the owner. The core records it as a proxy answer, for an open planner question only."),
         },
@@ -87,7 +88,7 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     let Some(verb) = mcp_actions().into_iter().find(|verb| *verb == action) else {
         return Err(refuse(
             format!(
-                "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
+                "The adlc_next tool has no action `{action}`. Owner actions, such as confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
                 "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {}",
@@ -110,8 +111,13 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
         }
         request.insert("source".into(), json!(crate::proxy_answer::SOURCE));
     }
-    if request.contains_key("reply") && verb != MCP_REPLY_ACTION {
+    if request.contains_key("reply") && !takes_reply(verb) {
         let (message, next) = crate::claude_code::mcp_reply_denial(verb);
+        return Err(refuse(message, next));
+    }
+    if verb == MCP_APPROVE
+        && let Some((message, next)) = crate::claude_code::mcp_approve_denial(object)
+    {
         return Err(refuse(message, next));
     }
     if request
@@ -736,6 +742,47 @@ mod tests {
     }
 
     #[test]
+    fn approve_relays_only_the_question_and_the_owners_words() {
+        let (reply, sent) = call_tool(json!({"session":"s-1","action":"approve",
+            "question":"approval-0123456789ab","reply":"Looks good, go ahead","run":"T-1"}));
+        assert_eq!(reply["result"]["isError"], false);
+        // No `source` and no other field: the core signs it as an agent-relayed `chat`
+        // approval, and only where the run base allows it.
+        assert_eq!(
+            sent,
+            vec![
+                json!({"session":"s-1","op":"approve","question":"approval-0123456789ab",
+                "reply":"Looks good, go ahead","run":"T-1"})
+            ]
+        );
+        for (key, value) in [
+            ("text", "approve"),
+            ("request", "Add a note"),
+            ("step", "plan-approval"),
+            ("files", "a.rs"),
+            ("proxy", "advisor session"),
+        ] {
+            let mut arguments = json!({"session":"s-1","action":"approve",
+                "question":"approval-0123456789ab","reply":"Looks good"});
+            arguments[key] = json!(value);
+            let (reply, sent) = call_tool(arguments);
+            assert!(sent.is_empty(), "{key}");
+            assert_eq!(reply["result"]["isError"], true, "{key}");
+        }
+        // Without the question or the owner's words, nothing reaches the core.
+        for arguments in [
+            json!({"session":"s-1","action":"approve","question":"approval-0123456789ab"}),
+            json!({"session":"s-1","action":"approve","reply":"Looks good"}),
+            json!({"session":"s-1","action":"approve","question":"approval-0123456789ab","reply":" "}),
+            json!({"session":"s-1","action":"approve","question":"","reply":"Looks good"}),
+        ] {
+            let (reply, sent) = call_tool(arguments.clone());
+            assert!(sent.is_empty(), "{arguments}");
+            assert_eq!(reply["result"]["isError"], true, "{arguments}");
+        }
+    }
+
+    #[test]
     fn owner_actions_and_other_inputs_never_reach_the_core() {
         for arguments in [
             json!({"session":"s-1","action":"approve","question":"P1","text":"yes"}),
@@ -796,9 +843,11 @@ mod tests {
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0]["name"], "adlc_next");
-        // The actions are the agent verbs and refreeze, which only asks for the prompt.
+        // The actions are the agent verbs, refreeze, which only asks for the prompt, and
+        // approve, which the core signs only where the run base allows a chat approval.
         let mut actions = AGENT_VERBS.to_vec();
         actions.push(MCP_REFREEZE);
+        actions.push(MCP_APPROVE);
         assert_eq!(
             tools[0][INPUT_SCHEMA]["properties"]["action"]["enum"],
             json!(actions)

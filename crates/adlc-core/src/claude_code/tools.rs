@@ -86,17 +86,64 @@ pub const MCP_FIELDS: &[&str] = &[
     "session", "action", "run", "request", "step", "question", "text", "reply", "files", "proxy",
 ];
 
-/// The one action of the `adlc_next` MCP tool that takes `reply`: the owner's own words, as
-/// `answer --reply` takes them on the command line.
+/// The action of the `adlc_next` MCP tool that takes `reply` for a planner question: the
+/// owner's own words, as `answer --reply` takes them on the command line.
 pub const MCP_REPLY_ACTION: &str = "answer";
 
-/// The denial of `reply` on an action other than [`MCP_REPLY_ACTION`].
+/// The action of the `adlc_next` MCP tool that relays the owner's chat approval of a plan.
+/// The core signs it only where the run's trusted base sets `humanGates.chatApproval` to
+/// `allowed` (contract §8, "Plan approval in the chat under Claude Code").
+pub const MCP_APPROVE: &str = "approve";
+
+/// The only fields of an [`MCP_APPROVE`] call.
+pub const MCP_APPROVE_FIELDS: &[&str] = &["session", "action", "run", "question", "reply"];
+
+/// Whether the action takes the owner's words in `reply`.
+pub fn takes_reply(verb: &str) -> bool {
+    verb == MCP_REPLY_ACTION || verb == MCP_APPROVE
+}
+
+/// The denial of `reply` on an action that does not take it.
 pub fn mcp_reply_denial(verb: &str) -> (String, String) {
     (
         format!(
-            "The adlc_next action `{verb}` has no field `reply`. Only `{MCP_REPLY_ACTION}` takes the owner's words in `reply`."
+            "The adlc_next action `{verb}` has no field `reply`. Only `{MCP_REPLY_ACTION}` and `{MCP_APPROVE}` take the owner's words in `reply`."
         ),
         format!("Call adlc_next with action `{verb}` without `reply`."),
+    )
+}
+
+/// The denial of an [`MCP_APPROVE`] call with a field that it does not take, or without a
+/// nonempty `question` and `reply`. `None` when the call's fields are right.
+pub fn mcp_approve_denial(object: &serde_json::Map<String, Value>) -> Option<(String, String)> {
+    if let Some(key) = object
+        .keys()
+        .find(|key| !MCP_APPROVE_FIELDS.contains(&key.as_str()))
+    {
+        return Some(mcp_approve_field_denial(key));
+    }
+    let missing = ["question", "reply"].into_iter().find(|key| {
+        object
+            .get(*key)
+            .and_then(Value::as_str)
+            .is_none_or(|text| text.trim().is_empty())
+    })?;
+    Some((
+        format!("The adlc_next action `{MCP_APPROVE}` needs a nonempty `{missing}`."),
+        format!(
+            "Call adlc_next with action `{MCP_APPROVE}`, the open approval question id as question and the owner's words verbatim as reply."
+        ),
+    ))
+}
+
+fn mcp_approve_field_denial(key: &str) -> (String, String) {
+    (
+        format!(
+            "The adlc_next tool has no action `{MCP_APPROVE}` with the field `{key}`. `{MCP_APPROVE}` takes only session, run, question and reply."
+        ),
+        format!(
+            "Call adlc_next with action `{MCP_APPROVE}`, the open approval question id as question and the owner's words verbatim as reply."
+        ),
     )
 }
 
@@ -109,12 +156,13 @@ pub const MCP_REFREEZE: &str = "refreeze";
 /// asks with [`MCP_REFREEZE`].
 pub const REFREEZE_HINT: &str = "To ask the owner for a re-freeze at build (the `confirm` request of kind `refreeze-tests`), use the action refreeze: text holds the reason, files the frozen tests to change, one per line; leave files out to ask to accept the committed change.";
 
-/// The actions of the `adlc_next` MCP tool: the agent verbs and [`MCP_REFREEZE`].
+/// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_REFREEZE`] and
+/// [`MCP_APPROVE`].
 pub fn mcp_actions() -> Vec<&'static str> {
     AGENT_VERBS
         .iter()
         .copied()
-        .chain(std::iter::once(MCP_REFREEZE))
+        .chain([MCP_REFREEZE, MCP_APPROVE])
         .collect()
 }
 
@@ -156,7 +204,7 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
     let Some(verb) = mcp_actions().into_iter().find(|verb| *verb == action) else {
         return Err((
             format!(
-                "The adlc_next tool has no action `{action}`. Owner actions, such as approve, confirm, stop, grant and update, are reserved for the person."
+                "The adlc_next tool has no action `{action}`. Owner actions, such as confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
                 "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {REFREEZE_HINT}",
@@ -170,8 +218,13 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
             format!("Call adlc_next with action `{verb}` without `files`."),
         ));
     }
-    if object.contains_key("reply") && verb != MCP_REPLY_ACTION {
+    if object.contains_key("reply") && !takes_reply(verb) {
         return Err(mcp_reply_denial(verb));
+    }
+    if verb == MCP_APPROVE
+        && let Some(denial) = mcp_approve_denial(object)
+    {
+        return Err(denial);
     }
     if object.get("session").and_then(Value::as_str) != Some(session) {
         return Err((

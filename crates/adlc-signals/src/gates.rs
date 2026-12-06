@@ -159,6 +159,10 @@ pub struct HumanGates {
     /// `proxyAnswers: "allowed"` or `"off"`: whether a relayed proxy answer may settle a
     /// planner question in this repository's dogfood runs (contract §12, "Proxy answers").
     pub proxy_answers: Option<bool>,
+    /// `chatApproval: "allowed"` or `"off"`: whether the agent may relay the owner's chat
+    /// approval of a plan under an adapter without its own chat approval, such as Claude
+    /// Code (contract §8, "Plan approval in the chat under Claude Code").
+    pub chat_approval: Option<bool>,
 }
 
 /// What a run does when a human gate needs a person: wait for the person's answer, or
@@ -239,7 +243,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze and proxyAnswers",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers and chatApproval",
             )
         })?;
         let names = gate_names();
@@ -334,6 +338,13 @@ impl HumanGates {
                         _ => return Err(fix("proxyAnswers", "off or allowed")),
                     })
                 }
+                "chatApproval" => {
+                    gates.chat_approval = Some(match value.as_str() {
+                        Some("off") => false,
+                        Some("allowed") => true,
+                        _ => return Err(fix("chatApproval", "off or allowed")),
+                    })
+                }
                 "grantKeys" => {
                     let invalid = || {
                         fix(
@@ -363,7 +374,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze and proxyAnswers."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers and chatApproval."
                         ),
                     });
                 }
@@ -696,6 +707,14 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub proxy_answers_allowed: bool,
+    /// Whether the agent may relay the owner's chat approval of a plan under an adapter
+    /// without its own chat approval. Like `prompt_approval_allowed`: `allowed` in one file
+    /// and `off` in neither.
+    #[serde(
+        rename = "chatApprovalAllowed",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub chat_approval_allowed: bool,
     /// The organisation policy file that the base's `.adlc/config.json` names, as
     /// written. A change to it keeps every decision after the plan with a person. Set by
     /// the reader of the base policy; `effective` leaves it empty.
@@ -824,6 +843,14 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 .into_iter()
                 .chain(organisation)
                 .any(|g| g.proxy_answers == Some(false)),
+        chat_approval_allowed: repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.chat_approval == Some(true))
+            && !repository
+                .into_iter()
+                .chain(organisation)
+                .any(|g| g.chat_approval == Some(false)),
         policy_files: Vec::new(),
     }
 }
@@ -1051,6 +1078,9 @@ impl Effective {
         if self.proxy_answers_allowed {
             lines.push("human-gates proxyAnswers: allowed".into());
         }
+        if self.chat_approval_allowed {
+            lines.push("human-gates chatApproval: allowed".into());
+        }
         lines
     }
 }
@@ -1071,6 +1101,38 @@ mod tests {
 
     fn parse(section: Value) -> Result<Option<HumanGates>, ConfigError> {
         HumanGates::from_config(&json!({ KEY: section }))
+    }
+
+    #[test]
+    fn chat_approval_holds_only_when_one_file_allows_it_and_none_turns_it_off() {
+        let allowed = parse(json!({"chatApproval": "allowed"})).unwrap().unwrap();
+        let off = parse(json!({"chatApproval": "off"})).unwrap().unwrap();
+        let unset = parse(json!({"level": "strict"})).unwrap().unwrap();
+        // (repository, organisation) and whether a relayed chat approval holds.
+        for (repository, organisation, holds) in [
+            (None, None, false),
+            (Some(&unset), None, false),
+            (Some(&allowed), None, true),
+            (None, Some(&allowed), true),
+            (Some(&allowed), Some(&unset), true),
+            (Some(&allowed), Some(&off), false),
+            (Some(&off), Some(&allowed), false),
+        ] {
+            let table = effective(repository, organisation);
+            assert_eq!(table.chat_approval_allowed, holds, "{table:?}");
+            // It changes no gate value and turns on no other opt-in.
+            assert!(!table.prompt_approval_allowed && !table.proxy_answers_allowed);
+            let values = |t: &Effective| -> Vec<(String, GateValue)> {
+                t.gates
+                    .iter()
+                    .map(|row| (row.gate.clone(), row.value))
+                    .collect()
+            };
+            assert_eq!(values(&table), values(&effective(None, None)));
+        }
+        for value in [json!("yes"), json!(true), json!(null)] {
+            assert!(parse(json!({"chatApproval": value})).is_err(), "{value}");
+        }
     }
 
     #[test]

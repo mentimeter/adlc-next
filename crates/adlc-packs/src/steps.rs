@@ -2167,11 +2167,7 @@ fn build_checked<'a>(
             }
             Err(_) => Vec::new(),
         });
-        // Keep a pass only when the work tree, untracked files included, is the tree that
-        // the static commands started on. Tests can write files, such as snapshots.
-        let unchanged = !passed.is_empty()
-            && changes::snapshot(ctx.top, ctx.run_dir).is_ok_and(|now| now == before);
-        (result, if unchanged { passed } else { Vec::new() })
+        (result, passed)
     });
     if step == "build" {
         crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
@@ -2189,8 +2185,15 @@ fn build_checked<'a>(
             let base = changes::base(ctx.run_dir)?;
             crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
         }
+        // The first read after the commands also decides whether the static
+        // commands' passes stay: only when the work tree, untracked files
+        // included, is the tree that they started on. Tests can write files,
+        // such as snapshots. Nothing between the commands and this read
+        // writes the work tree, so it is the tree that the commands left.
         let mut after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-        let moved = changes::differ(&before, &after.snapshot()?);
+        let now = after.snapshot()?;
+        let passed = if now == before { passed } else { Vec::new() };
+        let moved = changes::differ(&before, &now);
         let count = moved.len();
         let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, moved)?;
         if paths.len() != count {

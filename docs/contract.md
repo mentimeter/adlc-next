@@ -5025,6 +5025,27 @@ host, the selected model and the gateway fallback.
 - It never runs a pack command.
 - Missing tools do not fail doctor.
 
+**Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
+the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
+lowest counts.
+
+| Line | When |
+|---|---|
+| `node: ok (node on PATH is <version>; the tests need Node <n> or newer (engines.node in package.json))` | The first number of `node --version`, after an optional `v`, is `<n>` or more. |
+| `node: warning: node on PATH is <version>, and the tests need Node <n> or newer … Fix: …` | The number is lower, or `node --version` printed no number. |
+| `node: missing: PATH holds no node, and the tests need Node <n> or newer … Fix: …` | PATH holds no `node`, or it did not answer. |
+| `node: warning: doctor cannot read a minimum Node version from engines.node "<value>" in package.json … Fix: …` | `engines.node` has no lower bound that doctor can read, such as `<24` or `latest`. |
+
+- This is the rule of the tests that run `node`: a version that the rule cannot read is too old.
+- Doctor runs `node --version` as it runs the pack tool probes. A `node` that doctor does not run gives a `warning`
+  line that says doctor cannot tell.
+- A repository without `engines.node`, or with `*`, gets no line. The line never fails doctor.
+- With `--run-base-tests` and a `node` that is too old, doctor prints a `base-tests: warning:` line before the base
+  test run starts. It names the version found and the version needed, and says that adapter tests can fail for that
+  reason and not for the code. It names each newer Node that it finds in the usual install folders, such as
+  `/opt/*/bin/node`, `/usr/local/bin/node` and the nvm, Volta, fnm and asdf folders under the home folder. The base
+  test run still starts.
+
 **External rule packs.** In a repository whose committed `.adlc/config.json` names `packs.external` (§11.2), doctor
 reads each pack from `HEAD`, as a run reads it from its base. It prints one line for each pack after the pack tool
 lines:
@@ -5102,6 +5123,7 @@ project's test suite, so doctor says so before it starts:
   line says that the core cannot say how far the tests got.
 - `--scope` needs `--run-base-tests`.
 - Without the flag, doctor never runs the test command.
+- When the `node` on PATH is too old for the tests, a `base-tests: warning:` line comes first ("Node version" above).
 - The run never fails doctor.
 
 **Plugin binary.** When the integration is enabled, doctor pins the core binary for the OpenCode plugin:
@@ -6423,7 +6445,8 @@ subagent that holds the run.
 **Agent-relayed approval.** When the owner approves the plan in chat, in any words, the agent calls the `adlc_next`
 `approve` action. It passes `question` as the open approval question's id and `reply` as the owner's words, verbatim.
 This includes a late form answer that reaches the agent as a chat message. When the owner asks for changes, the agent
-uses the change flow instead.
+uses the change flow instead. Under Claude Code, the action signs only where the run's trusted base allows it (§8, "Plan
+approval in the chat under Claude Code").
 
 The action signs the same statement as a prompt click only for the open approval question of the currently covered
 plan. A stale question id signs nothing; the refusal names the current id. A call without `question` signs nothing
@@ -7137,9 +7160,10 @@ The owner can approve a plan only with `approve --remote` in two cases:
 - The run base sets `humanGates.remoteApproval` to `required` (§12). `humanGates.ownerCountersign` set to `required`
   counts as this setting, and the texts name `remoteApproval`.
 - The session is a Claude Code cloud session (§8, "The `adlc_next` MCP tool"). The owner has no terminal on that
-  machine. The run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8). And the
-  prompt cannot approve: the adapter does not report `nativeQuestion`, or the base does not allow
-  `humanGates.promptApproval` (§8, "Plan approval through the prompt").
+  machine. The run's adapter reports no chat approval: neither `approvalPage` nor `approvalPrompt` (§8). The base does
+  not allow `humanGates.chatApproval` (§8, "Plan approval in the chat under Claude Code"). And the prompt cannot
+  approve: the adapter does not report `nativeQuestion`, or the base does not allow `humanGates.promptApproval` (§8,
+  "Plan approval through the prompt").
 
 In either case, a run base that lists no key in `humanGates.grantKeys` leaves no route, so the run cannot pass plan
 approval. A run that has commits cannot move to a newer base, so the only fix is to add a key and start a new run.
@@ -7147,15 +7171,19 @@ approval. A run that has commits cannot move to a newer base, so the only fix is
 - `start` adds a notice to its reply. The notice says why only a remote approval is left and that the run base lists
   no key. It names the fix: add the owner's SSH public key to `humanGates.grantKeys` in `.adlc/config.json` on the
   default branch, then stop the run and start a new one. In a cloud session, it also names the other fix: allow
-  `humanGates.promptApproval` on the default branch. The command line and the `adlc_next` MCP tool check for a
-  cloud session. The JSON-lines server does not.
+  `humanGates.promptApproval` on the default branch. And it names a third fix: allow `humanGates.chatApproval` on the
+  default branch. The command line and the `adlc_next` MCP tool check for a cloud session. The JSON-lines server does
+  not.
 - `doctor` prints a `remote-approval` line in either case, for the local default branch ref. It is `ok` with the
   number of keys when the ref lists one or more. It is a `warning` with the same fix when the ref lists none. In other
   cases, or without a default branch ref, doctor prints no line.
+- In a cloud session whose adapter reports `nativeQuestion`, when the local default branch ref allows
+  `humanGates.chatApproval`, doctor prints a `chat-approval` line instead. It is `ok` and says that the owner approves
+  the plan in the chat, in their own words, and that the agent relays them.
 
 The agent can set the variables that name a cloud session, and the adapter reports the capabilities. These values
 decide only whether the notice and the line show. They never approve, sign or open a gate. The keys,
-`remoteApproval` and `promptApproval` come from the run base commit or the default branch ref.
+`remoteApproval`, `promptApproval` and `chatApproval` come from the run base commit or the default branch ref.
 ### 7.2 For the agent
 
 #### Agent verbs
@@ -11424,8 +11452,9 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
 - The guard denies agent commands that run the hook, and the step `plan-approval` lets the agent run only reads. But a
   process in the container that the guard does not see, such as one left running from an earlier step, can read the
   code and run both hooks with a forged input, the call id included. The core then signs.
-- The opt-in gives that route a signature that the agent cannot otherwise get under Claude Code: the `adlc_next` tool
-  has no `approve` action, and the guard denies `adlc-next approve`.
+- The opt-in gives that route a signature that the agent cannot otherwise get under Claude Code, unless the base also
+  allows `humanGates.chatApproval`: without it, the `adlc_next` tool's `approve` action signs nothing, and the guard
+  denies `adlc-next approve`.
 - The gate checks the source and the opt-in, not the binding. Only the run's signer and `signing.emailDomain` decide
   whether it certifies the signature (§10, "Prompt approvals").
 - In a cloud session, the agent's container holds the owner's host token.
@@ -11442,7 +11471,7 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
 - Claude Code's hook input carries the permission mode. The core signs only in a mode where the prompt waits for a
   person (see "Owner questions under Claude Code"). `auto` is not one of them: a session in `auto` can run with nobody
   there, and its prompt can then return a pick at once. A cloud owner in `auto` approves with `approve --remote` or
-  the approval page, or relays their words in chat.
+  the approval page, or in the chat where the base allows it (see "Plan approval in the chat under Claude Code").
 
 The planning [tests](../crates/adlc-core/tests/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
@@ -11461,6 +11490,60 @@ Known limits:
   `source: prompt` is a record, not a proof.
 - The prompt notifies the person only as the harness does. Without either capability, the packet keeps the chat path,
   and the core's own notifications (§12, "Notifications") apply when the owner turns on `notify.waiting`.
+
+##### Plan approval in the chat under Claude Code
+
+An owner who follows a cloud session from a phone, with the session in `auto` mode, can approve a plan in the chat. The
+agent relays the owner's words with the `adlc_next` tool's `approve` action, as in "Agent-relayed approval" (§7.1,
+"Plan approval in the chat"). This is off by default. It needs all of these:
+
+- The run's trusted base sets `humanGates.chatApproval` to `allowed`, and no file of the base sets it to `off` (§12).
+  The core reads the base, never the working tree. Eval runs never take one.
+- The base does not set `humanGates.remoteApproval` or `humanGates.ownerCountersign` to `required`. The gate accepts
+  no `chat` approval there (§10, "Remote approvals" and "Owner countersignature").
+- The call passes `question` as the open approval question of the current covered plan and `reply` as the owner's
+  words, verbatim. The rules of "Agent-relayed approval" apply. A stale id, the id of another question, or a call from
+  a session that does not hold the run signs nothing.
+
+| Part | Value |
+|---|---|
+| Fields of the `approve` action | `session`, `action`, `run`, `question` and `reply`. The hook and the server deny any other field, and a call without a nonempty `question` or `reply` |
+| Refusal without the opt-in | `chat-approval-off`. Nothing is signed |
+| Statement | `Adlc-Actor: person` and `Adlc-Approval-Source: chat`, as for any agent-relayed approval |
+| Run log | `plan-approved` with `source: agent-relayed` and the owner's words |
+
+- The core checks the opt-in before it takes the run lock, and again under the lock.
+- The check applies to every `approve` request through Claude Code's `adlc_next` tool, whatever the run's adapter
+  reported. It also applies to an `approve` request on any route for a run whose adapter reported `nativeQuestion`.
+  `adlc-next serve` still refuses such a run with `serve-native-question` (see "The serve verb").
+- The action approves a plan, and nothing else. It never stops, archives or reopens a run. It never grants, waives,
+  delegates or answers another owner question. The tool still has no `confirm`, `stop`, `grant`, `update` or
+  `archive` action.
+- The packet's `plan-approval` instruction asks the agent to relay the owner's approval only where the base allows it.
+  Otherwise it keeps the routes of "The Claude Code adapter". In a session whose permission mode lets a prompt return
+  without a person, such as `auto`, the instruction also asks the agent to tell the owner that they can approve in the
+  chat.
+- `doctor` prints a `chat-approval` line in a cloud session when the local default branch allows it (§7.1, "When only
+  a remote approval is left").
+- The `gates.chat-approval-*` [vectors](../conformance/vectors/signals/gates.jsonl) pin `chatApproval`.
+
+**Known limits.** The owner opts in knowingly. The record is provenance, not proof of a person:
+
+- The core trusts the agent to relay the owner's words. It cannot tell the owner's chat message from text that the
+  agent wrote, from a peer session's message or from a tool result. So an agent that is misled or hostile can approve
+  a plan that the owner did not approve.
+- The gate sees the `chat` source, not the adapter. It accepts a relayed chat approval under Claude Code as it accepts
+  one under OpenCode, so it does not read `humanGates.chatApproval`. Where each approval must carry the owner's own
+  signature, set `humanGates.remoteApproval` to `required`.
+- The signer rules of §10 apply as for any person approval. In a cloud container, the run's signer is often outside
+  `signing.emailDomain`, so the approval is evidence-only there.
+
+The [tests](../crates/adlc-core/tests/claude_chat_approval.rs) `a_relayed_chat_approval_is_off_by_default`,
+`the_trusted_base_allows_a_relayed_chat_approval_and_it_signs_as_chat`, `only_the_trusted_base_turns_chat_approval_on`,
+`remote_approval_or_owner_countersign_required_closes_chat_approval`,
+`a_relayed_chat_approval_signs_only_the_open_approval_question_of_the_current_plan`,
+`a_native_question_run_needs_the_opt_in_on_every_route` and
+`claude_codes_tool_needs_the_opt_in_whatever_the_run_reported` cover these rules.
 
 ##### Re-freeze through the prompt
 
@@ -11679,8 +11762,9 @@ The Claude Code capabilities are `toolHook`, `subagents`, `turnEnded` and `nativ
 - `questions`: this names the OpenCode `question` form, whose answers the agent submits. Claude Code reports
   `nativeQuestion` instead.
 
-The `adlc_next` tool has no `approve` action, and the guard denies `adlc-next approve`. So for a run whose adapter
-reported `nativeQuestion`, the `plan-approval` instruction, the `person-approval-required` refusal and the signing
+The `adlc_next` tool's `approve` action signs nothing without the opt-in of "Plan approval in the chat under Claude
+Code", and the guard always denies `adlc-next approve`. So for a run whose adapter reported `nativeQuestion`, on a base
+without that opt-in, the `plan-approval` instruction, the `person-approval-required` refusal and the signing
 denial do not ask the agent to relay an approval. They ask it to have the owner approve with `adlc-next approve`, the
 `approveElsewhere` command, or the approval prompt when the base allows it. The `tool-before.approve-verb-*`
 [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin the denial's text for each harness.
@@ -11957,9 +12041,9 @@ The tool takes these text fields, and no others:
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, or `refreeze`. |
+| `action` | Required. An agent verb, `refreeze` or `approve`. |
 | `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
-| `reply` | Only for `answer`: the owner's own words, as in the OpenCode tool. |
+| `reply` | Only for `answer` and `approve`: the owner's own words, as in the OpenCode tool. |
 | `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 
@@ -11970,9 +12054,12 @@ The tool takes these text fields, and no others:
   through the prompt"). It takes no `request`, `step` or `question`, and no other action takes `files`.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object, without
   `sessionModel`. The server does not see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get.
-- The tool has no owner action: no `approve`, `confirm`, `stop`, `grant`, `update` or `archive`. It has no `grant`
-  field, so `start --grant` stays a shell command.
-- Only `answer` takes `reply`. The core records it as the `reply` of `answer --reply` (§7.2, "Reading an answer").
+- The tool has one owner action, `approve`. It relays the owner's chat approval of a plan, and signs only where the
+  run's trusted base allows it (see "Plan approval in the chat under Claude Code"). It takes only `session`, `action`,
+  `run`, `question` and `reply`; the hook and the server deny any other field. The tool has no `confirm`, `stop`,
+  `grant`, `update` or `archive` action. It has no `grant` field, so `start --grant` stays a shell command.
+- Only `answer` and `approve` take `reply`. For `answer`, the core records it as the `reply` of `answer --reply` (§7.2,
+  "Reading an answer"). For `approve`, it is the owner's words of the relayed approval.
   The hook and the server deny `reply` on any other action.
 - Only `answer` takes `proxy`. The server adds `source: proxy` to the core request. It refuses `proxy` on any other
   action with `proxy-answer-not-allowed`.
@@ -12004,7 +12091,8 @@ An MCP call carries no session id, so the input names its session. The `pre-tool
 tool:
 
 - It sends the call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when the input has only the
-  fields above, all as text, the action is an agent verb or `refreeze`, and `session` names the calling session.
+  fields above, all as text, the action is an agent verb, `refreeze` or `approve`, and `session` names the calling
+  session.
 - A call with `agent_id` must name its child session `<session_id>:<agent_id>`. The denial names that session.
 - It denies any other input before the core. Such an input never reaches the reading of unmapped tools.
 - It denies any other tool of the `adlc-next` server. An MCP tool of another server stays an unmapped tool.
@@ -13468,9 +13556,12 @@ How the protection against a relayed approval holds:
 
 - A message cannot carry a runnable signing command to a peer, in prose, in quotes or in code. So the agent cannot
   ask a peer session to sign.
-- Under Claude Code, the `adlc_next` tool has no `approve` action, and the shell form stays denied. So a peer's words
-  cannot become an approval through the agent. Only the owner approves, in a terminal, through `approveElsewhere`, or
-  in the approval prompt that the `post-tool-use` hook binds.
+- Under Claude Code, the `adlc_next` tool's `approve` action signs nothing without `humanGates.chatApproval`, and the
+  shell form stays denied. So without that opt-in, a peer's words cannot become an approval through the agent. Only
+  the owner approves, in a terminal, through `approveElsewhere`, or in the approval prompt that the `post-tool-use`
+  hook binds.
+- With that opt-in, the core trusts the agent's relay, so a peer's words can become an approval (§8, "Plan approval in
+  the chat under Claude Code").
 - Under OpenCode, the agent can relay an owner's approval with `approve`, but OpenCode has no message tools.
 
 Known limits:
@@ -19191,6 +19282,7 @@ optional.
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
 | `promptRefreeze` | `off` or `allowed`. `allowed` lets a person confirm a re-freeze in the harness's native question prompt (§8, "Re-freeze through the prompt"; §10, "Re-frozen tests"). It holds as `promptApproval` does. `promptApproval` does not cover it | `off` |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
+| `chatApproval` | `off` or `allowed`. `allowed` lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds as `promptApproval` does, and never where `remoteApproval` or `ownerCountersign` is `required` | `off` |
 
 Values, from the most to the least supervised:
 

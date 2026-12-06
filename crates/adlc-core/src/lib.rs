@@ -10,6 +10,7 @@ pub mod away;
 mod base_tests;
 pub mod build_info;
 mod build_steps;
+mod chat_approval;
 pub mod claude_code;
 mod claude_install;
 pub mod claude_mcp;
@@ -49,6 +50,7 @@ mod mutant_leftover;
 mod mutation_explanations;
 mod named_issue;
 mod native_question;
+pub mod node_version;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;
