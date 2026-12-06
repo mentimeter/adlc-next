@@ -343,7 +343,10 @@ pub fn list(common_dir: &Path) -> Vec<Managed> {
             let admin = entry.path();
             let marker = std::fs::read_to_string(admin.join(MARKER)).ok()?;
             let gitdir = std::fs::read_to_string(admin.join("gitdir")).ok()?;
-            let path = Path::new(gitdir.trim()).parent()?.to_path_buf();
+            // Git for Windows writes `/` separators; the path is shown in the native form.
+            let path = crate::git::native_path(gitdir.trim())
+                .parent()?
+                .to_path_buf();
             Some(Managed {
                 admin,
                 path,

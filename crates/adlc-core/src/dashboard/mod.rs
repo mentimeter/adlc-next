@@ -598,7 +598,7 @@ pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     for field in out.stdout.split(|b| *b == 0) {
         let field = String::from_utf8_lossy(field);
         if let Some(path) = field.strip_prefix("worktree ") {
-            result.push((crate::git::plain_path(PathBuf::from(path)), None));
+            result.push((crate::git::native_path(path), None));
         }
         if let Some(branch) = field.strip_prefix("branch refs/heads/")
             && let Some((_, b)) = result.last_mut()

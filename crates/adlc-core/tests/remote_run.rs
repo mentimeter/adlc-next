@@ -453,7 +453,7 @@ fn worktrees_are_resolved_and_rechecked() {
     let html = prompt["confirmPage"]["parameters"]["html"]
         .as_str()
         .unwrap();
-    let shown = linked.canonicalize().unwrap();
+    let shown = adlc_conformance::test_paths::plain_canonical(&linked);
     assert!(
         html.contains(&format!("Worktree: {}", shown.display())),
         "{html}"

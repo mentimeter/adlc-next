@@ -1,5 +1,6 @@
 use super::*;
 use crate::native_question::HookText;
+use adlc_conformance::test_paths::fixture_path;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -611,7 +612,7 @@ fn an_ask_user_question_call_with_answers_is_denied() {
 
 #[test]
 fn doctor_accepts_the_ask_user_question_matcher_only_for_post_tool_use() {
-    let command = format!("node {HOOK_FILE} post-tool-use");
+    let command = format!("node {} post-tool-use", hook_file());
     let narrow = |matcher: &str| {
         with_hook(
             "PostToolUse",
@@ -635,7 +636,7 @@ fn doctor_accepts_the_ask_user_question_matcher_only_for_post_tool_use() {
     );
     let pre = with_hook(
         "PreToolUse",
-        json!({"matcher":"AskUserQuestion","hooks":[{"type":"command","command":format!("node {HOOK_FILE} pre-tool-use")}]}),
+        json!({"matcher":"AskUserQuestion","hooks":[{"type":"command","command":format!("node {} pre-tool-use", hook_file())}]}),
     );
     let line = doctor_for(&pre).unwrap();
     assert!(
@@ -764,31 +765,38 @@ fn the_command_line_reads_the_harness_from_the_environment() {
     assert!(harness_report(None).get("sessionModel").is_none());
 }
 
-const HOOK_FILE: &str = "/synthetic/home/.claude/adlc-next/hook.mjs";
+/// A synthetic path that is absolute on this platform. See [`fixture_path`].
+fn synthetic(unix: &str) -> String {
+    fixture_path(unix)
+}
+
+fn hook_file() -> String {
+    synthetic("/synthetic/home/.claude/adlc-next/hook.mjs")
+}
 
 fn synthetic_var(name: &str) -> Option<String> {
-    (name == "HOME").then(|| "/synthetic/home".to_string())
+    (name == "HOME").then(|| synthetic("/synthetic/home"))
 }
 
 fn doctor_for(settings: &str) -> Option<String> {
-    let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+    let path = std::path::PathBuf::from(synthetic("/synthetic/.claude/settings.json"));
     // Doctor also checks that a node path in a hook command exists.
     doctor_line(&[(path, Some(settings.into()))], &synthetic_var, &|file| {
-        file == Path::new(HOOK_FILE) || file == Path::new("/usr/bin/node")
+        file == Path::new(&hook_file()) || file == Path::new("/usr/bin/node")
     })
 }
 
 #[test]
 fn doctor_reports_a_hook_whose_node_is_not_on_path() {
     let settings = include_str!("../../../../adapters/claude-code/settings.json");
-    let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+    let path = std::path::PathBuf::from(synthetic("/synthetic/.claude/settings.json"));
     let var = |name: &str| match name {
-        "HOME" => Some("/synthetic/home".to_string()),
-        "PATH" => Some("/synthetic/bin".to_string()),
+        "HOME" => Some(synthetic("/synthetic/home")),
+        "PATH" => Some(synthetic("/synthetic/bin")),
         _ => None,
     };
     let without = doctor_line(&[(path.clone(), Some(settings.into()))], &var, &|file| {
-        file == Path::new(HOOK_FILE)
+        file == Path::new(&hook_file())
     })
     .unwrap();
     assert!(
@@ -796,9 +804,13 @@ fn doctor_reports_a_hook_whose_node_is_not_on_path() {
             && without.contains("no PATH folder holds node"),
         "{without}"
     );
-    let node = Path::new("/synthetic/bin").join(if cfg!(windows) { "node.exe" } else { "node" });
+    let node = Path::new(&synthetic("/synthetic/bin")).join(if cfg!(windows) {
+        "node.exe"
+    } else {
+        "node"
+    });
     let with = doctor_line(&[(path, Some(settings.into()))], &var, &|file| {
-        file == Path::new(HOOK_FILE) || file == node
+        file == Path::new(&hook_file()) || file == node
     })
     .unwrap();
     assert!(with.starts_with("claude-code-hooks: ok ("), "{with}");
@@ -918,7 +930,7 @@ fn doctor_says_a_cloud_session_does_not_load_the_user_mcp_server() {
 
 #[test]
 fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
-    let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+    let path = std::path::PathBuf::from(synthetic("/synthetic/.claude/settings.json"));
     let any = |_: &Path| true;
     let not_installed = |line: Option<String>| {
         let line = line.unwrap();
@@ -934,7 +946,10 @@ fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
     let full = include_str!("../../../../adapters/claude-code/settings.json");
     assert_eq!(
         doctor_for(full),
-        Some("claude-code-hooks: ok (/synthetic/.claude/settings.json)".into())
+        Some(format!(
+            "claude-code-hooks: ok ({})",
+            synthetic("/synthetic/.claude/settings.json")
+        ))
     );
     let partial = json!({"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]}]}});
     let line = doctor_for(&partial.to_string()).unwrap();
@@ -946,8 +961,8 @@ fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
 
 #[test]
 fn doctor_reports_disabled_hooks_at_any_level_as_not_active() {
-    let user = std::path::PathBuf::from("/synthetic/home/.claude/settings.json");
-    let local = std::path::PathBuf::from("/synthetic/repo/.claude/settings.local.json");
+    let user = std::path::PathBuf::from(synthetic("/synthetic/home/.claude/settings.json"));
+    let local = std::path::PathBuf::from(synthetic("/synthetic/repo/.claude/settings.local.json"));
     let full = include_str!("../../../../adapters/claude-code/settings.json");
     let files = [
         (user, Some(full.to_string())),
@@ -955,11 +970,12 @@ fn doctor_reports_disabled_hooks_at_any_level_as_not_active() {
     ];
     let line = doctor_line(&files, &synthetic_var, &|_| true).unwrap();
     assert!(
-            line.starts_with(
-                "claude-code-hooks: not active: disableAllHooks is true in /synthetic/repo/.claude/settings.local.json"
-            ),
-            "{line}"
-        );
+        line.starts_with(&format!(
+            "claude-code-hooks: not active: disableAllHooks is true in {}",
+            synthetic("/synthetic/repo/.claude/settings.local.json")
+        )),
+        "{line}"
+    );
     let off = json!({"disableAllHooks": false}).to_string();
     let files = [
         (files[0].0.clone(), files[0].1.clone()),
@@ -1043,7 +1059,7 @@ fn doctor_reports_a_command_that_only_mentions_adlc_next_as_not_active() {
         "'adlc-next' hook pre-tool-use",
         "node ~/.claude/adlc-next/hook.mjs pre-tool-use",
         "node ${HOME}/.claude/adlc-next/hook.mjs pre-tool-use",
-        "/usr/bin/node '/synthetic/home/.claude/adlc-next/hook.mjs' pre-tool-use",
+        &format!("/usr/bin/node '{}' pre-tool-use", hook_file()),
     ] {
         let settings = with_hook(
             "PreToolUse",
@@ -1060,14 +1076,15 @@ fn doctor_reports_a_command_that_only_mentions_adlc_next_as_not_active() {
 #[test]
 fn doctor_reports_a_missing_hook_file_as_not_active() {
     let full = include_str!("../../../../adapters/claude-code/settings.json");
-    let path = std::path::PathBuf::from("/synthetic/.claude/settings.json");
+    let path = std::path::PathBuf::from(synthetic("/synthetic/.claude/settings.json"));
     let line = doctor_line(&[(path, Some(full.into()))], &synthetic_var, &|_| false).unwrap();
     assert!(
-            line.starts_with(
-                "claude-code-hooks: not active: SessionStart: the hook file /synthetic/home/.claude/adlc-next/hook.mjs does not exist"
-            ),
-            "{line}"
-        );
+        line.starts_with(&format!(
+            "claude-code-hooks: not active: SessionStart: the hook file {} does not exist",
+            hook_file()
+        )),
+        "{line}"
+    );
     assert!(line.contains("; PreToolUse: the hook file "), "{line}");
     assert!(line.contains("; Stop: the hook file "), "{line}");
     let relative = with_hook(
@@ -2047,7 +2064,9 @@ fn place_transcript(root: &Path, session: &str, text: &str) -> std::path::PathBu
 fn every_live_hook_names_the_transcript_of_its_session() {
     for (event, input) in live_hooks() {
         let session = input["session_id"].as_str().unwrap();
-        let path = Path::new(input["transcript_path"].as_str().unwrap());
+        // The live hooks come from a Unix computer. The path keeps its shape on this platform.
+        let path = synthetic(input["transcript_path"].as_str().unwrap());
+        let path = Path::new(&path);
         assert_eq!(transcript::check_path(path, session), Ok(()), "{event}");
         // The path of one session is not the transcript of another.
         assert!(transcript::check_path(path, "another-session").is_err());
