@@ -76,20 +76,30 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
 }
 
 /// `D1` is reserved for the intent answer of an existing-work run, so a planner question may not
-/// take it. The refusal names the lowest planner id from `D2` that the run does not use yet.
+/// take it. Runs the reserved-id rule for a plan step.
 pub(crate) fn check_reserved_questions(ctx: &CheckCtx) -> Result<(), Refusal> {
-    let read = |path: std::path::PathBuf| -> Option<Value> {
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-    };
-    let is_existing_work = read(ctx.state_dir.join("state.json"))
+    let is_existing_work = std::fs::read(ctx.state_dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .is_some_and(|state| state.get("existingWork").is_some_and(|w| !w.is_null()));
+    reserved_question_ids(ctx.top, ctx.run, is_existing_work, ctx.answers)
+}
+
+/// Refuses a `questions.json` entry with id `D1` in an existing-work run. The refusal names the
+/// lowest planner id from `D2` that the run does not use yet.
+pub(crate) fn reserved_question_ids(
+    top: &std::path::Path,
+    run: &str,
+    is_existing_work: bool,
+    answers: &[state::Answer],
+) -> Result<(), Refusal> {
     if !is_existing_work {
         return Ok(());
     }
-    let listed = read(
-        ctx.top
-            .join(format!(".adlc/changes/{}/questions.json", ctx.run)),
-    );
+    let listed: Option<Value> =
+        std::fs::read(top.join(format!(".adlc/changes/{run}/questions.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let ids: Vec<&str> = listed
         .as_ref()
         .and_then(Value::as_array)
@@ -100,7 +110,7 @@ pub(crate) fn check_reserved_questions(ctx: &CheckCtx) -> Result<(), Refusal> {
     if !ids.contains(&"D1") {
         return Ok(());
     }
-    let used = |id: &str| ids.contains(&id) || ctx.answers.iter().any(|a| a.question == id);
+    let used = |id: &str| ids.contains(&id) || answers.iter().any(|a| a.question == id);
     let free = (2..)
         .map(|n| format!("D{n}"))
         .find(|id| !used(id))
