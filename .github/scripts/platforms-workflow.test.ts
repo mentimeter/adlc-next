@@ -134,6 +134,45 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.match(job(platforms, "macos"), /^ {4}runs-on: macos-latest$/m);
 });
 
+test("the Linux tests run in 8 shards", () => {
+  const matrix = job(ci, "rust-tests").match(/^ {8}shard: \[([\d, ]+)\]$/m);
+  assert.ok(matrix);
+  assert.deepEqual(matrix[1].split(",").map((value) => Number(value.trim())), [1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+// The disk cleanup runs in the background while the tests compile. A barrier step waits for it
+// before any test starts, and fails the job when the cleanup failed or wrote no exit status.
+test("the test shards free disk in the background and wait for it before the tests", () => {
+  const shards = job(ci, "rust-tests");
+  const names = [...shards.matchAll(/^ {6}- (?:name|uses): (.+)$/gm)].map((match) => match[1]);
+  const at = (name: string) => {
+    const index = names.indexOf(name);
+    assert.notEqual(index, -1, `missing step ${name}`);
+    return index;
+  };
+  const order = ["Free runner disk (start)", "Hostile global git config", "Compile the tests", "Free runner disk (wait)", "cargo nextest"];
+  for (let index = 1; index < order.length; index++) {
+    assert.equal(at(order[index]), at(order[index - 1]) + 1, `${order[index]} must follow ${order[index - 1]}`);
+  }
+  const step = (name: string) => {
+    const start = shards.indexOf(`      - name: ${name}\n`);
+    const end = shards.indexOf("\n      - ", start + 1);
+    return shards.slice(start, end === -1 ? undefined : end);
+  };
+  const start = step("Free runner disk (start)");
+  assert.match(start, /sudo rm -rf \/usr\/share\/dotnet \/usr\/local\/lib\/android \/opt\/ghc \/opt\/hostedtoolcache\/CodeQL; echo \$\? > /);
+  assert.match(start, /rm -f "\$RUNNER_TEMP\/free-disk\.status"/);
+  assert.match(start, /^ {12}free-disk "\$RUNNER_TEMP\/free-disk\.status" > "\$RUNNER_TEMP\/free-disk\.log" 2>&1 &$/m);
+  assert.doesNotMatch(start, /continue-on-error|\|\| true/);
+  // The compile uses the options of the test run, so the test run builds nothing again.
+  assert.match(step("Compile the tests"), /^ {8}run: cargo nextest run --no-run --locked --workspace --profile ci$/m);
+  const wait = step("Free runner disk (wait)");
+  assert.doesNotMatch(wait, /continue-on-error|^ {8}if:|\|\| true/m);
+  assert.match(wait, /^ {8}timeout-minutes: \d+$/m);
+  assert.match(wait, /until \[ -f "\$status" \]; do sleep \d+; done/);
+  assert.match(wait, /if \[ "\$\(cat "\$status"\)" != 0 \]; then\n\s+echo [^\n]+\n\s+exit 1\n\s+fi/);
+});
+
 // The macOS job runs every step in one job. Nextest took 23 to 26 minutes there, and
 // conformance and doc tests take about 5 more, so 30 minutes cut it off before them (#634).
 test("the macOS job has time for conformance and doc tests after nextest", () => {
