@@ -530,6 +530,19 @@ fn same_folder(a: &str, b: &str) -> bool {
     !b.is_empty() && trim(a) == trim(b)
 }
 
+/// Whether a shell line is exactly `adlc-next doctor`: those two words, separated and
+/// surrounded only by spaces, with no flag, assignment, redirect or other command. The
+/// doctor flags run repository commands, so they stay refused.
+fn owner_wait_doctor(command: &str) -> bool {
+    command
+        .bytes()
+        .all(|byte| byte == b' ' || byte.is_ascii_lowercase() || byte == b'-')
+        && command
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .eq(["adlc-next", "doctor"])
+}
+
 /// `python3 -m json.tool` without `-I`, alone on the line, in a step that waits for the
 /// owner, at the repository root, when the root holds no Python module that the call
 /// could import in place of a standard one (contract section 8, "Read forms").
@@ -777,6 +790,18 @@ fn decide_line_by_rules(
             return denial;
         }
         return decide_minimal_commit(ctx, args, &plan);
+    }
+    // While the run waits for the owner, the agent may check its setup with the exact
+    // `adlc-next doctor` (contract section 8, "Planning steps").
+    if matches!(ctx.step.as_str(), "questions" | "plan-approval")
+        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(owner_wait_doctor)
+        && root_workdir(&ctx.root, args)
+    {
+        return Decision::Allow;
     }
     if matches!(ctx.step.as_str(), "questions" | "plan-approval")
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")

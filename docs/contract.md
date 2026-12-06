@@ -13431,6 +13431,10 @@ commit forms are the exception.
   later argument that looks like an option can be denied when the core cannot prove that it is data.
 - No leading `NAME=value` assignments.
 - The working directory must resolve to the repository root.
+- The exact line `adlc-next doctor` may run, so the waiting agent can check its setup and tell the owner what to fix.
+  Only spaces may separate or surround the two words. A flag, an assignment, a redirect or another command on the
+  line is denied: `--run-base-tests` and `--run-static-checks` run repository commands. `git fetch` stays denied
+  ("`git fetch`").
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
 - The normal path rules still apply to writes and redirects.
 - Only the known read, write and shell tools, `adlc_next` and the message tools of the harness in use ("Message

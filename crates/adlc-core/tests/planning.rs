@@ -3215,6 +3215,61 @@ fn approval(model: &mut Model, run: &str) -> Value {
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     reply
 }
+#[test]
+fn plan_approval_allows_only_the_exact_doctor_line_as_a_diagnostic() {
+    let (mut model, run) = start("owner-wait-doctor");
+    approval(&mut model, &run);
+    let mut before = |harness: &str, command: &str| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"harness":harness,"tool":"bash","args":{"command":command}}),
+        ))
+    };
+    for harness in ["claude-code", "opencode"] {
+        for command in ["adlc-next doctor", " adlc-next  doctor "] {
+            let reply = before(harness, command);
+            assert_eq!(reply["decision"], "allow", "{harness}: {command}: {reply}");
+        }
+        for command in [
+            "adlc-next doctor --run-base-tests",
+            "adlc-next doctor --run-static-checks",
+            "adlc-next doctor > doctor.txt",
+            "PATH=. adlc-next doctor",
+            "adlc-next\tdoctor",
+            "adlc-next doctor && git fetch origin main",
+            "adlc-next doctor; git checkout -- .",
+            "adlc-next doctor; adlc-next approve",
+            "adlc-next approve",
+            "git fetch",
+            "git fetch origin",
+            "git fetch origin main",
+            "git pull",
+            "git merge FETCH_HEAD",
+            "git checkout main",
+            "git reset --hard",
+        ] {
+            let reply = before(harness, command);
+            assert_eq!(reply["decision"], "deny", "{harness}: {command}: {reply}");
+        }
+    }
+    // The Claude Code hook forwards the same decision.
+    let hook = |command: &str| {
+        model.hook(
+            "pre-tool-use",
+            &json!({"session_id":"s-1","hook_event_name":"PreToolUse","tool_name":"Bash",
+                "tool_input":{"command":command},"tool_use_id":"toolu_doctor"}),
+        )
+    };
+    let allowed = hook("adlc-next doctor");
+    assert!(!allowed.contains("\"deny\""), "{allowed}");
+    for command in ["adlc-next doctor --run-base-tests", "git fetch origin main"] {
+        let denied = hook(command);
+        assert!(denied.contains("\"deny\""), "{command}: {denied}");
+    }
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["step"], "plan-approval", "{status}");
+}
+
 fn approve(model: &mut Model, reply: &Value) {
     struct Yes;
     impl adlc_core::approve::Confirm for Yes {
