@@ -116,7 +116,8 @@ fn the_pinning_tests_named_by_the_contract_exist() {
         let text = fs::read_to_string(root.join(file)).unwrap();
         assert!(text.contains(name), "missing {name} in {file}");
     }
-    let core = fs::read_to_string(root.join("crates/adlc-core/tests/run_passes_gate.rs")).unwrap();
+    let core =
+        fs::read_to_string(root.join("crates/adlc-core/tests/it/run_passes_gate.rs")).unwrap();
     assert!(core.contains(
         "fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time"
     ));

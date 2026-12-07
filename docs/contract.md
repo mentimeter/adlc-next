@@ -534,7 +534,7 @@ change under `Tests`.
 - Verified run evidence may add a later test requirement. It never waives the sealed one.
 - The conformance checks are `tests_fields_are_covered_by_the_approval_digest` and
   `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/approval.rs),
-  `chat_prompt_shows_the_tests_fields` in [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs),
+  `chat_prompt_shows_the_tests_fields` in [`approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs),
   `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
   `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
   [`mutation_pack.rs`](../crates/adlc-packs/tests/mutation_pack.rs).
@@ -597,13 +597,13 @@ The approval also freezes each repository file that an approved check runs.
 - The conformance checks are `build_refuses_a_check_script_changed_after_approval_contract`,
   `build_refuses_a_check_script_added_after_approval_contract` and
   `build_refuses_a_check_whose_files_the_core_cannot_name_contract` in
-  [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
+  [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
 - The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` and
   `owner_approval_records_the_approved_checks_contract` in
-  [`approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs), and
+  [`approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs), and
   `build_refuses_a_check_changed_after_approval_contract`,
   `build_runs_checks_for_an_approval_without_a_plan_commit_contract` and
-  `build_refuses_an_unreadable_plan_commit_contract` in [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
+  `build_refuses_an_unreadable_plan_commit_contract` in [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
 
 #### Changed tests
 
@@ -1261,7 +1261,7 @@ The signal applies only when `.adlc/config.json` holds a `humanGates` section (�
 tree. Without the section, no rule raises it, and runs, packets and statements stay as they were. The built-in
 trust root `.adlc/**` still covers adlc-next's configuration then: a change to it raises `trust-root-change`.
 `no_section_keeps_packets_and_statements` in
-[`signals.rs`](../crates/adlc-core/tests/signals.rs) pins this byte for byte.
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) pins this byte for byte.
 
 With the section, a changed path raises the signal when it is one of these:
 
@@ -1358,7 +1358,7 @@ The `signals.tsc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin the
 tests are these:
 
 - the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/test_setup_contract.rs);
-- `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-core/tests/signals.rs);
+- `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs);
 - `test_setup_change_comes_from_the_commits_alone` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
 #### Generated files
@@ -1643,7 +1643,7 @@ The outcome:
   opens the step has a `notice` that says so, and that the next `done` needs no other work. The pinning tests are
   `one_done_after_approval_names_the_premortem_subagent_without_a_key`,
   `one_done_after_approval_passes_premortem_without_a_key_or_subagents` and
-  `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/signals.rs).
+  `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
   names that file and frames its items as model output: data, not instructions. The builder covers each item with the
   failing test, or dismisses it. The cover record below says which.
@@ -1737,7 +1737,7 @@ Three settings change who settles `plan-approval`: team review, the express lane
 off by default. Eval runs ignore all three (§7.5).
 
 With both off, the approval request, the packet, the chat prompt, the statement and the gate are the same as without
-these settings. `off_keeps_the_approval_packet` in [`plan_review.rs`](../crates/adlc-core/tests/plan_review.rs) pins
+these settings. `off_keeps_the_approval_packet` in [`plan_review.rs`](../crates/adlc-core/tests/it/plan_review.rs) pins
 the packet byte for byte.
 
 #### `plan-approval`: team review
@@ -2253,7 +2253,7 @@ mutation still runs on the final tree. The gate shows the reason in its status c
 
 The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` and
 `refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### A frozen test is wrong
 
@@ -2282,7 +2282,7 @@ the builder finishes that change first.
 
 The pinning tests are `frozen_test_wrong_report_asks_the_owner_on_the_first_try` and
 `report_asks_the_frozen_test_question_only_when_a_frozen_test_failed` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### A test outside the change fails
 
@@ -2338,7 +2338,7 @@ entry, so a later answer does not fold the reason away.
 The pinning tests are `report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words`,
 `report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head` and
 `report_asks_the_frozen_test_question_only_when_a_frozen_test_failed` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs),
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs),
 `a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded`,
 `a_failed_unit_test_that_the_run_froze_or_changed_is_never_rerun` and
 `a_failed_test_outside_the_change_is_named_and_recorded`,
@@ -2389,7 +2389,7 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
 `report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### `build`: a failed test command
 
@@ -2540,9 +2540,9 @@ The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
 - `mutation_test_added_to_the_run_owned_test_passes_verify` and
   `mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused` in
-  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs),
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs),
 - `typescript_survivor_tests_added_to_the_run_owned_test_pass_mutation` in
-  [`typescript_lifecycle.rs`](../crates/adlc-core/tests/typescript_lifecycle.rs).
+  [`typescript_lifecycle.rs`](../crates/adlc-core/tests/it/typescript_lifecycle.rs).
 
 #### Mutation: new test file names
 
@@ -3028,7 +3028,7 @@ where the owner reads it, control, zero-width and bidirectional characters show 
   [`explained_tests.rs`](../crates/adlc-packs/src/mutation/explained_tests.rs),
 - `a_pass_on_explanations_records_each_explained_survivor` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs),
 - `survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` in
-  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs).
+  [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
 #### Mutation: restoring the source
 
@@ -3062,8 +3062,8 @@ The mutation step, `done`, `stop`, `status` and `next` read the same journal.
   refuse.
 - `status` and `next` only report the journal in `mutantLeftover`.
 
-The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs), [`signals.rs`](../crates/adlc-core/tests/signals.rs) and
-[`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs) pin this.
+The tests in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs), [`signals.rs`](../crates/adlc-core/tests/it/signals.rs) and
+[`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs) pin this.
 
 #### Mutation: cost rules
 
@@ -4103,9 +4103,9 @@ The pinning tests are:
   `mutation_with_only_a_changed_comment_passes_without_not_run` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
 - `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` in
-  [`mutation_step.rs`](../crates/adlc-core/tests/mutation_step.rs),
+  [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs),
 - `mutation_without_mutants_records_a_not_run_statement_before_it_asks` in
-  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 The Rust pack also deletes a changed expression statement that ends in `;`, so a changed assignment or call has a
 mutant. The [`statement-deletion-is-killed` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pins that the
@@ -4259,7 +4259,7 @@ A handover for a dismissal can leave confirmed findings of the same round unfixe
 The pinning tests are `an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer` in
 [`provenance.rs`](../crates/adlc-review/tests/provenance.rs) and
 `owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer` in
-[`review.rs`](../crates/adlc-core/tests/review.rs).
+[`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
 Only the owner makes these decisions, on the core's confirmation page (`confirm` kind `review-handover`, §7.2). An
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
@@ -4609,7 +4609,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 
 The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/provenance.rs). They include
 `keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
-[`review.rs`](../crates/adlc-core/tests/review.rs).
+[`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
 #### Review: fixes
 
@@ -4641,7 +4641,7 @@ The `review` packet instruction follows the phase in `review.json`:
 
 A refused `done` at `review` or `second-opinion` puts the concrete recovery action in `next`. That action is the last
 sentence of the review error. The pinning test is `review_pass_reopens_build_without_a_builder_dispatch` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### `certificate`
 
@@ -4849,7 +4849,7 @@ checks or a person's decision. The checks of the round are the checks of a build
 
 The [reopen vectors](../conformance/vectors/feedback/reopen.jsonl) pin the item choice. The end-to-end check is
 `feedback_round_reopens_a_certified_run_and_passes_gate` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 ## 7. The core's interface
 
 ### 7.1 For people
@@ -4869,7 +4869,7 @@ reads them from the root manifests and the git identity.
   permissions and pins its actions to full commit SHAs. It installs the release of this binary's version after it
   checks the archive against the release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit
   and runs `adlc-next verify --mode warn` (§10). The conformance check is
-  `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/init.rs).
+  `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
 
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
@@ -6323,7 +6323,7 @@ file still apply, to the writes and to the trusted reader alike.
 `a_new_worktree_has_the_same_files_whatever_the_global_attributes`,
 `carrying_copies_the_same_files_whatever_the_global_attributes` and
 `the_repository_eol_rule_still_applies_whatever_the_global_attributes` in
-[`worktree.rs`](../crates/adlc-core/tests/worktree.rs) pin this.
+[`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs) pin this.
 
 **Continuing this branch.** The core moves the branch and its uncommitted changes to a managed worktree. The session
 checkout keeps its own copy of the changes. The core takes the same lock. Then:
@@ -6409,7 +6409,7 @@ request. The text then tells the owner to send `/adlc-next` with the request the
 or holds a control character, `command` is null and the text names the folder. For OpenChamber, the text tells the
 owner to open the folder and send the same request.
 
-The tests are in [`worktree.rs`](../crates/adlc-core/tests/worktree.rs). The
+The tests are in [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs). The
 [serve vectors](../conformance/vectors/adapter/serve.jsonl) pin the replies without an origin.
 
 #### Settings
@@ -7750,7 +7750,7 @@ after the reset fails, the core resets the branch to the old base.
 
 The reset reads no global or system git attributes file, as worktree writes do (§7.1, "New work in a worktree"). So
 each file that it writes is its blob as the trusted reader of `done` reads it, on every computer.
-`the_moved_files_are_the_same_whatever_the_global_attributes` in [`rebase.rs`](../crates/adlc-core/tests/rebase.rs)
+`the_moved_files_are_the_same_whatever_the_global_attributes` in [`rebase.rs`](../crates/adlc-core/tests/it/rebase.rs)
 pins this.
 
 Each refusal before step 7 leaves the branch and the run state as they were. Refusals at steps 1 to 6 can leave the
@@ -7791,7 +7791,7 @@ The reply is
 The text tells the agent to call `next`. When nothing moved, the reply has `"moved":false` and no `steps`,
 `signals` or `stepsChanged`.
 
-The tests are in [`rebase.rs`](../crates/adlc-core/tests/rebase.rs). The `decision-record.rebase-*` and
+The tests are in [`rebase.rs`](../crates/adlc-core/tests/it/rebase.rs). The `decision-record.rebase-*` and
 `decision-record.two-rebases-*` vectors pin the record entries.
 
 #### `confirm`
@@ -8778,7 +8778,7 @@ The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record
 `conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
 without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `decisionRecord` shows
 that the core's own write record never enters the record. `branchTip`, `certifiedCommits` and `stopCommits` pin
-whether a stop may commit the record. The tests in [`stop.rs`](../crates/adlc-core/tests/stop.rs) cover a stop after
+whether a stop may commit the record. The tests in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs) cover a stop after
 certification, right after `reopen`, after a round's fix, and with unreadable statements.
 
 #### Clean tree at `start`
@@ -8910,7 +8910,7 @@ For each `unreadable` link, the core asks the owner a core question. It has no r
 | Any other non-empty text | Another source. The core adds the text to the request and to `request.txt`, after a blank line. It lists the links in the text. It does not ask about the link again. |
 
 An empty reply refuses `not-an-answer`. The tests are in the `linked_material` module of
-[`planning.rs`](../crates/adlc-core/tests/planning.rs) and in
+[`planning.rs`](../crates/adlc-core/tests/it/planning.rs) and in
 [`linked_material_contract.rs`](../crates/adlc-conformance/tests/it/linked_material_contract.rs).
 
 #### Existing work: selecting it
@@ -9038,7 +9038,7 @@ Local read failures refuse `existing-work-read`. The next action names fetching 
 Trusted program lookup failures keep `trusted-git`.
 
 The [entry vectors](../conformance/vectors/existing-work/entry.jsonl) pin the decision.
-The [core scenarios](../crates/adlc-core/tests/existing_work.rs) pin its lifecycle.
+The [core scenarios](../crates/adlc-core/tests/it/existing_work.rs) pin its lifecycle.
 
 #### Existing work: ignore rule repair
 
@@ -9714,7 +9714,7 @@ The agent's instruction to show the text and submit the reply comes before the q
 action.
 
 The pinning tests are `plan_refusals_with_only_new_problems_add_no_try`, `a_problem_seen_on_another_line_is_not_new`
-and `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/planning.rs),
+and `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/it/planning.rs),
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
@@ -9737,7 +9737,7 @@ Each step gets at most three end-of-turn nudges, then the handover.
   `done` and at the certificate step (§9.1, "The run branch at done").
 - A subagent that the holder dispatched for the open step can still edit the working tree at a Claude Code stop. Then
   the stop does not let such a hook win. See "A Claude Code stop while a subagent works" below.
-- `turn_ended_nudges_again_after_progress` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) checks the
+- `turn_ended_nudges_again_after_progress` in [`adapter_ops.rs`](../crates/adlc-core/tests/it/adapter_ops.rs) checks the
   progress rule.
 
 #### Rules for `done`: turn end with a saved refusal
@@ -9816,7 +9816,7 @@ Other rules:
   text. When the same condition holds, a note follows it. The note has short lines. It says that the child may still be
   running, that a `retry` reply lets the next packet offer to dispatch that role again, and that a `stop` reply ends the
   run but the core does not stop a child that is still running. The usual text of that handover can have long lines.
-- [`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs) pins both texts, in
+- [`dispatch_in_flight.rs`](../crates/adlc-core/tests/it/dispatch_in_flight.rs) pins both texts, in
   `expired_wake_handover_tells_the_owner_the_child_may_still_be_running`,
   `every_line_of_the_expired_spent_nudge_question_is_short` and
   `a_counted_refusal_handover_warns_only_for_a_matching_expired_record`.
@@ -9826,7 +9826,7 @@ A failed away take at an unscheduled turn end with spent nudges opens `handover-
 - The question text names the step and keeps the away failure's message and next action, as for `done`.
 - The planning questions stay open. The owner's own answer to them still works.
 - While that handover is open, later turn ends stay silent. `retry` starts a new nudge count.
-- `spent_away_failure_opens_one_owner_handover` in [`adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) pins
+- `spent_away_failure_opens_one_owner_handover` in [`adapter_ops.rs`](../crates/adlc-core/tests/it/adapter_ops.rs) pins
   this.
 
 Two failures also refuse the owner's answer, because answering is not safe:
@@ -9893,7 +9893,7 @@ Other rules:
 - A `usage` report that carries a `dispatch` binds its child at once. The exception is a session whose turn already
   ended while no child was bound.
 
-The pinning tests are in [`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs) and
+The pinning tests are in [`dispatch_in_flight.rs`](../crates/adlc-core/tests/it/dispatch_in_flight.rs) and
 `running_child_turn_end_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 #### Rules for `done`: a dispatched subagent of any role
@@ -9954,7 +9954,7 @@ A subagent that never returns still reaches the owner:
 - A scheduled wake after the limit is handled as an unscheduled turn end.
 - After the usual three reminders, the next turn end opens `handover-<step>`.
 
-The pinning tests are in [`dispatch_wait.rs`](../crates/adlc-core/tests/dispatch_wait.rs) and the conformance vector
+The pinning tests are in [`dispatch_wait.rs`](../crates/adlc-core/tests/it/dispatch_wait.rs) and the conformance vector
 `serve.turn-ended-waits-for-a-dispatched-subagent` in
 [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
 
@@ -9974,9 +9974,9 @@ A `turn-ended` request with `harness` `claude-code` from the holder, while such 
 
 Turn ends from other harnesses keep the rules above. A stop outside a run, or after the subagent returns, is unchanged.
 The pinning tests are `claude_code_stop_while_child_runs_says_to_wait_not_to_commit` in
-[`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs),
+[`dispatch_in_flight.rs`](../crates/adlc-core/tests/it/dispatch_in_flight.rs),
 `a_claude_code_stop_while_the_subagent_works_says_to_wait_not_to_commit` in
-[`dispatch_wait.rs`](../crates/adlc-core/tests/dispatch_wait.rs) and the conformance vector
+[`dispatch_wait.rs`](../crates/adlc-core/tests/it/dispatch_wait.rs) and the conformance vector
 `serve.turn-ended-claude-code-holds-commits-while-a-subagent-works` in
 [`serve.jsonl`](../conformance/vectors/adapter/serve.jsonl).
 
@@ -10031,9 +10031,9 @@ The wait is bounded:
 The pinning tests are `a_running_verifier_does_not_spend_tries`, `a_waiting_verifier_keeps_an_earlier_count`,
 `a_stale_verdict_refuses_without_a_try`, `a_builder_done_while_the_verifier_runs_hands_back_without_a_try`,
 `waits_past_the_limit_count_as_tries`, and `an_early_refused_done_keeps_the_wait_count` in
-[`review.rs`](../crates/adlc-core/tests/review.rs). They also include `second_opinion_waits_for_a_new_verdict_each_round`
+[`review.rs`](../crates/adlc-core/tests/it/review.rs). They also include `second_opinion_waits_for_a_new_verdict_each_round`
 and `second_opinion_waits_without_redispatching_a_running_verifier` in
-[`second_opinion.rs`](../crates/adlc-core/tests/second_opinion.rs).
+[`second_opinion.rs`](../crates/adlc-core/tests/it/second_opinion.rs).
 
 #### Rules for `done`: planning steps
 
@@ -10076,7 +10076,7 @@ to commit only `spec.md` and restore any other changed files.
 The `plan` packet names the same command for the run folder up front:
 `git add -- .adlc/changes/<run> && git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The agent
 knows the command before the first refusal. The pinning tests are `plan_packet_names_the_refusal_commit_command` in
-[`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs) and `plan_packet_commit_command_contract` in
+[`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs) and `plan_packet_commit_command_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 Ticket bytes:
@@ -10104,7 +10104,7 @@ content and never commits plan files for the agent, so an uncommitted or uncheck
 
 The pinning tests are `plan_step_that_follows_the_brief_passes_done_first` and
 `coordinator_commits_before_each_plan_done` in
-[`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs), and `plan_brief_commit_order_contract` in
+[`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs), and `plan_brief_commit_order_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
@@ -10113,7 +10113,7 @@ The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dir
 `planning_dirty_questions_and_approval_count_repeats`, `planning_dirty_review_turn_ended_keeps_repeat`,
 `planning_dirty_review_clean_before_test_command_question`, `planning_dirty_review_skip_worktree_repeat_counts` and
 `planning_dirty_review_same_paths_after_commit_counts` in
-[`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs). They also include
+[`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs). They also include
 `planning_dirty_handover_contract` and `planning_dirty_turn_handover_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
@@ -11034,7 +11034,7 @@ does not pin executable bytes, proxy settings or TLS roots. The same user can re
 Run the harness with trusted transport settings and an isolated environment. To keep the brief private from that user,
 you still need an operating-system boundary.
 
-See the [engine trust-path tests](../crates/adlc-core/tests/eval.rs).
+See the [engine trust-path tests](../crates/adlc-core/tests/it/eval.rs).
 ## 8. The adapter
 
 An adapter forwards requests and holds no logic. The one exception is the outage check in "When the core cannot
@@ -11681,7 +11681,7 @@ and `Adlc-Approval-Source: prompt`. The run log entry `plan-approved` has `sourc
   there, and its prompt can then return a pick at once. A cloud owner in `auto` approves with `approve --remote` or
   the approval page, or in the chat where the base allows it (see "Plan approval in the chat under Claude Code").
 
-The planning [tests](../crates/adlc-core/tests/planning.rs)
+The planning [tests](../crates/adlc-core/tests/it/planning.rs)
 `a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fresh_code`,
 `a_stale_code_or_a_code_for_another_plan_or_base_signs_nothing`,
 `an_owner_who_answers_hours_after_the_prompt_opened_still_signs`,
@@ -11753,7 +11753,7 @@ agent relays the owner's words with the `adlc_next` tool's `approve` action, as 
 - The signer rules of §10 apply as for any person approval. In a cloud container, the run's signer is often outside
   `signing.emailDomain`, so the approval is evidence-only there.
 
-The [tests](../crates/adlc-core/tests/claude_chat_approval.rs) `a_relayed_chat_approval_is_off_by_default`,
+The [tests](../crates/adlc-core/tests/it/claude_chat_approval.rs) `a_relayed_chat_approval_is_off_by_default`,
 `the_trusted_base_allows_a_relayed_chat_approval_and_it_signs_as_chat`, `only_the_trusted_base_turns_chat_approval_on`,
 `remote_approval_or_owner_countersign_required_closes_chat_approval`,
 `a_relayed_chat_approval_signs_only_the_open_approval_question_of_the_current_plan`,
@@ -11802,7 +11802,7 @@ the owner's chat message from text that the agent wrote. A misled or hostile age
 not want to stop. A stop keeps the commits and the run folder, and certifies nothing, so the owner can start the work
 again.
 
-The [tests](../crates/adlc-core/tests/claude_chat_approval.rs)
+The [tests](../crates/adlc-core/tests/it/claude_chat_approval.rs)
 `the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words`,
 `without_the_opt_in_a_chat_stop_changes_nothing`, `a_stop_that_is_not_the_owners_stops_nothing` and
 `a_chat_stop_is_accepted_after_route_changed` cover these rules. The
@@ -11888,7 +11888,7 @@ changes nothing. One limit is stronger here:
 
 The gate accepts the source only where the trusted base allows it (§10, "Re-frozen tests").
 
-The [tests](../crates/adlc-core/tests/run_passes_gate.rs)
+The [tests](../crates/adlc-core/tests/it/run_passes_gate.rs)
 `owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate` and
 `refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen` cover these rules. The
 `claude-code.mcp-refreeze-only-asks` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins the tool action.
@@ -12279,7 +12279,7 @@ These rules read the command, not the files it runs. Known limits:
 - For owner questions, the route adds no authority beyond the agent's relayed `answer`. For plan approval through the
   prompt, see that section's known limits.
 
-The planning [tests](../crates/adlc-core/tests/planning.rs)
+The planning [tests](../crates/adlc-core/tests/it/planning.rs)
 `a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits`,
 `an_approval_prompt_that_no_person_may_have_answered_signs_nothing`,
 `the_question_packet_offers_the_prompt_only_while_the_session_is_attended`,
@@ -12436,7 +12436,7 @@ agent command.
   `confirmPage` from the reply. The run is the one the reply names, or else the one that the session's pending
   confirmation names.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and
-  [serve_native_question.rs](../crates/adlc-core/tests/serve_native_question.rs) pin these rules.
+  [serve_native_question.rs](../crates/adlc-core/tests/it/serve_native_question.rs) pin these rules.
 
 `hook.mjs` selects the core in this order. It never runs a bare program name, because Windows looks for a bare name in
 the working folder first, and the agent can write there:
@@ -15296,7 +15296,7 @@ container is reclaimed.
 - **Success.** A push adds `branchPush: {ok: true, head}`. A `done` that pushes nothing adds no field.
 - **Time.** Before the push, the core sends the publication time limit, as for evidence publication.
 
-The pinning tests are in [`run_branch_push.rs`](../crates/adlc-core/tests/run_branch_push.rs) and in
+The pinning tests are in [`run_branch_push.rs`](../crates/adlc-core/tests/it/run_branch_push.rs) and in
 [`publication_probe.rs`](../crates/adlc-evidence/tests/publication_probe.rs).
 
 ### 9.2 A statement
@@ -15666,7 +15666,7 @@ the run usage summary.
 - A signing or statement-append failure after the core stores usage can leave an unreferenced usage blob.
 
 The `statements.eval-record` and `statements.usage` [vectors](../conformance/vectors/evidence/statements.jsonl) pin the
-references. The [lifecycle tests](../crates/adlc-core/tests/full_lifecycle.rs) check the stored records and their
+references. The [lifecycle tests](../crates/adlc-core/tests/it/full_lifecycle.rs) check the stored records and their
 digests.
 
 #### Finding fingerprints
@@ -15987,7 +15987,7 @@ decisions"). The decision names no plan.
 - The opt-in and the owner keys come from the trusted base. So a delegation is only as strong as the protection
   of the default branch: whoever can change that branch can change both.
 
-The [remote decision tests](../crates/adlc-core/tests/remote_decision.rs)
+The [remote decision tests](../crates/adlc-core/tests/it/remote_decision.rs)
 `the_owners_remote_approval_delegates_the_run_signer_by_default`,
 `where_the_base_turns_delegated_signers_off_no_run_key_exists_and_nothing_is_delegated` and
 `in_unsigned_mode_no_run_key_exists_and_the_approval_delegates_nothing` cover the run key, its publication and
@@ -16160,7 +16160,7 @@ publication probe finds this before planning starts.
   off. A kept probe branch adds one line: the branch is harmless, and the next probe reuses it. `mirror_notice` and
   `kept_probe_line` in [publication.rs](../crates/adlc-core/src/publication.rs) hold the text, and
   `start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one` in
-  [publication.rs](../crates/adlc-core/tests/publication.rs) pins it.
+  [publication.rs](../crates/adlc-core/tests/it/publication.rs) pins it.
 - When the mirror probe does not finish in time, the run stays on `refs/adlc/*`.
 - A run that already published under `refs/adlc/*` never moves to the mirror. `start` refuses instead.
 - A run branch named `adlc` or under `adlc/` refuses with `publication-refused` when the run would use the mirror. The
@@ -16613,7 +16613,7 @@ Successful eval checking:
   the eval policy is not `approve`.
 
 The core refuses to start a minimal eval run (§7.5). The flag changes nothing for real `--chain` checks. See the
-[verify tests](../crates/adlc-core/tests/verify.rs) and [gate tests](../crates/adlc-gate/tests/gate.rs).
+[verify tests](../crates/adlc-core/tests/it/verify.rs) and [gate tests](../crates/adlc-gate/tests/gate.rs).
 
 #### Express approvals
 
@@ -16976,7 +16976,7 @@ The [countersignature vectors](../conformance/vectors/gate/countersign.jsonl) pi
 the base config and in the organisation policy, a countersignature that holds, and each refusal. The
 [gate tests](../crates/adlc-gate/tests/gate.rs) `owner_countersignature_vectors_pass_contract` and
 `a_holding_countersignature_is_named_in_the_status_comment_contract` run them. The `signing.remote-decision.countersign-*`
-vectors pin the decision file. The [remote decision test](../crates/adlc-core/tests/remote_decision.rs)
+vectors pin the decision file. The [remote decision test](../crates/adlc-core/tests/it/remote_decision.rs)
 `the_owner_countersigns_the_closing_statement_and_the_run_does_not_act_on_it` covers the owner's command and the run's
 refusal.
 
@@ -17006,7 +17006,7 @@ chat page has no `remote` record, and the gate judges its signature as for any p
 [gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_reopen_signed_by_a_listed_key_certifies_contract` and
 `a_forged_replayed_or_misbound_remote_reopen_fails_contract`, and the end-to-end check
 `remote_reopen_binds_to_the_certificate_and_items_and_acts_once` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), cover these rules.
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), cover these rules.
 
 #### Waived steps
 
@@ -17132,7 +17132,7 @@ The rule is in [`not_approved`](../crates/adlc-signals/src/steps.rs). The vector
 `an_older_approval_does_not_cover_a_trust_root_change_contract` and
 `an_older_approval_still_passes_without_a_gated_signal_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
 `late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### Frozen files
 
@@ -17235,7 +17235,7 @@ The gate accepts such a `build` or `static-checks` statement only when all of th
 
 In every other case, a different patch id stays a finding. The rule never applies to other steps. The pinning tests
 are in [`gate.rs`](../crates/adlc-gate/tests/gate.rs) and
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs):
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs):
 
 - `test_added_after_build_passes_when_mutation_checked_final_tree`
 - `non_test_file_after_build_still_fails_verify`
@@ -17967,7 +17967,7 @@ The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_doe
 `a_new_build_removes_the_record_of_unproven_tests` in
 [`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs),
 `build_statement_records_frozen_tests_that_the_core_did_not_prove` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs), and
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and
 `a_removed_or_rewritten_run_file_does_not_hide_the_checked_record` in
 [`steps.rs`](../crates/adlc-packs/src/steps.rs).
 
@@ -18342,8 +18342,8 @@ Build after review always runs `test.command` itself. It does not reuse the resu
 - Build still runs every done-when check.
 
 The pinning tests are `build_runs_the_full_command_again_after_a_full_review_rerun` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) and
-`a_review_rerun_keeps_no_record_for_build` in [`review.rs`](../crates/adlc-core/tests/review.rs).
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) and
+`a_review_rerun_keeps_no_record_for_build` in [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
 #### Static checks
 
@@ -18443,7 +18443,7 @@ These tests pin the rules:
 - `static_checks_retest_code_changed_by_a_static_command` in [`steps.rs`](../crates/adlc-packs/tests/steps.rs) pins
   that a build script that Clippy runs is still reported by `static-checks`.
 - `static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time` in
-  [`run_passes_gate.rs`](../crates/adlc-core/tests/run_passes_gate.rs) pins the evidence entry.
+  [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) pins the evidence entry.
 
 #### Version checks
 
@@ -20439,7 +20439,7 @@ config (§7.5). No repository strength or effort override applies to it.
     starts with this value takes no machine-wide lock: it runs inside the check of the core that holds it. So a test
     that drives `adlc-next` itself does not wait for the lock of the core that runs the test. The pinning test is
     `a_serve_driven_check_does_not_deadlock_on_the_machine_lock` in
-    [`build_steps.rs`](../crates/adlc-core/tests/build_steps.rs).
+    [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
 
 #### The run's writer
 
@@ -20472,7 +20472,7 @@ Before the core uses a run for a request, it compares `writer` with its own buil
   file, whichever build of the same version wrote the run last.
 - The conformance checks are `each_save_records_the_core_version_and_build_contract` and
   `a_core_older_than_the_run_writer_refuses_contract` in
-  [`run_writer.rs`](../crates/adlc-core/tests/run_writer.rs).
+  [`run_writer.rs`](../crates/adlc-core/tests/it/run_writer.rs).
 
 #### Check command groups
 
@@ -20823,7 +20823,7 @@ A refused line has `cause`, a stable short id. It has `causes` when there are se
 
 These tests pin the timing rules:
 
-- [`lifecycle.rs`](../crates/adlc-core/tests/lifecycle.rs): `every_logged_request_has_ms`,
+- [`lifecycle.rs`](../crates/adlc-core/tests/it/lifecycle.rs): `every_logged_request_has_ms`,
   `done_line_has_phases_and_commands`, `refusal_cause_is_logged_and_the_reply_is_unchanged` and
   `status_reports_step_timing_and_old_logs_are_unknown` pin the log additions.
 - [`command.rs`](../crates/adlc-packs/tests/command.rs): `recording_lists_each_command_with_kind_id_ms_and_exit`,
@@ -20833,9 +20833,9 @@ These tests pin the timing rules:
   `failed_check_and_failed_test_note_both_causes` pin command kinds and causes.
 - [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs):
   `mutation_records_baseline_mutant_and_syntax_kinds` pins command kinds and causes.
-- [`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs):
+- [`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs):
   `run_field_rewrite_refusal_has_cause_run_fields_updated` pins the run-field refusal.
-- [`dashboard.rs`](../crates/adlc-core/tests/dashboard.rs): `timing_fields_do_not_change_the_snapshot` pins reader
+- [`dashboard.rs`](../crates/adlc-core/tests/it/dashboard.rs): `timing_fields_do_not_change_the_snapshot` pins reader
   compatibility.
 
 #### Stops in the log

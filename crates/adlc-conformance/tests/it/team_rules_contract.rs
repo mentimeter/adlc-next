@@ -50,11 +50,11 @@ fn contract_states_the_team_rules() {
             "fn roles_get_every_base_rule_file_and_never_the_working_tree()",
         ),
         (
-            "crates/adlc-core/tests/team_rules.rs",
+            "crates/adlc-core/tests/it/team_rules.rs",
             "fn planner_gets_base_rules_and_never_branch_or_uncommitted_edits()",
         ),
         (
-            "crates/adlc-core/tests/team_rules.rs",
+            "crates/adlc-core/tests/it/team_rules.rs",
             "fn builder_gets_base_rules_and_never_branch_or_uncommitted_edits()",
         ),
         (

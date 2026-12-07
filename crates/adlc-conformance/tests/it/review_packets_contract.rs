@@ -51,7 +51,7 @@ fn contract_describes_review_packets_and_refusals() {
     );
     for (path, test) in [
         (
-            "crates/adlc-core/tests/run_passes_gate.rs",
+            "crates/adlc-core/tests/it/run_passes_gate.rs",
             "fn review_pass_reopens_build_without_a_builder_dispatch()",
         ),
         (

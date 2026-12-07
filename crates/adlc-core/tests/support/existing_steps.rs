@@ -9,8 +9,7 @@ use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-#[path = "pull_server.rs"]
-pub mod pull_server;
+pub(crate) use crate::pull_server;
 
 pub const TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
 pub struct Run {

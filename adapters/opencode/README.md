@@ -93,8 +93,8 @@ This plugin cannot see that change. Only load plugins that you trust.
 The tests use a fake OpenCode context, [test/fake-context.mjs](test/fake-context.mjs). They make no model calls.
 
 ```sh
-cargo test -p adlc-core --test adapter_ops --test opencode_adapter --test doctor
-cargo test -p adlc-core --test dispatch_vectors
+cargo test -p adlc-core --test it -- adapter_ops:: opencode_adapter:: doctor::
+cargo test -p adlc-core --test it dispatch_vectors::
 cargo test -p adlc-conformance adapter_binary_missing
 ```
 

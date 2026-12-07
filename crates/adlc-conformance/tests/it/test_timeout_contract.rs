@@ -47,7 +47,7 @@ fn contract_says_a_timed_out_test_is_not_proof() {
             "fn a_test_that_timed_out_in_run_b_is_not_proof",
         ),
         (
-            "crates/adlc-core/tests/build_steps.rs",
+            "crates/adlc-core/tests/it/build_steps.rs",
             "fn a_serve_driven_check_does_not_deadlock_on_the_machine_lock",
         ),
     ] {

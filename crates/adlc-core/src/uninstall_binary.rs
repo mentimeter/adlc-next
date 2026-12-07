@@ -556,7 +556,7 @@ mod tests {
         }
     }
 
-    // Real npm folder layouts and Node resolution are covered in tests/opencode_lifecycle.rs.
+    // Real npm folder layouts and Node resolution are covered in tests/it/opencode_lifecycle.rs.
     #[test]
     fn detects_npm_platform_package_layout() {
         let path = Path::new("/some/modules/@mentimeter/adlc-next-linux-x64/bin/adlc-next");
