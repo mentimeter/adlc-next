@@ -50,13 +50,34 @@ const privilegedRefs = [
 ];
 // The only checkout inputs a privileged workflow may use. repository: could check out a fork.
 const privilegedCheckoutInputs = ["ref", "path", "persist-credentials", "fetch-depth", "sparse-checkout"];
-// A script in a privileged workflow that fetches or checks out pull request code.
+// A script in a privileged workflow may not fetch or check out pull request code. The privileged
+// workflows need no git and only `gh api`, so any other git or gh use is refused, as is any text
+// that names a pull request ref or a source archive.
 const fetchesPullCode = [
-  /\bgit\b[^\n;&|]*?\b(?:fetch|pull|checkout|switch|clone|worktree)\b/,
-  /\bgh\b[^\n;&|]*?\bpr\b[^\n;&|]*?\bcheckout\b/,
-  /\bgh\b[^\n;&|]*?\brepo\b[^\n;&|]*?\bclone\b/,
-  /\brefs\/pull\//,
+  /\bgit\b/,
+  /\bgh\b(?! api\b)/,
+  /\brefs\/pull\b/,
+  /\bpull\/[^\s/]+\//,
+  /\b(?:tarball|zipball)\b/,
 ];
+// A command word that the shell builds at run time can name any program, so it is refused.
+// These exact words are the only ones a privileged script may start with an expansion.
+const allowedCommandExpansions = ["$RUNNER_TEMP/adlc-next"];
+// These words may hold a glob or brace character: the test command and a brace group.
+const allowedCommandSymbols = ["[", "[[", "{", "}"];
+// Where a shell starts a command: the start of a line, after a separator, in $( or `, or after a word
+// that runs the next word. A word in that place that is a variable assignment, such as X=1, is skipped
+// and the word after it is read as a command word too.
+const commandWord =
+  /(?<=(?:^|[;&|(`!]|\$\(|\b(?:then|do|else|elif|if|while|until|exec|command|env|xargs|sudo|nohup|time|builtin)\b)[ ]*(?:[A-Za-z_]\w*=\S*[ ]+)*)([^\s;&|()]+)/gm;
+// A JavaScript script that starts a process or loads code can run git under any name.
+const startsProcess =
+  /\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|fork|child_process|getExecOutput|eval|Function|require)\b|\bimport\s*\(/;
+
+// A script as the shell reads its words: line continuations joined, quotes and escapes removed,
+// and runs of blanks made one space. So "g'i't" and "git \<newline> fetch" read as "git fetch".
+const shellWords = (script: string) =>
+  script.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "").replace(/[ \t]+/g, " ");
 // The only expression a script may hold. Event data goes in through env.
 const scriptExpression = /\$\{\{\s*(?:matrix|strategy)\.[\w.-]+\s*\}\}/y;
 
@@ -207,12 +228,12 @@ const folderOf = (path: string) => path.replace(/^(?:\.\/)+/, "").replace(/\/+$/
 
 // Every script in a list of steps: run: and the script: input of an action such as
 // actions/github-script. Other keys of the step, such as env:, are not part of the script.
-function scripts(steps: Step[]): { where: string; text: string }[] {
-  const out: { where: string; text: string }[] = [];
+function scripts(steps: Step[]): { where: string; text: string; shell: boolean }[] {
+  const out: { where: string; text: string; shell: boolean }[] = [];
   for (const step of steps) {
-    if (typeof step.tree.run === "string") out.push({ where: `${step.where} run:`, text: step.tree.run });
+    if (typeof step.tree.run === "string") out.push({ where: `${step.where} run:`, text: step.tree.run, shell: true });
     const script = input(step, "script");
-    if (script !== undefined) out.push({ where: `${step.where} script:`, text: script });
+    if (script !== undefined) out.push({ where: `${step.where} script:`, text: script, shell: false });
   }
   return out;
 }
@@ -320,8 +341,25 @@ function checkPrivilegedAllowlists(workflow: Workflow) {
 
 function checkNoPullFetch(steps: Step[]) {
   for (const script of scripts(steps)) {
+    const message = `${script.where} must not fetch or check out pull request code in a privileged workflow`;
+    const words = shellWords(script.text);
     for (const pattern of fetchesPullCode) {
-      assert.doesNotMatch(script.text, pattern, `${script.where} must not fetch or check out pull request code in a privileged workflow`);
+      assert.doesNotMatch(script.text, pattern, message);
+      assert.doesNotMatch(words, pattern, message);
+    }
+    if (!script.shell) {
+      assert.doesNotMatch(script.text, startsProcess, `${message}: it may not start a process or load code`);
+      continue;
+    }
+    for (const match of words.matchAll(commandWord)) {
+      const word = match[1];
+      // A case default, *), is a pattern and not a command.
+      const caseDefault = word === "*" && words[match.index + 1] === ")";
+      if (allowedCommandExpansions.includes(word) || allowedCommandSymbols.includes(word) || caseDefault) continue;
+      if (/^[A-Za-z_]\w*=/.test(word)) continue;
+      assert.ok(!/^[$`]/.test(word), `${message}: the command word ${word} is built at run time`);
+      assert.ok(!/[{}?*[\]]/.test(word), `${message}: the command word ${word} is a glob or a brace expansion`);
+      assert.notEqual(word, "eval", `${message}: eval runs text as a command`);
     }
   }
 }
@@ -563,9 +601,35 @@ test("self-test: a privileged script may not fetch or check out pull request cod
     "gh pr checkout 1",
     "gh pr --repo x/y checkout 1",
     "curl https://example.invalid/refs/pull/1/merge",
+    // A line continuation, a command through a variable, and quotes that split the command word.
+    "git \\\n  fetch origin pull/1/head",
+    "G=git\n$G fetch origin pull/1/head",
+    "g'i't fetch origin pull/1/head",
+    "git \\\ncheckout FETCH_HEAD",
+    // The same forms with no git or ref text left for a plain match: only the command word is caught.
+    'X=1 "$TOOL" fetch origin',
+    "$(printf %s \"$TOOL\") fetch origin",
+    "`printf %s \"$TOOL\"` fetch origin",
+    "if true; then ${TOOL} fetch origin; fi",
+    "{g,}it fetch origin",
+    "/usr/bin/gi? fetch origin",
+    "* fetch origin",
+    'eval "$COMMAND"',
+    // A pull request ref without refs/, and a source archive.
+    "curl -L https://example.invalid/x/pull/1/head",
+    "gh api repos/x/y/tarball/main > code.tgz",
   ]) {
     assert.throws(() => checkPrivilegedAllowlists(run(script)), /pull request code/, script);
   }
+  // The forms the privileged workflows use pass: gh api, and the base build of adlc-next.
+  checkPrivilegedAllowlists(run('id="$(gh api "repos/$REPO/issues/$PR/comments" --jq \'.[0].id\')"\n"$RUNNER_TEMP/adlc-next" review-eval > out'));
+  checkPrivilegedAllowlists(run('if [ -n "$id" ]; then\n  gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body"\nfi'));
+  checkPrivilegedAllowlists(run('case "$OS" in\n  Linux) t=x ;;\n  *)\n    exit 1 ;;\nesac'));
+  // A github-script step may not start a process under any name.
+  const process = workflow(
+    `${privilegedHead}${safeIf}    steps:\n      - uses: actions/github-script@${sha}\n        with:\n          script: await exec.exec(process.env.TOOL, ['fetch'])\n`,
+  );
+  assert.throws(() => checkPrivilegedAllowlists(process), /start a process/);
   // A github-script step is read the same way.
   const github = workflow(
     `${privilegedHead}${safeIf}    steps:\n      - uses: actions/github-script@${sha}\n        with:\n          script: await exec.exec('git', ['fetch', 'origin'])\n`,
