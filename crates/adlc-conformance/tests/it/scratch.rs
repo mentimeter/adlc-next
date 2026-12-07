@@ -54,7 +54,7 @@ fn run_without_keep(name: &str) -> bool {
 #[test]
 #[cfg(unix)]
 fn removes_on_drop() {
-    if run_without_keep("removes_on_drop") {
+    if run_without_keep("scratch::removes_on_drop") {
         return;
     }
     let root = TestRoot::new();
@@ -92,7 +92,11 @@ fn missing_scratch_drops_silently() {
     }
     for which in ["scratch", "base"] {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "missing_scratch_drops_silently", "--nocapture"])
+            .args([
+                "--exact",
+                "scratch::missing_scratch_drops_silently",
+                "--nocapture",
+            ])
             .env("ADLC_SCRATCH_MISSING_CHILD", which)
             .env_remove("ADLC_KEEP_SCRATCH")
             .output()
@@ -126,7 +130,7 @@ fn keeps_scratch_without_logging_on_non_unix() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "keeps_scratch_without_logging_on_non_unix",
+            "scratch::keeps_scratch_without_logging_on_non_unix",
             "--nocapture",
         ])
         .env("ADLC_SCRATCH_NON_UNIX_CHILD", "1")
@@ -159,7 +163,7 @@ fn creates_distinct_direct_children() {
 
 #[test]
 fn refuses_another_child_of_the_base() {
-    if run_without_keep("refuses_another_child_of_the_base") {
+    if run_without_keep("scratch::refuses_another_child_of_the_base") {
         return;
     }
     let root = TestRoot::new();
@@ -177,7 +181,7 @@ fn refuses_another_child_of_the_base() {
 #[test]
 #[cfg(unix)]
 fn removes_on_panic() {
-    if run_without_keep("removes_on_panic") {
+    if run_without_keep("scratch::removes_on_panic") {
         return;
     }
     let root = TestRoot::new();
@@ -212,7 +216,7 @@ fn keeps_and_prints_on_drop_and_panic() {
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
         cmd.args([
             "--exact",
-            "keeps_and_prints_on_drop_and_panic",
+            "scratch::keeps_and_prints_on_drop_and_panic",
             "--nocapture",
         ])
         .env("ADLC_SCRATCH_CHILD_BASE", &base)
@@ -246,7 +250,7 @@ fn keeps_and_prints_on_drop_and_panic() {
 #[test]
 #[cfg(unix)]
 fn refuses_scratch_path_replaced_by_symlink() {
-    if run_without_keep("refuses_scratch_path_replaced_by_symlink") {
+    if run_without_keep("scratch::refuses_scratch_path_replaced_by_symlink") {
         return;
     }
     let root = TestRoot::new();
@@ -269,7 +273,7 @@ fn refuses_scratch_path_replaced_by_symlink() {
 
 #[test]
 fn refuses_path_outside_original_root() {
-    if run_without_keep("refuses_path_outside_original_root") {
+    if run_without_keep("scratch::refuses_path_outside_original_root") {
         return;
     }
     let root = TestRoot::new();
@@ -300,7 +304,7 @@ fn refuses_symlink_base_with_trailing_dot() {
 #[test]
 #[cfg(unix)]
 fn refuses_replaced_scratch_directory() {
-    if run_without_keep("refuses_replaced_scratch_directory") {
+    if run_without_keep("scratch::refuses_replaced_scratch_directory") {
         return;
     }
     let root = TestRoot::new();
@@ -316,7 +320,7 @@ fn refuses_replaced_scratch_directory() {
 #[test]
 #[cfg(unix)]
 fn refuses_replaced_base_directory() {
-    if run_without_keep("refuses_replaced_base_directory") {
+    if run_without_keep("scratch::refuses_replaced_base_directory") {
         return;
     }
     let root = TestRoot::new();
@@ -335,7 +339,7 @@ fn refuses_replaced_base_directory() {
 #[test]
 #[cfg(unix)]
 fn refuses_base_replaced_by_symlink() {
-    if run_without_keep("refuses_base_replaced_by_symlink") {
+    if run_without_keep("scratch::refuses_base_replaced_by_symlink") {
         return;
     }
     let root = TestRoot::new();
@@ -357,7 +361,7 @@ fn refuses_base_replaced_by_symlink() {
 #[test]
 #[cfg(unix)]
 fn removes_folder_without_following_inner_symlink() {
-    if run_without_keep("removes_folder_without_following_inner_symlink") {
+    if run_without_keep("scratch::removes_folder_without_following_inner_symlink") {
         return;
     }
     let root = TestRoot::new();

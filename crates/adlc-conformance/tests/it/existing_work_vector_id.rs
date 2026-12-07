@@ -1,6 +1,6 @@
 #[test]
 fn planner_existing_work_vector_uses_the_signals_prefix_without_an_exemption() {
-    let line = include_str!("../../../conformance/vectors/signals/rules.jsonl")
+    let line = include_str!("../../../../conformance/vectors/signals/rules.jsonl")
         .lines()
         .find(|line| line.contains("planner-cannot-raise-existing-work"))
         .unwrap();

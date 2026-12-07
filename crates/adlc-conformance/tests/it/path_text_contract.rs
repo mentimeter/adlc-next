@@ -1,12 +1,11 @@
 //! Contract 2, paths in text: a repository-relative path in a refusal or a brief uses `/` on
 //! every platform, and an absolute path is its root, then `/` and the part below it.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use adlc_conformance::vectors;
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::time::Duration;
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 fn ask(serve: &mut Serve, op: &str, mut input: Value) -> Value {
     input["id"] = json!(op);
@@ -90,7 +89,7 @@ fn refusals_and_briefs_name_paths_with_slashes() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(change.join("notes").join("deep")).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);

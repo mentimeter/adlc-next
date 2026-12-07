@@ -1685,7 +1685,7 @@ The check of a step is the core's own run. It is not a command that the agent ru
   end-of-turn nudge repeats the instruction (§7.2).
 - The pinning tests are `build_step_texts_say_the_done_checks_are_the_cores_own` in
   [`build_steps.rs`](../crates/adlc-core/src/build_steps.rs) and `done_checks_note_contract` in
-  [`done_checks_note.rs`](../crates/adlc-conformance/tests/done_checks_note.rs).
+  [`done_checks_note.rs`](../crates/adlc-conformance/tests/it/done_checks_note.rs).
 
 #### A named issue
 
@@ -2671,7 +2671,7 @@ The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 `mutation_static_failure_keeps_mutation_open_contract`, `mutation_checks_a_file_restored_after_static_checks_contract`,
 `review_pass_rechecks_a_tree_changed_since_build_contract` and
 `accepted_not_run_second_opinion_rechecks_changed_tree_contract` in
-[`core.rs`](../crates/adlc-conformance/tests/core.rs).
+[`core.rs`](../crates/adlc-conformance/tests/it/core.rs).
 
 #### Mutation: deadline
 
@@ -3615,7 +3615,7 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   [`test_report.rs`](../crates/adlc-packs/src/mutation/test_report.rs).
 - `switched_contract_matches_the_rust_pack`, `switched_contract_matches_the_typescript_pack`,
   `switched_contract_states_each_verdict_rule` and `switched_contract_names_its_checks` in
-  [`mutation_switched_contract.rs`](../crates/adlc-conformance/tests/mutation_switched_contract.rs).
+  [`mutation_switched_contract.rs`](../crates/adlc-conformance/tests/it/mutation_switched_contract.rs).
 
 #### Mutation: covering tests
 
@@ -3748,7 +3748,7 @@ The checks are:
   without the coverage programs, they check the note and that every mutant runs the full command.
 - `coverage_contract_matches_the_rust_pack`, `coverage_contract_states_each_rule_that_keeps_the_verdict` and
   `coverage_contract_names_its_checks` in
-  [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/mutation_coverage_contract.rs).
+  [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/it/mutation_coverage_contract.rs).
 
 #### Mutation: carry-over
 
@@ -8911,7 +8911,7 @@ For each `unreadable` link, the core asks the owner a core question. It has no r
 
 An empty reply refuses `not-an-answer`. The tests are in the `linked_material` module of
 [`planning.rs`](../crates/adlc-core/tests/planning.rs) and in
-[`linked_material_contract.rs`](../crates/adlc-conformance/tests/linked_material_contract.rs).
+[`linked_material_contract.rs`](../crates/adlc-conformance/tests/it/linked_material_contract.rs).
 
 #### Existing work: selecting it
 
@@ -9699,7 +9699,7 @@ A plan-rules refusal can add no try. A **plan-rules refusal** is a `not-ready` r
 An existing-tests hint refusal (§4, "Changed tests") adds no try when it names a test file that no earlier hint
 refusal at this step named since the last `retry`. It has no limit of 3. A hint refusal that names only files seen
 before counts as usual, so a planner that ignores the hint still reaches the handover. The pinning test is
-`affected_tests_contract` in [`affected_tests_contract.rs`](../crates/adlc-conformance/tests/affected_tests_contract.rs).
+`affected_tests_contract` in [`affected_tests_contract.rs`](../crates/adlc-conformance/tests/it/affected_tests_contract.rs).
 
 The question text for a handover is for the owner. It holds no instructions for the agent and no word counts:
 
@@ -9715,7 +9715,7 @@ action.
 
 The pinning tests are `plan_refusals_with_only_new_problems_add_no_try`, `a_problem_seen_on_another_line_is_not_new`
 and `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/planning.rs),
-and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
@@ -9894,7 +9894,7 @@ Other rules:
   ended while no child was bound.
 
 The pinning tests are in [`dispatch_in_flight.rs`](../crates/adlc-core/tests/dispatch_in_flight.rs) and
-`running_child_turn_end_contract` in [`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+`running_child_turn_end_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 #### Rules for `done`: a dispatched subagent of any role
 
@@ -10077,7 +10077,7 @@ The `plan` packet names the same command for the run folder up front:
 `git add -- .adlc/changes/<run> && git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The agent
 knows the command before the first refusal. The pinning tests are `plan_packet_names_the_refusal_commit_command` in
 [`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs) and `plan_packet_commit_command_contract` in
-[`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+[`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 Ticket bytes:
 
@@ -10105,7 +10105,7 @@ content and never commits plan files for the agent, so an uncommitted or uncheck
 The pinning tests are `plan_step_that_follows_the_brief_passes_done_first` and
 `coordinator_commits_before_each_plan_done` in
 [`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs), and `plan_brief_commit_order_contract` in
-[`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+[`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
 `planning_dirty_counted_try_resets_marker`, `planning_dirty_normal_commit_then_pass_is_free`,
@@ -10115,7 +10115,7 @@ The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dir
 `planning_dirty_review_same_paths_after_commit_counts` in
 [`commit_plan_files.rs`](../crates/adlc-core/tests/commit_plan_files.rs). They also include
 `planning_dirty_handover_contract` and `planning_dirty_turn_handover_contract` in
-[`planning.rs`](../crates/adlc-conformance/tests/planning.rs).
+[`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 #### Rules for `done`: extra plan files
 

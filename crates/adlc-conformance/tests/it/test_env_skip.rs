@@ -19,7 +19,7 @@ fn skipping_child() {
 fn child(env: &[(&str, &str)]) -> Output {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", "skipping_child", "--nocapture"])
+        .args(["--exact", "test_env_skip::skipping_child", "--nocapture"])
         .env(CHILD, "1")
         .env_remove("CI")
         .env_remove(REQUIRE_ALL);
@@ -70,7 +70,7 @@ fn script_child() {
 fn script_child_in_ci() -> Output {
     let empty = adlc_conformance::fixture::Scratch::temp("no-programs");
     Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "script_child", "--nocapture"])
+        .args(["--exact", "test_env_skip::script_child", "--nocapture"])
         .env(SCRIPT_CHILD, "1")
         .env("CI", "true")
         .env("PATH", &empty.path)

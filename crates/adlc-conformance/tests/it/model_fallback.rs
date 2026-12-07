@@ -187,7 +187,7 @@ fn judge_endpoint_without_gateway_key_follows_the_contract() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "judge_endpoint_without_gateway_key_follows_the_contract",
+            "model_fallback::judge_endpoint_without_gateway_key_follows_the_contract",
         ])
         .env(CHILD, "1")
         .env_remove("AI_GATEWAY_API_KEY")

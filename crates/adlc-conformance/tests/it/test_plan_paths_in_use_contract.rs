@@ -1,11 +1,10 @@
 //! Contract 7.2, new test files: the planner brief lists only the test-file globs of the
 //! packs in use.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::time::Duration;
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 fn ask(serve: &mut Serve, op: &str, mut input: Value) -> Value {
     input["id"] = json!(op);

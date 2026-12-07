@@ -404,7 +404,7 @@ fn switched_contract_names_its_checks() {
             &["failed_and_passed_files_read_whole_vitest_and_jest_reports"][..],
         ),
         (
-            "crates/adlc-conformance/tests/mutation_switched_contract.rs",
+            "crates/adlc-conformance/tests/it/mutation_switched_contract.rs",
             &[
                 "switched_contract_matches_the_rust_pack",
                 "switched_contract_matches_the_typescript_pack",

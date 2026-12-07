@@ -23,8 +23,7 @@ fn refusal_requires_a_known_audience() {
     assert!(!core::is_refusal(&reply));
 }
 
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod scheduling_repo;
+use crate::fixture as scheduling_repo;
 
 /// Contract 6: mutation checks added tests without reopening build.
 #[test]
@@ -157,7 +156,7 @@ fn mutation_rebuild_contract(
     let folder = format!(".adlc/changes/{run}");
     std::fs::create_dir_all(repo.0.join(&folder)).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);

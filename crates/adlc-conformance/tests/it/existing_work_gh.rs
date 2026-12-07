@@ -13,8 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
+use crate::fixture;
 
 struct Host {
     url: String,

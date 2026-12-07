@@ -1,11 +1,10 @@
 //! Contract 7.2, new test files: the planner brief names the test-file globs, and `plan`
 //! refuses a test plan that puts a new test where test-first may not write.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::time::Duration;
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 fn ask(serve: &mut Serve, op: &str, mut input: Value) -> Value {
     input["id"] = json!(op);
@@ -100,7 +99,7 @@ fn test_plan_paths_contract() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);

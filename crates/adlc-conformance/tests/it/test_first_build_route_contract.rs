@@ -1,12 +1,11 @@
 //! Contract §4, new test files, and 11.1, inline test modules: a file that a test needs and
 //! that `test-first` may not write lands at `build`, and the `test-first` packet lists a
 //! file with an inline test module apart from the whole test files.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::time::Duration;
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 const SCHEMA: &str = "crates/vector-support/src/schema.rs";
 
@@ -114,7 +113,7 @@ fn the_test_first_packet_lists_test_module_files_apart() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -122,7 +121,7 @@ fn the_test_first_packet_lists_test_module_files_apart() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let first = ask(&mut serve, "done", json!({}));

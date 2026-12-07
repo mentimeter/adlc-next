@@ -1,12 +1,11 @@
 //! Contract 4, changed tests: before approval, `plan` names each existing test file that
 //! uses a code name in the spec. The planner lists it under `## Changed tests` or keeps it
 //! with `Unchanged:` under `### Test plan`.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 fn ask(serve: &mut Serve, op: &str, mut input: Value) -> Value {
     input["id"] = json!(op);
@@ -105,7 +104,7 @@ fn start_with(bin: &Path, extra: &[(String, String)]) -> (fixture::Repo, Serve, 
     let change = repo.0.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
