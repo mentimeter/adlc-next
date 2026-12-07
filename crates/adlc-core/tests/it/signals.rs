@@ -503,6 +503,7 @@ fn judged_start_frames(name: &str, phased: bool) {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         assert_eq!(stub.requests().len(), 1);
         return;
     }

@@ -837,6 +837,7 @@ fn default_test_starts_do_not_register_repositories() {
         }
         let out = command.output().unwrap();
         assert!(out.status.success(), "{mode}: {out:?}");
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 }
 
@@ -1313,6 +1314,7 @@ fn relative_repo_override_is_resolved_when_read() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
+    adlc_conformance::test_env::assert_ran_one_test(&out);
 }
 
 #[cfg(unix)]
@@ -1383,6 +1385,7 @@ fn stopped_and_old_done_runs_do_not_open_the_log() {
         let out = child.wait_with_output().unwrap();
         assert!(timely, "{mode} opened the FIFO log: {out:?}");
         assert!(out.status.success(), "{out:?}");
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 }
 

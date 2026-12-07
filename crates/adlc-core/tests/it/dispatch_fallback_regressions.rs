@@ -95,6 +95,7 @@ fn child(name: &str, url: &str, key: &str) {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&result);
 }
 
 fn in_child() -> bool {

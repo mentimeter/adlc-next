@@ -125,6 +125,7 @@ fn reexec(name: &str, top: &Path, markers: &Path) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
 }
 
 fn child() -> Option<(PathBuf, PathBuf)> {

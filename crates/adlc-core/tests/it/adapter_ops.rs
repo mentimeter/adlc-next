@@ -1224,6 +1224,7 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     let reply: Value =
         serde_json::from_slice(&std::fs::read(dir.join("partial-reply.json")).unwrap()).unwrap();
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -1380,6 +1381,7 @@ fn away_partial_failure_notifies_a_new_wait() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     let reply: Value =
         serde_json::from_slice(&std::fs::read(dir.join("partial-reply.json")).unwrap()).unwrap();
     assert!(
@@ -1458,6 +1460,7 @@ fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         let reply: Value =
             serde_json::from_slice(&std::fs::read(dir.join("partial-reply.json")).unwrap())
                 .unwrap();

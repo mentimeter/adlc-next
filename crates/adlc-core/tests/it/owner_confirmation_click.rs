@@ -222,6 +222,7 @@ fn in_process_confirmation_answer_refuses_eval_process() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         let reply: Value =
             serde_json::from_slice(&std::fs::read(model.repo.join("reply.json")).unwrap()).unwrap();
         if eval {
@@ -286,6 +287,7 @@ fn eval_process_preserves_non_confirmation_page_routing() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         replies.push(
             serde_json::from_slice::<Value>(
                 &std::fs::read(model.repo.join("routing-replies.json")).unwrap(),

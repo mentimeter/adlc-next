@@ -340,6 +340,7 @@ fn test_first_lists_only_the_configured_cargo_wrapper_command() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
 }
 
 #[test]
@@ -377,6 +378,7 @@ fn invalid_cargo_wrapper_still_denies_direct_review_reruns() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
 }
 
 #[test]

@@ -1070,6 +1070,7 @@ fn width_and_no_color_environment_policy() {
         }
         let out = command.output().unwrap();
         assert!(out.status.success(), "{value:?}: {out:?}");
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 }
 

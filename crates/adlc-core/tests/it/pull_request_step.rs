@@ -91,6 +91,7 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         return;
     }
     let top = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
@@ -313,6 +314,7 @@ fn missing_token_names_gh_token() {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         return;
     }
     let repo = Repo::new();
@@ -408,6 +410,7 @@ fn token_lookup_uses_origin_and_api_hosts() {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
         assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
@@ -455,6 +458,7 @@ fn unknown_network_origin_never_falls_back_to_github_com() {
             "{origin}: {}",
             String::from_utf8_lossy(&output.stdout)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
     }
@@ -661,6 +665,7 @@ fn origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures()
             case.origin,
             String::from_utf8_lossy(&output.stdout)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         if let Some(host) = case.expected_host {
             assert_eq!(std::fs::read_to_string(&marker).unwrap(), host);
         } else {
@@ -741,6 +746,7 @@ fn destination_preflight_never_runs_clone_configured_helpers() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(!marker.exists() && !gh_marker.exists());
     std::fs::remove_file(gh).unwrap();
 }
