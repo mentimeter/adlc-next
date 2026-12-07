@@ -57,7 +57,7 @@ fn a_too_old_node_on_path_fails_the_test_before_it_runs() {
     std::fs::write(&node, "#!/bin/sh\necho v22.11.0\n").unwrap();
     std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o755)).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "node_child", "--nocapture"])
+        .args(["--exact", "test_env_node::node_child", "--nocapture"])
         .env(CHILD, "1")
         .env("PATH", &*dir)
         .output()

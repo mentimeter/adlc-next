@@ -84,7 +84,7 @@ fn a_fixture_commit_ignores_a_hostile_global_config_and_git_variables() {
     let bogus = scratch.path.join("not-a-repository");
     let trace = scratch.path.join("trace.jsonl");
     if in_child(
-        "a_fixture_commit_ignores_a_hostile_global_config_and_git_variables",
+        "test_env_git::a_fixture_commit_ignores_a_hostile_global_config_and_git_variables",
         &[
             ("GIT_CONFIG_GLOBAL", config.as_os_str()),
             ("GIT_DIR", bogus.as_os_str()),
@@ -132,7 +132,7 @@ fn a_fixture_ignores_the_global_ignore_and_attributes_of_the_computer() {
     std::fs::write(xdg.join("git/ignore"), "*\n").unwrap();
     std::fs::write(xdg.join("git/attributes"), "* text eol=crlf\n").unwrap();
     if in_child(
-        "a_fixture_ignores_the_global_ignore_and_attributes_of_the_computer",
+        "test_env_git::a_fixture_ignores_the_global_ignore_and_attributes_of_the_computer",
         &[("XDG_CONFIG_HOME", xdg.as_os_str())],
     ) {
         return;
@@ -244,7 +244,7 @@ fn a_child_keeps_the_git_config_that_its_parent_hands_it() {
     let scratch = target_scratch!("test-env-handed");
     let config = scratch.path.join("handed.gitconfig");
     std::fs::write(&config, "[adlc]\n\thanded = yes\n").unwrap();
-    let name = "a_child_keeps_the_git_config_that_its_parent_hands_it";
+    let name = "test_env_git::a_child_keeps_the_git_config_that_its_parent_hands_it";
     if std::env::var_os(CHILD).is_none_or(|value| value != name) {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
