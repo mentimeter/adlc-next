@@ -168,6 +168,7 @@ fn coverage_contract_names_its_checks() {
         (
             "crates/adlc-packs/tests/it/mutation_coverage.rs",
             &[
+                "rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant",
                 "rust_mutant_runs_only_the_test_targets_that_cover_its_line",
                 "rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command",
                 "rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command",
@@ -183,7 +184,7 @@ fn coverage_contract_names_its_checks() {
                 "contract must name {test}"
             );
             assert!(
-                source.contains(&format!("fn {test}()")),
+                source.contains(&format!("fn {test}(")),
                 "{file} must hold {test}"
             );
         }

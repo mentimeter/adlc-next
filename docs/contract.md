@@ -3554,7 +3554,8 @@ Vitest and Jest name their test files with `files`, and these rules replace the 
 
 The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator/switch-verdict.jsonl). The checks are:
 
-- `switch_verdict_vectors_pass`, `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them`,
+- `switch_verdict_vectors_pass`, `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant`,
+  `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them`,
   `rust_mutant_that_no_test_reaches_survives_without_a_run`,
   `rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way`, `rust_mutant_outside_code_has_no_switch`,
   `rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units`,
@@ -3565,7 +3566,11 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_test_whose_name_starts_another_name_runs_alone`, `rust_switched_path_never_writes_the_source`,
   `rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict` and
   `rust_selected_command_without_a_related_command_runs_only_the_reaching_tests` in
-  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain.
+  [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain. One
+  mutation run of the full workspace takes minutes, so the test
+  `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the ten checks
+  from `rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them` to
+  `rust_test_whose_name_starts_another_name_runs_alone`.
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
   `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
@@ -3740,12 +3745,15 @@ The checks are:
   `few_pending_mutants_measure_nothing`, `pending_full_runs_that_would_take_little_time_measure_nothing`, `missing_programs_and_failed_lists_give_a_note_and_no_covering_tests` and
   `a_saved_kill_by_covering_tests_needs_its_measurement_and_related_baseline` in
   [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
-- `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
+- `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant`,
+  `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
   `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command`,
   `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command`,
   `rust_target_that_fails_alone_never_kills_a_mutant` and `rust_run_with_few_mutants_measures_no_coverage` in
   [`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs). They use the real toolchain. On a machine
-  without the coverage programs, they check the note and that every mutant runs the full command.
+  without the coverage programs, they check the note and that every mutant runs the full command. The test
+  `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant` makes one mutation run and gives it to the first three
+  checks.
 - `coverage_contract_matches_the_rust_pack`, `coverage_contract_states_each_rule_that_keeps_the_verdict` and
   `coverage_contract_names_its_checks` in
   [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/it/mutation_coverage_contract.rs).
