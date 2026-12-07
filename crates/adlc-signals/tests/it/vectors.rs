@@ -42,56 +42,56 @@ fn check(text: &str, reply: fn(&Value) -> Value) {
 #[test]
 fn rule_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signals/rules.jsonl"),
+        include_str!("../../../../conformance/vectors/signals/rules.jsonl"),
         adlc_signals::conformance::rules_reply,
     );
 }
 #[test]
 fn step_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signals/steps.jsonl"),
+        include_str!("../../../../conformance/vectors/signals/steps.jsonl"),
         adlc_signals::conformance::steps_reply,
     );
 }
 #[test]
 fn approval_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signals/approval.jsonl"),
+        include_str!("../../../../conformance/vectors/signals/approval.jsonl"),
         adlc_signals::conformance::approval_reply,
     );
 }
 #[test]
 fn why_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signals/why.jsonl"),
+        include_str!("../../../../conformance/vectors/signals/why.jsonl"),
         adlc_signals::conformance::reply,
     );
 }
 #[test]
 fn grant_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signals/grants.jsonl"),
+        include_str!("../../../../conformance/vectors/signals/grants.jsonl"),
         adlc_signals::conformance::grants_reply,
     );
 }
 #[test]
 fn remote_decision_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signing/remote-decision.jsonl"),
+        include_str!("../../../../conformance/vectors/signing/remote-decision.jsonl"),
         adlc_signals::conformance::remote_decision_reply,
     );
 }
 #[test]
 fn human_gate_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signals/gates.jsonl"),
+        include_str!("../../../../conformance/vectors/signals/gates.jsonl"),
         adlc_signals::conformance::gates_reply,
     );
 }
 #[test]
 fn retraction_vectors_pass() {
     check(
-        include_str!("../../../conformance/vectors/signals/retract.jsonl"),
+        include_str!("../../../../conformance/vectors/signals/retract.jsonl"),
         adlc_signals::conformance::reply,
     );
 }

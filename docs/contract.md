@@ -1357,7 +1357,7 @@ The `signals.tsc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin the
 [test_setup.rs](../crates/adlc-signals/src/rules/test_setup.rs) holds the rule and its unit tests. The other pinning
 tests are these:
 
-- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/test_setup_contract.rs);
+- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/it/test_setup_contract.rs);
 - `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs);
 - `test_setup_change_comes_from_the_commits_alone` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
@@ -1393,7 +1393,7 @@ A file is binary when one side holds a NUL byte or bytes that are not UTF-8. The
 
 The pinning tests are `binary_bytes_do_not_hide_the_text_of_a_code_file` and
 `one_byte_that_is_not_utf8_does_not_hide_the_text_of_a_text_file` in
-[`git_diff.rs`](../crates/adlc-signals/tests/git_diff.rs).
+[`git_diff.rs`](../crates/adlc-signals/tests/it/git_diff.rs).
 
 #### Run fields during planning
 

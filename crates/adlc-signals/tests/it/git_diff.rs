@@ -88,7 +88,7 @@ fn flagged_crlf_checkout_matches_person_autocrlf() {
             )
             .unwrap();
             let output = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name, "--nocapture"])
+                .args(["--exact", &format!("git_diff::{name}"), "--nocapture"])
                 .env("ADLC_FLAGGED_REPO", &top)
                 .env(
                     "ADLC_FLAGGED_ACCEPTS",
@@ -1069,7 +1069,7 @@ fn builtin_attributes_cannot_hide_raw_worktree_bytes() {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "builtin_attributes_cannot_hide_raw_worktree_bytes",
+                "git_diff::builtin_attributes_cannot_hide_raw_worktree_bytes",
                 "--nocapture",
             ])
             .env("SIGNALS_ATTRIBUTES_CHILD", "1")

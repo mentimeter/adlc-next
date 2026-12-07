@@ -1,8 +1,7 @@
 use adlc_signals::read_diff;
 use std::{path::Path, process::Command};
 
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
+use crate::fixture;
 
 #[test]
 fn diff_from_linked_worktree_skips_git_in_main_worktree() {
@@ -47,7 +46,7 @@ fn diff_from_linked_worktree_skips_git_in_main_worktree() {
     )
     .unwrap();
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("git_env::{name}"), "--nocapture"])
         .current_dir(&top)
         .env("SIGNALS_LINKED_CHILD", &top)
         .env("SIGNALS_LINKED_BIN", &bin)
@@ -144,7 +143,7 @@ fn inherited_git_environment_does_not_redirect_diff() {
         child
             .args([
                 "--exact",
-                "inherited_git_environment_does_not_redirect_diff",
+                "git_env::inherited_git_environment_does_not_redirect_diff",
                 "--nocapture",
             ])
             .env("SIGNALS_ENV_CHILD", &top);
@@ -240,7 +239,7 @@ fn system_autocrlf_checkout_is_clean() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "system_autocrlf_checkout_is_clean",
+            "git_env::system_autocrlf_checkout_is_clean",
             "--nocapture",
         ])
         .env("SIGNALS_CRLF_CHILD", &root)
@@ -322,7 +321,7 @@ fn filter_configuration_is_scanned_once_per_diff() {
     let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "filter_configuration_is_scanned_once_per_diff",
+            "git_env::filter_configuration_is_scanned_once_per_diff",
             "--nocapture",
         ])
         .env("SIGNALS_SCAN_CHILD", &top)
