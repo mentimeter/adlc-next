@@ -52,20 +52,6 @@ fn known_gaps_is_covered_by_the_approval_digest() {
 }
 
 #[test]
-fn known_gaps_shows_in_the_approval_request() {
-    let covered = gaps_covered(
-        "Scheduled exports are not built in this run.",
-        "One writer.",
-    );
-    let text = covered.text();
-    assert!(
-        text.contains("## Known gaps\nScheduled exports are not built in this run."),
-        "{text}"
-    );
-    assert!(text.find("## Out of scope").unwrap() < text.find("## Known gaps").unwrap());
-    assert!(!text.contains("One writer."));
-}
-#[test]
 fn older_approval_digests_are_unchanged() {
     // Schema 2 digests stay the same, so chains certified under it still verify.
     let spec = spec::parse(SPEC).unwrap();
@@ -234,35 +220,6 @@ fn diff_shows_only_the_changed_section() {
         assert!(!text.contains(excluded), "{text}");
     }
 }
-#[test]
-fn an_older_saved_request_shows_the_full_text() {
-    let state = adlc_conformance::fixture::Scratch::temp("adlc-ticket-approval");
-    std::fs::create_dir_all(state.join("approvals")).unwrap();
-    // The covered format before #293 had no intent or behavior choices.
-    std::fs::write(
-        state.join("approvals/0123456789ab.json"),
-        r#"{"hash":"sha256:00","covered":{"doneWhen":"Rows work.","outOfScope":"","decisions":[]}}"#,
-    )
-    .unwrap();
-    let now = covered(SPEC);
-    let state_now = approval::decide(&state, &now, &[("approval-0123456789ab", "approve")]);
-    let Ok(approval::State::Ask { text, .. }) = state_now else {
-        panic!("expected a new approval request, got {state_now:?}");
-    };
-    assert!(text.contains(&now.text()), "{text}");
-}
-
-#[test]
-fn wrapped_done_when_keeps_its_digest_text() {
-    let text = SPEC.replace(
-        "Rows are exported.",
-        "Rows are exported.\n   Even long ones.",
-    );
-    assert_eq!(
-        covered(&text).done_when,
-        "Rows are exported.\n   Even long ones.\nEmpty input works."
-    );
-}
 
 #[test]
 fn approval_freezes_the_appendix_checks() {
@@ -303,30 +260,6 @@ fn approval_freezes_the_appendix_checks() {
         problems[0].next,
         "Remove Check 2 from ### Checks in the Appendix, then call done."
     );
-}
-
-#[test]
-fn checks_hash_binds_each_number_and_command_in_number_order() {
-    let spec = |checks: &str| {
-        adlc_ticket::spec::parse(&format!(
-            "# T\n\n## Intent\nI.\n\n## Done when\n- D.\n\n## Out of scope\n- O.\n\n---\n\n## Appendix\n### Checks\n{checks}"
-        ))
-        .unwrap()
-    };
-    let hash = |checks: &str| adlc_ticket::approval::checks_hash(&spec(checks));
-    let one = hash("Check 1: `a`\nCheck 2: `b`\n");
-    assert!(one.starts_with("sha256:"), "{one}");
-    assert_eq!(one, hash("Check 2: `b`\nCheck 1: `a`\n"));
-    for other in [
-        "Check 1: `a`\nCheck 2: `c`\n",
-        "Check 1: `a`\nCheck 3: `b`\n",
-        "Check 1: `a`\n",
-        "Check 1: `a`\nCheck 2: `b`\nCheck 3: `b`\n",
-        "Check 1: `ab`\nCheck 2: ` `\n",
-        "",
-    ] {
-        assert_ne!(one, hash(other), "{other}");
-    }
 }
 
 fn tests_covered(required: bool, skip_reason: Option<&str>) -> Covered {

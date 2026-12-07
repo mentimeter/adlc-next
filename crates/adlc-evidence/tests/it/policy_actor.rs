@@ -6,32 +6,27 @@ use support::*;
 
 #[test]
 fn a_policy_approval_names_its_actor_and_approver() {
-    let repo = Repo::new();
-    let commit = append_policy(
-        &repo.0,
-        TICKET,
-        statement(&repo.0, "plan-approval"),
-        &Signer::Unsigned,
-        Approver::Rules,
-    )
-    .unwrap();
-    assert_eq!(actor(&repo.0, &commit).unwrap(), "policy");
-    assert_eq!(approver(&repo.0, &commit).unwrap(), Some(Approver::Rules));
-    assert_eq!(approval_source(&repo.0, &commit).unwrap(), None);
-    let message = String::from_utf8(
-        adlc_conformance::test_env::git()
-            .current_dir(&repo.0)
-            .args(["show", "-s", "--format=%B", &commit])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    assert!(
-        message.ends_with("Adlc-Actor: policy\nAdlc-Approver: rules\nAdlc-Signer: unsigned\n\n"),
-        "{message:?}"
-    );
-    check_chain(&repo.0, TICKET, &Verify::Unsigned).unwrap();
+    for (approver_value, trailer) in [(Approver::Rules, "rules"), (Approver::Model, "model")] {
+        let repo = Repo::new();
+        let st = statement(&repo.0, "plan-approval");
+        let commit = append_policy(&repo.0, TICKET, st, &Signer::Unsigned, approver_value).unwrap();
+        assert_eq!(actor(&repo.0, &commit).unwrap(), "policy", "{trailer}");
+        assert_eq!(
+            approver(&repo.0, &commit).unwrap(),
+            Some(approver_value),
+            "{trailer}"
+        );
+        assert_eq!(
+            approval_source(&repo.0, &commit).unwrap(),
+            None,
+            "{trailer}"
+        );
+        let message = git(&repo.0, &["show", "-s", "--format=%B", &commit]);
+        let trailers =
+            format!("Adlc-Actor: policy\nAdlc-Approver: {trailer}\nAdlc-Signer: unsigned");
+        assert!(message.ends_with(&trailers), "{message:?}");
+        check_chain(&repo.0, TICKET, &Verify::Unsigned).unwrap();
+    }
 }
 
 #[test]
@@ -75,35 +70,6 @@ fn other_actors_have_no_approver() {
     .unwrap();
     assert_eq!(actor(&repo.0, &commit).unwrap(), "express");
     assert_eq!(approver(&repo.0, &commit).unwrap(), None);
-}
-
-#[test]
-fn a_model_approval_names_the_model_approver() {
-    let repo = Repo::new();
-    let commit = append_policy(
-        &repo.0,
-        TICKET,
-        statement(&repo.0, "plan-approval"),
-        &Signer::Unsigned,
-        Approver::Model,
-    )
-    .unwrap();
-    assert_eq!(actor(&repo.0, &commit).unwrap(), "policy");
-    assert_eq!(approver(&repo.0, &commit).unwrap(), Some(Approver::Model));
-    let message = String::from_utf8(
-        adlc_conformance::test_env::git()
-            .current_dir(&repo.0)
-            .args(["show", "-s", "--format=%B", &commit])
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    assert!(
-        message.ends_with("Adlc-Actor: policy\nAdlc-Approver: model\nAdlc-Signer: unsigned\n\n"),
-        "{message:?}"
-    );
-    check_chain(&repo.0, TICKET, &Verify::Unsigned).unwrap();
 }
 
 #[test]

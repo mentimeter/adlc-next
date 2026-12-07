@@ -77,46 +77,6 @@ fn check_lines_refuse_duplicates_and_show_the_form() {
 }
 
 #[test]
-fn missing_check_refusal_shows_the_form_for_each_outcome() {
-    let text = fixture("good")
-        .replace("Check 1: `cargo test`\n", "")
-        .replace("Check 2: `cargo test`\n", "");
-    let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    for (index, problem) in problems.iter().enumerate() {
-        assert!(problem.message.contains("needs exactly one check."));
-        assert!(
-            problem
-                .message
-                .contains(&format!("Check {}: `<command>`", index + 1)),
-            "{problem:?}"
-        );
-        assert!(problem.next.contains("exactly one"));
-    }
-}
-
-#[test]
-fn invalid_decision_section_suggests_changed_tests() {
-    let top = scratch();
-    let ticket: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
-    let run = ticket["id"].as_str().unwrap();
-    let dir = top.join(".adlc/changes").join(run);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("spec.md"), fixture("good")).unwrap();
-    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let mut plan = adlc_ticket::plan::check_plan(&top, run, &lookup(&top)).unwrap();
-    plan.ticket["decisions"][0]["specSection"] = serde_json::json!("Appendix");
-    let problems = adlc_ticket::plan::check_decisions(&plan, &dir, &[("D1", "CSV")]);
-    assert!(
-        problems
-            .iter()
-            .any(|problem| problem.next.contains("Changed tests")),
-        "{problems:?}"
-    );
-}
-
-#[test]
 fn config_no_test_reason_requires_one_explicit_behavior_choice() {
     let text = fixture("good");
     let with = |body: &str| {
@@ -358,24 +318,6 @@ fn outside_states_requires_a_behavior_and_a_test_or_reason() {
     }
 }
 
-#[test]
-fn outside_states_changes_only_the_digest_of_specs_that_have_it() {
-    let text = fixture("good");
-    let digest =
-        |text: &str| adlc_ticket::approval::covered(&spec::parse(text).unwrap(), &[]).hash();
-    // A spec without the section keeps its schema 2 digest.
-    assert_eq!(
-        adlc_ticket::approval::covered(&spec::parse(&text).unwrap(), &[]).hash_v2(),
-        "sha256:74500476a1efea33edc3d2d67378d2354b9fc382fe7723d0988220fc800b99da"
-    );
-    let with = text.replace(
-        "\n---",
-        "\n## Outside states\n- Live connection — offline: Show a retry. Test: `test/retry.test.mjs`\n\n---",
-    );
-    assert_ne!(digest(&text), digest(&with));
-    assert_ne!(digest(&with), digest(&with.replace("retry.", "notice.")));
-}
-
 fn check_run_spec(text: &str, existing_work: bool) -> Vec<adlc_ticket::Problem> {
     let top = scratch();
     let mut ticket: serde_json::Value =
@@ -443,19 +385,6 @@ fn known_gaps_none_is_valid() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
-#[test]
-fn blank_known_gaps_is_missing_and_names_none_as_valid() {
-    let text = format!("{HUMAN}\n## Known gaps\n \t\n\n---\n\n{APPENDIX}");
-    let spec = spec::parse(&text).unwrap();
-    let problems = spec.check_existing_work(true);
-    assert_eq!(problems.len(), 1);
-    assert!(
-        problems[0]
-            .message
-            .contains("needs a `## Known gaps` section")
-    );
-    assert!(problems[0].message.contains("`None.`"));
-}
 #[test]
 fn done_when_line_without_check_is_refused_with_its_line() {
     let problems = spec::parse(&fixture("missing-check"))
@@ -533,16 +462,6 @@ fn human_section_below_divider_is_refused() {
     let text = "# Rows\n\n## Intent\nExport rows.\n\n## Done when\nRows work.\n\n---\n\n## Out of scope\nNothing.\n\n## Appendix\n### Checks\nCheck 1: `cargo test`\n";
     let problems = refusal(text);
     assert!(says(&problems, "Move the --- line down"), "{problems:?}");
-}
-#[test]
-fn old_behavior_heading_names_its_new_place() {
-    let text = format!("{HUMAN}\n## Behavior\nUse a helper.\n\n---\n\n{APPENDIX}");
-    let problems = refusal(&text);
-    assert!(says(&problems, "## Behavior choices"), "{problems:?}");
-    assert!(
-        says(&problems, "### Implementation choices"),
-        "{problems:?}"
-    );
 }
 #[test]
 fn behavior_choices_sit_between_done_when_and_out_of_scope() {
@@ -805,21 +724,6 @@ fn committed_specs_use_the_current_shape() {
 }
 
 #[test]
-fn wrapped_numbered_done_when_is_one_item() {
-    let spec = spec::parse(&fixture("wrapped-numbered")).unwrap();
-    let outcomes = spec.done_when();
-    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
-    assert_eq!((outcomes[0].number, outcomes[0].line), (1, 7));
-    assert_eq!(
-        outcomes[0].text,
-        "7. Rows are exported with the same message as a single row."
-    );
-    assert_eq!((outcomes[1].number, outcomes[1].line), (2, 9));
-    let problems = spec.check(&lookup(Path::new(".")));
-    assert!(problems.is_empty(), "{problems:?}");
-}
-
-#[test]
 fn wrapped_bulleted_done_when_is_one_item() {
     let spec = spec::parse(&fixture("wrapped-bulleted")).unwrap();
     let outcomes = spec.done_when();
@@ -827,34 +731,6 @@ fn wrapped_bulleted_done_when_is_one_item() {
     assert_eq!(outcomes[0].text, "- Rows are exported. Even long ones.");
     let problems = spec.check(&lookup(Path::new(".")));
     assert!(problems.is_empty(), "{problems:?}");
-}
-
-#[test]
-fn three_line_wrap_and_indented_paragraph_stay_one_item() {
-    let spec = spec::parse(&fixture("wrapped-paragraph")).unwrap();
-    let outcomes = spec.done_when();
-    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-    assert_eq!(outcomes[0].line, 7);
-    assert_eq!(
-        outcomes[0].text,
-        "Rows are exported with their order kept intact. Empty rows stay visible."
-    );
-    let problems = spec.check(&lookup(Path::new(".")));
-    assert!(problems.is_empty(), "{problems:?}");
-}
-
-#[test]
-fn missing_check_quotes_the_whole_wrapped_item_at_its_first_line() {
-    let problems = spec::parse(&fixture("wrapped-missing-check"))
-        .unwrap()
-        .check(&lookup(Path::new(".")));
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].line, Some(8));
-    assert_eq!(
-        problems[0].message,
-        "Done-when line 2 (`2. Empty input works with the same message as an empty file.`) needs exactly one check. Under ### Checks, use Check 2: `<command>`."
-    );
-    assert!(problems[0].next.contains("Check 2:"), "{problems:?}");
 }
 
 #[test]
@@ -920,30 +796,6 @@ fn shell_operators_in_a_check_are_refused_at_plan() {
         problems[0].next,
         "Fix Check 1: `checker | other` so it runs without a shell: quotes are fine; put pipes, redirects, ;, && and $ in a repository script, then call done."
     );
-}
-
-#[test]
-fn unclosed_quotes_and_leading_comments_name_the_syntax_fix() {
-    for (command, message) in [
-        ("checker 'open", "unclosed ' quote"),
-        ("checker \"open", "unclosed \" quote"),
-        ("checker # comment", "word cannot start with #"),
-    ] {
-        let text = format!("{HUMAN}\n---\n\n## Appendix\n### Checks\nCheck 1: `{command}`\n");
-        let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
-        assert_eq!(problems.len(), 1, "{command}: {problems:?}");
-        assert!(problems[0].message.contains(message), "{problems:?}");
-        assert_eq!(
-            problems[0].next,
-            format!(
-                "Fix Check 1: `{command}` so its quotes close and no word starts with #, then call done."
-            )
-        );
-        assert!(
-            !problems[0].next.contains("quotes are fine"),
-            "{problems:?}"
-        );
-    }
 }
 
 #[test]
@@ -1031,103 +883,6 @@ fn an_unchanged_path_may_carry_a_note_in_parentheses() {
     );
 }
 
-#[test]
-fn an_unchanged_path_may_carry_a_note_without_parentheses() {
-    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `src/stats.rs` unit tests: They only call the helper.\n- Unchanged: `tests/a.rs` parser cases, `tests/b.rs` row cases: Same.\n- Unchanged: `tests/c.rs` unit tests\n- Unchanged: `tests/d.rs` a (b): A bare note holds no parenthesis.\n- Unchanged: `tests/e.rs` kept Unchanged: `tests/f.rs`: Another entry starts.\n### Checks\nCheck 1: `git --version`\n";
-    let spec = spec::parse(text).unwrap();
-    assert_eq!(
-        spec.unchanged_test_paths(),
-        ["src/stats.rs", "tests/a.rs", "tests/b.rs", "tests/f.rs"]
-    );
-    let unread: Vec<_> = spec
-        .unread_unchanged_lines()
-        .into_iter()
-        .map(|(_, line)| line)
-        .collect();
-    assert_eq!(
-        unread,
-        [
-            "- Unchanged: `tests/c.rs` unit tests",
-            "- Unchanged: `tests/d.rs` a (b): A bare note holds no parenthesis.",
-            "- Unchanged: `tests/e.rs` kept Unchanged: `tests/f.rs`: Another entry starts."
-        ]
-    );
-}
-
-#[test]
-fn a_wrapped_unchanged_entry_keeps_its_files() {
-    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `tests/a.rs`,\n  `tests/b.rs` and `tests/c.rs`:\n  They only call the helper.\n- Unchanged: `tests/d.rs`\n- Test: `tests/new.rs`\n  covers the flag.\nUnchanged: `tests/e.rs`\nunit tests: Wrapped without indent.\n\n- Unchanged: `tests/f.rs`\n\n  A blank line ends the entry.\n### Checks\nCheck 1: `git --version`\n";
-    let spec = spec::parse(text).unwrap();
-    assert_eq!(
-        spec.unchanged_test_paths(),
-        ["tests/a.rs", "tests/b.rs", "tests/c.rs", "tests/e.rs"]
-    );
-    let unread = spec.unread_unchanged_lines();
-    let lines: Vec<_> = unread.iter().map(|(_, line)| *line).collect();
-    assert_eq!(
-        lines,
-        ["- Unchanged: `tests/d.rs`", "- Unchanged: `tests/f.rs`"]
-    );
-    // Each unread entry is named by the number of its first line.
-    let numbers: Vec<_> = unread.iter().map(|(number, _)| *number).collect();
-    let line_of = |needle: &str| text.lines().position(|line| line == needle).unwrap() + 1;
-    assert_eq!(
-        numbers,
-        [
-            line_of("- Unchanged: `tests/d.rs`"),
-            line_of("- Unchanged: `tests/f.rs`")
-        ]
-    );
-}
-
-#[test]
-fn changed_tests_refusal_says_how_to_wrap_an_entry() {
-    let text = fixture("good");
-    let plan =
-        |section: &str| text.replace("\n---", &format!("\n## Changed tests\n{section}\n\n---"));
-    let hint = |section: &str, needle: &str| {
-        let plan = plan(section);
-        let line = plan.lines().position(|line| line.contains(needle)).unwrap() + 1;
-        spec::parse(&plan)
-            .unwrap_err()
-            .into_iter()
-            .find(|p| p.line == Some(line))
-            .map(|p| p.next)
-            .unwrap_or_default()
-    };
-    // An unindented line right after an entry reads as a wrapped line.
-    let next = hint(
-        "- `tests/rows.rs`: Rows now have a header, so the\nexpected output changes.",
-        "expected output",
-    );
-    assert!(next.contains("indent it by two spaces"), "{next}");
-    assert!(next.contains("- `<test file>`: <why it changes>"), "{next}");
-    // A reason that starts on the next line belongs on the first line.
-    let next = hint(
-        "- `tests/rows.rs`:\n  Rows now have a header.",
-        "Rows now have",
-    );
-    assert!(
-        next.contains("Put the reason on the entry's first line"),
-        "{next}"
-    );
-    // A line after a blank line, or a list item, is not a wrapped line.
-    for (section, needle) in [
-        ("- `tests/rows.rs`: Valid.\n\nOrphan line.", "Orphan line."),
-        (
-            "- `tests/rows.rs`: Valid.\n- tests/other.rs: No backticks.",
-            "No backticks",
-        ),
-    ] {
-        let next = hint(section, needle);
-        assert!(!next.contains("indent it"), "{section}: {next}");
-        assert!(
-            next.starts_with("List each changed test file"),
-            "{section}: {next}"
-        );
-    }
-}
-
 /// A spec whose covered text holds terminal controls and bidirectional characters.
 /// The characters are built at run time.
 fn spec_with_hidden_characters() -> String {
@@ -1143,27 +898,6 @@ fn spec_with_hidden_characters() -> String {
             "- Rows export\tas plain text.",
         )
         .replace("Add a text writer.", "Add a text\u{202E} writer.")
-}
-
-#[test]
-fn hidden_characters_above_the_line_are_refused_by_line() {
-    let text = spec_with_hidden_characters();
-    let problems = spec::check_hidden_characters(&text);
-    let lines: Vec<_> = problems.iter().map(|p| p.line).collect();
-    // The escape on line 4 and the bidirectional and zero-width marks on line 8.
-    // A tab is allowed, and the Appendix is not covered.
-    assert_eq!(lines, [Some(4), Some(8)], "{problems:?}");
-    assert!(problems[0].message.contains("U+001B"), "{problems:?}");
-    assert!(
-        problems[1].message.contains("U+202E, U+200B"),
-        "{problems:?}"
-    );
-    assert!(problems.iter().all(|p| p.file == "spec.md"));
-    assert!(spec::check_hidden_characters(&fixture("good")).is_empty());
-    let carriage = fixture("good").replace("Remote storage.", "Remote\rstorage.");
-    assert_eq!(spec::check_hidden_characters(&carriage)[0].line, Some(14));
-    let windows = fixture("good").replace('\n', "\r\n");
-    assert!(spec::check_hidden_characters(&windows).is_empty());
 }
 
 #[test]

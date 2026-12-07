@@ -133,33 +133,54 @@ fn a_listed_login_matches_without_regard_to_letter_case_contract() {
 }
 
 #[test]
-fn an_unlisted_author_keeps_the_normal_rules_contract() {
-    let case = Case::new(LISTED, &[BUMP]);
-    let mut pull = case.pull();
-    pull.author = account("someone-else", false);
-    for commit in &mut pull.commits {
-        commit.author = Some(account("someone-else", false));
+fn host_facts_that_do_not_prove_the_listed_bot_keep_the_normal_rules_contract() {
+    type Edit = fn(&Case, &mut PullRequest);
+    let rows: [(&str, Edit, &str); 6] = [
+        (
+            "unlisted author",
+            |_, pull| {
+                pull.author = account("someone-else", false);
+                for commit in &mut pull.commits {
+                    commit.author = Some(account("someone-else", false));
+                }
+            },
+            "the author `someone-else` is not in gate.botAccounts",
+        ),
+        (
+            "unlisted bot type",
+            |_, pull| pull.author = account("other-updater[bot]", true),
+            "not in gate.botAccounts",
+        ),
+        (
+            "committed by a person",
+            |_, pull| pull.commits[0].committer = Some(account("a-person", false)),
+            "is not committed by",
+        ),
+        (
+            "unverified commit",
+            |_, pull| pull.commits[0].verified = false,
+            "the host did not verify commit",
+        ),
+        (
+            "other host commits",
+            |_, pull| pull.commits.push(by_bot(&"a".repeat(40))),
+            "the host lists other commits",
+        ),
+        (
+            "another head",
+            |case, pull| pull.head = case.base.clone(),
+            "the host reports another head commit",
+        ),
+    ];
+    for (name, edit, reason) in rows {
+        let case = Case::new(LISTED, &[BUMP]);
+        let mut pull = case.pull();
+        edit(&case, &mut pull);
+        let report = case.verify(Some(pull));
+        assert_eq!(report.verdict, Verdict::Fail, "{name}: {}", report.text);
+        assert!(!report.text.contains(PASSED), "{name}: {}", report.text);
+        assert!(report.text.contains(reason), "{name}: {}", report.text);
     }
-    let report = case.verify(Some(pull));
-    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
-    assert!(!report.text.contains(PASSED), "{}", report.text);
-    assert!(
-        report
-            .text
-            .contains("the author `someone-else` is not in gate.botAccounts"),
-        "{}",
-        report.text
-    );
-}
-
-#[test]
-fn an_unlisted_bot_type_account_keeps_the_normal_rules_contract() {
-    let case = Case::new(LISTED, &[BUMP]);
-    let mut pull = case.pull();
-    pull.author = account("other-updater[bot]", true);
-    let report = case.verify(Some(pull));
-    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
-    assert!(!report.text.contains(PASSED), "{}", report.text);
 }
 
 #[test]
@@ -208,62 +229,6 @@ fn a_human_commit_in_a_bot_pull_request_keeps_the_normal_rules_contract() {
     assert!(report.text.contains(NOT_APPLIED), "{}", report.text);
     assert!(
         report.text.contains("is not authored by"),
-        "{}",
-        report.text
-    );
-}
-
-#[test]
-fn a_commit_that_a_person_committed_keeps_the_normal_rules_contract() {
-    let case = Case::new(LISTED, &[BUMP]);
-    let mut pull = case.pull();
-    pull.commits[0].committer = Some(account("a-person", false));
-    let report = case.verify(Some(pull));
-    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
-    assert!(
-        report.text.contains("is not committed by"),
-        "{}",
-        report.text
-    );
-}
-
-#[test]
-fn an_unverified_bot_commit_keeps_the_normal_rules_contract() {
-    let case = Case::new(LISTED, &[BUMP]);
-    let mut pull = case.pull();
-    pull.commits[0].verified = false;
-    let report = case.verify(Some(pull));
-    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
-    assert!(
-        report.text.contains("the host did not verify commit"),
-        "{}",
-        report.text
-    );
-}
-
-#[test]
-fn host_commits_that_differ_from_the_history_keep_the_normal_rules_contract() {
-    let case = Case::new(LISTED, &[BUMP]);
-    let mut pull = case.pull();
-    pull.commits.push(by_bot(&"a".repeat(40)));
-    let report = case.verify(Some(pull));
-    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
-    assert!(
-        report.text.contains("the host lists other commits"),
-        "{}",
-        report.text
-    );
-}
-
-#[test]
-fn another_host_head_keeps_the_normal_rules_contract() {
-    let case = Case::new(LISTED, &[BUMP]);
-    let mut pull = case.pull();
-    pull.head = case.base.clone();
-    let report = case.verify(Some(pull));
-    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
-    assert!(
-        report.text.contains("the host reports another head commit"),
         "{}",
         report.text
     );

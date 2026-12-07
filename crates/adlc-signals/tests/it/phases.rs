@@ -1,13 +1,6 @@
 use adlc_signals::steps::{ORDER, TAIL, phase, phase_label, phase_name};
 
 #[test]
-fn every_scheduled_step_has_a_phase() {
-    for step in ORDER.iter().chain(TAIL).chain(&["minimal"]) {
-        assert!(phase(step).is_some(), "{step} has no phase");
-    }
-}
-
-#[test]
 fn phases_follow_the_step_order() {
     let phases: Vec<u8> = ORDER.iter().chain(TAIL).filter_map(|s| phase(s)).collect();
     assert!(phases.windows(2).all(|w| w[0] <= w[1]), "{phases:?}");

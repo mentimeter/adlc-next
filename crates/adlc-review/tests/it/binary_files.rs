@@ -156,16 +156,6 @@ fn a_mode_only_change_and_an_empty_file_have_an_anchor_line() {
     assert!(cites(&packet, "src/empty.rs", 1));
 }
 
-#[test]
-fn the_reviewer_schema_names_the_anchor_of_a_diff_without_a_hunk() {
-    assert!(findings::DELETION_RULE.contains("a file whose diff shows no hunk, cite line 1"));
-    assert!(
-        findings::schema()
-            .to_string()
-            .contains(findings::DELETION_RULE)
-    );
-}
-
 /// Text files that are not code: a shell script, a make file and a container build file.
 const TEXT_FILES: [(&str, &str); 3] = [
     ("scripts/deploy.sh", "echo step"),

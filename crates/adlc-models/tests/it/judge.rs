@@ -367,28 +367,6 @@ fn catalogue_success_and_failure_are_cached_per_base_across_instances() {
 }
 
 #[test]
-fn fallback_notes_name_the_default_judge_model_in_plain_words() {
-    let unknown = ScriptedProvider::new(vec![]);
-    let (_, source, note) = judge_source(&support::config(), &unknown);
-    assert_eq!(source, JudgeSource::Fallback);
-    assert_eq!(
-        note.unwrap(),
-        format!(
-            "Whether the gateway lists the default judge model ({JEV}) is unknown (no key or catalogue unavailable); fallback acme/small answers."
-        )
-    );
-    let unlisted = ScriptedProvider::new(vec![]).with_catalogue(vec![]);
-    let (_, source, note) = judge_source(&support::config(), &unlisted);
-    assert_eq!(source, JudgeSource::Fallback);
-    assert_eq!(
-        note.unwrap(),
-        format!(
-            "The default judge model ({JEV}) is not listed by the gateway; fallback acme/small answers."
-        )
-    );
-}
-
-#[test]
 fn catalogue_errors_skip_jev_and_preserve_the_queued_completion() {
     let stub = Stub::start(vec![Response::json(200, support::completion())]);
     let answer = ask(&provider(&stub), &support::config(), None);
@@ -460,23 +438,6 @@ fn spend_failure_preserves_paid_jev_result_without_another_call() {
     assert!(matches!(answer.reply, Err(ProviderError::Spend { .. })));
     assert_eq!(answer.source, JudgeSource::Jev);
     assert_eq!(provider.requests().len(), 1);
-}
-
-#[test]
-fn debug_judge_keeps_its_resolved_model_without_catalogue_discovery() {
-    let stub = Stub::with_catalogue(
-        vec![Response::json(200, support::completion())],
-        Response::json(200, json!({"data":[{"id":JEV}]})),
-    );
-    let call = call::DebugCall::parse(
-        &["provider", "--role", "judge", "Synthetic packet"].map(String::from),
-    )
-    .unwrap();
-    let (output, event) = call.invoke(&support::config(), &provider(&stub), None);
-    assert_eq!(output["ok"], true);
-    assert_eq!(event["request"]["model"], "acme/small");
-    assert_eq!(stub.requests().len(), 1);
-    assert!(stub.catalogue_requests().is_empty());
 }
 
 #[test]

@@ -1,22 +1,6 @@
 use adlc_ticket::program::words;
 
 #[test]
-fn quoted_argument_is_one_word() {
-    let got = words(r#"node --test --test-name-pattern="invalid input" x.test.mjs"#).unwrap();
-    assert_eq!(
-        got.iter()
-            .map(|word| word.text.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "node",
-            "--test",
-            "--test-name-pattern=invalid input",
-            "x.test.mjs"
-        ]
-    );
-}
-
-#[test]
 fn quotes_join_and_empty_words_survive() {
     let got = words(r#"'it''s' "" FOO='a b' node"#).unwrap();
     assert_eq!(

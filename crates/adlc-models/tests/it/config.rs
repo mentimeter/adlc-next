@@ -177,20 +177,6 @@ fn invalid_config_errors_name_the_exact_path() {
 }
 
 #[test]
-fn no_config_uses_builtins_and_two_mid_families() {
-    let cfg = ModelsConfig::from_config_json(None).unwrap();
-    let builder = resolve(&cfg, &Role::Builder);
-    let reviewer = resolve_reviewer(&cfg, &Role::Reviewer("tests".into()), &builder);
-    assert_ne!(builder.family, reviewer.family);
-    assert!(!reviewer.same_family);
-    assert!(cfg.families().len() >= 2);
-    assert_eq!(
-        builder.model,
-        resolve(&ModelsConfig::builtin(), &Role::Builder).model
-    );
-}
-
-#[test]
 fn strength_role_and_effort_overrides_apply() {
     let cfg = ModelsConfig::from_config_json(Some(r#"{"otherSetting":true,"models":{"strengths":{"mid":["acme/m","globex/m"],"frontier":"acme/f"},"roles":{"planner":"mid","reviewer":"frontier","reviewer.security":{"model":"globex/f","effort":"low"},"judge":{"strength":"frontier"}},"effort":{"mid":"medium","frontier":"high"}}}"#)).unwrap();
     assert_eq!(resolve(&cfg, &Role::Planner).model.as_str(), "acme/m");

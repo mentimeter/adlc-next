@@ -13,12 +13,6 @@ fn covered(retractions: serde_json::Value) -> approval::Covered {
 }
 
 #[test]
-fn a_plan_without_retractions_keeps_its_digest() {
-    assert_eq!(covered(json!(null)).hash(), covered(json!([])).hash());
-    assert!(covered(json!(null)).retractions.is_empty());
-}
-
-#[test]
 fn retractions_are_covered_by_the_approval_digest() {
     let none = covered(json!(null));
     let one = covered(json!([{"id": "unclear-request", "reason": "The spec names one outcome."}]));

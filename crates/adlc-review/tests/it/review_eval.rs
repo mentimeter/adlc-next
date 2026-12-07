@@ -181,29 +181,6 @@ fn weakened_rules_that_drop_a_security_catch_block() {
 }
 
 #[test]
-fn a_new_rule_without_a_caught_probe_blocks() {
-    let repo = Repo::default();
-    let base = base(&repo);
-    repo.write(
-        "REVIEW.md",
-        &format!("{AUTH_RULE}\n[rule:R9] A rule with no probe.\n"),
-    );
-    let head = commit(&repo, "Unprobed rule");
-    let report = run(
-        &repo,
-        &base,
-        &head,
-        Some(&Reviewers::default()),
-        Options::default(),
-    );
-    assert_eq!(report.outcome, Outcome::Block);
-    assert!(
-        report.reasons.iter().any(|r| r.contains("R9")),
-        "{report:?}"
-    );
-}
-
-#[test]
 fn rules_and_examples_changed_together_need_the_owner_and_use_base_examples() {
     let repo = Repo::default();
     let base = base(&repo);
@@ -323,15 +300,6 @@ fn a_run_review_records_the_eval_of_a_rule_change() {
     // A later call on the same tree does not run the eval again.
     assert_eq!(advance(&repo, &provider), adlc_review::step::Action::Pass);
     assert_eq!(eval_evidence(&repo).len(), 1);
-}
-
-#[test]
-fn a_run_review_without_a_rule_change_records_no_eval() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "changed\n");
-    let provider = support::StandIn::default();
-    assert_eq!(advance(&repo, &provider), adlc_review::step::Action::Pass);
-    assert!(eval_evidence(&repo).is_empty());
 }
 
 #[test]

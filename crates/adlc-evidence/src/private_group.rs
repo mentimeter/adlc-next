@@ -193,41 +193,117 @@ mod tests {
     }
 
     #[test]
-    fn accepts_the_users_private_group() {
-        assert!(private_with(NSSWITCH, PASSWD, GROUP, 1000));
-        assert!(private_with(
-            "passwd: files\ngroup: files\n",
-            PASSWD,
-            &GROUP.replace("alex:x:1000:", "alex:x:1000:alex,root"),
-            1000
-        ));
-    }
-
-    #[test]
-    fn refuses_a_group_with_another_member() {
-        let group = GROUP.replace("alex:x:1000:", "alex:x:1000:sam");
-        assert!(!private_with(NSSWITCH, PASSWD, &group, 1000));
-        let alias = format!("{GROUP}shared:x:1000:sam\n");
-        assert!(!private_with(NSSWITCH, PASSWD, &alias, 1000));
-    }
-
-    #[test]
-    fn refuses_a_group_that_is_another_accounts_primary_group() {
-        let passwd = format!("{PASSWD}guest:x:1002:1000::/home/guest:/bin/sh\n");
-        assert!(!private_with(NSSWITCH, &passwd, GROUP, 1000));
-    }
-
-    #[test]
-    fn refuses_a_shared_or_foreign_group() {
-        assert!(!private_with(NSSWITCH, PASSWD, GROUP, 4));
-        assert!(!private_with(NSSWITCH, PASSWD, GROUP, 1001));
-        assert!(!private_with(NSSWITCH, PASSWD, GROUP, 0));
-    }
-
-    #[test]
-    fn refuses_a_primary_group_with_another_name() {
-        let passwd = PASSWD.replace(":1000:1000:", ":1000:4:");
-        assert!(!private_with(NSSWITCH, &passwd, "adm:x:4:\n", 4));
+    fn only_the_users_own_group_is_private() {
+        let files = "passwd: files\ngroup: files\n";
+        let guest = format!("{PASSWD}guest:x:1002:1000::/home/guest:/bin/sh\n");
+        let rows: [(&str, &str, String, String, u32, bool); 12] = [
+            (
+                "own group",
+                NSSWITCH,
+                PASSWD.into(),
+                GROUP.into(),
+                1000,
+                true,
+            ),
+            (
+                "own and root members",
+                files,
+                PASSWD.into(),
+                GROUP.replace("alex:x:1000:", "alex:x:1000:alex,root"),
+                1000,
+                true,
+            ),
+            (
+                "another member",
+                NSSWITCH,
+                PASSWD.into(),
+                GROUP.replace("alex:x:1000:", "alex:x:1000:sam"),
+                1000,
+                false,
+            ),
+            (
+                "another name for the id",
+                NSSWITCH,
+                PASSWD.into(),
+                format!("{GROUP}shared:x:1000:sam\n"),
+                1000,
+                false,
+            ),
+            (
+                "another account's primary group",
+                NSSWITCH,
+                guest,
+                GROUP.into(),
+                1000,
+                false,
+            ),
+            (
+                "shared group",
+                NSSWITCH,
+                PASSWD.into(),
+                GROUP.into(),
+                4,
+                false,
+            ),
+            (
+                "another user's group",
+                NSSWITCH,
+                PASSWD.into(),
+                GROUP.into(),
+                1001,
+                false,
+            ),
+            (
+                "root's group",
+                NSSWITCH,
+                PASSWD.into(),
+                GROUP.into(),
+                0,
+                false,
+            ),
+            (
+                "primary group with another name",
+                NSSWITCH,
+                PASSWD.replace(":1000:1000:", ":1000:4:"),
+                "adm:x:4:\n".into(),
+                4,
+                false,
+            ),
+            (
+                "NIS passwd entry",
+                NSSWITCH,
+                format!("{PASSWD}+::::::\n"),
+                GROUP.into(),
+                1000,
+                false,
+            ),
+            (
+                "NIS group entry",
+                NSSWITCH,
+                PASSWD.into(),
+                format!("{GROUP}+:::\n"),
+                1000,
+                false,
+            ),
+            (
+                "unreadable passwd line",
+                NSSWITCH,
+                "alex:x:1000\n".into(),
+                GROUP.into(),
+                1000,
+                false,
+            ),
+        ];
+        for (name, nsswitch, passwd, group, gid, expected) in rows {
+            assert_eq!(
+                private_with(nsswitch, &passwd, &group, gid),
+                expected,
+                "{name}"
+            );
+        }
+        let root = Root::new(NSSWITCH, PASSWD, GROUP);
+        std::fs::remove_file(root.0.join("etc/nsswitch.conf")).unwrap();
+        assert!(!private(&root.0, 1000, 1000), "missing nsswitch.conf");
     }
 
     #[test]
@@ -247,26 +323,6 @@ mod tests {
         ] {
             assert!(!private_with(nsswitch, PASSWD, GROUP, 1000), "{nsswitch}");
         }
-    }
-
-    #[test]
-    fn refuses_unreadable_or_nis_account_files() {
-        assert!(!private_with(
-            NSSWITCH,
-            &format!("{PASSWD}+::::::\n"),
-            GROUP,
-            1000
-        ));
-        assert!(!private_with(
-            NSSWITCH,
-            PASSWD,
-            &format!("{GROUP}+:::\n"),
-            1000
-        ));
-        assert!(!private_with(NSSWITCH, "alex:x:1000\n", GROUP, 1000));
-        let root = Root::new(NSSWITCH, PASSWD, GROUP);
-        std::fs::remove_file(root.0.join("etc/nsswitch.conf")).unwrap();
-        assert!(!private(&root.0, 1000, 1000));
     }
 
     #[test]

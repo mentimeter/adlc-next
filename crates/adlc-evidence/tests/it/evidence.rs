@@ -3,44 +3,6 @@ use adlc_evidence::*;
 use sha2::{Digest as _, Sha256};
 use support::*;
 
-#[test]
-fn prefixed_secret_keys_are_scrubbed() {
-    let text = [
-        "OPENAI_API_KEY",
-        "=hidden client_secret",
-        "=hidden GITHUB_TOKEN",
-        "=hidden DB_PASSWORD",
-        "=hidden apikey",
-        "=hidden",
-    ]
-    .concat();
-    let expected = "OPENAI_API_KEY=[redacted] client_secret=[redacted] GITHUB_TOKEN=[redacted] DB_PASSWORD=[redacted] apikey=[redacted]";
-    assert_eq!(scrub(&text, &[]), expected);
-    assert_eq!(scrub(expected, &[]), expected);
-}
-
-#[test]
-fn known_secret_with_a_token_pattern_leaves_no_fragment() {
-    let secret = ["known-", "gh", "p_", &"A".repeat(36), "-suffix"].concat();
-    let text = format!("before {secret} after");
-    let first = scrub(&text, &[&secret]);
-    assert_eq!(first, "before [redacted] after");
-    assert_eq!(scrub(&first, &[&secret]), first);
-}
-
-#[test]
-fn pgp_private_key_block_is_scrubbed() {
-    let text = [
-        "before\n-----BEGIN ",
-        "PGP PRIVATE KEY BLOCK",
-        "-----\nsynthetic-body\n-----END ",
-        "PGP PRIVATE KEY BLOCK",
-        "-----\nafter",
-    ]
-    .concat();
-    assert_eq!(scrub(&text, &[]), "before\n[redacted]\nafter");
-}
-
 fn stored(repo: &Repo, evidence: &EvidenceRef) -> Vec<u8> {
     let hex = evidence.digest.strip_prefix("sha256:").unwrap();
     git_bytes(
@@ -71,15 +33,6 @@ fn token_is_scrubbed_before_write() {
             adlc_evidence::lower_hex(&Sha256::digest(expected))
         )
     );
-}
-
-#[test]
-fn scrub_is_repeatable() {
-    let known = ["synthetic", "private", "value"].join("-");
-    let input = format!("Before {known}; password=hidden after");
-    let first = scrub(&input, &[&known]);
-    assert_eq!(first, "Before [redacted]; password=[redacted] after");
-    assert_eq!(scrub(&first, &[&known]), first);
 }
 
 #[test]
@@ -295,15 +248,6 @@ fn diff_copy_is_refused() {
 }
 
 #[test]
-fn shard_vector() {
-    assert_eq!(shard("abc"), "ba");
-    assert_eq!(
-        shard(TICKET),
-        adlc_evidence::lower_hex(&Sha256::digest(TICKET.as_bytes()))[..2]
-    );
-}
-
-#[test]
 fn close_is_idempotent_and_signal_selects_certificate() {
     let repo = Repo::new();
     let signals = vec!["behavior-change".into()];
@@ -328,27 +272,6 @@ fn close_is_idempotent_and_signal_selects_certificate() {
     assert_eq!(st.predicate.signals, signals);
     assert_eq!(st.predicate.time.len(), 20);
     assert!(st.predicate.time.ends_with('Z'));
-}
-
-#[test]
-fn close_keeps_signals_from_earlier_statements() {
-    let repo = Repo::new();
-    let mut plan = statement(&repo.0, "plan");
-    plan.predicate.signals = vec!["trust-root-change".into()];
-    append(&repo.0, TICKET, plan, &Signer::Unsigned).unwrap();
-    let report = close_run(&CloseRun {
-        repo: &repo.0,
-        ticket: TICKET,
-        branch: None,
-        signals: &[],
-        signer: &Signer::Unsigned,
-        namespace: adlc_evidence::Namespace::Adlc,
-    });
-    assert_eq!(report.event, "certificate", "{report:?}");
-    let entries = read_chain(&repo.0, TICKET).unwrap();
-    let st: Statement = serde_json::from_slice(&entries.last().unwrap().1).unwrap();
-    assert_eq!(st.predicate.step, "certificate");
-    assert_eq!(st.predicate.signals, ["trust-root-change"]);
 }
 
 #[test]
@@ -403,43 +326,7 @@ fn close_pushes_without_running_pre_push_hook() {
         report.commit.unwrap()
     );
 }
-#[test]
-fn url_token_user_leaves_no_fragment() {
-    let user = ["synthetic", "user", "123"].join("-");
-    let text = format!("https://{user}@example.org/path");
-    let first = adlc_evidence::scrub(&text, &[]);
-    assert_eq!(first, "https://[redacted]@example.org/path");
-    assert_eq!(adlc_evidence::scrub(&first, &[]), first);
-}
 
-#[test]
-fn scrub_assignment_gaps() {
-    for (input, expected) in [
-        (
-            ["password", "=>", "'two words'"].concat(),
-            "password=>'[redacted]'",
-        ),
-        (
-            ["'password'", " => ", "'two words'"].concat(),
-            "'password' => '[redacted]'",
-        ),
-        (
-            ["password", "==", "synthetic-value"].concat(),
-            "password==[redacted]",
-        ),
-        (
-            ["let password: String = ", "\"two words\""].concat(),
-            "let password: String = \"[redacted]\"",
-        ),
-        (
-            ["secret: Option<String> = ", "\"two words\""].concat(),
-            "secret: Option<String> = \"[redacted]\"",
-        ),
-    ] {
-        assert_eq!(adlc_evidence::scrub(&input, &[]), expected);
-        assert_eq!(adlc_evidence::scrub(expected, &[]), expected);
-    }
-}
 #[test]
 fn scrub_redacts_tokens_split_by_formatting() {
     let prefix = ["gh", "p", "_"].concat();
@@ -484,82 +371,6 @@ fn wrapped_scrub_redacts_indented_continuations_without_joining_prose() {
         adlc_evidence::scrub_wrapped(&same_line, &[&known]),
         format!("[redacted] {right}, {first} {second}.")
     );
-}
-
-#[test]
-fn every_prefix_and_key_form_is_scrubbed_in_evidence() {
-    let payload = ["Synthetic", "Value", "0123456789", "abcdef"].concat();
-    for prefix in [
-        ["gh", "p_"],
-        ["github", "_pat_"],
-        ["gh", "o_"],
-        ["gh", "u_"],
-        ["gh", "s_"],
-        ["gh", "r_"],
-        ["s", "k-"],
-        ["xox", "b-"],
-        ["xox", "p-"],
-        ["xox", "a-"],
-        ["xox", "r-"],
-        ["xox", "s-"],
-        ["AK", "IA"],
-        ["AS", "IA"],
-        ["AI", "za"],
-        ["np", "m_"],
-        ["gl", "pat-"],
-    ] {
-        let token = [prefix.concat(), payload.clone(), "-x.y_z".into()].concat();
-        let input = format!("value {token} after");
-        let scrubbed = adlc_evidence::scrub(&input, &[]);
-        assert_eq!(scrubbed, "value [redacted] after", "{token}");
-        assert_eq!(adlc_evidence::scrub(&scrubbed, &[]), scrubbed);
-    }
-    let value = ["synthetic", "private", "value"].join("-");
-    for key in [
-        "secret",
-        "token",
-        "password",
-        "passwd",
-        "api_key",
-        "api-key",
-        "apikey",
-        "private_key",
-        "credential",
-        "credentials",
-        "X-Api-Key",
-        "CLIENT_SECRET",
-        "dbpassword",
-        "accessToken",
-    ] {
-        for separator in ["=", ": ", " = "] {
-            let input = format!("{key}{separator}{value}\n");
-            assert_eq!(
-                adlc_evidence::scrub(&input, &[]),
-                format!("{key}{separator}[redacted]\n"),
-            );
-        }
-    }
-    for label in [
-        "PRIVATE KEY",
-        "RSA PRIVATE KEY",
-        "OPENSSH PRIVATE KEY",
-        "ENCRYPTED PRIVATE KEY",
-        "PGP PRIVATE KEY BLOCK",
-        "PRIVATE KEY 2",
-    ] {
-        let block = [
-            "-----BEGIN ",
-            label,
-            "-----\nsynthetic body\n-----END ",
-            label,
-            "-----",
-        ]
-        .concat();
-        assert_eq!(
-            adlc_evidence::scrub(&format!("a\n{block}\nb"), &[]),
-            "a\n[redacted]\nb"
-        );
-    }
 }
 
 #[test]

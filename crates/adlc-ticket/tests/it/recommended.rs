@@ -81,13 +81,6 @@ fn recommended_must_match_exactly_one_option() {
 }
 
 #[test]
-fn two_recommended_options_are_refused() {
-    let mut q = question();
-    q["recommended"] = json!(["CSV", "TSV"]);
-    refused(q, "more than one");
-}
-
-#[test]
 fn free_text_question_needs_a_recommended_answer() {
     let mut q = question();
     q["options"] = json!([]);

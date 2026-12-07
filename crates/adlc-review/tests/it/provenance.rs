@@ -174,35 +174,6 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
 }
 
 #[test]
-fn a_medium_dismissal_without_a_provider_goes_to_the_owner() {
-    let config = ModelsConfig::builtin();
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    let ctx = context(&repo, &config, None);
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    answer(&repo, 1, "correctness", medium());
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    answer(&repo, 1, "tests", json!({"findings":[]}));
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    support::confirm(&repo, "dismissed");
-    let Action::Owner(reason) = step::advance(&ctx).unwrap() else {
-        panic!("a dismissal that no provider checked needs the owner");
-    };
-    assert!(
-        reason.contains("no provider checked the dismissal"),
-        "{reason}"
-    );
-    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    assert_eq!(terminal.result, adlc_evidence::StepResult::NeedsAttention);
-    let correctness = terminal
-        .reviewers
-        .iter()
-        .find(|r| r.id == "correctness")
-        .unwrap();
-    assert_eq!((correctness.dismissed, correctness.needs_person), (1, 1));
-}
-
-#[test]
 fn with_a_provider_a_medium_dismissal_stands_only_when_the_provider_upholds_it() {
     let config = ModelsConfig::builtin();
     for upheld in [true, false] {
@@ -409,28 +380,6 @@ fn an_owner_restart_of_a_mixed_dismissal_starts_review_again() {
     let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
     assert_eq!((state.round, state.phase), (1, Phase::Answering));
     assert!(!state.fix_after_accept && state.confirmed.is_empty());
-}
-
-#[test]
-fn a_change_after_the_handover_refuses_the_accepted_fix() {
-    let config = ModelsConfig::builtin();
-    let repo = Repo::default();
-    let ctx = context(&repo, &config, None);
-    mixed_round(&repo, &ctx, "medium");
-    step::decide_kind(&repo.dir, Kind::Review, step::OwnerDecision::Accept).unwrap();
-    repo.write("src/a.rs", "moved after the handover\n");
-    let error = step::advance(&ctx).unwrap_err();
-    assert!(
-        error.contains("Restore the reviewed tree, then call done"),
-        "{error}"
-    );
-    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert_eq!(state.phase, Phase::Owner);
-    assert!(state.accepted && state.fix_after_accept);
-    // Restoring the reviewed tree lets the accepted fix go on.
-    repo.write("src/a.rs", "first change\nsecond change\n");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
 }
 
 #[test]

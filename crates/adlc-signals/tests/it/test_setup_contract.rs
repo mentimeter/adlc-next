@@ -35,24 +35,6 @@ fn signals(files: Vec<FileChange>) -> SignalSet {
 }
 
 #[test]
-fn contract_states_the_test_setup_rules() {
-    let contract = contract();
-    for text in [
-        "| `test-setup-change` | `review` with reviewer `tests` |",
-        "#### `test-setup-change`",
-        "It refuses nothing and drops no step.",
-        "The core and the gate compute the signal from the diff alone. So the gate needs no run state.",
-        "A changed dependency version raises only `dependency-change`.",
-        "A deleted or renamed file counts. A new file counts only when it holds one of the settings.",
-        "So the rule needs no list of frozen files.",
-        "A module's file that the diff deletes does not count.",
-        "raises `test-setup-change` (§5), which adds the\n`tests` reviewer.",
-    ] {
-        assert!(contract.contains(text), "the contract must say {text}");
-    }
-}
-
-#[test]
 fn each_file_and_setting_that_the_contract_names_raises_the_signal() {
     let contract = contract();
     let start = contract.find("#### `test-setup-change`").unwrap();

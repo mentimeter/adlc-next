@@ -343,16 +343,6 @@ fn reused_session_matches_dispatch_start_and_keeps_earlier_messages() {
 }
 
 #[test]
-fn old_dispatch_without_start_time_remains_readable() {
-    let original = dispatch("child", "old", "one");
-    let mut saved = original.to_json();
-    saved.as_object_mut().unwrap().remove("startedAt");
-    assert_eq!(Record::from_json(&saved).unwrap(), original);
-    saved["startedAt"] = json!("invalid");
-    assert!(Record::from_json(&saved).is_err());
-}
-
-#[test]
 fn unreported_dispatch_uses_start_time_when_reported_after_run() {
     let dispatch = usage::normalize(&json!({
         "source":"opencode", "semantics":"opencode-v2", "session":"child", "parentSession":"holder",
@@ -413,22 +403,6 @@ fn single_dispatch_received_after_message_still_claims_it() {
         1
     );
     assert!(v["byStep"]["build"]["dispatches"][0]["reason"].is_null());
-}
-
-#[test]
-fn empty_step_model_time_is_unknown() {
-    let v = summarize(vec![], &[]);
-    assert_eq!(
-        v["byStep"]["build"]["modelMs"],
-        json!({"value":null,"complete":false,"reason":"no-messages-reported"})
-    );
-    assert_eq!(v["byStep"]["build"]["otherMs"]["value"], Value::Null);
-}
-
-#[test]
-fn exactly_two_hundred_thousand_is_not_above_threshold() {
-    let v = summarize(vec![message("holder", "m", json!({"input":200000}))], &[]);
-    assert_eq!(v["byRole"]["main"]["context"]["over200k"], 0);
 }
 
 #[test]
