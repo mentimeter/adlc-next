@@ -189,7 +189,7 @@ Rules for these fields:
 - The published ticket schema defines the shape.
 - The planner cannot add, change or remove `existingWork`. The core restores its own value before it checks the draft.
 
-The [ticket scenarios](../crates/adlc-ticket/tests/existing_work.rs) pin its shape and approval binding.
+The [ticket scenarios](../crates/adlc-ticket/tests/it/existing_work.rs) pin its shape and approval binding.
 
 #### The ticket seal
 
@@ -305,7 +305,7 @@ could approve text that they did not see.
 - One problem names each such line and the characters on it as `U+XXXX`.
 - The pull request gate applies the same rule to the spec that the plan approval covers (§10).
 
-The [spec test](../crates/adlc-ticket/tests/spec.rs) `every_group_of_hidden_characters_is_refused_above_the_line`
+The [spec test](../crates/adlc-ticket/tests/it/spec.rs) `every_group_of_hidden_characters_is_refused_above_the_line`
 covers each group.
 
 #### Docs changes
@@ -533,9 +533,9 @@ change under `Tests`.
 - Mutation verifies that seal before it reads `tests.required`.
 - Verified run evidence may add a later test requirement. It never waives the sealed one.
 - The conformance checks are `tests_fields_are_covered_by_the_approval_digest` and
-  `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/approval.rs),
+  `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs),
   `chat_prompt_shows_the_tests_fields` in [`approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs),
-  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+  `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and
   `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
   [`mutation_pack.rs`](../crates/adlc-packs/tests/it/mutation_pack.rs).
 
@@ -562,7 +562,7 @@ How the tool treats an approval with a schema 2 digest:
 - [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
   `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
   `a_schema_2_request_approves_nothing_and_shows_what_changed` in
-  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
+  [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs).
 
 #### Checks freeze at approval
 
@@ -620,7 +620,7 @@ If the plan changes the expected behavior of an existing test, the planner lists
 - This section requires plan approval, even if no other rule asks for it. The approval covers the nested items too.
 - The approval covers each test file named on an entry's first line, and no other test file.
 
-The checks in [`spec.rs`](../crates/adlc-ticket/tests/spec.rs) cover the entry and sub-list rules.
+The checks in [`spec.rs`](../crates/adlc-ticket/tests/it/spec.rs) cover the entry and sub-list rules.
 
 The planner predicts these changes instead of leaving them for `build` to find:
 
@@ -1357,7 +1357,7 @@ The `signals.tsc.*` vectors in `conformance/vectors/signals/rules.jsonl` pin the
 [test_setup.rs](../crates/adlc-signals/src/rules/test_setup.rs) holds the rule and its unit tests. The other pinning
 tests are these:
 
-- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/test_setup_contract.rs);
+- the tests in [`test_setup_contract.rs`](../crates/adlc-signals/tests/it/test_setup_contract.rs);
 - `a_test_runner_config_change_gets_the_tests_reviewer` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs);
 - `test_setup_change_comes_from_the_commits_alone` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
@@ -1393,7 +1393,7 @@ A file is binary when one side holds a NUL byte or bytes that are not UTF-8. The
 
 The pinning tests are `binary_bytes_do_not_hide_the_text_of_a_code_file` and
 `one_byte_that_is_not_utf8_does_not_hide_the_text_of_a_text_file` in
-[`git_diff.rs`](../crates/adlc-signals/tests/git_diff.rs).
+[`git_diff.rs`](../crates/adlc-signals/tests/it/git_diff.rs).
 
 #### Run fields during planning
 
@@ -2701,7 +2701,7 @@ The pinning tests are:
 - `no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit`,
   `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` and
   `a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call` in
-  [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs),
+  [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs),
 - `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` and
   `mutation_stall_after_mutants_leaves_the_step_pending_without_freezing` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
@@ -2768,7 +2768,7 @@ start on its tests while the other mutants run. stdout keeps only the JSON verdi
 - A call that the budget cuts has already printed the survivors that it found before the cut.
 
 The pinning tests are `each_survivor_is_reported_when_it_is_decided_before_the_pass_ends` and
-`a_cut_mutant_is_not_reported` in [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs), and
+`a_cut_mutant_is_not_reported` in [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs), and
 `survivors_are_printed_as_found_and_match_the_refusal` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
@@ -2826,7 +2826,7 @@ So a call whose switched build decides every mutant runs no classic baseline. Th
 `the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant` in
 [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
 `a_classic_mutant_gets_the_limit_that_before_classic_sets` in
-[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
+[`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
 
 #### Mutation: saved baselines
 
@@ -2958,7 +2958,7 @@ as `invalid` ones, have no `syntaxCheck` field.
 A `fail` also holds `syntaxCheck.reason`. It is the first non-empty output line of the check without colour codes, cut to
 200 characters. A check that timed out has the reason `timed out`. Other statuses have no `reason`. A resumed `done` call
 keeps the saved value. `syntax_check_is_recorded_for_each_mutant_that_ran` in
-[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs) and the
+[`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs) and the
 [`syntax-check-recorded-per-mutant` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pin this.
 
 The core counts `unviable` separately, not as a fault that tests caught. Only unexplained survivors block a completed
@@ -3598,9 +3598,9 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   mutation step.
 - `each_mutant_stands_behind_its_own_switch_and_nested_nodes_nest`, `a_switch_that_does_not_parse_is_left_out` and
   `a_template_needs_its_placeholders_and_a_wrap_capture` in
-  [`switched.rs`](../crates/adlc-mutator/tests/switched.rs).
+  [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs).
 - `a_switched_mutant_is_decided_without_a_write_to_the_source` in
-  [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
+  [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
 - `typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them`,
   `typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way` and
   `typescript_switched_and_classic_paths_give_the_same_verdicts` in
@@ -4098,7 +4098,7 @@ The pinning tests are:
 
 - `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
   `code_lines_leave_out_attributes_declarations_and_signatures` in
-  [`statements.rs`](../crates/adlc-mutator/tests/statements.rs),
+  [`statements.rs`](../crates/adlc-mutator/tests/it/statements.rs),
 - `mutation_with_changed_code_but_no_mutant_reports_not_run` and
   `mutation_with_only_a_changed_comment_passes_without_not_run` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
@@ -4257,7 +4257,7 @@ A handover for a dismissal can leave confirmed findings of the same round unfixe
 - If the tree changed after the handover, `done` refuses. The next action is to restore the reviewed tree.
 
 The pinning tests are `an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer` in
-[`provenance.rs`](../crates/adlc-review/tests/provenance.rs) and
+[`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs) and
 `owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer` in
 [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
@@ -4283,7 +4283,7 @@ The verifier gives one verdict under the merged finding's id. The core records a
 `merged`, with `mergedInto` set to the judged id. The fixer gets the merged finding with its `merged` list. A later
 round re-runs each reviewer that raised a confirmed finding, including the reviewers in `merged`. The pinning test is
 `identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart` in
-[`duplicates.rs`](../crates/adlc-review/tests/duplicates.rs).
+[`duplicates.rs`](../crates/adlc-review/tests/it/duplicates.rs).
 
 #### Review: verifier verdicts
 
@@ -4304,7 +4304,7 @@ The core adds `providerCheck` to the recorded verdict of each dismissal that a p
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
 verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
-`verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/round.rs).
+`verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: choosing reviewers
 
@@ -4336,7 +4336,7 @@ When a fix changes a listed test or a possible moved destination, the `tests` re
 even if it raised no confirmed findings.
 
 The pinning test is `a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses` in
-[`provenance.rs`](../crates/adlc-review/tests/provenance.rs).
+[`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs).
 
 #### Review: the later-round packet
 
@@ -4383,7 +4383,7 @@ a file is a binary stub, a generated-file stub, a mode-only change or an empty f
 The lint of the packet (§11.3, "Lint in the review packet") still reads the changed lines of a file that shows a
 binary stub.
 
-The pinning tests are in [`binary_files.rs`](../crates/adlc-review/tests/binary_files.rs).
+The pinning tests are in [`binary_files.rs`](../crates/adlc-review/tests/it/binary_files.rs).
 
 #### Review: the `tests` reviewer
 
@@ -4453,7 +4453,7 @@ statement before it. The list keeps only paths in `testNeighbors`, in path order
 The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
 `tests_reviewer_packet_lists_a_run_owned_test_extended_at_mutation` and
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: `mutationExplanations`
 
@@ -4471,7 +4471,7 @@ record, and nothing else. So the packet hash rebuilds from evidence.
 
 The checks are `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` and
 `a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: `flakyTests`
 
@@ -4485,7 +4485,7 @@ statement records (see "`build`: a failed test command"). The list is in chain o
 - The field is absent when no statement records a flaky pass, or when the core cannot read the chain or the evidence.
 
 The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: `unprovenTests`
 
@@ -4501,7 +4501,7 @@ An entry that equals the entry before it appears one time. The list keeps the la
 - The field is absent when no statement has such a record, or when the core cannot read the chain or the evidence.
 
 The check is `tests_reviewer_packet_names_frozen_tests_not_proven_at_build` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: evidence and packet hashes
 
@@ -4524,7 +4524,7 @@ The `tests` reviewer reads `## Outside states` against the diff. It flags:
 
 The `tests` reviewer flags a change that stops a test from running, or that lets it pass without a check of the
 behavior. Its instructions name the settings of `test-setup-change` (§5). The pinning test is
-`tests_prompt_flags_a_test_setup_change_that_stops_a_test` in [`round.rs`](../crates/adlc-review/tests/round.rs).
+`tests_prompt_flags_a_test_setup_change_that_stops_a_test` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: visual changes
 
@@ -4544,7 +4544,7 @@ Every reviewer's packet lists in `visualChanges` each shot of the run's `visual-
   explain.
 
 The checks are `the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes` and
-`a_packet_without_a_visual_check_has_no_visual_changes` in [`harness.rs`](../crates/adlc-review/tests/harness.rs).
+`a_packet_without_a_visual_check_has_no_visual_changes` in [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### Review: routes for reviewers
 
@@ -4607,7 +4607,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 - The verifier does not check low findings. They are follow-ups for the owner.
 - A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
 
-The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/provenance.rs). They include
+The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs). They include
 `keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
 [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
@@ -15297,7 +15297,7 @@ container is reclaimed.
 - **Time.** Before the push, the core sends the publication time limit, as for evidence publication.
 
 The pinning tests are in [`run_branch_push.rs`](../crates/adlc-core/tests/it/run_branch_push.rs) and in
-[`publication_probe.rs`](../crates/adlc-evidence/tests/publication_probe.rs).
+[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs).
 
 ### 9.2 A statement
 
@@ -15404,7 +15404,7 @@ certificate.
 - A chain must be all eval or all real. Append and chain checks refuse mixed chains.
 - A reader that does not know the field rejects it as noncanonical. So it fails closed.
 
-[Eval evidence tests](../crates/adlc-evidence/tests/eval.rs) and `statements.eval-*` vectors cover this boundary.
+[Eval evidence tests](../crates/adlc-evidence/tests/it/eval.rs) and `statements.eval-*` vectors cover this boundary.
 
 #### Subject and patch id
 
@@ -16553,13 +16553,13 @@ When the team rule text differs between the base and head of the pull request, t
 
 - The gate checks only the latest passing statement of the two steps. A step counts only when its latest statement
   passes. An eval on an earlier statement does not count. The conformance check is
-  `only_the_latest_review_eval_counts_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and the
+  `only_the_latest_review_eval_counts_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and the
   [review eval vectors](../conformance/vectors/gate/review-eval.jsonl) pin the rule.
 - The evidence must be exactly one `adlc.review-eval/1` report in the evidence ref. Its `head` is the statement's tree,
   and its `outcome` is `pass` or `warn`.
 - The team rule text at the statement's commit must equal the text at the head. An eval of earlier rule text does not
   count. Rule text that the gate cannot read counts as changed. The conformance check is
-  `a_review_eval_of_earlier_team_rules_does_not_count_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+  `a_review_eval_of_earlier_team_rules_does_not_count_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 - Without one, the gate reports a `review-eval-missing` finding. Under `warn` it is a warning in the comment; under
   `enforce` the check fails.
 - When the chain has no passing `review` or `second-opinion` statement at all, the gate reports that too.
@@ -16572,7 +16572,7 @@ failed test files, the test command and the rerun command. The line says that it
 The gate reads the `flaky-test` evidence of each passing `build` and `static-checks` statement. Each entry must be
 present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
 the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
-`flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+`flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Frozen tests not proven
 
@@ -16583,7 +16583,7 @@ files, with the count of the others. The line says that only the exit code shows
 The gate reads the `unproven-tests` evidence of each passing `build` and `static-checks` statement. Each entry must be
 present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
 the gate reports a finding. The checks are `gate_comment_names_frozen_tests_not_proven_at_build` and
-`unproven_tests_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+`unproven_tests_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Eval chains
 
@@ -16613,7 +16613,7 @@ Successful eval checking:
   the eval policy is not `approve`.
 
 The core refuses to start a minimal eval run (§7.5). The flag changes nothing for real `--chain` checks. See the
-[verify tests](../crates/adlc-core/tests/it/verify.rs) and [gate tests](../crates/adlc-gate/tests/gate.rs).
+[verify tests](../crates/adlc-core/tests/it/verify.rs) and [gate tests](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Express approvals
 
@@ -16679,7 +16679,7 @@ The bot account rule (gate.botAccounts) did not apply: <reason>. The normal rule
 
 The gate reads the host facts through [`Comments::pull_request`](../crates/adlc-gate/src/comment.rs). A host that
 cannot report them keeps the normal rules. The rule is in [`bots.rs`](../crates/adlc-gate/src/bots.rs). The
-[bot account tests](../crates/adlc-gate/tests/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
+[bot account tests](../crates/adlc-gate/tests/it/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
 another signal, a trust-root path, a commit by a person and a list in the pull request's config.
 
 #### Human gate decisions
@@ -16749,7 +16749,7 @@ no remote approval and no remote reopen relies on no statement time, so these bo
 - The 5 minutes allow for clocks that differ between machines.
 - The 30 days allow for a run that waits for a person before its pull request exists.
 - These bounds do not prove the time. The limit that remains is in §8, L12.
-- The [gate tests](../crates/adlc-gate/tests/gate.rs)
+- The [gate tests](../crates/adlc-gate/tests/it/gate.rs)
   `a_back_dated_closing_statement_does_not_revive_an_expired_grant_contract`,
   `a_grant_holds_only_with_statement_times_that_the_gate_can_place_contract`,
   `a_remote_approval_holds_only_with_statement_times_that_the_gate_can_place_contract` and
@@ -16780,7 +16780,7 @@ not hold, or a grant that does not name its gate, is also a violation. The base'
 the `paths` caps apply before the grant, so a grant never opens a gate that the base keeps at `person`. A standing
 grant's `personalLevel` raises a gate to `grant` at most, within the same caps.
 
-The [gate tests](../crates/adlc-gate/tests/gate.rs) cover these rules.
+The [gate tests](../crates/adlc-gate/tests/it/gate.rs) cover these rules.
 `a_terminal_grant_holds_only_within_30_days_and_from_its_issue_time_contract` covers the issue time and the length of a
 terminal grant.
 
@@ -16812,7 +16812,7 @@ when agents run on machines that hold a signer that the host accepts as a person
 An approval that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 statement and the reason, and ends with "A person must approve the plan in a new run." The statement commit's own
 signature is judged as for any statement (§9.3). The
-[gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_approval_signed_by_a_listed_key_certifies_contract` and
+[gate tests](../crates/adlc-gate/tests/it/gate.rs) `a_remote_approval_signed_by_a_listed_key_certifies_contract` and
 `a_forged_replayed_or_misbound_remote_approval_fails_contract`,
 `a_remote_approval_outside_its_time_window_fails_contract`,
 `a_remote_approval_covers_only_the_gated_signals_that_it_signs_contract` and
@@ -16838,7 +16838,7 @@ finding names the statement and `humanGates.promptApproval`.
   guard does not see, such as one left running from an earlier step, can run the hooks with a forged input and get a
   `prompt` approval (§8, "Plan approval through the prompt"). Under Claude Code, the agent has no other way to sign a
   plan approval, so the opt-in gives that process a route. Allow prompt approvals only where that risk is acceptable.
-- The [gate test](../crates/adlc-gate/tests/gate.rs)
+- The [gate test](../crates/adlc-gate/tests/it/gate.rs)
   `a_prompt_approval_holds_only_where_the_trusted_base_allows_it_contract` covers these rules.
 
 #### Delegated run signers
@@ -16903,7 +16903,7 @@ Otherwise the statement keeps the outcome that rules 1 to 5 give.
 The [delegated signer vectors](../conformance/vectors/signing/delegated-signer.jsonl) pin these rules. They also pin
 a statement that another key than the delegated one signed, and the opt-in in the trusted base config and in the
 organisation policy. A file whose signing settings do not parse is a config error, never a file that is silent. The
-[gate tests](../crates/adlc-gate/tests/gate.rs)
+[gate tests](../crates/adlc-gate/tests/it/gate.rs)
 `a_cloud_chain_under_an_owner_delegated_run_signer_certifies_contract` and
 `a_cloud_chain_without_a_holding_delegation_stays_evidence_only_contract` cover a certified chain and the chains
 that stay evidence only. The gate tests
@@ -16974,7 +16974,7 @@ name the earlier closing statement.
 
 The [countersignature vectors](../conformance/vectors/gate/countersign.jsonl) pin these rules: the setting off, in
 the base config and in the organisation policy, a countersignature that holds, and each refusal. The
-[gate tests](../crates/adlc-gate/tests/gate.rs) `owner_countersignature_vectors_pass_contract` and
+[gate tests](../crates/adlc-gate/tests/it/gate.rs) `owner_countersignature_vectors_pass_contract` and
 `a_holding_countersignature_is_named_in_the_status_comment_contract` run them. The `signing.remote-decision.countersign-*`
 vectors pin the decision file. The [remote decision test](../crates/adlc-core/tests/it/remote_decision.rs)
 `the_owner_countersigns_the_closing_statement_and_the_run_does_not_act_on_it` covers the owner's command and the run's
@@ -17003,7 +17003,7 @@ against the trusted base. The gate checks each such round:
 A round that does not hold is a violation. It fails the check in `warn` and in `enforce`. The finding names the
 statement and the reason, and ends with "The owner must reopen the run again." A round from the terminal or from a
 chat page has no `remote` record, and the gate judges its signature as for any person statement (§9.3). The
-[gate tests](../crates/adlc-gate/tests/gate.rs) `a_remote_reopen_signed_by_a_listed_key_certifies_contract` and
+[gate tests](../crates/adlc-gate/tests/it/gate.rs) `a_remote_reopen_signed_by_a_listed_key_certifies_contract` and
 `a_forged_replayed_or_misbound_remote_reopen_fails_contract`, and the end-to-end check
 `remote_reopen_binds_to_the_certificate_and_items_and_acts_once` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), cover these rules.
@@ -17034,7 +17034,7 @@ whose `refreeze` evidence has a `policy` record names ``the human gate policy's 
 in place of ``the owner's confirmation``.
 
 A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
-[gate tests](../crates/adlc-gate/tests/gate.rs) cover each case.
+[gate tests](../crates/adlc-gate/tests/it/gate.rs) cover each case.
 
 #### Approved checks
 
@@ -17082,12 +17082,12 @@ Approval schema adlc.approval/4 is newer than this gate; update adlc-next on the
 - The rules are [`plan_verdict`](../crates/adlc-ticket/src/approval.rs).
   [The approval evidence vectors](../conformance/vectors/signing/approval-evidence.jsonl) pin the old and the new
   evidence shapes. The check is `approval_evidence_vectors_contract` in
-  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
+  [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs).
 - The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract`,
   `a_tests_change_after_approval_fails_the_gate_contract`,
   `approval_evidence_that_names_its_schema_passes_contract`,
   `a_digest_of_another_schema_than_the_named_one_fails_contract` and
-  `a_newer_approval_schema_names_the_gate_update_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+  `a_newer_approval_schema_names_the_gate_update_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 The finding for changed checks is:
 
@@ -17104,7 +17104,7 @@ Plan approved before approvals recorded the Appendix checks; the gate did not co
 The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
 `a_check_changed_after_approval_fails_the_gate_contract`, `a_new_approval_without_approved_checks_fails_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
-`approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+`approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Signals after approval
 
@@ -17130,7 +17130,7 @@ The rule is in [`not_approved`](../crates/adlc-signals/src/steps.rs). The vector
 `an_approval_that_records_the_trust_root_change_passes_contract`,
 `a_sensitive_change_after_approval_fails_the_gate_contract`,
 `an_older_approval_does_not_cover_a_trust_root_change_contract` and
-`an_older_approval_still_passes_without_a_gated_signal_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
+`an_older_approval_still_passes_without_a_gated_signal_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and
 `late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
@@ -17164,11 +17164,11 @@ to a frozen file of the latest passing `test-first` only when all of these are t
 Any read problem counts as a change. A test that exists at the merge-base never qualifies. The pinning tests are
 `run_owned_test_grown_at_mutation_passes_verify`, `run_owned_test_with_a_changed_frozen_line_still_fails_verify`,
 `run_owned_test_grown_without_a_passing_mutation_still_fails_verify` and
-`base_test_grown_at_mutation_still_fails_verify` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+`base_test_grown_at_mutation_still_fails_verify` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 The pinning tests are `restored_frozen_test_still_fails`,
 `frozen_test_edit_on_side_branch_restored_before_merge_fails`, `side_branch_before_test_first_without_frozen_edits_passes`
-and `side_branch_that_writes_the_frozen_content_passes` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+and `side_branch_that_writes_the_frozen_content_passes` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Re-frozen tests
 
@@ -17211,7 +17211,7 @@ The reason is scrubbed and cut at 200 characters. The pinning tests are `only_la
 `a_later_test_first_without_refreeze_evidence_fails`, `refreeze_evidence_must_match_the_change` and
 `refreeze_evidence_cannot_cover_a_config_change` and
 `a_prompt_refreeze_holds_only_where_the_trusted_base_allows_it_contract` in
-[`gate.rs`](../crates/adlc-gate/tests/gate.rs).
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 The evidence is local run data, like other statement evidence. It shows that the core recorded the owner's
 confirmation, not that a person signed it.
@@ -17234,7 +17234,7 @@ The gate accepts such a `build` or `static-checks` statement only when all of th
 - No gitlink or `.adlc` symlink disables the run data exclusion in the `mutation` tree.
 
 In every other case, a different patch id stays a finding. The rule never applies to other steps. The pinning tests
-are in [`gate.rs`](../crates/adlc-gate/tests/gate.rs) and
+are in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) and
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs):
 
 - `test_added_after_build_passes_when_mutation_checked_final_tree`
@@ -17301,7 +17301,7 @@ Tests were not written first. The core proved them against the base (base-proof)
 - For `config-only-no-test`, the tests line says the owner approved no new test and no base test proof was made.
 - For other proofs, the tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
 
-[Gate scenarios](../crates/adlc-gate/tests/existing_work.rs) pin the derived report and rebase checks.
+[Gate scenarios](../crates/adlc-gate/tests/it/existing_work.rs) pin the derived report and rebase checks.
 #### Stacked pull requests
 
 A stacked pull request carries the commits of its parent run. After the parent is squash-merged and the child pull
@@ -17335,7 +17335,7 @@ The gate fails closed. Each case is a finding with a next action:
 The rebase example in the next action is `git rebase --onto main <parent branch>`. With one changed ticket, the gate
 judges that run as before and adds no line.
 
-[Stack vectors](../conformance/vectors/gate/stack.jsonl) pin the choice. [Gate scenarios](../crates/adlc-gate/tests/stack.rs)
+[Stack vectors](../conformance/vectors/gate/stack.jsonl) pin the choice. [Gate scenarios](../crates/adlc-gate/tests/it/stack.rs)
 pin the report.
 ## 11. Packs
 

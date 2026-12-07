@@ -38,15 +38,15 @@ fn contract_states_the_team_rules() {
     }
     for (path, test) in [
         (
-            "crates/adlc-review/tests/team_rules.rs",
+            "crates/adlc-review/tests/it/team_rules.rs",
             "fn team_rule_vectors_pass()",
         ),
         (
-            "crates/adlc-review/tests/team_rules.rs",
+            "crates/adlc-review/tests/it/team_rules.rs",
             "fn imports_over_the_byte_limit_are_skipped_with_a_notice()",
         ),
         (
-            "crates/adlc-review/tests/team_rules.rs",
+            "crates/adlc-review/tests/it/team_rules.rs",
             "fn roles_get_every_base_rule_file_and_never_the_working_tree()",
         ),
         (
@@ -62,7 +62,7 @@ fn contract_states_the_team_rules() {
             "fn blocked_reads_hold_every_secret_file_name_glob()",
         ),
         (
-            "crates/adlc-review/tests/team_rules.rs",
+            "crates/adlc-review/tests/it/team_rules.rs",
             "fn rule_control_vectors_pass()",
         ),
         (
@@ -70,7 +70,7 @@ fn contract_states_the_team_rules() {
             "fn no_control_lowers_or_drops_a_floor_finding()",
         ),
         (
-            "crates/adlc-review/tests/team_rules.rs",
+            "crates/adlc-review/tests/it/team_rules.rs",
             "fn newer_rules_on_the_default_branch_add_a_notice_and_never_apply()",
         ),
     ] {
@@ -200,15 +200,15 @@ fn contract_states_the_review_eval() {
     assert!(verb.contains("to 2.00 US dollars without it"));
     for (path, test) in [
         (
-            "crates/adlc-review/tests/review_eval.rs",
+            "crates/adlc-review/tests/it/review_eval.rs",
             "fn weakened_rules_that_drop_a_security_catch_block()",
         ),
         (
-            "crates/adlc-review/tests/review_eval.rs",
+            "crates/adlc-review/tests/it/review_eval.rs",
             "fn rules_and_examples_changed_together_need_the_owner_and_use_base_examples()",
         ),
         (
-            "crates/adlc-review/tests/review_eval.rs",
+            "crates/adlc-review/tests/it/review_eval.rs",
             "fn a_new_rule_without_a_caught_probe_blocks()",
         ),
         (
@@ -255,19 +255,19 @@ fn contract_states_the_review_eval_in_runs_and_the_gate() {
     assert!(contract.contains("A file that a base `REVIEW.md` imports"));
     for (path, test) in [
         (
-            "crates/adlc-gate/tests/gate.rs",
+            "crates/adlc-gate/tests/it/gate.rs",
             "fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review()",
         ),
         (
-            "crates/adlc-review/tests/review_eval.rs",
+            "crates/adlc-review/tests/it/review_eval.rs",
             "fn a_blocked_eval_in_a_run_goes_to_the_owner()",
         ),
         (
-            "crates/adlc-review/tests/review_eval.rs",
+            "crates/adlc-review/tests/it/review_eval.rs",
             "fn a_run_review_records_the_eval_of_a_rule_change()",
         ),
         (
-            "crates/adlc-review/tests/review_eval.rs",
+            "crates/adlc-review/tests/it/review_eval.rs",
             "fn a_capped_eval_in_a_run_refuses_and_names_the_cap_setting()",
         ),
     ] {
