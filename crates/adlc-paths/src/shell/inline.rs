@@ -248,7 +248,8 @@ fn single_argument(text: &str, from: usize) -> bool {
                     return argument;
                 }
             }
-            ',' | '=' if depth == 1 => return false,
+            // A keyword, a tuple, or a starred argument can hide a mode.
+            ',' | '=' | '*' if depth == 1 => return false,
             c if !c.is_whitespace() => argument = true,
             _ => {}
         }
@@ -273,11 +274,19 @@ pub(super) fn python_code_reads(code: &str) -> bool {
             let Some((module, _)) = rest.split_once(" import ") else {
                 return false;
             };
+            // `from sys import modules` hands out the module table without the `sys.` form.
+            if module.trim() == "sys" {
+                return false;
+            }
             vec![module.trim()]
         } else {
             continue;
         };
         imports += 1;
+        // An alias hides the name from the `sys` check below.
+        if statement.split_whitespace().any(|word| word == "as") {
+            return false;
+        }
         if !modules.iter().all(|module| PYTHON_MODULES.contains(module)) {
             return false;
         }
@@ -315,7 +324,7 @@ pub(super) fn python_code_reads(code: &str) -> bool {
             });
             let line_start = code[..*at].rfind(['\n', ';']).map_or(0, |i| i + 1);
             let prefix = code[line_start..*at].trim_start();
-            let in_import = prefix.starts_with("import ") || prefix.starts_with("from ");
+            let in_import = prefix.starts_with("import ");
             if !in_import && !attribute.is_some_and(|name| SYS_ATTRIBUTES.contains(&name)) {
                 return false;
             }
@@ -512,6 +521,13 @@ mod tests {
             "print(().__class__)",
             "import urllib.request",
             "import io",
+            "open(*['tests/frozen.rs', 'w']).write('x')",
+            "open(**{'file': 'a', 'mode': 'w'})",
+            "from sys import modules as m\nm['o'+'s'].remove('tests/frozen.rs')",
+            "from sys import modules\nmodules['os']",
+            "import sys as m\nm.modules",
+            "from re import sys as m\nm.modules",
+            "from re import sys\nsys.modules",
             "import sys\nmatch sys.stdin:\n    case object(buffer=object(raw=stream)):\n        print(type(stream))",
             "import sys;type(sys.stdout.buffer.raw)('a','wb')",
             "t=type\nt(1)",

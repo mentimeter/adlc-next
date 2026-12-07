@@ -864,7 +864,7 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
     let mut model = Model::new("tool-before-core-scratch");
     let session = "s-core-scratch";
     // The core makes the folder only for a governed session, so remove any earlier one.
-    let folder = adlc_core::core_scratch::folder(session).expect("a temp folder");
+    let folder = adlc_core::core_scratch::folder(session, &[]).expect("a temp folder");
     let _ = std::fs::remove_dir(&folder);
     let reply = tool_before(&mut model, session, None, "/nonexistent-elsewhere/x.md");
     assert_eq!(reply["decision"], "allow", "{reply}");
