@@ -630,7 +630,7 @@ impl Engine {
         // A harness that names no scratchpad gets the core's folder for the session, but
         // only when a run governs the session (contract section 8, "Agent notes").
         let core_pad = if scratchpad.is_none() && !runs.governing_runs().is_empty() {
-            crate::core_scratch::folder(session)
+            crate::core_scratch::folder(session, &[&repo.top, &repo.common_dir])
         } else {
             None
         };

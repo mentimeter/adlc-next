@@ -2449,9 +2449,11 @@ pub(crate) fn read_only_programs_with(
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
         return false;
     };
+    // After a leading `cd`, a `git -C` folder would be read from the new folder, not the root
+    // that the check uses. So the later commands get no `-C` folder.
+    let moved = leading_cd && commands.first().is_some_and(|cmd| cd_inside(cmd, root));
     commands.iter().enumerate().all(|(index, cmd)| {
-        (leading_cd && index == 0 && cd_inside(cmd, root))
-            || planning_command_reads(&cmd.words, scratchpad, root)
+        (moved && index == 0) || planning_command_reads(&cmd.words, scratchpad, root, moved)
     })
 }
 
@@ -2466,11 +2468,13 @@ fn inside_folder(word: &Word, root: Option<&str>) -> bool {
         && root.is_none_or(|root| folder_in_repository(root, &word.text))
 }
 
-fn planning_git_read(words: &[Word], root: Option<&str>) -> bool {
+fn planning_git_read(words: &[Word], root: Option<&str>, moved: bool) -> bool {
     if words.iter().any(|word| word.literal().is_err()) {
         return false;
     }
     let mut i = 1;
+    // A second folder would be read from the first, and the check reads each from the root.
+    let mut folders = 0;
     while let Some(word) = words.get(i) {
         match word.text.as_str() {
             "-P" | "--no-pager" | "--no-optional-locks" => i += 1,
@@ -2481,9 +2485,11 @@ fn planning_git_read(words: &[Word], root: Option<&str>) -> bool {
                 i += 2;
             }
             "-C" if words.get(i + 1).is_some_and(|dir| {
-                matches!(dir.text.as_str(), "" | ".") || inside_folder(dir, root)
+                matches!(dir.text.as_str(), "" | ".")
+                    || (!moved && folders == 0 && inside_folder(dir, root))
             }) =>
             {
+                folders += usize::from(!matches!(words[i + 1].text.as_str(), "" | "."));
                 i += 2;
             }
             _ => break,

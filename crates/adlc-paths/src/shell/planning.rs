@@ -157,6 +157,7 @@ pub(super) fn planning_command_reads(
     words: &[Word],
     scratchpad: Option<&str>,
     root: Option<&str>,
+    moved: bool,
 ) -> bool {
     let assignments = words.iter().take_while(|word| word.assignment).count();
     if !words[..assignments].iter().all(safe_environment_assignment) {
@@ -177,7 +178,7 @@ pub(super) fn planning_command_reads(
         return true;
     }
     match name {
-        "git" => planning_git_read(rest, root),
+        "git" => planning_git_read(rest, root, moved),
         // These keep their own environment: no assignment reaches them.
         "adlc-next" => assignments == 0 && adlc_next_reads(args),
         "gh" => {
@@ -305,6 +306,8 @@ mod tests {
             "cd crates || ls",
             "cd crates && cd .. && ls",
             "cd crates && rm x",
+            "cd crates && git -C nested status",
+            "git -C crates -C nested status",
             "ls && cd crates && ls",
             "tee out.txt",
             "python3 -c 'print(1)'",
