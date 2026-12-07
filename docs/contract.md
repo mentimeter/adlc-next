@@ -4257,7 +4257,7 @@ A handover for a dismissal can leave confirmed findings of the same round unfixe
 - If the tree changed after the handover, `done` refuses. The next action is to restore the reviewed tree.
 
 The pinning tests are `an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer` in
-[`provenance.rs`](../crates/adlc-review/tests/provenance.rs) and
+[`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs) and
 `owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer` in
 [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
@@ -4283,7 +4283,7 @@ The verifier gives one verdict under the merged finding's id. The core records a
 `merged`, with `mergedInto` set to the judged id. The fixer gets the merged finding with its `merged` list. A later
 round re-runs each reviewer that raised a confirmed finding, including the reviewers in `merged`. The pinning test is
 `identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart` in
-[`duplicates.rs`](../crates/adlc-review/tests/duplicates.rs).
+[`duplicates.rs`](../crates/adlc-review/tests/it/duplicates.rs).
 
 #### Review: verifier verdicts
 
@@ -4304,7 +4304,7 @@ The core adds `providerCheck` to the recorded verdict of each dismissal that a p
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
 verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
-`verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/round.rs).
+`verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: choosing reviewers
 
@@ -4336,7 +4336,7 @@ When a fix changes a listed test or a possible moved destination, the `tests` re
 even if it raised no confirmed findings.
 
 The pinning test is `a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses` in
-[`provenance.rs`](../crates/adlc-review/tests/provenance.rs).
+[`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs).
 
 #### Review: the later-round packet
 
@@ -4383,7 +4383,7 @@ a file is a binary stub, a generated-file stub, a mode-only change or an empty f
 The lint of the packet (§11.3, "Lint in the review packet") still reads the changed lines of a file that shows a
 binary stub.
 
-The pinning tests are in [`binary_files.rs`](../crates/adlc-review/tests/binary_files.rs).
+The pinning tests are in [`binary_files.rs`](../crates/adlc-review/tests/it/binary_files.rs).
 
 #### Review: the `tests` reviewer
 
@@ -4453,7 +4453,7 @@ statement before it. The list keeps only paths in `testNeighbors`, in path order
 The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
 `tests_reviewer_packet_lists_a_run_owned_test_extended_at_mutation` and
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: `mutationExplanations`
 
@@ -4471,7 +4471,7 @@ record, and nothing else. So the packet hash rebuilds from evidence.
 
 The checks are `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` and
 `a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: `flakyTests`
 
@@ -4485,7 +4485,7 @@ statement records (see "`build`: a failed test command"). The list is in chain o
 - The field is absent when no statement records a flaky pass, or when the core cannot read the chain or the evidence.
 
 The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: `unprovenTests`
 
@@ -4501,7 +4501,7 @@ An entry that equals the entry before it appears one time. The list keeps the la
 - The field is absent when no statement has such a record, or when the core cannot read the chain or the evidence.
 
 The check is `tests_reviewer_packet_names_frozen_tests_not_proven_at_build` in
-[`harness.rs`](../crates/adlc-review/tests/harness.rs).
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: evidence and packet hashes
 
@@ -4524,7 +4524,7 @@ The `tests` reviewer reads `## Outside states` against the diff. It flags:
 
 The `tests` reviewer flags a change that stops a test from running, or that lets it pass without a check of the
 behavior. Its instructions name the settings of `test-setup-change` (§5). The pinning test is
-`tests_prompt_flags_a_test_setup_change_that_stops_a_test` in [`round.rs`](../crates/adlc-review/tests/round.rs).
+`tests_prompt_flags_a_test_setup_change_that_stops_a_test` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: visual changes
 
@@ -4544,7 +4544,7 @@ Every reviewer's packet lists in `visualChanges` each shot of the run's `visual-
   explain.
 
 The checks are `the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes` and
-`a_packet_without_a_visual_check_has_no_visual_changes` in [`harness.rs`](../crates/adlc-review/tests/harness.rs).
+`a_packet_without_a_visual_check_has_no_visual_changes` in [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### Review: routes for reviewers
 
@@ -4607,7 +4607,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 - The verifier does not check low findings. They are follow-ups for the owner.
 - A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
 
-The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/provenance.rs). They include
+The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs). They include
 `keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
 [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 

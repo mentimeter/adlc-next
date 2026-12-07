@@ -1,6 +1,6 @@
 //! External rule packs come from the run base only and are checked as a whole (contract
 //! §11.2, "External rule packs").
-mod support;
+use crate::support;
 use adlc_packs::external::{External, Loaded};
 use adlc_review::packet::Packet;
 use serde_json::{Value, json};

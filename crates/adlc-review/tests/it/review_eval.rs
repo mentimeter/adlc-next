@@ -1,6 +1,6 @@
 //! The review eval compares review with base and head team rules (contract
 //! §11.2, "Review eval"). A stand-in provider plays the reviewers.
-mod support;
+use crate::support;
 use adlc_models::{ModelReply, ModelRequest, ModelsConfig, Provider, ProviderError, Usage};
 use adlc_review::eval::{self, Eval, Options, Outcome};
 use serde_json::json;

@@ -1,5 +1,5 @@
 //! Team rules come from the run base only (contract §11.2, "Team rules").
-mod support;
+use crate::support;
 use adlc_review::packet::Packet;
 use serde_json::{Map, Value, json};
 use support::{RUN, Repo, git};
@@ -55,7 +55,7 @@ fn vector_repo(v: &Value) -> Option<Repo> {
 
 #[test]
 fn team_rule_vectors_pass() {
-    let vectors = include_str!("../../../conformance/vectors/review/team-rules.jsonl");
+    let vectors = include_str!("../../../../conformance/vectors/review/team-rules.jsonl");
     for line in vectors.lines() {
         let v: Value = serde_json::from_str(line).unwrap();
         let Some(repo) = vector_repo(&v) else {
@@ -147,7 +147,7 @@ fn roles_get_every_base_rule_file_and_never_the_working_tree() {
 #[test]
 fn rule_control_vectors_pass() {
     use adlc_review::{controls, findings::Finding};
-    let vectors = include_str!("../../../conformance/vectors/review/rule-controls.jsonl");
+    let vectors = include_str!("../../../../conformance/vectors/review/rule-controls.jsonl");
     for line in vectors.lines() {
         let v: Value = serde_json::from_str(line).unwrap();
         let guides = v["guides"]

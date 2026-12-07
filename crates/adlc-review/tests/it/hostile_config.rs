@@ -112,7 +112,7 @@ fn reexec(name: &str, top: &Path, markers: &Path) {
     )
     .unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("hostile_config::{name}"), "--nocapture"])
         .current_dir(top)
         .env("ADLC_HOSTILE_TOP", top)
         .env("ADLC_HOSTILE_MARKERS", markers)

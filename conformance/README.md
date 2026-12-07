@@ -35,9 +35,9 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Vectors | Command |
 |---|---|
 | Lint | `cargo test -p adlc-lint --test engine` |
-| Reviewer choice | `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass` |
-| Team rules | `cargo test -p adlc-review --test team_rules team_rule_vectors_pass` |
-| Rule controls | `cargo test -p adlc-review --test team_rules rule_control_vectors_pass` |
+| Reviewer choice | `cargo test -p adlc-review --test it choice::reviewer_choice_vectors_pass` |
+| Team rules | `cargo test -p adlc-review --test it team_rules::team_rule_vectors_pass` |
+| Rule controls | `cargo test -p adlc-review --test it team_rules::rule_control_vectors_pass` |
 | Team lint rules | `cargo test -p adlc-packs --test steps team_lint_vectors_pass` |
 | Dispatch, in process | `cargo test -p adlc-core --test it adapter_ops::dispatch_vectors` |
 | Dispatch, over Serve | `cargo test -p adlc-core --test it dispatch_vectors::` |
@@ -129,7 +129,7 @@ Many contract checks are scenarios in the crates, not vectors. Start here:
 | Stacked pull requests | 3, 10 | [`adlc-gate/tests/stack.rs`](../crates/adlc-gate/tests/stack.rs), [`adlc-ticket/tests/run_fields.rs`](../crates/adlc-ticket/tests/run_fields.rs) |
 | Spec and approval | 3, 4 | [`adlc-ticket/tests/spec.rs`](../crates/adlc-ticket/tests/spec.rs), [`adlc-ticket/tests/approval.rs`](../crates/adlc-ticket/tests/approval.rs), [`adlc-core/tests/it/approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs) |
 | Planning | 4, 6, 7.2 | [`adlc-core/tests/it/planning.rs`](../crates/adlc-core/tests/it/planning.rs), [`adlc-core/tests/it/run_hygiene_vectors.rs`](../crates/adlc-core/tests/it/run_hygiene_vectors.rs), [`adlc-core/tests/it/plan_hygiene_stages.rs`](../crates/adlc-core/tests/it/plan_hygiene_stages.rs), [`adlc-ticket/tests/decision_links.rs`](../crates/adlc-ticket/tests/decision_links.rs) |
-| Review rounds | 6 | [`adlc-review/tests/round.rs`](../crates/adlc-review/tests/round.rs), [`adlc-review/tests/harness.rs`](../crates/adlc-review/tests/harness.rs), [`adlc-core/tests/it/review.rs`](../crates/adlc-core/tests/it/review.rs) |
+| Review rounds | 6 | [`adlc-review/tests/it/round.rs`](../crates/adlc-review/tests/it/round.rs), [`adlc-review/tests/it/harness.rs`](../crates/adlc-review/tests/it/harness.rs), [`adlc-core/tests/it/review.rs`](../crates/adlc-core/tests/it/review.rs) |
 | Certificate and run branch | 6, 9.3 | [`adlc-core/tests/it/certificate.rs`](../crates/adlc-core/tests/it/certificate.rs), [`adlc-core/tests/it/full_lifecycle.rs`](../crates/adlc-core/tests/it/full_lifecycle.rs), [`adlc-evidence/tests/it/publication.rs`](../crates/adlc-evidence/tests/it/publication.rs) |
 | Patch id | 9.2 | [`adlc-evidence/tests/it/patch_id.rs`](../crates/adlc-evidence/tests/it/patch_id.rs), [`adlc-gate/tests/gate.rs`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/it/review_statements.rs`](../crates/adlc-core/tests/it/review_statements.rs) |
 | Commands for people | 7.1, 12, 13 | [`adlc-core/tests/it/init.rs`](../crates/adlc-core/tests/it/init.rs), [`adlc-core/tests/it/doctor.rs`](../crates/adlc-core/tests/it/doctor.rs), [`adlc-core/tests/it/opencode_lifecycle.rs`](../crates/adlc-core/tests/it/opencode_lifecycle.rs), [`adlc-core/tests/it/dashboard.rs`](../crates/adlc-core/tests/it/dashboard.rs), [`adlc-signals/tests/it/phases.rs`](../crates/adlc-signals/tests/it/phases.rs), [`adlc-core/tests/it/stop.rs`](../crates/adlc-core/tests/it/stop.rs), [`adlc-core/tests/it/cli.rs`](../crates/adlc-core/tests/it/cli.rs) |

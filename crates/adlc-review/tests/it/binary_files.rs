@@ -1,6 +1,6 @@
 //! A file that git would call binary stays visible to reviewers and can be cited
 //! (contract §6, "Review: files that git calls binary").
-mod support;
+use crate::support;
 use adlc_review::{findings, packet::Packet};
 use serde_json::json;
 use support::{RUN, Repo, git};

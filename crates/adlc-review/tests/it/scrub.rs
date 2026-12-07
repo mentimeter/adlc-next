@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_review::packet::Packet;
 use support::{RUN, Repo};
 #[test]
@@ -71,7 +71,7 @@ fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment()
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment",
+            "scrub::gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment",
         ])
         .env(CHILD, "1")
         .env(adlc_models::ApiKey::ENV, value)
@@ -360,7 +360,7 @@ fn every_credential_value_in_the_environment_is_scrubbed() {
     command
         .args([
             "--exact",
-            "every_credential_value_in_the_environment_is_scrubbed",
+            "scrub::every_credential_value_in_the_environment_is_scrubbed",
         ])
         .env(CHILD, "1");
     for (index, (name, _)) in names.into_iter().enumerate() {
@@ -403,7 +403,7 @@ fn plain_markers(text: &str) -> String {
 #[test]
 fn evidence_scrub_vectors_give_the_same_result_in_review_packets() {
     let mut checked = 0;
-    for line in include_str!("../../../conformance/vectors/evidence/scrub.jsonl").lines() {
+    for line in include_str!("../../../../conformance/vectors/evidence/scrub.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
         // Known values come from the environment in review; the evidence tests run those.
         if vector.get("known").is_some() {
@@ -475,7 +475,8 @@ fn write_packet_from_env(out: &str) {
 
 #[test]
 fn packet_bytes_are_the_same_in_two_processes_with_different_environments() {
-    const TEST: &str = "packet_bytes_are_the_same_in_two_processes_with_different_environments";
+    const TEST: &str =
+        "scrub::packet_bytes_are_the_same_in_two_processes_with_different_environments";
     const OUT: &str = "ADLC_REVIEW_PACKET_OUT";
     if let Ok(out) = std::env::var(OUT) {
         write_packet_from_env(&out);

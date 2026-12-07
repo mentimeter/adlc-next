@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_models::{ModelsConfig, Provider};
 use adlc_review::step::{self, Action, Context};
 use serde_json::{Value, json};
@@ -43,7 +43,7 @@ fn base_config(repo: &mut Repo, config: Value) {
 
 #[test]
 fn reviewer_choice_vectors_pass() {
-    for line in include_str!("../../../conformance/vectors/review/reviewers.jsonl").lines() {
+    for line in include_str!("../../../../conformance/vectors/review/reviewers.jsonl").lines() {
         let v: Value = serde_json::from_str(line).unwrap();
         let reply = adlc_review::choose::reply(&v);
         for (key, expected) in v["expect"].as_object().unwrap() {

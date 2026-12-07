@@ -1,6 +1,6 @@
 //! Organisation pack locks and nested pack configs come from the run base only (contract
 //! §12, "Rule pack locks and nested configs").
-mod support;
+use crate::support;
 use adlc_packs::external::Loaded;
 use serde_json::{Value, json};
 use support::{Repo, git};

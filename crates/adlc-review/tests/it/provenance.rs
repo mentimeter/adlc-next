@@ -1,7 +1,7 @@
 //! Reviewer answers and verifier verdicts are files in the branch. These tests pin what the
 //! core does about that (contract §6, "Review: proof of reviewer answers and verdicts"), and
 //! the reviewer choice of a fix round ("Review: choosing reviewers").
-mod support;
+use crate::support;
 use adlc_models::{ModelReply, ModelRequest, ModelsConfig, Provider, ProviderError, Usage};
 use adlc_review::{
     state::Phase,

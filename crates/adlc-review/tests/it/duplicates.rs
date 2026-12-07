@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_models::{ModelReply, ModelRequest, ModelsConfig, Provider, ProviderError, Usage};
 use adlc_review::{
     findings::{Finding, Severity, Source, merge_duplicates},

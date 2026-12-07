@@ -1,8 +1,8 @@
-mod support;
+use crate::support;
 
 #[test]
 fn security_prompt_names_three_common_regression_classes() {
-    let prompt = include_str!("../reviewers/security.md");
+    let prompt = include_str!("../../reviewers/security.md");
     for concept in ["information disclosure", "bypass", "business logic"] {
         assert!(prompt.contains(concept), "teach {concept}");
     }
@@ -10,7 +10,7 @@ fn security_prompt_names_three_common_regression_classes() {
 
 #[test]
 fn security_prompt_teaches_the_cases_that_need_review() {
-    let prompt = include_str!("../reviewers/security.md");
+    let prompt = include_str!("../../reviewers/security.md");
     for concept in [
         "Treat a case as checked only when the language has that rule.",
         "path and URL rules for TypeScript only",
@@ -40,7 +40,7 @@ fn security_prompt_teaches_the_cases_that_need_review() {
 
 #[test]
 fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
-    let prompt = include_str!("../reviewers/tests.md");
+    let prompt = include_str!("../../reviewers/tests.md");
     for required in [
         "tool CI does not install",
         "skip when it is missing outside CI",
@@ -57,7 +57,7 @@ fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
 
 #[test]
 fn tests_prompt_flags_a_test_setup_change_that_stops_a_test() {
-    let prompt = include_str!("../reviewers/tests.md");
+    let prompt = include_str!("../../reviewers/tests.md");
     for required in [
         "Flag a change that stops a test from running, or lets it pass without a check of the behavior.",
         "test target settings and workspace member lists in `Cargo.toml`",
@@ -77,7 +77,7 @@ fn tests_prompt_flags_a_test_setup_change_that_stops_a_test() {
 
 #[test]
 fn tests_prompt_flags_tests_of_docs_wording() {
-    let prompt = include_str!("../reviewers/tests.md");
+    let prompt = include_str!("../../reviewers/tests.md");
     assert!(prompt.contains("Flag a new test that only checks the wording of docs or copy"));
 }
 
@@ -1543,7 +1543,7 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
 #[test]
 fn signal_vectors_and_review_select_the_stated_reviewers() {
     let mut seen = std::collections::BTreeSet::new();
-    for line in include_str!("../../../conformance/vectors/signals/steps.jsonl").lines() {
+    for line in include_str!("../../../../conformance/vectors/signals/steps.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
         let id = vector["id"].as_str().unwrap();
         let stated = STATED_REVIEWERS
@@ -1629,7 +1629,7 @@ fn snapshot_supports_a_repository_without_head() {
         "new file"
     );
 }
-#[path = "support/lint_packet.rs"]
+#[path = "../support/lint_packet.rs"]
 mod lint_packet;
 
 #[test]
