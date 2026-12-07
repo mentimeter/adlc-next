@@ -89,8 +89,9 @@ fn contract_states_the_one_fetch_form_that_passes_and_what_it_may_not_write() {
         heading,
         &[
             "The guard allows it in every step, in a form that it reads in full.",
-            "A destination may not write below `refs/adlc/`, and may not write the branch that the worktree has checked out.",
-            "The guard reads every `fetch =` line of the repository's config too, because a plain `git fetch` uses them.",
+            "A destination may not write below `refs/adlc/`, below `refs/heads/adlc/`, which mirrors it for certificate and evidence refs, or the branch that the worktree has checked out.",
+            "The guard asks git for the fetch refspecs of the repository config, because a plain `git fetch` uses them:",
+            "When git cannot answer, the fetch is refused.",
             "A fetch can run repository hooks and the remote helper of the remote's URL.",
             "A refused fetch names the form that passes.",
             "`GIT_FETCH_NEXT`",
