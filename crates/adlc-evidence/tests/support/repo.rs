@@ -407,6 +407,7 @@ pub fn trace_publication(name: &str) -> bool {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     true
 }
 

@@ -370,7 +370,7 @@ fn switched_contract_names_its_checks() {
             ][..],
         ),
         (
-            "crates/adlc-mutator/tests/switched.rs",
+            "crates/adlc-mutator/tests/it/switched.rs",
             &[
                 "each_mutant_stands_behind_its_own_switch_and_nested_nodes_nest",
                 "a_switch_that_does_not_parse_is_left_out",
@@ -378,7 +378,7 @@ fn switched_contract_names_its_checks() {
             ][..],
         ),
         (
-            "crates/adlc-mutator/tests/run_loop.rs",
+            "crates/adlc-mutator/tests/it/run_loop.rs",
             &["a_switched_mutant_is_decided_without_a_write_to_the_source"][..],
         ),
         (

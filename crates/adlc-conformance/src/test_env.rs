@@ -45,6 +45,26 @@ pub fn child_skipped(output: &Output) -> bool {
         && String::from_utf8_lossy(&output.stderr).contains("Skipping ")
 }
 
+/// Whether a child test process ran exactly one test and that test passed.
+///
+/// A child started with `--exact <name>` runs no test when no full test name matches, and still
+/// exits with success. In a test binary with modules, the full name is `<module>::<test>`.
+pub fn ran_one_test(output: &Output) -> bool {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    output.status.success() && stdout.contains("running 1 test") && stdout.contains(" 1 passed;")
+}
+
+/// Fails unless a child test process ran exactly one test and that test passed. See [`ran_one_test`].
+pub fn assert_ran_one_test(output: &Output) {
+    assert!(
+        ran_one_test(output),
+        "the child test process failed or ran no test. Check that its `--exact` name is the full \
+         `<module>::<test>` name.\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Set to `1` on a child test process, together with its `GIT_CONFIG_GLOBAL`, by a parent test that
 /// hands the child a chosen git config. The child then keeps the `GIT_CONFIG_GLOBAL`,
 /// `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` it was started with. Without it,

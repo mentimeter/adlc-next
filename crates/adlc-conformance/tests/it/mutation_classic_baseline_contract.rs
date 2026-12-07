@@ -80,7 +80,7 @@ fn classic_baseline_contract_names_its_checks() {
             &["the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant"][..],
         ),
         (
-            "crates/adlc-mutator/tests/run_loop.rs",
+            "crates/adlc-mutator/tests/it/run_loop.rs",
             &["a_classic_mutant_gets_the_limit_that_before_classic_sets"][..],
         ),
     ] {

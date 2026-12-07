@@ -32,6 +32,6 @@ fn review_contract_states_how_duplicate_findings_merge() {
         );
     }
     let test = "fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart()";
-    let tests = fs::read_to_string(root.join("crates/adlc-review/tests/duplicates.rs")).unwrap();
+    let tests = fs::read_to_string(root.join("crates/adlc-review/tests/it/duplicates.rs")).unwrap();
     assert!(tests.contains(test), "duplicates.rs must keep {test}");
 }

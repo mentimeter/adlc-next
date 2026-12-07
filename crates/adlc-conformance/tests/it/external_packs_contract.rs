@@ -51,23 +51,23 @@ fn contract_states_the_external_pack_rules() {
     }
     for (path, test) in [
         (
-            "crates/adlc-review/tests/external_packs.rs",
+            "crates/adlc-review/tests/it/external_packs.rs",
             "fn external_pack_vectors_pass()",
         ),
         (
-            "crates/adlc-review/tests/external_packs.rs",
+            "crates/adlc-review/tests/it/external_packs.rs",
             "fn reviewers_get_example_pack_prose_only_for_paths_that_opt_in()",
         ),
         (
-            "crates/adlc-review/tests/external_packs.rs",
+            "crates/adlc-review/tests/it/external_packs.rs",
             "fn planner_and_builder_get_example_pack_prose_from_the_base()",
         ),
         (
-            "crates/adlc-review/tests/external_packs.rs",
+            "crates/adlc-review/tests/it/external_packs.rs",
             "fn pack_prose_never_holds_rule_controls()",
         ),
         (
-            "crates/adlc-review/tests/external_packs.rs",
+            "crates/adlc-review/tests/it/external_packs.rs",
             "fn prose_that_addresses_an_agent_stays_framed_team_guidance()",
         ),
         (

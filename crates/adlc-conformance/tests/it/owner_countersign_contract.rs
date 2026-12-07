@@ -116,11 +116,11 @@ fn contract_states_the_owner_countersignature() {
     // The tests that the contract names exist.
     for (file, test) in [
         (
-            "crates/adlc-gate/tests/gate.rs",
+            "crates/adlc-gate/tests/it/gate.rs",
             "fn owner_countersignature_vectors_pass_contract()",
         ),
         (
-            "crates/adlc-gate/tests/gate.rs",
+            "crates/adlc-gate/tests/it/gate.rs",
             "fn a_holding_countersignature_is_named_in_the_status_comment_contract()",
         ),
         (
