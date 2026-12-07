@@ -343,6 +343,89 @@ fn a_session_outside_an_open_run_reads_but_cannot_write() {
 }
 
 #[test]
+fn outside_git_reads_cannot_explicitly_run_helpers() {
+    for name in ["build", ""] {
+        let open = Outside(step(name, &["**"], &[]));
+        for command in [
+            "git diff --ext-diff",
+            "git diff --ext",
+            "git log --textconv",
+            "git log --text",
+            "git log --show-signature -1",
+            "git log --show-sig -1",
+            "git log -1 --format='%G?'",
+            "git log -1 --format='%+G?'",
+            "git log -1 --format='%-G?'",
+            "git log -1 --format='% G?'",
+            "git show --pretty='format:%GS'",
+            "git rev-list --format='%GK' HEAD",
+            "git log --format='%%%G?'",
+            "git log --format='%+%G?'",
+            "git log --format='%- %G?'",
+            "git for-each-ref --format='%(signature:grade)' refs/heads",
+            "git for-each-ref --format='%(*signature:grade)' refs/tags",
+            "git for-each-ref --sort=signature:grade refs/heads",
+            "git for-each-ref --sort=-signature:grade refs/heads",
+            "git for-each-ref --sort=version:signature:grade refs/heads",
+            "git for-each-ref --sort=-v:signature:grade refs/heads",
+            "git for-each-ref --sort signature:grade refs/heads",
+            "git diff \"$DIFF_OPTION\"",
+            "git status --help",
+            "git status && git diff --ext-diff",
+            "git status && git diff \"$DIFF_OPTION\"",
+            "git log --show-signature -1 && git status",
+            "timeout 10 git diff --ext-diff",
+        ] {
+            assert!(
+                matches!(
+                    decide_for_session(&open, "stranger", "bash", &json!({"command":command})),
+                    Decision::Deny { .. }
+                ),
+                "{name}: {command}"
+            );
+        }
+        for command in [
+            "git diff",
+            "git log -1",
+            "git log -1 --format='%h %s'",
+            "git log -1 --format='%%G?'",
+            "git log -1 --format='%%+G?'",
+            "git log -1 --format='%+%%G?'",
+            "git for-each-ref --format='%%(signature:grade)' refs/heads",
+            "git for-each-ref --sort=refname refs/heads",
+            "git for-each-ref --sort=version:refname refs/heads",
+            "git grep '%G?'",
+            "git diff -- --ext-diff",
+            "git diff -- --show-signature",
+        ] {
+            assert_eq!(
+                decide_for_session(&open, "stranger", "bash", &json!({"command":command})),
+                Decision::Allow,
+                "{name}: {command}"
+            );
+        }
+    }
+
+    let mut context = step("", &["**"], &[]);
+    context.harness = "claude-code".into();
+    let open = Outside(context);
+    for command in [
+        "git log -1 --format='%+G?' && adlc-next next",
+        "git log -1 --format='%+%G?' && adlc-next next",
+        "git for-each-ref --format='%(signature:grade)' refs/heads && adlc-next next",
+        "git for-each-ref --sort=version:signature:grade refs/heads && adlc-next next",
+    ] {
+        assert!(
+            matches!(
+                decide_for_session(&open, "stranger", "bash", &json!({"command":command})),
+                Decision::Deny { .. }
+            ),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn without_an_outside_run_an_unrelated_session_keeps_its_writes() {
     assert_eq!(
         decide_for_session(&run(), "stranger", "write", &write_to("docs/notes.md")),

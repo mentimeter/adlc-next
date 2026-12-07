@@ -661,6 +661,544 @@ fn a_run_state_that_does_not_load_denies_writes_and_refuses_a_second_start() {
     }
 }
 
+/// Start a real run, then make its open index point past the saved step table.
+fn run_with_unresolved_open_step(label: &str) -> (Model, String) {
+    let mut model = Model::new(label);
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap().to_string();
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["status"], "open", "{state}");
+    assert_eq!(
+        state["branch"],
+        git_for_tool_before(&model, &["branch", "--show-current"])
+    );
+
+    // Prove this is an outside session in the run's worktree before damaging the index.
+    let before = tool_before(&mut model, "other", None, "src/lib.rs");
+    assert_outside(&before);
+    assert!(
+        before["reason"].as_str().unwrap().contains(&run),
+        "{before}"
+    );
+    state["open"] = json!(9999);
+    std::fs::write(path, state.to_string()).unwrap();
+    (model, run)
+}
+
+fn git_for_tool_before(model: &Model, args: &[&str]) -> String {
+    let output = adlc_conformance::test_env::git()
+        .current_dir(&model.repo)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn an_outside_session_cannot_change_the_guarded_checkout_branch() {
+    for unresolved in [false, true] {
+        for detached in [false, true] {
+            let label = format!("tool-before-branch-change-{unresolved}-{detached}");
+            let (mut model, run) = if unresolved {
+                run_with_unresolved_open_step(&label)
+            } else {
+                let mut model = Model::new(&label);
+                let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+                assert_eq!(started["ok"], true, "{started}");
+                let run = started["run"].as_str().unwrap().to_string();
+                (model, run)
+            };
+            if detached {
+                // This represents the owner changing HEAD outside the guard.
+                git_for_tool_before(&model, &["checkout", "--quiet", "--detach"]);
+                model.replay(vec![Call::Restart {
+                    session: "s-1".into(),
+                }]);
+            }
+            let branch = git_for_tool_before(&model, &["branch", "--show-current"]);
+            assert_eq!(branch.is_empty(), detached, "{label}");
+            let root = repository_root(&model);
+            let commands = [
+                "git checkout -b unrelated".to_string(),
+                "git checkout -B unrelated".to_string(),
+                "git checkout --orphan unrelated".to_string(),
+                "git checkout --detach".to_string(),
+                "git switch -c unrelated".to_string(),
+                "git switch -C unrelated".to_string(),
+                "git switch --detach".to_string(),
+                "git -C . checkout -b unrelated".to_string(),
+                format!("git -C '{root}' checkout -B unrelated"),
+                "git -C . switch -c unrelated".to_string(),
+                format!("git -C '{root}' switch --detach"),
+                "git status && git checkout -b unrelated".to_string(),
+                "git switch -c unrelated && git status".to_string(),
+                "git status; git checkout -B unrelated".to_string(),
+                "timeout 30 git checkout -b unrelated".to_string(),
+                "timeout --signal=TERM 30 git -C . switch -c unrelated".to_string(),
+                "git status && timeout 10 git switch --detach".to_string(),
+                "git diff --ext-diff".to_string(),
+                "git diff --ext".to_string(),
+                "git log --textconv".to_string(),
+                "git log --show-signature -1".to_string(),
+                "git log -1 --format='%G?'".to_string(),
+                "git log -1 --format='%+G?'".to_string(),
+                "git log -1 --format='%+%G?'".to_string(),
+                "git for-each-ref --format='%(signature:grade)' refs/heads".to_string(),
+                "git for-each-ref --sort=version:signature:grade refs/heads".to_string(),
+                "git diff \"$DIFF_OPTION\"".to_string(),
+                "git status && git diff --ext-diff".to_string(),
+                "git status && git diff \"$DIFF_OPTION\"".to_string(),
+            ];
+            for (session, parent) in [("other", None), ("other-child", Some("other"))] {
+                for command in &commands {
+                    let reply = model.one(Call::send_with(
+                        "tool-before",
+                        json!({"session":session,"parentSession":parent,"tool":"bash",
+                            "args":{"command":command}}),
+                    ));
+                    assert_eq!(
+                        reply["decision"], "deny",
+                        "{label} {session} {command}: {reply}"
+                    );
+                    let reason = reply["reason"].as_str().unwrap_or_default();
+                    assert!(reason.contains(&run), "{label} {command}: {reply}");
+                    if unresolved {
+                        assert!(reason.contains("open step cannot be read"), "{reply}");
+                    } else {
+                        assert_outside(&reply);
+                    }
+                }
+                for command in [
+                    "git status --short",
+                    "git branch --show-current",
+                    "git log -1 --oneline",
+                    "git diff",
+                    "git -C . status --short",
+                    "git status && git branch --show-current",
+                    "timeout 10 git status --short",
+                ] {
+                    let reply = model.one(Call::send_with(
+                        "tool-before",
+                        json!({"session":session,"parentSession":parent,"tool":"bash",
+                            "args":{"command":command}}),
+                    ));
+                    assert_eq!(
+                        reply["decision"], "allow",
+                        "{label} {session} {command}: {reply}"
+                    );
+                }
+            }
+            // The denied commands were only submitted to the guard, never run.
+            assert_eq!(
+                git_for_tool_before(&model, &["branch", "--show-current"]),
+                branch
+            );
+        }
+    }
+}
+
+#[test]
+fn a_separate_worktree_remains_writable_with_an_outside_run() {
+    use adlc_conformance::core::Serve;
+    use std::time::Duration;
+
+    for unresolved in [false, true] {
+        let label = format!("tool-before-other-worktree-{unresolved}");
+        let (mut model, _) = if unresolved {
+            run_with_unresolved_open_step(&label)
+        } else {
+            let mut model = Model::new(&label);
+            let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+            assert_eq!(started["ok"], true, "{started}");
+            let run = started["run"].as_str().unwrap().to_string();
+            (model, run)
+        };
+        let scratch = adlc_conformance::fixture::Scratch::temp(&label);
+        let other = scratch.join("other");
+        let output = adlc_conformance::test_env::git()
+            .current_dir(&model.repo)
+            .args(["worktree", "add", "--quiet", "-b", "other-work"])
+            .arg(&other)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let guarded = tool_before(&mut model, "other", None, "src/lib.rs");
+        assert_eq!(guarded["decision"], "deny", "{label}: {guarded}");
+
+        let settings = model.repo.join(".git/personal/settings.json");
+        let mut serve = Serve::start_with_env(
+            std::path::Path::new(support::BIN),
+            &other,
+            &[
+                ("ADLC_NEXT_STEP_TABLE", "stubs"),
+                ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ],
+        )
+        .unwrap();
+        for (tool, args) in [
+            ("write", json!({"filePath":"src/lib.rs","content":"x"})),
+            ("bash", json!({"command":"git checkout -b independent"})),
+            ("bash", json!({"command":"git -C . switch -c independent"})),
+        ] {
+            let reply = serve.ask(
+                &json!({"id":"guard","op":"tool-before","session":"other","tool":tool,"args":args}).to_string(),
+                Duration::from_secs(30),
+            ).unwrap();
+            assert_eq!(reply["decision"], "allow", "{label} {tool} {args}: {reply}");
+        }
+    }
+}
+
+#[test]
+fn an_outside_run_with_an_unresolved_open_step_still_guards_writes() {
+    for detached in [false, true] {
+        let label = if detached { "detached" } else { "matching" };
+        let (mut model, run) =
+            run_with_unresolved_open_step(&format!("tool-before-unresolved-{label}"));
+        if detached {
+            git_for_tool_before(&model, &["checkout", "--quiet", "--detach"]);
+            assert_eq!(
+                git_for_tool_before(&model, &["branch", "--show-current"]),
+                ""
+            );
+            model.replay(vec![Call::Restart {
+                session: "s-1".into(),
+            }]);
+        }
+
+        assert_unresolved_outside_run(&mut model, &run, label);
+    }
+}
+
+fn assert_unresolved_outside_run(model: &mut Model, run: &str, label: &str) {
+    for (session, parent) in [("other", None), ("other-child", Some("other"))] {
+        for (tool, args) in [
+            ("read", json!({"filePath":"README.md"})),
+            ("grep", json!({"pattern":"note"})),
+            ("glob", json!({"pattern":"**/*.rs"})),
+            ("bash", json!({"command":"git status"})),
+            ("adlc_next", json!({"action":"next"})),
+            (
+                "question",
+                json!({"questions":[{"question":"Which format?"}]}),
+            ),
+        ] {
+            let reply = model.one(Call::send_with(
+                "tool-before",
+                json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+            ));
+            assert_eq!(
+                reply["decision"], "allow",
+                "{label} {session} {tool}: {reply}"
+            );
+        }
+        for (tool, args) in [
+            ("write", json!({"filePath":"src/lib.rs","content":"x"})),
+            (
+                "edit",
+                json!({"filePath":"README.md","oldString":"a","newString":"b"}),
+            ),
+            ("bash", json!({"command":"echo x > notes.txt"})),
+            ("bash", json!({"command":"some-tool --fix"})),
+        ] {
+            let reply = model.one(Call::send_with(
+                "tool-before",
+                json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
+            ));
+            assert_eq!(
+                reply["decision"], "deny",
+                "{label} {session} {tool}: {reply}"
+            );
+            let reason = reply["reason"].as_str().unwrap_or_default();
+            assert!(reason.contains(run), "{label} {session}: {reply}");
+            assert!(
+                reason.contains("open step cannot be read"),
+                "{label} {session}: {reply}"
+            );
+            let next = reply["next"].as_str().unwrap_or_default();
+            assert!(
+                next.contains(&format!("adlc-next stop --run {run}")),
+                "{reply}"
+            );
+            assert!(next.contains("another worktree"), "{reply}");
+        }
+
+        // A separate eval boundary must still deny, rather than being treated as a read.
+        let boundary = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":session,"parentSession":parent,"tool":"bash",
+                "args":{"command":"ADLC_NEXT_EVAL=/outside/config adlc-next next"}}),
+        ));
+        assert_eq!(
+            boundary["decision"], "deny",
+            "{label} {session}: {boundary}"
+        );
+        assert!(
+            boundary["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Eval mode is set only"),
+            "{label} {session}: {boundary}"
+        );
+    }
+
+    // An unresolved step still fails closed for a member of the run.
+    let holder = tool_before(model, "s-1", None, "src/lib.rs");
+    assert_eq!(holder["decision"], "deny", "{label}: {holder}");
+    assert!(
+        holder["reason"].as_str().unwrap_or_default().contains(run),
+        "{holder}"
+    );
+}
+
+#[test]
+fn an_outside_run_with_an_incompatible_binding_does_not_name_a_guessed_step() {
+    for damage in [
+        "table",
+        "changed-passed",
+        "missing-table",
+        "newer-writer",
+        "bad-writer",
+    ] {
+        let mut model = Model::new(&format!("tool-before-outside-binding-{damage}"));
+        let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+        let run = started["run"].as_str().unwrap().to_owned();
+        let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+        let table_path = dir.join("step-table.json");
+        let state_path = dir.join("state.json");
+        let mut table: Value =
+            serde_json::from_slice(&std::fs::read(&table_path).unwrap()).unwrap();
+        let mut state: Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(state["open"], 0);
+        match damage {
+            "table" => {
+                // The current table's index is valid but its step is not the saved one.
+                table["steps"][0] = json!("different-step");
+                std::fs::write(&table_path, table.to_string()).unwrap();
+            }
+            "changed-passed" => {
+                state["open"] = json!(1);
+                table["binds"]["stub-one"] = json!("an older note file");
+                std::fs::write(&state_path, state.to_string()).unwrap();
+                std::fs::write(&table_path, table.to_string()).unwrap();
+            }
+            "missing-table" => std::fs::remove_file(&table_path).unwrap(),
+            "newer-writer" => {
+                state["writer"] = json!({"version":"999.0.0", "build":"999.0.0+synthetic"});
+                std::fs::write(&state_path, state.to_string()).unwrap();
+            }
+            "bad-writer" => {
+                state["writer"] = json!("invalid");
+                std::fs::write(&state_path, state.to_string()).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let state_before = std::fs::read(&state_path).unwrap();
+        let table_before = std::fs::read(&table_path).ok();
+        let log_before = model.log(&run);
+
+        let read = model.one(Call::send_with(
+            "tool-before",
+            json!({"session":"other", "tool":"read", "args":{"filePath":"README.md"}}),
+        ));
+        assert_eq!(read["decision"], "allow", "{damage}: {read}");
+        let write = tool_before(&mut model, "other", None, "src/lib.rs");
+        assert_eq!(write["decision"], "deny", "{damage}: {write}");
+        let reason = write["reason"].as_str().unwrap();
+        assert!(reason.contains(&run), "{damage}: {write}");
+        assert!(
+            reason.contains("open step cannot be read"),
+            "{damage}: {write}"
+        );
+        assert!(!reason.contains("stub-one"), "{damage}: {write}");
+        assert!(!reason.contains("stub-two"), "{damage}: {write}");
+        let next = write["next"].as_str().unwrap();
+        assert!(
+            next.contains(&format!("adlc-next stop --run {run}")),
+            "{write}"
+        );
+        assert!(next.contains("another worktree"), "{write}");
+        if damage == "newer-writer" {
+            assert!(next.contains("same or a newer core"), "{write}");
+        }
+        assert_eq!(
+            std::fs::read(&state_path).unwrap(),
+            state_before,
+            "{damage}"
+        );
+        assert_eq!(std::fs::read(&table_path).ok(), table_before, "{damage}");
+        assert_eq!(model.log(&run), log_before, "{damage}");
+
+        let holder = tool_before(&mut model, "s-1", None, "src/lib.rs");
+        assert_eq!(holder["decision"], "deny", "{damage}: {holder}");
+        let reason = holder["reason"].as_str().unwrap();
+        let expected = match damage {
+            "table" | "changed-passed" => "step table differs",
+            "missing-table" => "no recorded step table",
+            "newer-writer" => "newer than this adlc-next",
+            "bad-writer" => "not a core build",
+            _ => unreachable!(),
+        };
+        assert!(reason.contains(expected), "{damage}: {holder}");
+        assert_eq!(
+            std::fs::read(&state_path).unwrap(),
+            state_before,
+            "{damage}"
+        );
+        assert_eq!(std::fs::read(&table_path).ok(), table_before, "{damage}");
+        assert_eq!(model.log(&run), log_before, "{damage}");
+    }
+}
+
+#[test]
+fn a_carry_compatible_outside_binding_is_read_without_moving_the_run() {
+    let mut model = Model::new("tool-before-outside-compatible-carry");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let table_path = dir.join("step-table.json");
+    let state_path = dir.join("state.json");
+    let table: Value = serde_json::from_slice(&std::fs::read(&table_path).unwrap()).unwrap();
+    let older = json!({"name":"stubs", "steps":["stub-one"],
+        "binds":{"stub-one":table["binds"]["stub-one"]}});
+    std::fs::write(&table_path, older.to_string()).unwrap();
+    let table_before = std::fs::read(&table_path).unwrap();
+    let state_before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(&run);
+
+    let read = model.one(Call::send_with(
+        "tool-before",
+        json!({"session":"other", "tool":"read", "args":{"filePath":"README.md"}}),
+    ));
+    assert_eq!(read["decision"], "allow", "{read}");
+    let write = tool_before(&mut model, "other", None, "src/lib.rs");
+    assert_outside(&write);
+    assert!(
+        write["reason"].as_str().unwrap().contains("stub-one"),
+        "{write}"
+    );
+    assert_eq!(std::fs::read(table_path).unwrap(), table_before);
+    assert_eq!(std::fs::read(state_path).unwrap(), state_before);
+    assert_eq!(model.log(&run), log_before);
+}
+
+#[test]
+fn a_carry_cannot_verify_an_open_step_absent_from_the_saved_table() {
+    let mut model = Model::new("tool-before-outside-carry-missing-open");
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let table_path = dir.join("step-table.json");
+    let state_path = dir.join("state.json");
+    let table: Value = serde_json::from_slice(&std::fs::read(&table_path).unwrap()).unwrap();
+    let older = json!({"name":"stubs", "steps":["stub-one"],
+        "binds":{"stub-one":table["binds"]["stub-one"]}});
+    std::fs::write(&table_path, older.to_string()).unwrap();
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+    state["open"] = json!(1);
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let table_before = std::fs::read(&table_path).unwrap();
+    let state_before = std::fs::read(&state_path).unwrap();
+    let log_before = model.log(&run);
+
+    let write = tool_before(&mut model, "other", None, "src/lib.rs");
+    assert_eq!(write["decision"], "deny", "{write}");
+    assert!(
+        write["reason"]
+            .as_str()
+            .unwrap()
+            .contains("open step cannot be read"),
+        "{write}"
+    );
+    assert_eq!(std::fs::read(table_path).unwrap(), table_before);
+    assert_eq!(std::fs::read(state_path).unwrap(), state_before);
+    assert_eq!(model.log(&run), log_before);
+}
+
+#[test]
+fn a_signal_driven_outside_run_without_signals_still_guards_writes() {
+    use adlc_models::stub::{Response, Stub};
+
+    let answer = json!({"verdicts": [
+        {"signal":"behavior-change", "verdict":"none", "reason":"docs"},
+        {"signal":"unclear-request", "verdict":"none", "reason":"clear"}
+    ]});
+    let judge = Stub::start(vec![Response::json(
+        200,
+        json!({
+            "model":"synthetic/judge",
+            "choices":[{"message":{"content":answer.to_string()}}],
+            "usage":{"prompt_tokens":1,"completion_tokens":1}
+        }),
+    )]);
+    let mut model = Model::signal_driven("tool-before-missing-signals").with_env(vec![
+        (adlc_models::GatewayProvider::BASE_ENV, judge.url()),
+        (adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-")),
+    ]);
+    git_for_tool_before(&model, &["add", "--", ".adlc/config.json"]);
+    git_for_tool_before(
+        &model,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "Config"],
+    );
+    let started = model.one(Call::send_with("start", json!({"request":"Update docs"})));
+    assert_eq!(started["ok"], true, "{started}");
+    let run = started["run"].as_str().unwrap().to_string();
+    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["status"], "open", "{state}");
+    assert_eq!(
+        state["branch"],
+        git_for_tool_before(&model, &["branch", "--show-current"])
+    );
+    assert!(dir.join("signals.json").is_file());
+    let before = tool_before(&mut model, "other", None, "src/lib.rs");
+    assert_outside(&before);
+    std::fs::remove_file(dir.join("signals.json")).unwrap();
+    assert_unresolved_outside_run(&mut model, &run, "missing signals, matching branch");
+
+    git_for_tool_before(&model, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(
+        git_for_tool_before(&model, &["branch", "--show-current"]),
+        ""
+    );
+    model.replay(vec![Call::Restart {
+        session: "s-1".into(),
+    }]);
+    assert_unresolved_outside_run(&mut model, &run, "missing signals, detached");
+}
+
+#[test]
+fn an_unresolved_open_step_on_another_branch_does_not_block_outside_work() {
+    let (mut model, _) = run_with_unresolved_open_step("tool-before-unresolved-other-branch");
+    git_for_tool_before(&model, &["checkout", "--quiet", "-b", "other-work"]);
+    assert_eq!(
+        git_for_tool_before(&model, &["branch", "--show-current"]),
+        "other-work"
+    );
+    model.replay(vec![Call::Restart {
+        session: "s-1".into(),
+    }]);
+    for (session, parent) in [("other", None), ("other-child", Some("other"))] {
+        let reply = tool_before(&mut model, session, parent, "src/lib.rs");
+        assert_eq!(reply["decision"], "allow", "{session}: {reply}");
+    }
+}
+
 /// A closed run that an older core saved in another shape governs no call.
 #[test]
 fn a_closed_run_state_that_does_not_load_does_not_block_other_work() {

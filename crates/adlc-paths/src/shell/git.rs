@@ -498,6 +498,8 @@ pub(super) struct GitRestore {
     pub(super) maybe_source: Option<String>,
     /// The pathspecs for the Cargo config check: the targets, and `.` for a switch.
     pub(super) pathspecs: Vec<String>,
+    /// A checkout option can change HEAD without restoring worktree files.
+    pub(super) changes_branch: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -673,6 +675,7 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
             restore.targets.push(text.into());
         }
     }
+    restore.changes_branch = branch_without_start;
     // Without `--`, `git checkout` reads its first operand as a tree-ish when it names
     // one. The first operand may then be a source too. A lone operand that names a
     // revision switches the whole worktree to it.

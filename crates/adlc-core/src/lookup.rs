@@ -312,15 +312,35 @@ impl RunLookup for StoreLookup<'_> {
                 .with_scratchpad(self.scratchpad)
                 .outside_runs_for_session(session);
         }
-        self.outside
+        Ok(self
+            .outside
             .iter()
             .map(|run| {
-                self.context(run).map(|ctx| (run.run.clone(), ctx)).ok_or_else(|| Decision::Deny {
-                    reason: format!("Cannot find the open step of run {}.", run.run),
-                    next: "Restore the run state and its original step table, then repeat the request.".into(),
-                })
+                let dir = state::run_dir(&self.repo.common_dir, &run.run);
+                let ctx = self
+                    .table
+                    .verifies_open_binding(&dir, run.open)
+                    .then(|| self.context(run))
+                    .flatten()
+                    .unwrap_or_else(|| GuardedStep {
+                        // The outside guard needs no step permissions. An empty step says
+                        // the real step is unavailable, not that the run is absent.
+                        context: StepContext {
+                            harness: self.harness.to_string(),
+                            root: self.repo.top.to_string_lossy().into_owned(),
+                            step: String::new(),
+                            may_write: Vec::new(),
+                            frozen: Vec::new(),
+                            harness_owned: Vec::new(),
+                            scratchpad: None,
+                        },
+                        test_config_repair: TestConfigRepair::Inactive,
+                        restore: None,
+                        existing_tests: Default::default(),
+                    });
+                (run.run.clone(), ctx)
             })
-            .collect()
+            .collect())
     }
 
     fn confirmed_hook_command(&self, run: &str, session: &str) -> Option<String> {
