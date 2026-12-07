@@ -192,6 +192,7 @@ fn switched_contract_names_its_checks() {
             "crates/adlc-packs/tests/it/mutation_switched.rs",
             &[
                 "switch_verdict_vectors_pass",
+                "rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant",
                 "rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them",
                 "rust_mutant_that_no_test_reaches_survives_without_a_run",
                 "rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way",
@@ -305,7 +306,7 @@ fn switched_contract_names_its_checks() {
                 "contract must name {test}"
             );
             assert!(
-                source.contains(&format!("fn {test}()")),
+                source.contains(&format!("fn {test}(")),
                 "{file} must hold {test}"
             );
         }
