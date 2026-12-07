@@ -49,7 +49,7 @@ fn saved_baselines_contract_names_its_checks() {
     let root = vectors::repo_root();
     let contract = contract();
     let section = section(&contract);
-    let file = "crates/adlc-packs/tests/mutation_saved_baselines.rs";
+    let file = "crates/adlc-packs/tests/it/mutation_saved_baselines.rs";
     let source = fs::read_to_string(root.join(file)).unwrap();
     for test in [
         "a_second_reply_on_an_unchanged_tree_reuses_both_baselines",

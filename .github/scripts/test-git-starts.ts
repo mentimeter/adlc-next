@@ -47,7 +47,7 @@ export const PROGRAM_ALLOWED: readonly { path: string; program: string; reason: 
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "path", reason: "node, found on PATH" },
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "&node", reason: "node, found on PATH" },
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "script", reason: "a fake npm script" },
-  { path: "crates/adlc-packs/tests/command.rs", program: "perl", reason: "perl, found by the program lookup" },
+  { path: "crates/adlc-packs/tests/it/command.rs", program: "perl", reason: "perl, found by the program lookup" },
 ];
 
 // Test files that may name the product git helper. Add a path only with a reason in a comment.

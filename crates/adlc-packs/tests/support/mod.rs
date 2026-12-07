@@ -103,6 +103,10 @@ pub fn isolate_cargo(name: &str) -> bool {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+        "isolated scenario {name} ran no test; pass the full name `<module>::<test>`"
+    );
     false
 }
 

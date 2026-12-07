@@ -39,11 +39,11 @@ fn contract_says_a_timed_out_test_is_not_proof() {
     let root = vectors::repo_root();
     for (file, name) in [
         (
-            "crates/adlc-packs/tests/steps.rs",
+            "crates/adlc-packs/tests/it/steps.rs",
             "fn test_first_refuses_tests_that_timed_out_without_freezing",
         ),
         (
-            "crates/adlc-packs/tests/base_proof.rs",
+            "crates/adlc-packs/tests/it/base_proof.rs",
             "fn a_test_that_timed_out_in_run_b_is_not_proof",
         ),
         (

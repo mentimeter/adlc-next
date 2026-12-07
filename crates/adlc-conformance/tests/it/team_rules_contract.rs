@@ -161,7 +161,7 @@ fn contract_states_team_lint_rules() {
     assert!(contract.contains("the statement also has `pack:team`"));
     for (path, test) in [
         (
-            "crates/adlc-packs/tests/steps.rs",
+            "crates/adlc-packs/tests/it/steps.rs",
             "fn team_lint_vectors_pass()",
         ),
         (
