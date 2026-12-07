@@ -271,25 +271,6 @@ fn system_one_related_starts_existing_work_after_one_judge_call() {
 }
 
 #[test]
-fn refused_start_removes_its_start_lock() {
-    let judge = Stub::start(vec![system_one_response(json!({
-        "related": {"type":"noul", "noul":0.05},
-        "unrelated": {"type":"noul", "noul":0.95}
-    }))]);
-    let mut f = Fixture::new("relation-judge-lock");
-    start_with_judge(&mut f, &judge, false);
-    let packet = f.ask("start", json!({"request": "Add a payment retry"}));
-    assert!(is_refusal(&packet), "{packet}");
-    let dir = f.repo.join(".git/adlc-next");
-    let locks: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("start-") && name.ends_with(".lock"))
-        .collect();
-    assert!(locks.is_empty(), "{locks:?}");
-}
-
-#[test]
 fn system_one_related_also_starts_in_the_builtin_workflow() {
     let request = "Document the invoice export format";
     let judge = Stub::start(vec![
@@ -334,6 +315,13 @@ fn system_one_unrelated_refuses_after_one_judge_call_without_git_changes() {
     assert_eq!(f.snapshot(), before);
     assert_eq!(judge.requests().len(), 1);
     assert_relation_call(&judge, request);
+    // The refused start removes its start lock.
+    let locks: Vec<_> = std::fs::read_dir(f.repo.join(".git/adlc-next"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("start-") && name.ends_with(".lock"))
+        .collect();
+    assert!(locks.is_empty(), "{locks:?}");
 }
 
 #[test]
@@ -927,22 +915,25 @@ fn concurrent_starts_wait_for_judge(
     assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
 }
 
+/// Concurrent starts on one branch wait while the judge is blocked: a second session's,
+/// and a duplicate start of the winning session, which it does not block.
 #[test]
 fn concurrent_starts_on_one_branch_wait_while_the_judge_is_blocked() {
-    concurrent_starts_wait_for_judge(
-        "relation-start-lock",
-        "second-session",
-        "Check these commits",
-    );
-}
-
-#[test]
-fn concurrent_duplicate_start_does_not_block_the_winning_session() {
-    concurrent_starts_wait_for_judge(
-        "relation-start-lock-same-session",
-        "first-session",
-        "Document the invoice export format",
-    );
+    for (fixture, session, request) in [
+        (
+            "relation-start-lock",
+            "second-session",
+            "Check these commits",
+        ),
+        (
+            "relation-start-lock-same-session",
+            "first-session",
+            "Document the invoice export format",
+        ),
+    ] {
+        eprintln!("second start: {session}");
+        concurrent_starts_wait_for_judge(fixture, session, request);
+    }
 }
 
 #[test]

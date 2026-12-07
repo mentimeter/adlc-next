@@ -783,16 +783,6 @@ fn plan_files_commit_after_init_unignores_them() {
 }
 
 #[test]
-fn planner_brief_asks_for_one_recommended_option() {
-    let (mut model, _) = start("planning-recommended-brief");
-    let reply = model.one(Call::send("next"));
-    let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("Recommend one option verbatim"));
-    assert!(brief.contains("one-line reason"));
-    assert!(brief.split_whitespace().count() <= 300);
-}
-
-#[test]
 fn change_planner_brief_says_checks_may_quote() {
     let (mut model, run) = start("planning-change-quoted-checks");
     let reply = approval(&mut model, &run);
@@ -814,15 +804,8 @@ fn change_planner_brief_says_checks_may_quote() {
     );
 }
 
-#[test]
-fn planner_brief_says_checks_may_quote() {
-    let (mut model, _) = start("planning-quoted-checks-brief");
-    let reply = model.one(Call::send("next"));
-    let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("quotes allowed"), "{brief}");
-    assert!(brief.split_whitespace().count() <= 300, "{brief}");
-}
-
+/// The planner brief asks for one recommended option with a one-line reason, says checks
+/// may quote, keeps its answer and check instructions, and stays within 300 words.
 #[test]
 fn planner_brief_preserves_answer_and_check_instructions() {
     let (mut model, _) = start("planning-exact-instructions");
@@ -831,6 +814,8 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     for instruction in [
         "{id,text,options,recommended,reason}",
         "Recommend one option verbatim",
+        "one-line reason",
+        "quotes allowed",
         "options:[]: suggest free-text answer",
         "noChange:true, specSection:null",
         "Done-when line N: one Check N runnable here",

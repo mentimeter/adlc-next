@@ -1163,6 +1163,17 @@ fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
             serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
         assert_eq!(record["child"], "child", "{role}: the child is not cleared");
         assert_eq!(record["holder"], "holder", "{role}: {record}");
+        // The question tells the owner that the child may still be running. Every line is
+        // short.
+        let text = f.question_text();
+        assert_eq!(text, warned_handover(f.step, role), "{role}");
+        for line in text.lines() {
+            assert!(
+                line.chars().count() <= 120,
+                "{role}: {} chars: {line}",
+                line.len()
+            );
+        }
         let again = f.ask("holder", "turn-ended", json!({"wake":true}));
         assert!(again["nudge"].is_null(), "{role}: {again}");
         assert!(again.get("wakeAfterMs").is_none(), "{role}: {again}");
@@ -1200,30 +1211,6 @@ impl Fixture {
         let st = state::load(&repo.common_dir, &self.run).unwrap();
         assert_eq!(st.questions.len(), 1, "{:?}", st.questions);
         st.questions[0].text.clone()
-    }
-}
-
-#[test]
-fn expired_wake_handover_tells_the_owner_the_child_may_still_be_running() {
-    for role in ["planner", "builder"] {
-        let (f, _) = Fixture::spent_nudges_then_an_expired_wake(role);
-        assert_eq!(f.question_text(), warned_handover(f.step, role), "{role}");
-    }
-}
-
-#[test]
-fn every_line_of_the_expired_spent_nudge_question_is_short() {
-    for role in ["planner", "builder"] {
-        let (f, _) = Fixture::spent_nudges_then_an_expired_wake(role);
-        let text = f.question_text();
-        assert!(text.contains("may still be running"), "{role}: {text:?}");
-        for line in text.lines() {
-            assert!(
-                line.chars().count() <= 120,
-                "{role}: {} chars: {line}",
-                line.len()
-            );
-        }
     }
 }
 
