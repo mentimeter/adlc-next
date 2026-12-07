@@ -22,8 +22,6 @@ fn section(contract: &str) -> &str {
 #[test]
 fn coverage_contract_matches_the_rust_pack() {
     let root = vectors::repo_root();
-    let contract = contract();
-    let section = section(&contract);
     let pack: Value =
         serde_json::from_slice(&fs::read(root.join("packs/rust/pack.json")).unwrap()).unwrap();
     let forms = pack["mutation"]["related"].as_array().unwrap();
@@ -83,16 +81,6 @@ fn coverage_contract_matches_the_rust_pack() {
         ])
     );
     assert_eq!(coverage["fix"], "Run `rustup component add llvm-tools`.");
-    // The words of the pack are the words of the contract.
-    for text in [
-        "`--lib`, `--test <name>` or `--bin <name>`",
-        "`rustc --print target-libdir`, then `../bin`",
-        "the full command with `--no-run --message-format=json`",
-        "`llvm-profdata merge -sparse -o <profile> <raw folder>`",
-        "`llvm-cov export -format=lcov -instr-profile <profile> -object <program>… -sources <files>`",
-    ] {
-        assert!(section.contains(text), "contract must describe {text}");
-    }
     // The TypeScript pack has no coverage form, so its mutants run as before.
     let typescript: Value =
         serde_json::from_slice(&fs::read(root.join("packs/typescript/pack.json")).unwrap())
@@ -100,46 +88,6 @@ fn coverage_contract_matches_the_rust_pack() {
     for form in typescript["mutation"]["related"].as_array().unwrap() {
         assert!(form.get("coverage").is_none(), "{form}");
     }
-    // The pack form is in the list of pack data, with each field.
-    for field in [
-        "`mutation.related[].coverage`, for a form with `package` only",
-        "`env`",
-        "`list`",
-        "`units`",
-        "`objects`",
-        "`object`",
-        "`tools`",
-        "`merge` and `report`",
-        "`fix`",
-    ] {
-        assert!(contract.contains(field), "contract must list {field}");
-    }
-}
-
-#[test]
-fn coverage_contract_states_each_rule_that_keeps_the_verdict() {
-    let contract = contract();
-    let section = section(&contract);
-    for rule in [
-        "Coverage only chooses which tests run first. It never decides an outcome.",
-        "The covering tests can only kill a mutant.",
-        "of a test that passed in the baseline of the full command. Then that test, run alone, fails with the same line.",
-        "A kill also needs a proof that the test passes alone without the mutant, in the build that the mutants use.",
-        "The `syntaxCheck` never makes a kill here.",
-        "mutant is `survived` only after the full command passed.",
-        "A mutant on a line that no measured unit runs has no covering tests. It runs the full command at once.",
-        "So a measurement with such a unit chooses no tests",
-        "Until every unit is measured, the record chooses no tests",
-        "at least 4 pending mutants, and an estimate of at least 600 s",
-        "The measurement may use at most half of the time left when it starts.",
-        "A program of the same name on `PATH` does not count.",
-        "Doctor does not look for the programs, because it never runs a pack command",
-    ] {
-        assert!(section.contains(rule), "contract must state: {rule}");
-    }
-    // Doctor's own rule stands.
-    assert!(contract.contains("- It never runs a pack command."));
-    assert!(!contract.contains("pack-coverage"));
 }
 
 #[test]

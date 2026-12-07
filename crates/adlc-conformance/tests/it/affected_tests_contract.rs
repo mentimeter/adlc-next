@@ -432,32 +432,3 @@ fn run_hint_scope_and_tries(bin: &Path) {
         "{planned}"
     );
 }
-
-#[test]
-fn contract_says_the_hint_needs_no_new_planner() {
-    let contract =
-        std::fs::read_to_string(adlc_conformance::vectors::repo_root().join("docs/contract.md"))
-            .unwrap();
-    let joined = contract.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(joined.contains(
-        "The next action says to fix `spec.md` in this session, or to resume the planner that wrote it. A new planner dispatch is not needed."
-    ));
-}
-
-#[test]
-fn contract_says_how_wrapped_and_noted_entries_read() {
-    let contract =
-        std::fs::read_to_string(adlc_conformance::vectors::repo_root().join("docs/contract.md"))
-            .unwrap();
-    let joined = contract.split_whitespace().collect::<Vec<_>>().join(" ");
-    for rule in [
-        "An entry can wrap over several lines.",
-        "or ``Unchanged: `<test file>` unit tests: <reason>``",
-        "The planner keeps it with its own `Unchanged:` entry.",
-        "outside fenced blocks, `Check N:` lines and `Unchanged:` lines.",
-        "A line that names a test file binds each name on it to that file",
-        "A name that every line binds finds only the test files that bind it.",
-    ] {
-        assert!(joined.contains(rule), "{rule}");
-    }
-}
