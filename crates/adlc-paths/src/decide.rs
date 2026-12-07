@@ -315,40 +315,44 @@ fn protected_write(
         let Some(path) = path.to_str() else {
             return false;
         };
-        let mut paths = windows_spellings(path);
-        // Git Bash reads a rooted `/c/x` as the drive path `C:/x`. `Path::join` on Windows
-        // reads it as `C:\c\x`, so check the Git Bash reading too.
+        // Each group is one reading of the written path: the joined path with its other
+        // spellings, and the Git Bash reading of a shell path. Git Bash reads a rooted `/c/x`
+        // as the drive path `C:/x`; `Path::join` on Windows reads it as `C:\c\x`.
+        let mut groups = vec![windows_spellings(path)];
         if windows_root
             && let Some(drive_path) =
                 crate::normalise::git_bash_reading(target.cwd.as_deref(), &target.raw)
         {
-            paths.push(drive_path);
+            groups.push(vec![drive_path]);
         }
-        // A written path counts when one of its spellings names the file. It also counts
-        // when no spelling can be placed at all: then it may name the file.
-        let mut placed = false;
-        let mut unproven = false;
-        for path in &paths {
-            for (volume, file) in &files {
-                match resolve(volume, None, path) {
-                    Ok(path) => {
-                        placed = true;
-                        if path.text.iter().chain(&path.written).any(|written| {
-                            file.text.iter().chain(&file.written).any(|file| {
-                                written.eq_ignore_ascii_case(file)
-                                    || (subtree && at_or_below(file, written))
-                                    || (folder && at_or_below(written, file))
-                            })
-                        }) {
-                            return true;
+        // A written path counts when a spelling names the file. It also counts when one
+        // reading cannot be placed in any of its spellings: then that reading may name the
+        // file, whatever the other reading does.
+        groups.iter().any(|spellings| {
+            let mut placed = false;
+            let mut unproven = false;
+            for path in spellings {
+                for (volume, file) in &files {
+                    match resolve(volume, None, path) {
+                        Ok(path) => {
+                            placed = true;
+                            if path.text.iter().chain(&path.written).any(|written| {
+                                file.text.iter().chain(&file.written).any(|file| {
+                                    written.eq_ignore_ascii_case(file)
+                                        || (subtree && at_or_below(file, written))
+                                        || (folder && at_or_below(written, file))
+                                })
+                            }) {
+                                return true;
+                            }
                         }
+                        Err(error) if unplaced(&error) => unproven = true,
+                        Err(_) => placed = true,
                     }
-                    Err(error) if unplaced(&error) => unproven = true,
-                    Err(_) => placed = true,
                 }
             }
-        }
-        unproven && !placed
+            unproven && !placed
+        })
     };
     if tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell") {
         let (Some(command), Some(root)) = (args["command"].as_str(), root.to_str()) else {

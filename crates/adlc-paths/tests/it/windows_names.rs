@@ -425,3 +425,40 @@ fn protected_files_read_git_bash_and_verbatim_spellings() {
     // A `\\?\` path on another drive is placed by its plain spelling, so it is no match.
     assert_eq!(write(r"\\?\D:\x\settings.json"), None);
 }
+
+/// On a Windows host, a Git Bash path in a shell line whose drive reading cannot be placed
+/// counts as a protected write, even when its `Path::join` reading is placed.
+#[cfg(windows)]
+#[test]
+fn protected_files_count_git_bash_paths_that_cannot_be_placed() {
+    use adlc_paths::decide::{ProtectedWrite, protected_file_write};
+    use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+    let root = std::path::Path::new(r"C:\work\repo");
+    let protected = std::path::Path::new(r"C:\Users\x\.claude\settings.json");
+    let shell = |command: &str| {
+        protected_file_write(root, protected, "bash", &json!({ "command": command }))
+    };
+    let model = |path: &str| {
+        if path.to_ascii_lowercase().ends_with("/locked~1") {
+            Lookup::Failed
+        } else {
+            Lookup::Missing
+        }
+    };
+    for command in [
+        "echo x > /c/Users/LOCKED~1/.claude/settings.json",
+        "echo x > /cygdrive/c/Users/LOCKED~1/x.txt",
+        "echo x > C:/Users/LOCKED~1/.claude/settings.json",
+    ] {
+        assert_eq!(
+            with_model_disk(model, || shell(command)),
+            Some(ProtectedWrite::Named),
+            "{command}"
+        );
+    }
+    // A path that every reading places stays no match.
+    assert_eq!(
+        with_model_disk(model, || shell("echo x > /c/work/repo/NEW~1.txt")),
+        None
+    );
+}

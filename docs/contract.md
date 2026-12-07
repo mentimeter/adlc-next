@@ -15173,13 +15173,14 @@ With a Windows root, Git Bash reads some rooted paths in another way. Other prog
 drive, such as `\c\x`.
 
 - `/c/x`, `/cygdrive/c/x`, `/proc/cygdrive/c/x` and `/mnt/c/x` are the drive path `C:/x`.
-- `/tmp/x` is `x` in the user's temporary folder (`TEMP`, or `TMP`).
+- `/tmp/x` is `x` in the user's temporary folder (`TEMP`, or `TMP`), as the core process sees it.
 - When that reading is inside the root, the guard denies the write and names the path inside the root.
 - The protected-file scans read shell paths in the same way.
 
 Known gaps: on a Windows host, the core does not follow existing links on disk at all. A short name without `~`, which
 only an administrator can set, and alternate data streams (`name::$DATA`) are known gaps too. Git Bash also reads `/`,
-`/usr`, `/bin`, `/etc` and other mounts as folders of its own install folder. The core does not read those mounts.
+`/usr`, `/bin`, `/etc` and other mounts as folders of its own install folder. The core does not read those mounts. A shell
+whose `TEMP` or `TMP` differs from the core's is a known gap too.
 
 #### Limits of the path rules
 
