@@ -40,7 +40,7 @@ fn undo_of_starting_message_stops_the_run_and_releases_the_guard() {
             &e,
             "s-1",
             "tool-before",
-            json!({"tool":"bash", "args":{"command":"git fetch"}}),
+            json!({"tool":"bash", "args":{"command":"git reset --hard"}}),
         )
     };
     assert_eq!(guard()["decision"], "deny");
@@ -123,7 +123,7 @@ fn undo_proven_boundary_stops_and_keeps_stop_semantics() {
                 &e,
                 "s-1",
                 "tool-before",
-                json!({"tool":"bash","args":{"command":"git fetch"}})
+                json!({"tool":"bash","args":{"command":"git reset --hard"}})
             )["decision"],
             "allow"
         );
@@ -185,7 +185,7 @@ fn undo_unproven_reports_never_stop_or_release_title() {
             &e,
             "s-1",
             "tool-before",
-            json!({"tool":"bash","args":{"command":"git fetch"}})
+            json!({"tool":"bash","args":{"command":"git reset --hard"}})
         )["decision"],
         "deny"
     );
@@ -233,7 +233,7 @@ fn undo_same_millisecond_event_does_not_stop_replacement_run() {
             &e,
             "s-1",
             "tool-before",
-            json!({"tool":"bash","args":{"command":"git fetch"}})
+            json!({"tool":"bash","args":{"command":"git reset --hard"}})
         )["decision"],
         "deny"
     );
@@ -373,7 +373,7 @@ fn undo_preserves_other_runs_guard_and_ordinary_stopped_titles() {
             &e,
             "s-1",
             "tool-before",
-            json!({"tool":"bash","args":{"command":"git fetch"}})
+            json!({"tool":"bash","args":{"command":"git reset --hard"}})
         )["decision"],
         "deny"
     );
@@ -547,7 +547,7 @@ fn undo_invalid_event_ledger_fails_closed() {
             &e,
             "s-1",
             "tool-before",
-            json!({"tool":"bash","args":{"command":"git fetch"}})
+            json!({"tool":"bash","args":{"command":"git reset --hard"}})
         )["decision"],
         "deny"
     );

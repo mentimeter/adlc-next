@@ -82,27 +82,27 @@ fn contract_states_why_a_send_message_call_does_not_resume() {
 }
 
 #[test]
-fn contract_states_that_no_fetch_passes_and_what_to_read_instead() {
+fn contract_states_the_one_fetch_form_that_passes_and_what_it_may_not_write() {
     let heading = "`git fetch`";
     assert_says(
         &section(&contract(), heading),
         heading,
         &[
-            "The guard allows no form of `git fetch`, also not a plain one.",
-            "A fetch can run repository hooks and the remote helper that the remote's URL names.",
-            "The refspecs in the repository config can write local branches or `refs/adlc/`",
-            "The next action names the refs that are already in the clone, such as `origin/main`",
-            "When `start` can read origin, it refuses a stale run base",
+            "The guard allows it in every step, in a form that it reads in full.",
+            "A destination may not write below `refs/adlc/`, and may not write the branch that the worktree has checked out.",
+            "The guard reads every `fetch =` line of the repository's config too, because a plain `git fetch` uses them.",
+            "A fetch can run repository hooks and the remote helper of the remote's URL.",
+            "A refused fetch names the form that passes.",
             "`GIT_FETCH_NEXT`",
         ],
     );
     assert_vectors(
         &ids(),
         &[
-            "git-fetch-plain-plan-claude-code-denied-names-refs",
-            "git-fetch-origin-plan-claude-code-denied-names-refs",
-            "git-fetch-quiet-origin-plan-claude-code-denied",
-            "git-fetch-prune-origin-plan-claude-code-denied",
+            "git-fetch-plain-plan-claude-code-allowed",
+            "git-fetch-origin-plan-claude-code-allowed",
+            "git-fetch-quiet-origin-plan-claude-code-allowed",
+            "git-fetch-prune-origin-plan-claude-code-allowed",
             "git-fetch-local-branch-refspec-plan-claude-code-denied",
             "plan-log-origin-ref-allowed",
             "plan-diff-origin-ref-allowed",

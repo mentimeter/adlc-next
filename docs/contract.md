@@ -13728,6 +13728,8 @@ Each part must also be one of these:
   - A redirect to a plain `/dev/null`, such as `> /dev/null` or `2>/dev/null`, writes no file. A quoted
     `'/dev/null'` is a write.
 - a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms");
+- a `git fetch` or a `git worktree add` in the forms that "`git fetch`" and "A separate worktree" read, with no
+  redirect;
 - in `test-first`, `build`, `static-checks` and `mutation`, a read of "Read-only forms in build steps" without an
   assignment, or `cargo fmt --check` in the form that section names. It writes nothing, not even through a
   redirect;
@@ -13817,20 +13819,98 @@ it still names its own child session. The `tool-before.*-agent-verb-*` vectors p
 
 #### `git fetch`
 
-`git fetch` changes no tracked file, but it writes refs and `FETCH_HEAD` under `.git`. So it is a write, not a read.
+`git fetch` changes no tracked file. It writes refs, `FETCH_HEAD` and objects under `.git`. The guard allows it in every
+step, in a form that it reads in full.
 
-- A narrow step, or a step with frozen files, denies it. The denial says "`git fetch` writes refs and `FETCH_HEAD`
-  under `.git`", and names the step's write limit.
-- The guard allows no form of `git fetch`, also not a plain one. A fetch can run repository hooks and the remote
-  helper that the remote's URL names. The refspecs in the repository config can write local branches or `refs/adlc/`,
-  with no word on the command line.
-- The next action names the refs that are already in the clone, such as `origin/main`, and the read commands `git log`,
-  `git show` and `git diff`. When `start` can read origin, it refuses a stale run base (§9.3, "A stale default branch at
-  `start`"). The next action then asks the owner to run `git fetch` in their terminal when newer commits are needed.
-  `GIT_FETCH_NEXT` in [decide.rs](../crates/adlc-paths/src/decide.rs) holds the text.
-- In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
-- A fetch into `refs/adlc/` gets the signing denial.
-- The `tool-before.git-fetch-*` vectors pin this rule.
+- The line is one `git fetch` command with literal words, as for "A separate worktree". It has no assignment,
+  redirect, wrapper or `git -C`.
+- The options are `--prune`, `-p`, `--tags`, `-t`, `--no-tags`, `--dry-run`, `--quiet` and `-q`. Any other option is
+  refused, such as `--force`, `--all` and `--upload-pack`.
+- The first operand is the name of a remote, such as `origin`. A URL, a folder and a name that starts with `.` are
+  refused. Each later operand is a refspec: `<source>`, or `<source>:<destination>`, with an optional leading `+`.
+- A destination may not write below `refs/adlc/`, and may not write the branch that the worktree has checked out.
+  Letter case does not matter. The guard reads `HEAD` of the worktree for that branch. The destination must be below
+  `refs/remotes/`, `refs/tags/` or `refs/heads/`, or one plain branch name. So `refs/notes/x`, `refs/stash` and a
+  glob below `refs/heads/` are refused. When the guard cannot read `HEAD`, it refuses every destination that is a
+  local branch. A detached `HEAD` has no branch to protect.
+- The guard reads every `fetch =` line of the repository's config too, because a plain `git fetch` uses them. A line
+  that breaks the rule above refuses every fetch. A config that cannot be read refuses it too. The guard does not read
+  an `include` of the config.
+- The working folder is the repository root or a folder below it that is not a nested repository. In `questions` and
+  `plan-approval` it is the repository root.
+- A fetch into `refs/adlc/` also gets the signing denial.
+- A fetch can run repository hooks and the remote helper of the remote's URL. The guard does not prove them safe, as
+  for the commit forms. It does not read the repository config except for the refspecs.
+- A fetch joined to other commands passes as a part of a command list ("Command lists").
+- A refused fetch names the form that passes. Any other line that holds `git fetch` keeps the denial that says the
+  line is not one command with plain words. `GIT_FETCH_NEXT` in [decide.rs](../crates/adlc-paths/src/decide.rs) holds
+  the next action.
+- The `tool-before.git-fetch-*` vectors and
+  [`git_relaxations.rs`](../crates/adlc-paths/tests/it/git_relaxations.rs) pin this rule.
+
+Run base: `start` refuses a stale base (§9.3, "A stale default branch at `start`"). A fetch in the run does not change
+the recorded run base. It can move the refs below `refs/remotes/`, tags and branches that no worktree has checked out.
+
+#### A separate worktree
+
+`git worktree add` makes a new worktree of the same repository. The guard allows it in every step, when the new folder
+is outside this worktree. The new worktree shares the git folder, so the run's session tree still guards it. The guard
+judges its writes against the root of the worktree where the call runs, with the step's `mayWrite` and frozen
+patterns. A write to `.git` of the shared folder stays outside every step.
+
+The line must be one `git worktree add` command with literal words, no assignment, redirect, wrapper or `git -C`:
+
+```
+git worktree add [-q] [--detach] [-b <new-branch>] <folder> [<commit>]
+```
+
+- The options and operands may come in any order. `--` ends the options.
+- `-B` resets a branch, so a step may use it only when `mayWrite` has `**`. Other steps refuse it as they refuse
+  `git checkout -B`.
+- `--force`, `--lock`, `--no-checkout`, an abbreviated option and any other option are refused.
+- The folder is as written. The guard reads where it leads on disk, through links and `..`. It refuses the folder when
+  it is this worktree, inside it, or a parent of it. It refuses a folder that is the git folder of the repository,
+  inside it, or a parent of it. It refuses a folder with a `.git` part in its path. A Windows path is not read.
+- The working folder is a folder of this worktree that is not a nested repository. In `questions` and `plan-approval`
+  it is the repository root.
+- A broad step, one with `mayWrite` of `**` and no frozen file, keeps its older rules for a form that this reader
+  refuses.
+- `git worktree list` is a read in every step. `remove`, `move`, `prune`, `lock`, `unlock` and `repair` keep the denial
+  of an unknown write.
+- The checkout of the new worktree can run the `post-checkout` hook, as `git checkout` does.
+- During the test config repair of `test-first` the guard keeps its older denial.
+
+The new worktree gives a session no way around the run:
+
+- The frozen patterns are relative paths, so they hold in the new worktree too. A write there to a frozen path is
+  refused, as it is in the run's worktree.
+- The new worktree has its own files. A write there does not change the files of the run's worktree.
+- The branch of the run is checked out in this worktree, so git refuses to check it out in the new one. The guard
+  refuses `--force`, and `-B` outside a step with `**`, for the same reason.
+- The run's state and its signed records are below the shared git folder. The guard refuses a new worktree there.
+
+The `tool-before.worktree-*` vectors and
+[`git_relaxations.rs`](../crates/adlc-paths/tests/it/git_relaxations.rs) pin this rule.
+
+#### `git switch` and `git stash`
+
+Two more git forms pass in the steps that allow `git checkout -b`. They have the file effects of that command, and the
+core reads those effects like a `git restore`.
+
+- `git switch -c <new-branch> [<start>]`, or `--create`, with `-q`. Without a start point it writes no file. With one it
+  counts as the whole worktree, like `git checkout -b <new-branch> <start>`. So a narrow step, and a step with frozen
+  files, denies it. `-C`, `--force-create`, `--detach`, `--orphan` and a plain `git switch <branch>` stay unknown.
+- `git stash [push] [-q] [-k] [--no-keep-index] [-m <message>] [-- <pathspec>...]` counts as `git checkout HEAD --`
+  of the same pathspecs. With no pathspec it counts as the whole worktree, so a narrow step, and a step with frozen
+  files, denies it. Each pathspec is judged as a write and as a restore. A pathspec must come after `--`. `-u`, `-a`,
+  `-p`, `-S`, `--pathspec-from-file`, `save`, `pop`, `apply`, `drop`, `clear`, `branch`, `create` and `store` stay
+  unknown commands: the guard cannot tell which files they write.
+- `git stash list` and `git stash show` read. They pass in every step, including `questions` and `plan-approval`,
+  with the option rules of `git log` and `git show`.
+- A `-C` folder of `git switch` and `git stash` is checked as for `git checkout`.
+- `questions` and `plan-approval` allow neither `git switch` nor `git stash push`: they write files.
+
+The `tool-before.git-switch-*` and `tool-before.git-stash-*` vectors pin these rules.
 
 #### `git push`
 
@@ -13854,9 +13934,11 @@ commit forms are the exception.
   argument is literal and is `--` or does not start with `-`. So `printf -v NAME`, which assigns a variable such as
   `HOME`, is denied. So may a line that "Read-only
   substitutions and loops" proves, when it has no assignment and no `for` loop.
-- Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
-  and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
-  sandbox.
+- Known read-only Git commands may run. For `git worktree`, only `list` is read-only. For `git stash`, only `list`
+  and `show` are. `git branch --show-current` and `git branch --list` are read-only too. Git can run configured
+  helpers even for inspection, so this is not a sandbox.
+- One `git fetch` and one `git worktree add` may run, in the forms of "`git fetch`" and "A separate worktree". They
+  write only below `.git` or outside the worktree, never a file of the plan.
 - Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks`, `-C .` or `-C ''`, and `-c` with a
   display key ("`git -c` display keys").
 - Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
@@ -13865,8 +13947,7 @@ commit forms are the exception.
 - The working directory must resolve to the repository root.
 - The exact line `adlc-next doctor` may run, so the waiting agent can check its setup and tell the owner what to fix.
   Only spaces may separate or surround the two words. A flag, an assignment, a redirect or another command on the
-  line is denied: `--run-base-tests` and `--run-static-checks` run repository commands. `git fetch` stays denied
-  ("`git fetch`").
+  line is denied: `--run-base-tests` and `--run-static-checks` run repository commands.
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
 - The normal path rules still apply to writes and redirects.
 - Only the known read, write and shell tools, `adlc_next` and the message tools of the harness in use ("Message
@@ -14670,13 +14751,13 @@ These are not plain calls. They stay unknown:
 
 Other rules:
 
-- A listed program in a form that its rule does not accept stays unknown, such as `git stash`, `gh pr merge` or
+- A listed program in a form that its rule does not accept stays unknown, such as `git stash pop`, `gh pr merge` or
   `npm install`.
 - A program called by a path outside the system folders is judged by its last path segment. So `./scripts/check.sh`
   is a plain call, and `./tools/git` stays unknown.
 - The first program of the line may be a literal absolute or home path outside the worktree, such as
   `~/tools/slot.sh`. Running a program reads its file and does not write it. So the scan reads that word as the
-  program's file name, and the rest of the line keeps every check. `/usr/bin/git stash` is read as `git stash`.
+  program's file name, and the rest of the line keeps every check. `/usr/bin/git stash pop` is read as `git stash pop`.
 - While `ADLC_NEXT_CARGO_TEST_WRAPPER` is active, a line with any word that names Cargo is not a plain call, such as
   `slot.sh cargo test`. Cargo then runs only through the listed wrapper form ("Listed commands in review steps").
 - Every other step keeps the rule that a narrow step, or one with frozen files, denies unknown commands.
@@ -15041,7 +15122,8 @@ The core reads options by these rules:
 - Ambiguous or unknown long options make the command unknown. So does `--pathspec-from-file`, or a unique prefix of
   it.
 - Unknown commands in broad steps still get the broad text scan.
-- `git switch` and other git commands that change the worktree stay unknown commands.
+- Other git commands that change the worktree stay unknown commands. "`git switch` and `git stash`" names the two forms
+  of those that the core reads.
 
 #### Folder copies and moves
 

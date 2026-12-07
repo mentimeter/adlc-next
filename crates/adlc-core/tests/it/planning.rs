@@ -3234,13 +3234,10 @@ fn plan_approval_allows_only_the_exact_doctor_line_as_a_diagnostic() {
             "adlc-next doctor > doctor.txt",
             "PATH=. adlc-next doctor",
             "adlc-next\tdoctor",
-            "adlc-next doctor && git fetch origin main",
+            "adlc-next doctor && git pull",
             "adlc-next doctor; git checkout -- .",
             "adlc-next doctor; adlc-next approve",
             "adlc-next approve",
-            "git fetch",
-            "git fetch origin",
-            "git fetch origin main",
             "git pull",
             "git merge FETCH_HEAD",
             "git checkout main",
@@ -3260,7 +3257,7 @@ fn plan_approval_allows_only_the_exact_doctor_line_as_a_diagnostic() {
     };
     let allowed = hook("adlc-next doctor");
     assert!(!allowed.contains("\"deny\""), "{allowed}");
-    for command in ["adlc-next doctor --run-base-tests", "git fetch origin main"] {
+    for command in ["adlc-next doctor --run-base-tests", "git pull"] {
         let denied = hook(command);
         assert!(denied.contains("\"deny\""), "{command}: {denied}");
     }

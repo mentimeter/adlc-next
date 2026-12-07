@@ -101,7 +101,7 @@ pub(super) fn git_global_options(
     if validate_root
         && words
             .get(i)
-            .is_some_and(|word| matches!(word.text.as_str(), "rm" | "mv" | "restore" | "checkout"))
+            .is_some_and(|word| git_worktree_writer(&word.text))
         && let Some(root) = root
     {
         for cwd in &changed_folders {
@@ -382,6 +382,12 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)
+    } else if sub == "switch" {
+        Ok(git_switch(rest)?.targets)
+    } else if sub == "stash" {
+        Ok(git_stash(rest)?
+            .map(|restore| restore.targets)
+            .unwrap_or_default())
     } else if sub == "rm" {
         let mut options_end = false;
         for word in rest {
@@ -693,6 +699,131 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
     restore.places = places;
     restore.worktree |= worktree;
     Ok(restore)
+}
+
+/// Whether `sub` is a git command whose `-C` folder the guard checks: it changes files of
+/// the worktree that it runs in.
+pub(super) fn git_worktree_writer(sub: &str) -> bool {
+    matches!(
+        sub,
+        "rm" | "mv" | "restore" | "checkout" | "switch" | "stash"
+    )
+}
+
+/// `git switch -c <new-branch> [<start>]`: the one form of `git switch` that the guard reads. It
+/// writes no path. With a start point it can change any file that differs there, as
+/// `git checkout -b <new-branch> <start>` does.
+pub(super) fn git_switch(args: &[Word]) -> Result<GitRestore, String> {
+    let mut created = false;
+    let mut start: Vec<String> = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = literal_word(word)?;
+        match text {
+            "-q" | "--quiet" => {}
+            "-c" | "--create" => {
+                if created {
+                    return Err("git switch names a new branch twice".into());
+                }
+                created = true;
+                let name = literal_word(
+                    words
+                        .next()
+                        .ok_or_else(|| format!("git switch {text} needs a branch name"))?,
+                )?;
+                if name.is_empty() || name.starts_with('-') {
+                    return Err(format!(
+                        "git switch {text} needs a branch name, not `{name}`"
+                    ));
+                }
+            }
+            _ if text.starts_with('-') => {
+                return Err(format!(
+                    "git switch {text}; the guard reads only `git switch -c <new-branch> [<start>]`"
+                ));
+            }
+            _ => start.push(text.into()),
+        }
+    }
+    if !created || start.len() > 1 {
+        return Err("git switch without -c, or with more than one start point".into());
+    }
+    let mut restore = GitRestore {
+        worktree: !start.is_empty(),
+        ..GitRestore::default()
+    };
+    if !start.is_empty() {
+        restore.pathspecs.push(".".into());
+    }
+    restore.sources = start;
+    Ok(restore)
+}
+
+/// `git stash [push] [-q] [-k] [-m <message>] [-- <pathspec>...]` restores the paths to `HEAD`,
+/// as `git checkout HEAD -- <pathspec>...` does, so it is read as that restore. `git stash list`
+/// and `git stash show` only read: they give `None`. Every other stash command, including
+/// `pop`, `apply` and `drop`, is unknown, and so are `-u`, `-a` and `-p`.
+pub(super) fn git_stash(args: &[Word]) -> Result<Option<GitRestore>, String> {
+    let first = args.first().map(|word| word.text.as_str());
+    if matches!(first, Some("list" | "show")) {
+        // `git stash list` takes the options of `git log`, and `show` those of `git show`.
+        let mut as_log = args.to_vec();
+        as_log[0].text = if first == Some("list") { "log" } else { "show" }.into();
+        return if git_read_unsafe_options(&as_log) {
+            Err(format!(
+                "git stash {} with an option that can run a program or write a file",
+                args[0].text
+            ))
+        } else {
+            Ok(None)
+        };
+    }
+    let options = match first {
+        None => args,
+        Some("push") => &args[1..],
+        Some(text) if text.starts_with('-') => args,
+        Some(other) => return Err(format!("git stash {other}")),
+    };
+    let mut pathspecs = vec![{
+        let mut end = Word::new();
+        end.text = "--".into();
+        end
+    }];
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        let text = literal_word(word)?;
+        if text == "--" {
+            pathspecs.extend(words.by_ref().cloned());
+            break;
+        }
+        match text {
+            "-q" | "--quiet" | "-k" | "--keep-index" | "--no-keep-index" => {}
+            "-m" | "--message" => {
+                let message = literal_word(
+                    words
+                        .next()
+                        .ok_or_else(|| format!("git stash {text} needs a message"))?,
+                )?;
+                if message.starts_with('-') {
+                    return Err(format!("git stash {text} needs a message, not `{message}`"));
+                }
+            }
+            _ if text.starts_with("--message=") => {}
+            _ if text.starts_with('-') => {
+                return Err(format!(
+                    "git stash {text}; the guard reads only -q, -k and -m, and a stash of untracked files is not read"
+                ));
+            }
+            _ => {
+                return Err(
+                    "git stash with a pathspec before `--`; put the pathspecs after `--`".into(),
+                );
+            }
+        }
+    }
+    let mut restore = git_restore("checkout", &pathspecs)?;
+    restore.sources.push("HEAD".into());
+    Ok(Some(restore))
 }
 
 pub(super) struct PathspecPlace {

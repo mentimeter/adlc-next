@@ -23,14 +23,13 @@ fn contract_allows_only_the_exact_doctor_line_while_the_owner_is_awaited() {
         "The exact line `adlc-next doctor` may run, so the waiting agent can check its setup and tell the owner what to fix.",
         "Only spaces may separate or surround the two words.",
         "A flag, an assignment, a redirect or another command on the line is denied: `--run-base-tests` and `--run-static-checks` run repository commands.",
-        "`git fetch` stays denied",
     ] {
         assert!(text.contains(say), "Planning steps must say {say}");
     }
-    // The `git fetch` section keeps its rule: no form of fetch passes.
+    // The `git fetch` section allows the one form that the guard reads in full.
     assert!(
         section(&contract, "`git fetch`")
-            .contains("The guard allows no form of `git fetch`, also not a plain one."),
+            .contains("The guard allows it in every step, in a form that it reads in full."),
         "the `git fetch` section must keep its rule"
     );
     let ids: Vec<String> = vectors::load("path-rules/tool-before.jsonl")
@@ -50,8 +49,8 @@ fn contract_allows_only_the_exact_doctor_line_while_the_owner_is_awaited() {
         "plan-approval-doctor-then-approve-denied",
         "questions-doctor-tab-denied",
         "build-doctor-denied",
-        "git-fetch-questions-denied",
-        "git-fetch-plain-plan-claude-code-denied-names-refs",
+        "git-fetch-questions-allowed",
+        "git-fetch-plain-plan-claude-code-allowed",
     ] {
         let id = format!("tool-before.{id}");
         assert!(ids.contains(&id), "vector {id} must exist");
