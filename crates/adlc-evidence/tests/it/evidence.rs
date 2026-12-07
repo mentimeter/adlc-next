@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use sha2::{Digest as _, Sha256};
 use support::*;
@@ -143,7 +143,7 @@ fn known_values_are_scrubbed_and_screenshots_refused() {
     if std::env::var("ADLC_SCRUB_TEST").as_deref() != Ok(name) {
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--exact", name, "--nocapture"])
+            .args(["--exact", &format!("evidence::{name}"), "--nocapture"])
             .env("ADLC_SCRUB_TEST", name);
         for (key, value) in keys.iter().zip(&values) {
             command.env(key, value);
@@ -182,7 +182,7 @@ fn known_values_are_scrubbed_and_screenshots_refused() {
 #[test]
 fn refreeze_vectors_match_the_evidence_rules() {
     let mut failures = vec![];
-    for line in include_str!("../../../conformance/vectors/evidence/refreeze.jsonl").lines() {
+    for line in include_str!("../../../../conformance/vectors/evidence/refreeze.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
         let valid =
             serde_json::from_value::<adlc_evidence::RefreezeEvidence>(vector["evidence"].clone())
@@ -191,7 +191,8 @@ fn refreeze_vectors_match_the_evidence_rules() {
             failures.push(format!("{}: valid = {valid}", vector["id"]));
         }
     }
-    for line in include_str!("../../../conformance/vectors/evidence/refreeze-digest.jsonl").lines()
+    for line in
+        include_str!("../../../../conformance/vectors/evidence/refreeze-digest.jsonl").lines()
     {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
         let blobs: Vec<(String, String, String)> =
@@ -207,7 +208,7 @@ fn refreeze_vectors_match_the_evidence_rules() {
 #[test]
 fn scrub_vectors_match_the_pure_function() {
     let mut failures = vec![];
-    for line in include_str!("../../../conformance/vectors/evidence/scrub.jsonl").lines() {
+    for line in include_str!("../../../../conformance/vectors/evidence/scrub.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
         let join = |parts: &serde_json::Value| {
             parts

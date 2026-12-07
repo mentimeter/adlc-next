@@ -15297,7 +15297,7 @@ container is reclaimed.
 - **Time.** Before the push, the core sends the publication time limit, as for evidence publication.
 
 The pinning tests are in [`run_branch_push.rs`](../crates/adlc-core/tests/it/run_branch_push.rs) and in
-[`publication_probe.rs`](../crates/adlc-evidence/tests/publication_probe.rs).
+[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs).
 
 ### 9.2 A statement
 
@@ -15404,7 +15404,7 @@ certificate.
 - A chain must be all eval or all real. Append and chain checks refuse mixed chains.
 - A reader that does not know the field rejects it as noncanonical. So it fails closed.
 
-[Eval evidence tests](../crates/adlc-evidence/tests/eval.rs) and `statements.eval-*` vectors cover this boundary.
+[Eval evidence tests](../crates/adlc-evidence/tests/it/eval.rs) and `statements.eval-*` vectors cover this boundary.
 
 #### Subject and patch id
 

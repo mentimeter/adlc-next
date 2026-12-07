@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use support::*;
 
@@ -25,7 +25,7 @@ fn unicode_escaped_known_secret_is_not_stored() {
     let secret = ["synthetic", "private", "value"].join("-");
     if std::env::var("ADLC_TEST_USAGE_UNICODE").as_deref() != Ok(name) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
+            .args(["--exact", &format!("usage_close::{name}"), "--nocapture"])
             .env("ADLC_TEST_USAGE_UNICODE", name)
             .env("GH_TOKEN", &secret)
             .env_remove("GITHUB_TOKEN")
@@ -114,7 +114,7 @@ fn escaped_known_secret_is_not_stored_by_close() {
     let secret = ["synthetic", "quoted\\\"value", "private"].join("-");
     if std::env::var("ADLC_TEST_USAGE_BOUNDARY").as_deref() != Ok(name) {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
+            .args(["--exact", &format!("usage_close::{name}"), "--nocapture"])
             .env("ADLC_TEST_USAGE_BOUNDARY", name)
             .env("GH_TOKEN", &secret)
             .env_remove("GITHUB_TOKEN")

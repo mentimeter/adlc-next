@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use std::process::Command;
 use support::*;
@@ -6,7 +6,7 @@ use support::*;
 #[cfg(unix)]
 #[test]
 fn person_approval_rejects_x509_before_updating_or_pushing_ref() {
-    if isolated("person_approval_rejects_x509_before_updating_or_pushing_ref") {
+    if isolated("sign::person_approval_rejects_x509_before_updating_or_pushing_ref") {
         return;
     }
     for existing in [false, true] {
@@ -83,7 +83,7 @@ fn person_signature_shape_rejects_duplicate_headers() {
 
 #[test]
 fn git_ssh_signs_verifies_and_marks_actor() {
-    if isolated("git_ssh_signs_verifies_and_marks_actor") {
+    if isolated("sign::git_ssh_signs_verifies_and_marks_actor") {
         return;
     }
     let repo = Repo::new();
@@ -99,7 +99,7 @@ fn git_ssh_signs_verifies_and_marks_actor() {
 #[cfg(windows)]
 #[test]
 fn windows_signature_verification_ignores_clone_program_and_revocations() {
-    if isolated("windows_signature_verification_ignores_clone_program_and_revocations") {
+    if isolated("sign::windows_signature_verification_ignores_clone_program_and_revocations") {
         return;
     }
     let repo = Repo::new();
@@ -131,7 +131,7 @@ fn windows_signature_verification_ignores_clone_program_and_revocations() {
 
 #[test]
 fn git_gpg_signs_verifies_without_overriding_user_config() {
-    if isolated("git_gpg_signs_verifies_without_overriding_user_config") {
+    if isolated("sign::git_gpg_signs_verifies_without_overriding_user_config") {
         return;
     }
     let repo = Repo::new();
@@ -206,7 +206,7 @@ fn unsigned_chain_never_calls_host() {
 
 #[test]
 fn signed_chain_reports_host_identity_and_rejects_run_approval() {
-    if isolated("signed_chain_reports_host_identity_and_rejects_run_approval") {
+    if isolated("sign::signed_chain_reports_host_identity_and_rejects_run_approval") {
         return;
     }
     struct Host {
@@ -277,7 +277,7 @@ fn signed_chain_reports_host_identity_and_rejects_run_approval() {
 
 #[test]
 fn host_cannot_certify_a_different_sha() {
-    if isolated("host_cannot_certify_a_different_sha") {
+    if isolated("sign::host_cannot_certify_a_different_sha") {
         return;
     }
     struct WrongSha;

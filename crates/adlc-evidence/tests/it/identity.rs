@@ -76,7 +76,7 @@ fn policy_domain_rejects_host_domains_and_malformed_values() {
 
 #[test]
 fn signing_vectors_match_identity_judgments() {
-    let text = include_str!("../../../conformance/vectors/signing/identity.jsonl");
+    let text = include_str!("../../../../conformance/vectors/signing/identity.jsonl");
     for line in text.lines() {
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
         let domain = Domain::parse(v["domain"].as_str().unwrap());
@@ -109,7 +109,7 @@ fn signing_vectors_match_identity_judgments() {
 #[test]
 fn delegated_signer_vectors_match_the_judgment() {
     use adlc_evidence::{ApprovalSource, Delegation, delegated_outcome};
-    let text = include_str!("../../../conformance/vectors/signing/delegated-signer.jsonl");
+    let text = include_str!("../../../../conformance/vectors/signing/delegated-signer.jsonl");
     for line in text.lines() {
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
         let domain = Domain::parse(v["domain"].as_str().unwrap()).unwrap();

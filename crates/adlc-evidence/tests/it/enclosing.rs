@@ -1,5 +1,4 @@
-#[path = "support/repo.rs"]
-mod repo;
+use crate::support::repo;
 use repo::{Repo, git};
 use std::{
     path::{Path, PathBuf},
@@ -133,7 +132,7 @@ fn check(name: &str, top: &Path, cwd: &Path, bin: &Path, root: &Path, only: bool
         vec![bin, host.parent().unwrap()]
     };
     let output = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("enclosing::{name}"), "--nocapture"])
         .current_dir(cwd)
         .env("ADLC_ENCLOSING_TEST", name)
         .env("ADLC_ENCLOSING_REPO", top)

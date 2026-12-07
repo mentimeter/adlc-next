@@ -1,6 +1,6 @@
 //! The visual comparison and the screenshot evidence of the `visual-check` pack (contract
 //! §11.2, "Visual-check pack"). Every image is synthetic and built here at run time.
-mod support;
+use crate::support;
 use adlc_evidence::read_evidence;
 use adlc_evidence::visual::*;
 use serde_json::{Value, json};
@@ -83,7 +83,7 @@ fn solid(rgba: [u8; 4]) -> Vec<u8> {
 }
 
 fn vectors() -> Vec<Value> {
-    include_str!("../../../conformance/vectors/packs/visual-check.jsonl")
+    include_str!("../../../../conformance/vectors/packs/visual-check.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()

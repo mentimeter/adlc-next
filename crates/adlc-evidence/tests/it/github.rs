@@ -1,10 +1,9 @@
+use crate::support::repo;
 use adlc_evidence::{GitHub, HostVerifier, Secret};
 use std::{
     io::{Read, Write},
     net::TcpListener,
 };
-#[path = "support/repo.rs"]
-mod repo;
 
 fn fake(status: u16, body: String, echo: bool) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -150,7 +149,7 @@ fn token_is_absent_from_stdout_stderr_and_log() {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "token_is_absent_from_stdout_stderr_and_log",
+            "github::token_is_absent_from_stdout_stderr_and_log",
             "--nocapture",
         ])
         .env("ADLC_TOKEN_TEST_OUTPUT", &dir.0)
@@ -192,7 +191,11 @@ fn token_is_not_in_curl_argv() {
     );
     let path = format!("{}:{}", dir.0.display(), std::env::var("PATH").unwrap());
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "token_is_not_in_curl_argv", "--nocapture"])
+        .args([
+            "--exact",
+            "github::token_is_not_in_curl_argv",
+            "--nocapture",
+        ])
         .env("ADLC_ARGV_TEST_OUTPUT", &dir.0)
         .env("PATH", path)
         .output()

@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use support::*;
 
@@ -49,7 +49,7 @@ fn publish_compares_the_push_destination() {
 #[cfg(unix)]
 #[test]
 fn approve_retry_reuses_local_approval() {
-    if isolated("approve_retry_reuses_local_approval") {
+    if isolated("clean_publication::approve_retry_reuses_local_approval") {
         return;
     }
     let repo = Repo::new();
@@ -113,7 +113,7 @@ fn changed_approval_is_not_reused() {
 
 #[test]
 fn git_approval_retry_does_not_reuse_an_unsigned_approval() {
-    if isolated("git_approval_retry_does_not_reuse_an_unsigned_approval") {
+    if isolated("clean_publication::git_approval_retry_does_not_reuse_an_unsigned_approval") {
         return;
     }
     let repo = Repo::new();

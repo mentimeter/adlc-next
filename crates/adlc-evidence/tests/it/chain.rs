@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use sha2::{Digest as _, Sha256};
 use support::*;
@@ -77,7 +77,7 @@ fn chain_signals_refuses_broken_chain() {
 
 #[test]
 fn vectors_match_check_statements() {
-    for line in include_str!("../../../conformance/vectors/evidence/statements.jsonl").lines() {
+    for line in include_str!("../../../../conformance/vectors/evidence/statements.jsonl").lines() {
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();
         let entries: Vec<Vec<u8>> = vector["statements"]
             .as_array()
@@ -214,7 +214,7 @@ fn changed_byte_in_first_or_middle_fails() {
 
 #[test]
 fn changed_byte_in_last_fails_in_key_mode() {
-    if isolated("changed_byte_in_last_fails_in_key_mode") {
+    if isolated("chain::changed_byte_in_last_fails_in_key_mode") {
         return;
     }
     let repo = Repo::new();
@@ -233,7 +233,7 @@ fn changed_byte_in_last_fails_in_key_mode() {
 
 #[test]
 fn unsigned_tip_reports_unsigned() {
-    if isolated("unsigned_tip_reports_unsigned") {
+    if isolated("chain::unsigned_tip_reports_unsigned") {
         return;
     }
     let repo = Repo::new();
@@ -455,7 +455,7 @@ fn statement_refuses_another_type() {
 
 #[test]
 fn second_ssh_key_cannot_resign_a_tampered_tip() {
-    if isolated("second_ssh_key_cannot_resign_a_tampered_tip") {
+    if isolated("chain::second_ssh_key_cannot_resign_a_tampered_tip") {
         return;
     }
     let repo = Repo::new();
@@ -519,7 +519,7 @@ fn missing_gpg(required: bool) {
 #[cfg(unix)]
 #[test]
 fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
-    if isolated("gpg_signature_cannot_bypass_allowed_ssh_signers") {
+    if isolated("chain::gpg_signature_cannot_bypass_allowed_ssh_signers") {
         return;
     }
     use std::os::unix::fs::PermissionsExt;
@@ -658,7 +658,7 @@ fn gpg_signature_cannot_bypass_allowed_ssh_signers() {
 
 #[test]
 fn ssh_chain_verifies_in_sha256_repository() {
-    if isolated("ssh_chain_verifies_in_sha256_repository") {
+    if isolated("chain::ssh_chain_verifies_in_sha256_repository") {
         return;
     }
     let owner = Repo::empty();

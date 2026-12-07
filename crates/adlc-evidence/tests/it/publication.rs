@@ -1,7 +1,6 @@
 #[cfg(unix)]
-#[path = "support/groups.rs"]
-mod groups;
-mod support;
+use crate::groups;
+use crate::support;
 use adlc_evidence::*;
 use support::*;
 
@@ -305,7 +304,7 @@ fn publication_path_omits_group_writable_folders() {
     )
     .unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("publication::{name}"), "--nocapture"])
         .env("ADLC_PUBLICATION_PERMISSIONS", &repo.0)
         .env("ADLC_WRITABLE_TOOLS", tools.0.canonicalize().unwrap())
         .env("PATH", path)
@@ -534,7 +533,7 @@ fn publication_ignores_planted_git_and_ssh_on_path() {
     )
     .unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("publication::{name}"), "--nocapture"])
         .current_dir(&repo.0)
         .env("ADLC_PUBLICATION_PATH", &repo.0)
         .env("PATH", path)
@@ -580,7 +579,7 @@ fn publish_refuses_remote_helper_vcs() {
     )
     .unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("publication::{name}"), "--nocapture"])
         .env("ADLC_PUBLICATION_VCS", &repo.0)
         .env("PATH", path)
         .output()
@@ -741,7 +740,7 @@ fn publish_allows_global_program_keys() {
         );
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("publication::{name}"), "--nocapture"])
         .env("ADLC_PUBLICATION_GLOBAL", &repo.0)
         .env("GIT_CONFIG_GLOBAL", &config)
         .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")

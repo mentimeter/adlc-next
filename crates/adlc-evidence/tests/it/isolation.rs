@@ -1,5 +1,4 @@
-#[path = "support/repo.rs"]
-mod fixtures;
+use crate::support::repo as fixtures;
 
 #[cfg(unix)]
 #[test]

@@ -1,5 +1,5 @@
 #![cfg(unix)]
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use std::{ffi::OsStr, path::Path, process::Command};
 use support::*;
@@ -20,7 +20,7 @@ fn child(name: &str) -> Option<std::path::PathBuf> {
 fn reexec(name: &str, repo: &Path, env: &[(&str, &OsStr)]) {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("trusted_writes::{name}"), "--nocapture"])
         .current_dir(repo)
         .env("ADLC_TRUSTED_WRITE_TEST", name)
         .env("ADLC_TRUSTED_WRITE_REPO", repo)

@@ -1,6 +1,6 @@
 //! A plan approval of the human gate policy carries `Adlc-Actor: policy` and
 //! `Adlc-Approver: rules` (contract §9.3). It is never a person's approval.
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use support::*;
 

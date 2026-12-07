@@ -2,7 +2,7 @@
 use adlc_evidence::*;
 use std::path::Path;
 use std::process::Command;
-mod repo;
+pub mod repo;
 pub use repo::*;
 
 pub const TICKET: &str = "T-00000000000000000000000001";

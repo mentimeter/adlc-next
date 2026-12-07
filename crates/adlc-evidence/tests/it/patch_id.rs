@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use support::*;
 
@@ -6,7 +6,7 @@ fn subject(repo: &std::path::Path, head: &str, base: Option<&str>) -> Result<Dig
     adlc_evidence::subject(repo, head, base.map(|base| Change { base, run: "T-1" }))
 }
 
-#[path = "support/run_data.rs"]
+#[path = "../support/run_data.rs"]
 mod run_data_vectors;
 
 #[test]
@@ -368,7 +368,7 @@ fn different_change_different_patch_id() {
 #[test]
 fn patch_id_whitespace_vectors() {
     let vectors =
-        include_str!("../../../conformance/vectors/evidence/patch-id-whitespace.jsonl").lines();
+        include_str!("../../../../conformance/vectors/evidence/patch-id-whitespace.jsonl").lines();
     for line in vectors {
         let v: serde_json::Value = serde_json::from_str(line).unwrap();
         let text = |key: &str| v[key].as_str().unwrap().as_bytes();

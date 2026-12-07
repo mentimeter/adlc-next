@@ -1,7 +1,7 @@
 //! Origin may refuse pushes to `refs/adlc/*` while it accepts the run branch.
 //! The probe must find that before a run starts, and a failed publication must
 //! name the refused refs.
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use support::*;
 
@@ -774,7 +774,7 @@ fn mirror_branch_vectors_pass() {
     const FILE: &str = "evidence/mirror-branch.jsonl";
     let cases = vectors::parse(
         FILE,
-        include_str!("../../../conformance/vectors/evidence/mirror-branch.jsonl"),
+        include_str!("../../../../conformance/vectors/evidence/mirror-branch.jsonl"),
     )
     .expect("read mirror branch vectors");
     assert!(!cases.is_empty());

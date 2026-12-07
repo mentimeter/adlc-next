@@ -1,5 +1,5 @@
 #![cfg(unix)]
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use std::{os::unix::fs::PermissionsExt, path::Path, process::Command};
 use support::*;
@@ -15,7 +15,7 @@ fn child(name: &str) -> Option<std::path::PathBuf> {
 
 fn reexec(name: &str, repo: &Path, cwd: &Path, path: &std::ffi::OsStr) {
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("planted::{name}"), "--nocapture"])
         .current_dir(cwd)
         .env("ADLC_PLANTED_TEST", name)
         .env("ADLC_PLANTED_REPO", repo)
@@ -73,7 +73,7 @@ fn nested_head_and_objects_do_not_move_repository_top() {
 
 #[test]
 fn verify_ignores_clone_gpg_ssh_program() {
-    if isolated("verify_ignores_clone_gpg_ssh_program") {
+    if isolated("planted::verify_ignores_clone_gpg_ssh_program") {
         return;
     }
     let repo = Repo::new();
@@ -122,7 +122,7 @@ fn only_signature_verification_receives_temporary_directories() {
         return;
     }
     // The core signs with git here, so the user's git config must not reach it.
-    if isolated(name) {
+    if isolated(&format!("planted::{name}")) {
         return;
     }
     let repo = Repo::new();

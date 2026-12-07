@@ -1,8 +1,6 @@
 #[cfg(unix)]
-#[path = "support/groups.rs"]
-mod groups;
-#[path = "support/repo.rs"]
-mod repo;
+use crate::groups;
+use crate::support::repo;
 use repo::{Repo, git};
 use std::process::Command;
 
@@ -79,7 +77,7 @@ fn git_resolution_skips_checkout_and_relative_path_entries() {
         .current_dir(&repo.0)
         .args([
             "--exact",
-            "git_resolution_skips_checkout_and_relative_path_entries",
+            "git_program::git_resolution_skips_checkout_and_relative_path_entries",
             "--nocapture",
         ])
         .env("ADLC_GIT_PROGRAM_REPO", &repo.0)
@@ -112,7 +110,7 @@ fn missing_git_names_install_or_path_action() {
         .current_dir(&repo.0)
         .args([
             "--exact",
-            "missing_git_names_install_or_path_action",
+            "git_program::missing_git_names_install_or_path_action",
             "--nocapture",
         ])
         .env("ADLC_MISSING_GIT_REPO", &repo.0)
@@ -168,7 +166,7 @@ fn clone_reads_pass_canonical_safe_directory() {
         .current_dir(&repo.0)
         .args([
             "--exact",
-            "clone_reads_pass_canonical_safe_directory",
+            "git_program::clone_reads_pass_canonical_safe_directory",
             "--nocapture",
         ])
         .env("ADLC_SAFE_DIRECTORY_REPO", &repo.0)
@@ -206,7 +204,7 @@ fn fake_git(folder: &std::path::Path, marker: &std::path::Path, mode: u32) {
 fn reexec(name: &str, top: &std::path::Path, cwd: &std::path::Path, path: &std::ffi::OsStr) {
     let out = Command::new(std::env::current_exe().unwrap())
         .current_dir(cwd)
-        .args(["--exact", name, "--nocapture"])
+        .args(["--exact", &format!("git_program::{name}"), "--nocapture"])
         .env("ADLC_TRUSTED_GIT_TEST", name)
         .env("ADLC_TRUSTED_GIT_REPO", top)
         .env("PATH", path)
