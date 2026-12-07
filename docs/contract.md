@@ -13920,12 +13920,10 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
   command, such as `adlc-next approve`, is denied. The scan reads a message for signing actions ("Signing actions in
   messages").
 - Its arguments still pass the launch-variable checks ("The launch environment under Claude Code").
-- The tool can start a turn in the session that it reaches. That session is outside this run's session tree. While
-  the run is open in this worktree, the guard denies that session's writes here when the session runs with the
-  adapter's hooks ("Guarded sessions").
-- Known limit: the tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's
-  computer. A reached session without the hooks, in a clone that shares this worktree's files, is not guarded. The
-  owner controls which sessions run without the hooks.
+- The tool can start a turn in the session that it reaches. A session outside this run's session tree is not
+  guarded by the run, even when it runs with the adapter's hooks ("Guarded sessions").
+- The tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's computer.
+  A reached session without the hooks is not guarded. The owner controls which sessions run without the hooks.
 - Other session tools are not on the list. Examples are OpenChamber's `session.send` and Claude Code's
   `SendMessage`.
 - Some tools that are not on the list address a message by an id. `MESSAGE_ID_KEYS` in
