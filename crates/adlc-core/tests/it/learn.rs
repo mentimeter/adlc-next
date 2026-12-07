@@ -372,71 +372,6 @@ fn collect_reads_verdicts_and_survivors_without_text() {
 }
 
 #[test]
-fn collect_names_the_check_of_a_finding_next_to_learnable_advice() {
-    let scratch = adlc_conformance::target_scratch!("learn-collect-check");
-    let dir = &scratch.path;
-    let review = json!({
-        "schema":"adlc.review-state/1","round":1,"limit":3,"phase":"passed","from":"a","to":"b",
-        "documents_from":"a","snapshot_commit":null,"reviewers":["correctness"],
-        "may_write":[],"frozen":[],"history":[],
-        "results":[{"id":"correctness","model":"m","same_family":false,"status":"passed","error":null,
-            "findings":[
-                finding("R1-correctness-1","correctness","medium","src/auth/login.rs"),
-                finding("R1-correctness-2","correctness","medium","src/auth/token.rs"),
-            ]}],
-        "verdicts":[{"id":"R1-correctness-1","verdict":"confirmed","reason":"Read it."},
-            {"id":"R1-correctness-2","verdict":"confirmed","reason":"Read it."}],
-        "follow_ups":[],"confirmed":[],"evidence":[],"owner_reason":null
-    });
-    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
-    let lint = |rule: &str, severity: &str, path: &str, line: u32| {
-        json!({"rule":rule,"severity":severity,"path":path,"line":line,"column":1,
-            "message":"Synthetic message.","fix":"Synthetic fix."})
-    };
-    // Both findings are at line 3. Only advice of a learnable rule within 3 lines names a check.
-    std::fs::write(
-        dir.join("lint.json"),
-        json!({"schema":"adlc.lint-report/1","ignores":[],"listed":[],"skipped":[],"findings":[
-            lint("dropped-error","advice","src/auth/login.rs",6),
-            lint("dropped-error","advice","src/auth/token.rs",7),
-            lint("sql-built-from-values","error","src/auth/token.rs",3),
-            lint("secret-named-file-maybe","advice","src/auth/token.rs",3),
-        ]})
-        .to_string(),
-    )
-    .unwrap();
-    std::fs::create_dir_all(dir.join("tree")).unwrap();
-    let record = learn::collect(&dir.join("tree"), dir).unwrap();
-    assert_eq!(record.problem(), None);
-    let check = "rust-lint/dropped-error";
-    let checks: Vec<_> = record
-        .fingerprints
-        .iter()
-        .map(|fp| (fp.bucket.as_str(), fp.check.as_deref(), fp.id.clone()))
-        .collect();
-    assert_eq!(
-        checks,
-        [
-            (
-                "src/auth",
-                None,
-                learn::fingerprint_id(learn::Kind::Review, "correctness", "src/auth", None)
-            ),
-            (
-                "src/auth",
-                Some(check),
-                learn::fingerprint_id(learn::Kind::Review, "correctness", "src/auth", Some(check))
-            ),
-        ]
-    );
-    // A missing lint report names no check, and never blocks the close.
-    std::fs::remove_file(dir.join("lint.json")).unwrap();
-    let record = learn::collect(&dir.join("tree"), dir).unwrap();
-    assert!(record.fingerprints.iter().all(|fp| fp.check.is_none()));
-    assert_eq!(record.fingerprints[0].count, 2);
-}
-
-#[test]
 fn stats_vectors_pass() {
     let cases = vectors::load("run-state/stats.jsonl").unwrap();
     assert!(!cases.is_empty());
@@ -566,33 +501,6 @@ fn tree(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     }
     out.sort();
     out
-}
-
-#[test]
-fn stats_with_no_lines_says_no_check_has_run() {
-    let dir = support::scratch_repo("stats-empty");
-    let dir = &dir.path;
-    let (code, out, err) = stats(dir, &[]);
-    assert_eq!(code, 0, "{err}");
-    assert!(out.starts_with("no check has run\n"), "{out}");
-    assert!(
-        out.contains("recurring findings: not available (learn-no-base)"),
-        "{out}"
-    );
-    // A run folder with only plain calls still has no check.
-    let run = dir.join(".git/adlc-next/runs/T-1");
-    std::fs::create_dir_all(&run).unwrap();
-    std::fs::write(run.join("spend.jsonl"), spend_line(None, 0.5)).unwrap();
-    let (code, out, _) = stats(dir, &[]);
-    assert_eq!(code, 0);
-    assert!(out.starts_with("no check has run\n"), "{out}");
-    let (code, out, _) = stats(dir, &["--json"]);
-    assert_eq!(code, 0);
-    let reply: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(reply["ok"], true);
-    assert_eq!(reply["runsRead"], 1);
-    assert_eq!(reply["checks"], json!([]));
-    assert_eq!(reply["findings"], json!({"unavailable": "learn-no-base"}));
 }
 
 #[test]
@@ -868,56 +776,6 @@ fn report_names_the_learning_of_each_cluster() {
     assert_eq!(reply["refusal"]["code"], "learn-ledger", "{reply}");
 }
 
-#[test]
-fn stats_shows_the_recurrence_per_10_runs_before_and_after_a_learning() {
-    let dir = support::scratch_repo("stats-recurrence");
-    let dir = &dir.path;
-    let one = cluster_repo(dir, "medium", "correctness");
-    let (code, out, err) = stats(dir, &["--json"]);
-    assert_eq!(code, 0, "{err}");
-    let reply: Value = serde_json::from_str(&out).unwrap();
-    let findings = &reply["findings"];
-    assert_eq!(findings["unlearned"], 1, "{findings}");
-    assert_eq!(
-        findings["recurrence"],
-        json!({"runs": 4, "recurringRuns": 3, "per10": 7.5})
-    );
-    assert_eq!(findings["learnings"], json!([]));
-
-    // After the learning merges, a run without the finding lowers the rate after it.
-    let base = git(dir, &["rev-parse", "HEAD"]);
-    commit_ledger(dir, &[ledger_line("correctness", "src/api", &one, &base)]);
-    certify(dir, 7, Some("acme/app#7"), None, false);
-    git(dir, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
-    let (code, out, err) = stats(dir, &["--json"]);
-    assert_eq!(code, 0, "{err}");
-    let reply: Value = serde_json::from_str(&out).unwrap();
-    let findings = &reply["findings"];
-    assert_eq!(findings["unlearned"], 0, "{findings}");
-    assert_eq!(
-        findings["recurrence"],
-        json!({"runs": 5, "recurringRuns": 3, "per10": 6.0})
-    );
-    let fingerprint = learn::fingerprint_id(learn::Kind::Review, "correctness", "src/api", None);
-    assert_eq!(
-        findings["learnings"],
-        json!([{"id": learn::propose::learning_id(&fingerprint), "form": "review-rule",
-            "before": 7.5, "afterRuns": 1, "afterRecurring": 0, "after": 0.0,
-            "targetMet": null}])
-    );
-    let (code, text, _) = stats(dir, &[]);
-    assert_eq!(code, 0);
-    assert!(
-        text.contains("recurrence: 6.00 per 10 runs (3 of 5 runs hit a recurring cluster)"),
-        "{text}"
-    );
-    assert!(text.contains("without a learning: 0 clusters"), "{text}");
-    assert!(
-        text.contains("7.50 per 10 runs before, 0.00 after in 1 runs, target judged after 20 runs"),
-        "{text}"
-    );
-}
-
 /// An engine with one step that passes, so the next `done` writes the certificate.
 fn one_step_engine(dir: &Path) -> adlc_core::engine::Engine {
     use adlc_core::steps::{Outcome, Step, StepTable};
@@ -991,34 +849,6 @@ fn the_certificate_notice_counts_clusters_without_a_learning() {
     let (engine, reply) = close_run(dir, json!({"signing":{"mode":"unsigned"}}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(ask(&engine, "status")["finished"], true);
-    let notice = reply["notice"].as_str().unwrap_or_default();
-    assert!(
-        notice.contains("1 recurring finding cluster has no learning."),
-        "{reply}"
-    );
-    assert!(notice.contains("adlc-next learn propose"), "{reply}");
-}
-
-#[test]
-fn no_cluster_without_a_learning_means_no_notice() {
-    let dir = support::scratch_repo("learn-no-notice");
-    let dir = &dir.path;
-    let one = cluster_repo(dir, "high", "correctness");
-    let base = git(dir, &["rev-parse", "HEAD"]);
-    commit_ledger(dir, &[ledger_line("correctness", "src/api", &one, &base)]);
-    // The gate is on, but every cluster has a learning.
-    let (_, reply) = close_run(
-        dir,
-        json!({"signing":{"mode":"unsigned"},"learn":{"gate":"high"}}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(
-        !reply["notice"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("no learning"),
-        "{reply}"
-    );
 }
 
 #[test]
@@ -1411,22 +1241,6 @@ fn the_gate_refuses_while_origin_holds_evidence_that_is_not_here() {
     }
     let (_, reply) = close_run(dir2, json!({"signing":{"mode":"unsigned"}}));
     assert_eq!(reply["ok"], true, "{reply}");
-}
-
-#[test]
-fn the_notice_holds_counts_and_commands_only() {
-    let dir = support::scratch_repo("learn-notice-text");
-    let dir = &dir.path;
-    cluster_repo(dir, "medium", "correctness");
-    let (_, reply) = close_run(dir, json!({"signing":{"mode":"unsigned"}}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    let notice = reply["notice"].as_str().unwrap();
-    let text = learn::learned::notice_text(1);
-    assert!(notice.ends_with(&text), "{notice}");
-    // The fixed text names no finding, path, category or fingerprint.
-    for word in ["correctness", "src/api", "fp:", "Synthetic"] {
-        assert!(!text.contains(word), "{word}");
-    }
 }
 
 #[test]

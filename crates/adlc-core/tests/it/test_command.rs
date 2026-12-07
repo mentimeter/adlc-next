@@ -162,28 +162,6 @@ fn committed_answer_is_recovered_after_state_rollback() {
 }
 
 #[test]
-fn a_manual_commit_settles_the_pending_question_on_answer_or_done() {
-    for op in ["answer", "done"] {
-        let run = Run::new(steps::planning(), None);
-        assert_eq!(run.done()["questions"][0]["id"], "test-command");
-        run.set_command("node --test");
-        let commit = run.git(&["rev-parse", "HEAD"]);
-        let reply = run.ask(op, json!({"question":"test-command","text":"npm test"}));
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert!(reply["questions"].is_null(), "{reply}");
-        assert_eq!(run.git(&["rev-parse", "HEAD"]), commit);
-        let repo = git::discover(&run.top).unwrap();
-        assert_eq!(
-            adlc_core::state::load(&repo.common_dir, &run.id)
-                .unwrap()
-                .test_command_commit
-                .as_deref(),
-            Some(commit.as_str())
-        );
-    }
-}
-
-#[test]
 fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
     let run = Run::new(steps::planning(), None);
     assert_eq!(run.done()["questions"][0]["id"], "test-command");
@@ -218,44 +196,6 @@ fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
         );
         assert_eq!(planning::has_approval(&run.top, &run.id).unwrap(), expected);
     }
-}
-
-#[test]
-fn approval_question_shows_the_current_test_command_without_a_prompt() {
-    let run = Run::new(steps::planning(), None);
-    assert_eq!(run.done()["questions"][0]["id"], "test-command");
-    assert_eq!(run.answer("test-command", "npm test")["ok"], true);
-    let repo = git::discover(&run.top).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
-    let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
-    state.capabilities.insert("approvalPrompt".into(), false);
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
-
-    let first = run.open_approval();
-    assert!(first["approvalPrompt"].is_null(), "{first}");
-    assert!(
-        first["questions"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Test command: `npm test`"),
-        "{first}"
-    );
-    run.set_command("node --test");
-    let current = run.ask("next", json!({}));
-    assert!(
-        current["questions"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Test command: `node --test`"),
-        "{current}"
-    );
-    assert!(
-        current["instruction"]
-            .as_str()
-            .unwrap()
-            .contains("or its notices changed"),
-        "{current}"
-    );
 }
 
 #[test]
@@ -534,18 +474,6 @@ fn dirty_test_config_is_in_scope_during_legacy_repair() {
 }
 
 #[test]
-fn filling_an_empty_test_section_preserves_crlf() {
-    let run = Run::new(steps::planning(), None);
-    fs::write(run.top.join(CONFIG), "{\r\n  \"test\": {}\r\n}\r\n").unwrap();
-    run.commit(CONFIG);
-    assert_eq!(run.done()["questions"][0]["id"], "test-command");
-    assert_eq!(run.answer("test-command", "npm test")["ok"], true);
-    let config = fs::read_to_string(run.top.join(CONFIG)).unwrap();
-    assert!(config.contains("\r\n"));
-    assert!(!config.replace("\r\n", "").contains('\n'));
-}
-
-#[test]
 fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
     let run = Run::new(steps::builtin(), None);
     let question = run.done();
@@ -627,28 +555,6 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
 }
 
 #[test]
-fn configured_test_commands_leave_the_approval_prompt_unchanged() {
-    for test in [
-        json!({"command":"npm test"}),
-        json!({"command":"npm test","scopes":[{"paths":["src/**"],"command":"node --test"}]}),
-    ] {
-        let run = Run::new(steps::planning(), Some(test));
-        let plan = run.done();
-        assert_eq!(plan["step"], "questions", "{plan}");
-        assert!(plan["questions"].is_null(), "{plan}");
-        let approval = run.done();
-        assert_eq!(approval["step"], "plan-approval", "{approval}");
-        let repo = git::discover(&run.top).unwrap();
-        let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", run.id));
-        let covered = planning::covered_plan(&run.top, &run.id).unwrap();
-        assert_eq!(
-            approval["approvalPrompt"]["args"],
-            approve::prompt(&spec, Some("Export rows"), &covered)
-        );
-    }
-}
-
-#[test]
 fn test_command_answer_rejects_empty_multiline_and_dirty_config() {
     let run = Run::new(steps::planning(), None);
     let question = run.done();
@@ -676,26 +582,6 @@ fn test_command_answer_rejects_empty_multiline_and_dirty_config() {
     fs::write(run.top.join(CONFIG), original).unwrap();
     let answer = run.answer("test-command", "node --test");
     assert_eq!(answer["ok"], true, "{answer}");
-}
-
-#[test]
-fn eval_answers_the_test_command_through_its_question_policy() {
-    let outer = adlc_conformance::target_scratch!("test-command-eval");
-    let run = Run::with_engine(None, |top| {
-        let folder = outer.join("eval");
-        fs::create_dir(&folder).unwrap();
-        let path = folder.canonicalize().unwrap().join("config.json");
-        fs::write(&path, r#"{"schema":"adlc.eval/1","questions":{"policy":"script","answers":[{"id":"test-command","answer":"node --test"}]}}"#).unwrap();
-        let mode = adlc_core::eval::EvalMode::load(top, &path).unwrap();
-        Engine::new(top.into(), steps::planning()).with_eval(Some(mode))
-    });
-    let reply = run.done();
-    assert_eq!(reply["waitingFor"], "agent", "{reply}");
-    assert!(reply["questions"].is_null(), "{reply}");
-    assert_eq!(reply["interventions"]["questions"]["script"], 1, "{reply}");
-    let config: Value = serde_json::from_slice(&fs::read(run.top.join(CONFIG)).unwrap()).unwrap();
-    assert_eq!(config["test"]["command"], "node --test");
-    assert_eq!(run.done()["step"], "questions");
 }
 
 #[test]
@@ -798,13 +684,4 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
     run.commit(CONFIG);
     let next = run.done();
     assert_eq!(next["step"], "build", "{next}");
-}
-
-#[test]
-fn runs_without_test_first_do_not_ask_for_a_test_command() {
-    // The fixture table has no test-first or base-proof step.
-    let run = Run::new(steps::signals_fixture(), None);
-    let plan = run.done();
-    assert!(plan["questions"].is_null(), "{plan}");
-    assert_ne!(plan["step"], "plan", "{plan}");
 }

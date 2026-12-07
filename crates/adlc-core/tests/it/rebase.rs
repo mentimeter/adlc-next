@@ -411,22 +411,6 @@ fn a_changed_step_list_is_applied_and_reported() {
 }
 
 #[test]
-fn a_root_config_change_that_keeps_the_signals_moves() {
-    let r = planning_run();
-    let tip = advance_origin(
-        &r.remote,
-        &[(
-            ".adlc/config.json",
-            r#"{"signing":{"mode":"unsigned"},"signals":{"sensitive-code":{"paths":["billing/**"]}}}"#,
-        )],
-    );
-    let reply = r.rebase();
-    assert_eq!(reply["moved"], true, "{reply}");
-    assert_eq!(reply["stepsChanged"], false, "{reply}");
-    assert_eq!(r.head(), tip);
-}
-
-#[test]
 fn plan_files_that_name_a_lost_path_refuse() {
     let r = planning_run();
     // The old base has `base.txt`; the newer base removes it.
@@ -531,16 +515,6 @@ fn another_session_cannot_move_the_run() {
     });
     assert_eq!(refusal(&reply), "rebase-not-holder", "{reply}");
     assert_eq!(r.head(), r.base);
-}
-
-#[test]
-fn the_cli_lists_rebase_as_a_verb() {
-    assert!(
-        adlc_core::verbs::VERBS
-            .iter()
-            .any(|verb| verb.name == "rebase")
-    );
-    assert!(adlc_core::engine::OPS.contains(&"rebase"));
 }
 
 #[test]

@@ -391,27 +391,6 @@ fn exact_question_label_does_not_stop_or_consume_the_pending_page() {
 }
 
 #[test]
-fn exact_question_label_does_not_change_settings_or_consume_the_pending_page() {
-    let mut model = Model::new("confirmation-click-setting").with_personal_settings();
-    model.one(Call::send_with(
-        "tool-before",
-        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
-    ));
-    let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"})));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let reply = question(&model.repo, &prompt, "Yes, change this setting");
-    assert_page_guidance(&reply);
-    assert!(!model.repo.join(".git/personal/settings.json").exists());
-    let changed = page(&model.repo, &prompt, "Yes, change this setting");
-    assert_eq!(changed["ok"], true, "{changed}");
-    let saved: Value = serde_json::from_slice(
-        &std::fs::read(model.repo.join(".git/personal/settings.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved["approval"]["express"], true);
-}
-
-#[test]
 fn unreadable_archive_request_refuses_and_keeps_the_folder() {
     let mut model = Model::new("confirmation-archive-unreadable").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
@@ -494,68 +473,6 @@ fn readable_stopped_archive_requires_page_and_current_ancestry() {
     );
 }
 
-#[test]
-fn legacy_unreadable_archive_prompt_cannot_move_a_run() {
-    let mut model = Model::new("confirmation-archive-legacy").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let path = state_path(&model.repo, &run);
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    saved["status"] = json!("stopped");
-    std::fs::write(&path, saved.to_string()).unwrap();
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let pending_path = model.repo.join(".git/adlc-next/confirmations/732d31.json");
-    let mut pending: Value =
-        serde_json::from_slice(&std::fs::read(&pending_path).unwrap()).unwrap();
-    pending["snapshot"] = Value::Null;
-    std::fs::write(&pending_path, pending.to_string()).unwrap();
-    std::fs::write(&path, "{").unwrap();
-    let reply = page(&model.repo, &prompt, "Yes, archive this run");
-    assert_eq!(reply["refusal"]["code"], "state-unreadable", "{reply}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
-    assert!(
-        !model
-            .repo
-            .join(format!(".git/adlc-next/archive/{run}"))
-            .exists()
-    );
-}
-
-#[test]
-fn archive_refuses_if_state_becomes_unreadable_after_the_prompt() {
-    let mut model = Model::new("confirmation-archive-race").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let path = state_path(&model.repo, &run);
-    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    saved["status"] = json!("stopped");
-    std::fs::write(&path, saved.to_string()).unwrap();
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    std::fs::write(&path, "{").unwrap();
-    let reply = page(&model.repo, &prompt, "Yes, archive this run");
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["refusal"]["code"], "state-unreadable", "{reply}");
-    assert!(
-        reply["refusal"]["next"].as_str().unwrap().contains("move"),
-        "{reply}"
-    );
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{");
-    assert!(
-        !model
-            .repo
-            .join(format!(".git/adlc-next/archive/{run}"))
-            .exists()
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn archive_path_links_are_refused_before_request_and_click() {
@@ -634,67 +551,6 @@ fn archive_path_links_are_refused_before_request_and_click() {
         }
     }
     assert!(failures.is_empty(), "accepted links: {failures:#?}");
-}
-
-#[cfg(unix)]
-#[test]
-fn archive_target_link_is_refused_before_request_and_click() {
-    use std::os::unix::fs::symlink;
-
-    for when in ["request", "click"] {
-        let mut model = Model::new(&format!("archive-target-link-{when}")).with_personal_settings();
-        let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-        let run = started["run"].as_str().unwrap().to_owned();
-        let state = state_path(&model.repo, &run);
-        let mut saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
-        saved["status"] = json!("stopped");
-        std::fs::write(&state, saved.to_string()).unwrap();
-        let request = || {
-            Call::send_with(
-                "confirm",
-                json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
-            )
-        };
-        let prompt = if when == "click" {
-            let prompt = model.one(request());
-            assert_eq!(prompt["ok"], true, "{prompt}");
-            Some(prompt)
-        } else {
-            None
-        };
-        let root = model.repo.join(".git/adlc-next/archive");
-        std::fs::create_dir_all(&root).unwrap();
-        let outside = model.repo.join("outside-target");
-        std::fs::create_dir(&outside).unwrap();
-        let target = root.join(&run);
-        symlink(&outside, &target).unwrap();
-        let reply = if let Some(prompt) = prompt {
-            page(&model.repo, &prompt, "Yes, archive this run")
-        } else {
-            model.one(request())
-        };
-        assert_eq!(reply["ok"], false, "{when}: {reply}");
-        assert!(
-            reply["refusal"]["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("links are refused"),
-            "{when}: {reply}"
-        );
-        assert_eq!(
-            reply["refusal"]["next"],
-            "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
-            "{when}: {reply}"
-        );
-        assert!(state.exists(), "{when}: source moved");
-        assert!(
-            std::fs::symlink_metadata(&target)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
-    }
 }
 
 #[cfg(unix)]

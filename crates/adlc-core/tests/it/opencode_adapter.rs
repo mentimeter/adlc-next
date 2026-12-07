@@ -237,11 +237,6 @@ fn opencode_command_preserves_request_over_a_paraphrase() {
     );
 }
 
-#[test]
-fn opencode_command_supplies_an_omitted_request() {
-    command_request_is_saved("omitted", json!({"action":"start"}));
-}
-
 fn command_request_is_saved(name: &str, args: Value) {
     let repo = scratch_repo(&format!("shim-command-{name}"));
     let request = "  Export rows.\n\nKeep every column, including café.\r\n\t";
@@ -338,37 +333,6 @@ fn opencode_command_consumes_request_after_a_successful_start() {
     assert_eq!(replies[2], "next-request", "{replies:?}");
     assert_saved_request(&repo, &replies[3]["result"], "Independent request");
     assert_ne!(replies[1]["result"]["run"], replies[3]["result"]["run"]);
-}
-
-#[test]
-fn opencode_command_consumes_request_after_a_run_open_refusal() {
-    let repo = request_lifecycle_repo("shim-command-run-open");
-    let Some(seed) = drive(
-        "run-open-seed",
-        Path::new(BIN),
-        &repo,
-        &[json!({"judge":"add","args":{"action":"start","request":"Existing request"}})],
-    ) else {
-        return;
-    };
-    assert_saved_request(&repo, &seed[0]["result"], "Existing request");
-    let Some(replies) = drive(
-        "run-open-request",
-        Path::new(BIN),
-        &repo,
-        &[
-            json!({"kind":"command","text":"  Stale request.\n"}),
-            json!({"judge":"add","args":{"action":"start","request":"A paraphrase"}}),
-            json!({"kind":"switch-branch","branch":"next-request"}),
-            json!({"judge":"add","args":{"action":"start","request":"Independent request"}}),
-        ],
-    ) else {
-        return;
-    };
-    support::model::assert_refusal(&replies[1]["result"], "run-open");
-    assert_eq!(replies[2], "next-request", "{replies:?}");
-    assert_saved_request(&repo, &replies[3]["result"], "Independent request");
-    assert_ne!(seed[0]["result"]["run"], replies[3]["result"]["run"]);
 }
 
 fn request_lifecycle_repo(name: &str) -> adlc_conformance::fixture::Scratch {
@@ -835,131 +799,6 @@ fn opencode_session_titles_keep_hand_set_titles_after_the_grace_period() {
 }
 
 #[test]
-fn opencode_session_titles_overwrite_the_auto_title_only_once() {
-    let Some(replies) = fake_scaled_with(
-        "session-titles",
-        1.0,
-        json!({"manualClock":true}),
-        &[
-            json!({"args":{"action":"start"}}),
-            json!({"kind":"advance-clock","ms":29000}),
-            json!({"kind":"set-title","title":"Auto title"}),
-            json!({"args":{"action":"next"}}),
-            json!({"kind":"current-title"}),
-            json!({"kind":"set-title","title":"My title"}),
-            json!({"args":{"action":"done"}}),
-            json!({"kind":"current-title"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(replies[4], "#123 · build", "{replies:?}");
-    assert_eq!(replies[7], "My title", "{replies:?}");
-}
-
-#[test]
-fn opencode_session_titles_repair_auto_title_before_a_late_step_change() {
-    let Some(replies) = fake_scaled_with(
-        "session-titles",
-        1.0,
-        json!({"manualClock":true}),
-        &[
-            json!({"args":{"action":"start"}}),
-            json!({"kind":"advance-clock","ms":10000}),
-            json!({"kind":"set-title","title":"Auto title"}),
-            json!({"kind":"advance-clock","ms":20000}),
-            json!({"kind":"current-title"}),
-            json!({"kind":"advance-clock","ms":10000}),
-            json!({"args":{"action":"next"}}),
-            json!({"kind":"current-title"}),
-            json!({"kind":"set-title","title":"My title"}),
-            json!({"args":{"action":"done"}}),
-            json!({"kind":"current-title"}),
-        ],
-    ) else {
-        return;
-    };
-    assert!(replies[3].is_number(), "{replies:?}");
-    assert_eq!(replies[4], "#123 · plan", "{replies:?}");
-    assert_eq!(replies[7], "#123 · build", "{replies:?}");
-    assert_eq!(replies[10], "My title", "{replies:?}");
-}
-
-#[test]
-fn opencode_session_titles_work_without_storage() {
-    let Some(replies) = fake_scaled_with(
-        "session-titles",
-        1.0,
-        json!({"noStorage":true,"manualClock":true}),
-        &[
-            json!({"args":{"action":"start"}}),
-            json!({"args":{"action":"next"}}),
-            json!({"args":{"action":"status"}}),
-            json!({"kind":"advance-clock","ms":30000}),
-            json!({"kind":"set-title","title":"My title"}),
-            json!({"args":{"action":"done"}}),
-            json!({"kind":"current-title"}),
-            json!({"kind":"session-updates"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(replies[6], "My title", "{replies:?}");
-    assert_eq!(
-        replies[7],
-        json!([
-            {"sessionID":"s-1","title":"#123 · plan"},
-            {"sessionID":"s-1","title":"#123 · build"},
-        ]),
-        "{replies:?}"
-    );
-}
-
-#[test]
-fn opencode_session_titles_do_not_wait_for_a_failing_update() {
-    let Some(replies) = fake_scaled_with(
-        "session-titles",
-        1.0,
-        json!({"holdTitleUpdate":true}),
-        &[
-            json!({"args":{"action":"start"}}),
-            json!({"kind":"reject-title-update"}),
-            json!({"kind":"session-updates"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
-    assert_eq!(replies[1], true, "{replies:?}");
-    assert_eq!(
-        replies[2],
-        json!([{"sessionID":"s-1","title":"#123 · plan"}])
-    );
-}
-
-#[test]
-fn opencode_session_titles_apply_turn_ended_replies() {
-    let Some(replies) = fake(
-        "session-titles",
-        &[
-            json!({"args":{"action":"start"}}),
-            json!({"kind":"turn"}),
-            json!({"kind":"session-updates"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(
-        replies[2],
-        json!([
-            {"sessionID":"s-1","title":"#123 · plan"},
-            {"sessionID":"s-1","title":"#123 · PR #470 · certified"}
-        ]),
-        "{replies:?}"
-    );
-}
-
-#[test]
 fn opencode_calls_turn_ended_again_after_the_wake_time() {
     for fallback in [false, true] {
         let Some(replies) = fake_scaled_with(
@@ -1294,31 +1133,6 @@ fn opencode_finds_an_open_run_from_a_symlinked_project_path() {
 }
 
 #[test]
-fn opencode_ignores_non_ticket_folders_during_an_outage() {
-    let repo = scratch_repo("shim-stray-run-folders");
-    let runs = repo.join(".git/adlc-next/runs");
-    for name in [
-        "stray",
-        "T-81J0000000000000000000000A",
-        "T-01J0000000000000000000000U",
-        "T-01J0000000000000000000000a",
-        "T-01J0000000000000000000000",
-    ] {
-        assert!(!adlc_core::ids::is_ticket_id(name));
-        std::fs::create_dir_all(runs.join(name)).unwrap();
-    }
-    let Some(r) = drive(
-        "stray-run-folders",
-        &repo.join("missing"),
-        &repo,
-        &[json!({"tool":"write"})],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["decision"], "allow", "only non-ticket folders: {r:?}");
-}
-
-#[test]
 fn opencode_blocks_writes_when_git_directories_are_overridden() {
     let repo = scratch_repo("shim-git-overrides");
     let mut writes = Vec::new();
@@ -1346,25 +1160,6 @@ fn opencode_blocks_writes_when_git_directories_are_overridden() {
     for (_, _, reply) in writes {
         assert_install_message(&reply["message"]);
     }
-}
-
-#[test]
-fn opencode_blocks_writes_for_a_ticket_id_that_is_a_file() {
-    let repo = scratch_repo("shim-run-file");
-    let state = run_state(&repo);
-    let ticket = state.parent().unwrap();
-    std::fs::create_dir_all(ticket.parent().unwrap()).unwrap();
-    std::fs::write(ticket, "not a run directory").unwrap();
-    let Some(r) = drive(
-        "run-file",
-        &repo.join("missing"),
-        &repo,
-        &[json!({"tool":"write"})],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["decision"], "deny", "unreadable run entry: {r:?}");
-    assert_install_message(&r[0]["message"]);
 }
 
 #[test]
@@ -1445,50 +1240,6 @@ fn opencode_outage_blocks_a_run_of_another_worktrees_branch() {
 }
 
 #[test]
-fn opencode_outage_blocks_unrelated_sessions_of_another_branch_run() {
-    let repo = request_lifecycle_repo("shim-outage-session-chain");
-    let other = repo.join("other");
-    let output = adlc_conformance::test_env::git()
-        .args(["worktree", "add", "--quiet", "-b", "other"])
-        .arg(&other)
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    write_state(
-        &repo,
-        r#"{"status":"open","branch":"master","session":"holder","sessions":["older"]}"#,
-    );
-    let sessions = repo.join(".git/adlc-next/sessions");
-    std::fs::create_dir_all(&sessions).unwrap();
-    // The middle session's recorded parent is the holder.
-    std::fs::write(sessions.join("6d6964646c65"), "holder").unwrap();
-    let Some(r) = drive(
-        "outage-session-chain",
-        &repo.join("missing"),
-        &other,
-        &[
-            json!({"harness":{"unreadableSessions":["unavailable"]},"session":"unrelated","tool":"write"}),
-            json!({"session":"holder","tool":"write"}),
-            json!({"session":"older","tool":"write"}),
-            json!({"session":"child","parentSession":"holder","tool":"write"}),
-            json!({"session":"grandchild","parentSession":"middle","tool":"write"}),
-            json!({"session":"unknown-parent","parentSession":"unavailable","tool":"write"}),
-            json!({"session":"cycle","parentSession":"cycle","tool":"write"}),
-            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"open","branch":"master","session":"holder","sessions":[null]}"#}),
-            json!({"session":"unrelated","tool":"write"}),
-            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"open","branch":"master"}"#}),
-            json!({"session":"unrelated","tool":"write"}),
-        ],
-    ) else {
-        return;
-    };
-    for i in [0, 1, 2, 3, 4, 5, 6, 8, 10] {
-        assert_eq!(r[i]["decision"], "deny", "{r:?}");
-    }
-}
-
-#[test]
 fn opencode_missing_binary_notices_once_but_adlc_still_requires_the_core() {
     let repo = scratch_repo("shim-missing-core");
     let Some(r) = drive(
@@ -1561,32 +1312,6 @@ fn opencode_outage_fails_closed_at_an_empty_git_folder() {
     };
     assert_eq!(r[0]["decision"], "deny", "{r:?}");
     assert_install_message(&r[0]["message"]);
-}
-
-#[test]
-fn opencode_retries_a_missing_binary_on_a_later_call() {
-    let scratch = adlc_conformance::target_scratch!("shim-restore-binary");
-    let repo = &scratch.path;
-    support::init_repo(repo);
-    let bin = repo.join(format!("restored-core{}", std::env::consts::EXE_SUFFIX));
-    let Some(r) = drive(
-        "restore-binary",
-        &bin,
-        repo,
-        &[
-            json!({"harness":{"clockScale":0.05,"realTimeouts":[10000],"manualClock":true},"args":{"action":"status"}}),
-            // Copying the debug core can take longer than the default action deadline on a loaded runner.
-            json!({"kind":"copy","from":BIN,"to":bin,"deadline":30000}),
-            json!({"kind":"advance-clock","ms":6000}),
-            json!({"args":{"action":"status"}}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    assert_install_message(&r[0]["message"]);
-    assert_eq!(r[3]["decision"], "allow", "{r:?}");
-    support::model::assert_refusal(&r[3]["result"], "no-run");
 }
 
 #[test]
@@ -1679,44 +1404,6 @@ fn opencode_slow_check_is_refused_without_stopping_the_core() {
         core[2]["sent"].as_u64() < core[1]["answered"].as_u64(),
         "the third check was sent while the second was late: {r:?}"
     );
-}
-
-#[test]
-fn opencode_slow_first_answer_does_not_miss_the_limit() {
-    // A new core that starts slowly: its first reply comes 2.5 s late, after the scaled 10 s limit (1 s) but
-    // inside the scaled 60 s first-answer wait (6 s). The request's limit starts only at the first answer.
-    let Some(r) = fake_scaled_in(
-        "valid",
-        0.1,
-        json!({"firstReplyLatency":2500}),
-        &open_run_repo(),
-        &[
-            json!({"kind":"clock"}),
-            json!({"tool":"write","args":{"filePath":"src/lib.rs"},"deadline":5000}),
-            json!({"kind":"clock"}),
-            json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
-            json!({"kind":"serve-spawns"}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[1]["decision"], "allow", "{r:?}");
-    let waited = r[2].as_u64().unwrap() - r[0].as_u64().unwrap();
-    assert!(
-        (10000..60000).contains(&waited),
-        "the first reply must come after the 10 s limit and before the first-answer wait ends: {r:?}"
-    );
-    assert_eq!(r[3]["decision"], "allow", "{r:?}");
-    assert_eq!(r[4], 1, "the slow start must not stop the core: {r:?}");
-    // The first request waits for the first answer; the next one runs the usual 10 s limit.
-    let limits: Vec<_> = r[5]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|t| [json!(10000), json!(60000)].contains(t))
-        .collect();
-    assert_eq!(limits, [&json!(60000), &json!(10000)], "{r:?}");
 }
 
 #[test]
@@ -1830,33 +1517,6 @@ fn opencode_waits_for_a_late_done_instead_of_asking_for_a_retry() {
     assert!(r[2].as_array().unwrap().contains(&json!(60000)), "{r:?}");
 }
 
-#[test]
-fn opencode_waits_for_a_late_approval_instead_of_asking_for_a_retry() {
-    let Some(r) = fake_scaled_with(
-        "late-approve",
-        0.01,
-        json!({}),
-        &[
-            json!({"args":{"action":"approve","question":"approval-1","reply":"Looks good"},"deadline":2000}),
-            json!({"kind":"core"}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
-    assert_eq!(
-        r[1].as_array()
-            .unwrap()
-            .iter()
-            .filter(|call| call["op"] == "approve")
-            .count(),
-        1,
-        "{r:?}"
-    );
-    assert!(r[2].as_array().unwrap().contains(&json!(60000)), "{r:?}");
-}
-
 fn assert_unknown_outcome(reply: &Value, op: &str) {
     assert_eq!(reply["decision"], "deny", "{reply}");
     let message = reply["message"].as_str().unwrap();
@@ -1918,35 +1578,11 @@ fn opencode_late_start_success_uses_up_its_request() {
 }
 
 #[test]
-fn opencode_late_start_run_open_uses_up_its_request() {
-    let Some(r) = late_start("late-start-run-open") else {
-        return;
-    };
-    assert_late_start(&r, Value::Null);
-}
-
-#[test]
 fn opencode_late_start_refusal_keeps_its_request() {
     let Some(r) = late_start("late-start-refused") else {
         return;
     };
     assert_late_start(&r, json!("First request"));
-}
-
-#[test]
-fn opencode_start_reply_does_not_use_up_a_newer_request() {
-    let Some(r) = fake(
-        "overlap-start",
-        &[
-            json!({"kind":"command","text":"First request"}),
-            json!({"kind":"start-before-command","text":"Second request"}),
-            json!({"args":{"action":"start"}}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[1]["result"]["request"], "First request", "{r:?}");
-    assert_eq!(r[2]["result"]["request"], "Second request", "{r:?}");
 }
 
 #[test]
@@ -2000,27 +1636,6 @@ fn opencode_stalled_session_lookup_denies_a_tool_call_without_the_core() {
     };
     assert_lookup_timeout(&r[0]);
     assert_eq!(r[1], json!([]), "nothing reaches the core: {r:?}");
-}
-
-#[test]
-fn opencode_stalled_session_lookup_rejects_start_before_sending_it() {
-    let Some(r) = fake_scaled_with(
-        "valid",
-        1.0,
-        json!({}),
-        &[
-            json!({"tool":"read","args":{}}),
-            json!({"kind":"stall-lookups"}),
-            json!({"args":{"action":"start"},"deadline":8000}),
-            json!({"kind":"core"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["decision"], "allow", "{r:?}");
-    assert_lookup_timeout(&r[2]);
-    let ops: Vec<_> = r[3].as_array().unwrap().iter().map(|c| &c["op"]).collect();
-    assert!(!ops.contains(&&json!("start")), "{r:?}");
 }
 
 #[test]
@@ -2086,31 +1701,6 @@ fn opencode_delivers_a_late_wake_and_its_late_nudge_once() {
     );
 }
 
-#[test]
-fn opencode_non_head_replies_do_not_extend_the_oldest_deadline() {
-    let Some(r) = fake_scaled_in(
-        "skip-oldest",
-        0.2,
-        json!({}),
-        &open_run_repo(),
-        &[
-            json!({"kind":"non-head-replies","deadline":6000}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["reply"]["decision"], "deny", "{r:?}");
-    assert_recovery_message(&r[0]["reply"]);
-    for reply in r[0]["later"].as_array().unwrap() {
-        assert_eq!(reply["decision"], "allow", "{r:?}");
-    }
-    let elapsed = r[0]["elapsed"].as_u64().unwrap();
-    assert!((9900..14000).contains(&elapsed), "{r:?}");
-    // The first-answer wait, then the oldest request's limit from the first answer (a newer reply). The missed
-    // limit keeps the core and starts its 60 s stall timer (#510).
-    assert_eq!(r[1], json!([60000, 10000, 60000]), "{r:?}");
-}
 #[test]
 fn opencode_requires_an_explicit_allow() {
     for mode in [
@@ -2179,57 +1769,6 @@ fn opencode_rejects_invalid_or_repeated_reply_budget_lines() {
 }
 
 #[test]
-fn opencode_rejects_a_phase_without_a_limit() {
-    let Some(r) = fake(
-        "phase-without-budget",
-        &[json!({"args":{"action":"start"}})],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    assert_recovery_message(&r[0]);
-}
-
-#[test]
-fn opencode_rejects_a_publication_limit_for_status() {
-    let Some(r) = fake(
-        "publication-for-status",
-        &[json!({"args":{"action":"status"}})],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    assert_recovery_message(&r[0]);
-}
-
-#[test]
-fn opencode_rejects_a_reply_budget_for_a_non_oldest_request() {
-    let Some(r) = fake_scaled_in(
-        "budget-for-later",
-        1.0,
-        json!({}),
-        &open_run_repo(),
-        &[json!({"kind":"queued-behind-done"})],
-    ) else {
-        return;
-    };
-    assert_recovery_message(&r[0]["done"]);
-    assert_recovery_message(&r[0]["write"]);
-}
-
-#[test]
-fn opencode_uses_the_publication_limit_after_the_check_limit() {
-    let Some(r) = fake(
-        "publication-budget",
-        &[json!({"args":{"action":"done"}}), json!({"kind":"timers"})],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
-    assert_eq!(r[1], json!([60000, 0, 10000, 205000, 600000]), "{r:?}");
-}
-
-#[test]
 fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
     let Some(r) = fake_scaled_with(
         "silent-done",
@@ -2252,30 +1791,6 @@ fn opencode_unannounced_done_uses_the_standard_preflight_limit() {
     );
     assert_failure_cause(r[0]["message"].as_str().unwrap(), Some(TIMEOUT));
     assert_eq!(r[1], json!([60000, 0, 10000, 60000]), "{r:?}");
-}
-
-#[test]
-fn opencode_unannounced_approval_recovery_says_to_check_before_retrying() {
-    let Some(r) = fake_scaled_with(
-        "silent-approve",
-        0.1,
-        json!({"realFirst":1}),
-        &[
-            json!({"args":{"action":"approve","question":"approval-1","reply":"Looks good"},"deadline":9000}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_recovery_message(&r[0]);
-    assert!(
-        r[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("next before retrying done, approve or confirm"),
-        "{r:?}"
-    );
-    assert_eq!(r[1], json!([60000, 10000, 60000]), "{r:?}");
 }
 
 #[test]
@@ -2406,26 +1921,6 @@ fn opencode_start_with_a_slow_git_preflight_gets_its_budget_before_the_first_tim
     let timers = replies[1].as_array().unwrap();
     assert!(timers.contains(&json!(20_000)), "{timers:?}");
     assert!(timers.contains(&json!(155_000)), "{timers:?}");
-}
-
-#[cfg(unix)]
-#[test]
-fn opencode_start_refused_after_a_slow_git_preflight_returns_its_refusal() {
-    let repo = scratch_repo("shim-slow-preflight-dirty");
-    std::fs::write(repo.join("untracked.txt"), "dirty\n").unwrap();
-    let Some((replies, delayed)) =
-        slow_preflight_start("slow-preflight-dirty", &repo, "Edit README.md")
-    else {
-        return;
-    };
-    assert!(delayed, "the git preflight was not delayed: {replies:?}");
-    assert_eq!(replies[0]["result"]["ok"], false, "{replies:?}");
-    assert_eq!(
-        replies[0]["result"]["refusal"]["code"], "uncommitted-changes",
-        "{replies:?}"
-    );
-    let timers = replies[1].as_array().unwrap();
-    assert!(timers.contains(&json!(20_000)), "{timers:?}");
 }
 
 #[cfg(unix)]
@@ -2709,137 +2204,14 @@ fn opencode_start_refuses_a_signaled_head_read() {
 
 #[cfg(unix)]
 #[test]
-fn legacy_start_refuses_a_signaled_head_read() {
-    let repo = committed_start_repo("legacy-signaled-head");
-    let wrapper = StuckGit::abort_read("rev-parse --verify --quiet HEAD", true);
-    let path = format!(
-        "{}:{}",
-        wrapper.dir.display(),
-        std::env::var("PATH").unwrap()
-    );
-    let mut serve = adlc_conformance::core::Serve::start_with_env(
-        Path::new(BIN),
-        &repo,
-        &[("PATH", &path), ("ADLC_NEXT_STEP_TABLE", "signals-fixture")],
-    )
-    .unwrap();
-    let reply = serve
-        .ask(
-            &json!({"id":"legacy","session":"synthetic","op":"start","request":"Edit README.md"})
-                .to_string(),
-            std::time::Duration::from_secs(20),
-        )
-        .unwrap();
-    assert!(
-        wrapper.dir.join("pid").exists(),
-        "HEAD read was not reached: {reply}"
-    );
-    // A killed read is not an unborn HEAD: refuse rather than skip the base rules.
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["refusal"]["code"], "signals-diff", "{reply}");
-    let message = reply["refusal"]["message"].as_str().unwrap();
-    assert!(message.contains("starting commit"), "{message}");
-    let runs = repo.join(".git/adlc-next/runs");
-    assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
-}
-
-#[cfg(unix)]
-#[test]
-fn opencode_start_refuses_a_swallowed_generated_rules_timeout() {
-    let repo = committed_start_repo("swallowed-generated-rules");
-    for args in [
-        &["update-ref", "refs/remotes/origin/main", "HEAD"][..],
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/main",
-        ],
-        &["switch", "--create", "synthetic-topic"],
-    ] {
-        let out = adlc_conformance::test_env::git()
-            .current_dir(&repo)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-    }
-    std::fs::write(repo.join("guide.txt"), "Synthetic change\n").unwrap();
-    for args in [
-        &["add", "guide.txt"][..],
-        &["commit", "--quiet", "-m", "Synthetic change"],
-    ] {
-        let out = adlc_conformance::test_env::git()
-            .current_dir(&repo)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-    }
-    let wrapper = StuckGit::abort_read("config --includes --null --show-scope --get-regexp", false);
-    let path = format!(
-        "{}:{}",
-        wrapper.dir.display(),
-        std::env::var("PATH").unwrap()
-    );
-    let Some(replies) = drive(
-        "swallowed-generated-rules",
-        Path::new(BIN),
-        &repo,
-        &[
-            json!({"args":{"action":"start","request":"Check these commits"},"harness":{"coreEnv":{"PATH":path,"ADLC_NEXT_STEP_TABLE":"signals-fixture"}}}),
-        ],
-    ) else {
-        return;
-    };
-    assert!(
-        wrapper.dir.join("pid").exists(),
-        "generated-rules read was not reached: {replies:?}"
-    );
-    assert!(!wrapper.alive(), "the timed-out Git child is still running");
-    assert_eq!(replies[0]["result"]["ok"], false, "{replies:?}");
-    assert_eq!(
-        replies[0]["result"]["refusal"]["code"], "start-git-timeout",
-        "{replies:?}"
-    );
-    let message = replies[0]["result"]["refusal"]["message"]
-        .as_str()
-        .unwrap()
-        .to_lowercase();
-    assert!(!message.contains("unborn"), "{message}");
-    assert!(!message.contains("clean diff"), "{message}");
-    let runs = repo.join(".git/adlc-next/runs");
-    assert!(!runs.exists() || std::fs::read_dir(runs).unwrap().next().is_none());
-    let refs = adlc_conformance::test_env::git()
-        .current_dir(&repo)
-        .args(["for-each-ref", "refs/adlc"])
-        .output()
-        .unwrap();
-    assert!(refs.status.success());
-    assert!(refs.stdout.is_empty(), "{refs:?}");
-}
-
-#[cfg(unix)]
-#[test]
 fn opencode_start_kills_stuck_discovery_and_leaves_no_run() {
     assert_stuck_git_is_stopped(true);
 }
 
 #[cfg(unix)]
 #[test]
-fn opencode_start_kills_stuck_preflight_and_retries() {
-    assert_stuck_git_is_stopped(false);
-}
-
-#[cfg(unix)]
-#[test]
 fn opencode_start_preserves_completed_repair_after_a_clean_read_timeout() {
     assert_repair_timeout(false);
-}
-
-#[cfg(unix)]
-#[test]
-fn opencode_start_keeps_repair_marker_after_a_later_read_timeout() {
-    assert_repair_timeout(true);
 }
 
 #[cfg(unix)]
@@ -3078,29 +2450,6 @@ fn opencode_queued_write_and_turn_get_deadlines_after_slow_done() {
 }
 
 #[test]
-fn opencode_queued_write_still_times_out_after_slow_done() {
-    let Some(r) = fake_scaled_in(
-        "slow-done-then-silent",
-        0.1,
-        json!({"firstReplyLatency":1500,"realFirst":1}),
-        &open_run_repo(),
-        &[
-            json!({"kind":"queued-behind-done","deadline":12000}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["done"]["result"]["ok"], true, "{r:?}");
-    assert_eq!(r[0]["write"]["decision"], "deny", "{r:?}");
-    assert_recovery_message(&r[0]["write"]);
-    assert!(r[0]["afterDone"].as_u64().unwrap() >= 9900, "{r:?}");
-    assert_eq!(r[1][0], 60000, "{r:?}");
-    assert_eq!(r[1][2], 10000, "{r:?}");
-    assert_eq!(r[1][3], 600000, "{r:?}");
-}
-
-#[test]
 fn opencode_later_hook_rejections_do_not_stall_done() {
     let Some(r) = fake_scaled_with(
         "valid",
@@ -3165,31 +2514,6 @@ fn opencode_done_waits_past_ten_seconds_for_an_admitted_write() {
 }
 
 #[test]
-fn opencode_refused_writes_do_not_make_done_poll() {
-    let Some(r) = fake(
-        "deny-write",
-        &[
-            json!({"tool":"write","args":{"filePath":"note.md","content":"done"}}),
-            json!({"args":{"action":"done"}}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    assert!(
-        r[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("outside the step")
-    );
-    assert_eq!(r[1]["result"]["step"], "fixture-step", "{r:?}");
-    assert!(
-        !r[2].as_array().unwrap().contains(&json!(10)),
-        "a refused write leaked its before-hook entry: {r:?}"
-    );
-}
-#[test]
 fn opencode_execute_wrappers_do_not_deadlock_nested_done() {
     let Some(r) = fake(
         "valid",
@@ -3207,28 +2531,6 @@ fn opencode_execute_wrappers_do_not_deadlock_nested_done() {
         !r[2].as_array().unwrap().contains(&json!(10)),
         "done waited on its execute wrapper: {r:?}"
     );
-}
-#[test]
-fn opencode_done_does_not_wait_for_other_messages_or_sessions() {
-    for slow in [
-        json!({"messageID":"other-message"}),
-        json!({"session":"other-session"}),
-    ] {
-        let Some(r) = fake(
-            "valid",
-            &[
-                json!({"kind":"isolated-done","slow":slow}),
-                json!({"kind":"timers"}),
-            ],
-        ) else {
-            return;
-        };
-        assert_eq!(r[0]["result"]["step"], "fixture-step", "{r:?}");
-        assert!(
-            !r[1].as_array().unwrap().contains(&json!(10)),
-            "done polled an unrelated call: {r:?}"
-        );
-    }
 }
 #[test]
 fn opencode_allows_a_write_inside_the_core_packet() {

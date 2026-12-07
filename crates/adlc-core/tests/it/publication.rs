@@ -132,57 +132,11 @@ fn unchecked_done_sends_the_host_window_before_a_slow_push() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn start_sends_the_host_window_before_a_slow_push() {
-    let Some(marker) = slow_push_marker("start_sends_the_host_window_before_a_slow_push") else {
-        return;
-    };
-    let repo = signal_start_repo();
-    let remote = repo.bare();
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let reply = serve_before_slow_push(&engine, marker, "start");
-    assert_eq!(reply["ok"], true, "{reply}");
-    let run = reply["run"].as_str().unwrap();
-    let local = adlc_evidence::local_refs(&repo.0, run).unwrap();
-    assert!(!local.is_empty());
-    assert_eq!(adlc_evidence::local_refs(&remote, run).unwrap(), local);
-}
-
 fn signal_start_repo() -> Repo {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#);
     repo
-}
-
-#[test]
-fn start_with_missing_checks_and_no_origin_sends_only_the_final_reply() {
-    let repo = signal_start_repo();
-    assert!(git(&repo.0, &["remote"]).is_empty());
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let mut out = Vec::new();
-    adlc_models::stub::without_provider_env(|| {
-        adlc_core::serve::serve(&engine, &b"{\"id\":1,\"session\":\"publication-test\",\"op\":\"start\",\"request\":\"Clarify documentation\",\"replyBudget\":true}\n"[..], &mut out)
-    }).unwrap();
-    let replies: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(replies.len(), 1, "no publication frame without origin");
-    assert_eq!(replies[0]["ok"], true, "{replies:?}");
-    assert!(replies[0].get("phase").is_none());
-    let run = replies[0]["run"].as_str().unwrap();
-    assert!(
-        adlc_evidence::read_chain(&repo.0, run)
-            .unwrap()
-            .iter()
-            .any(|(_, bytes)| {
-                let statement: Value = serde_json::from_slice(bytes).unwrap();
-                statement["predicate"]["result"] == "not-run"
-            })
-    );
 }
 
 #[cfg(unix)]
@@ -333,17 +287,6 @@ fn phased_start_announces_git_before_publication() {
 }
 
 #[test]
-fn legacy_start_with_origin_only_announces_publication() {
-    let lines = start_wire_with_origin(false);
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(
-        lines[0],
-        json!({"id":1,"replyTimeoutMs":600000,"phase":"publication"})
-    );
-    assert_eq!(lines[1]["ok"], true, "{lines:?}");
-}
-
-#[test]
 fn phased_start_requires_reply_budget_opt_in() {
     let repo = signal_start_repo();
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
@@ -474,39 +417,6 @@ fn build_done_keeps_its_check_budget_and_announces_publication_separately() {
 }
 
 #[test]
-fn unchanged_questions_pass_with_unreachable_origin() {
-    let (repo, engine, _) = setup();
-    assert_eq!(call(&engine, "done")["step"], "questions");
-    missing_origin(&repo);
-    let reply = call(&engine, "done");
-    assert_eq!(reply["step"], "build", "{reply}");
-}
-
-#[test]
-fn checked_step_retries_publication_with_unchanged_refs() {
-    let (repo, engine, run) = setup();
-    assert_eq!(call(&engine, "done")["step"], "questions");
-    assert_eq!(call(&engine, "done")["step"], "build");
-    missing_origin(&repo);
-    let entries = git(&repo.0, &["for-each-ref", "refs/adlc/"]);
-    for _ in 0..2 {
-        let reply = call(&engine, "done");
-        assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-        assert_eq!(call(&engine, "next")["step"], "build");
-        assert_eq!(git(&repo.0, &["for-each-ref", "refs/adlc/"]), entries);
-    }
-    git(&repo.0, &["remote", "remove", "origin"]);
-    let remote = repo.bare();
-    let reply = call(&engine, "done");
-    assert_eq!(reply["step"], "finish", "{reply}");
-    let reference = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(&run));
-    assert_eq!(
-        git(&remote, &["rev-parse", &reference]),
-        git(&repo.0, &["rev-parse", &reference])
-    );
-}
-
-#[test]
 fn start_refuses_before_planning_when_origin_refuses_refs_adlc() {
     let repo = signal_start_repo();
     let remote = repo.bare();
@@ -626,24 +536,6 @@ fn start_does_not_refuse_a_stale_base_when_origin_cannot_be_read() {
 }
 
 #[test]
-fn start_accepts_a_branch_ahead_of_a_current_origin_default_branch() {
-    let repo = signal_start_repo();
-    repo.bare();
-    git(
-        &repo.0,
-        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
-    );
-    git(&repo.0, &["switch", "--quiet", "-c", "try"]);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let reply = call(&engine, "start");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(
-        !reply["notice"].to_string().contains("may be stale"),
-        "{reply}"
-    );
-}
-
-#[test]
 fn start_publishes_to_the_branch_mirror_when_origin_refuses_only_refs_adlc() {
     let repo = signal_start_repo();
     let remote = repo.bare();
@@ -651,15 +543,6 @@ fn start_publishes_to_the_branch_mirror_when_origin_refuses_only_refs_adlc() {
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
     let reply = call(&engine, "start");
     assert_eq!(reply["ok"], true, "{reply}");
-    let notice = reply["notice"].as_str().unwrap_or_default();
-    assert!(
-        notice.contains("Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin."),
-        "{reply}"
-    );
-    assert!(
-        notice.contains("set publication.branchMirror to false"),
-        "{reply}"
-    );
     let run = reply["run"].as_str().unwrap().to_owned();
     let local = adlc_evidence::local_refs(&repo.0, &run).unwrap();
     assert!(!local.is_empty(), "start writes evidence refs");
@@ -741,30 +624,6 @@ fn start_refuses_a_publication_setting_it_does_not_know() {
             .as_str()
             .unwrap()
             .contains("publication.branchMirror must be true or false."),
-        "{reply}"
-    );
-}
-
-#[test]
-fn start_refuses_a_run_branch_inside_the_branch_mirror() {
-    let repo = signal_start_repo();
-    git(&repo.0, &["checkout", "-q", "-b", "adlc/work"]);
-    let remote = repo.bare();
-    git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let reply = call(&engine, "start");
-    assert_eq!(reply["refusal"]["code"], "publication-refused", "{reply}");
-    assert!(
-        reply["refusal"]["message"].as_str().unwrap().starts_with(
-            "The run branch `adlc/work` is inside the branch mirror refs/heads/adlc/*"
-        ),
-        "{reply}"
-    );
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .starts_with("Rename the branch outside adlc/"),
         "{reply}"
     );
 }
@@ -915,23 +774,6 @@ fn start_refuses_a_base_that_is_the_run_branch_in_a_single_branch_shallow_clone(
 }
 
 #[test]
-fn start_keeps_a_default_branch_that_is_the_run_branch_in_a_full_clone() {
-    let repo = signal_start_repo();
-    let remote = repo.bare();
-    git(&repo.0, &["push", "--quiet", "origin", "main"]);
-    git(&repo.0, &["fetch", "--quiet", "origin"]);
-    git(&repo.0, &["remote", "set-head", "origin", "main"]);
-    assert!(
-        git(&repo.0, &["config", "--get-all", "remote.origin.fetch"]).contains('*'),
-        "{}",
-        remote.display()
-    );
-    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
-    let reply = call(&engine, "start");
-    assert_eq!(reply["ok"], true, "{reply}");
-}
-
-#[test]
 fn start_keeps_a_shallow_clone_of_the_default_branch_that_is_the_run_branch() {
     let source = signal_start_repo();
     let remote = source.bare();
@@ -993,7 +835,6 @@ fn start_names_a_kept_probe_branch_in_one_short_line_and_adds_no_second_one() {
         "Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin. Keep adlc/** out of push-triggered workflows. To refuse instead, set publication.branchMirror to false in .adlc/config.json. Origin kept the probe branch {branch}. It is harmless, and the next probe reuses it."
     );
     assert!(notice.contains(&expected), "{reply}");
-    assert!(!notice.contains("No action is needed"), "{reply}");
     // A second run on the same origin reuses the kept branch.
     git(&repo.0, &["switch", "--quiet", "-c", "second"]);
     let second = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());

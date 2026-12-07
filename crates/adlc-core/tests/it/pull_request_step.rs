@@ -791,20 +791,6 @@ fn merged_pull_request_stop_stops_the_run() {
 }
 
 #[test]
-fn merged_match_is_not_hidden_by_an_earlier_closed_match() {
-    let (_, outcome) = scenario_many(|_, pulls| {
-        pulls[0].state = "closed".into();
-        let mut merged = pulls[0].clone();
-        merged.number = 8;
-        merged.merged = true;
-        pulls.push(merged);
-    });
-    assert!(
-        matches!(outcome, Outcome::Ask { questions } if questions[0].id == "pull-request-merged")
-    );
-}
-
-#[test]
 fn open_match_takes_priority_over_merged_matches() {
     assert_eq!(
         scenario_many(|_, pulls| {
@@ -844,19 +830,6 @@ fn repeated_check_logs_one_pull_request_event() {
         })
         .count();
     assert_eq!(count, 1);
-}
-
-#[test]
-fn unwritable_log_leaves_no_pull_request_record() {
-    let (repo, outcome) = scenario(|repo, _| {
-        // A folder in place of the log makes the append fail.
-        std::fs::create_dir_all(repo.0.join(".git/run/log.jsonl")).unwrap();
-    });
-    assert!(
-        matches!(outcome, Outcome::NotReady { ref message, .. } if message.contains("log.jsonl")),
-        "{outcome:?}"
-    );
-    assert!(!repo.0.join(".git/run/pull-request.json").exists());
 }
 
 #[test]

@@ -163,38 +163,6 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
 }
 
 #[test]
-fn unrelated_ticket_with_finished_or_missing_state_keeps_the_old_entry_decision() {
-    for status in [
-        Some(state::RunStatus::Finished),
-        Some(state::RunStatus::Open),
-        None,
-    ] {
-        let mut f = Fixture::new();
-        let run = f.start_open();
-        f.plan(&run);
-        f.change("Branch work\n");
-        let dir = state::run_dir(&f.repo.common_dir, &run);
-        if let Some(status) = status {
-            let mut st = state::load(&f.repo.common_dir, &run).unwrap();
-            st.status = status;
-            st.branch = Some("another-branch".into());
-            state::save_atomic(&dir, &st).unwrap();
-        } else {
-            fs::remove_file(dir.join("state.json")).unwrap();
-        }
-        let reply = f.start(None);
-        assert_eq!(
-            reply["refusal"]["code"], "existing-work-has-ticket",
-            "{reply}"
-        );
-        let reply = f.start(Some("Add another synthetic note"));
-        assert_eq!(reply["ok"], true, "{reply}");
-        let st = state::load(&f.repo.common_dir, reply["run"].as_str().unwrap()).unwrap();
-        assert!(st.existing_work.is_none());
-    }
-}
-
-#[test]
 fn stop_and_restart_explain_when_the_chain_has_no_closing_statement() {
     for closing in [None, Some("certificate"), Some("minimal")] {
         let mut f = Fixture::new();

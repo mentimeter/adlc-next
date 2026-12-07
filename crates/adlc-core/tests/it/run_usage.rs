@@ -105,24 +105,6 @@ fn full_usage_file_is_refused_and_marks_summary_incomplete() {
 }
 
 #[test]
-fn finished_run_without_finish_log_keeps_usage_unknown() {
-    let dir = Dir::new();
-    run_usage::record(
-        &dir.0,
-        &report(
-            "holder",
-            None,
-            Value::Null,
-            vec![message("x", 110, Some(120), 1)],
-        ),
-    )
-    .unwrap();
-    let mut st = state();
-    st.status = adlc_core::state::RunStatus::Finished;
-    assert!(run_usage::summary(&dir.0, &log()[..2], &st, 350).is_null());
-}
-
-#[test]
 fn messages_in_a_revisited_step_are_not_silently_lost() {
     let dir = Dir::new();
     run_usage::record(

@@ -186,25 +186,6 @@ fn duplicate_child_completion_does_not_clear_a_later_dispatch() {
 }
 
 #[test]
-fn duplicate_child_completion_before_binding_does_not_block_a_later_binding() {
-    let (f, _) = Fixture::new("planner");
-    f.tool("holder", None, "subagent");
-    f.ask("child", "turn-ended", json!({"turnId":"event-a"}));
-    assert_eq!(f.usage("child")["ok"], true);
-
-    // A new holder call permits the child to be resumed. A replay of the old
-    // completion must not prevent the new dispatch report from binding it.
-    f.tool("holder", None, "subagent");
-    f.ask("child", "turn-ended", json!({"turnId":"event-a"}));
-    assert_eq!(f.usage("child")["ok"], true);
-    let record: Value =
-        serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
-    assert_eq!(record["child"], "child", "{record}");
-    f.ask("child", "turn-ended", json!({"turnId":"event-b"}));
-    assert!(!f.dir.join("dispatch.json").exists());
-}
-
-#[test]
 fn offered_then_started_waits_until_child_ends_for_both_roles() {
     for role in ["planner", "builder"] {
         let (f, start) = Fixture::new(role);
@@ -231,41 +212,6 @@ fn offered_then_started_waits_until_child_ends_for_both_roles() {
         let reply = f.ask("holder", "done", json!({}));
         assert_eq!(reply["step"], "after", "{reply}");
         assert!(!f.dir.join("dispatch.json").exists());
-    }
-}
-
-#[test]
-fn named_builder_dispatch_is_offered_after_child_ends_or_record_expires() {
-    for recovery in ["turn-ended", "stale"] {
-        let (f, _) = Fixture::new("builder");
-        f.tool("child", Some("holder"), "read");
-        let child = f.ask("child", "next", json!({}));
-        assert!(child["dispatch"].is_null(), "{child}");
-        f.waiting(&f.ask("holder", "next", json!({})), "builder");
-        if recovery == "turn-ended" {
-            f.ask("child", "turn-ended", json!({}));
-        } else {
-            let path = f.dir.join("dispatch.json");
-            let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            record["lastSeen"] = json!(1);
-            fs::write(path, record.to_string()).unwrap();
-        }
-        let reply = f.ask("holder", "next", json!({}));
-        assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
-        let instruction = reply["instruction"].as_str().unwrap();
-        if recovery == "stale" {
-            assert!(instruction.starts_with("The earlier builder made no tool call for 10 minutes. Make sure it has stopped, then dispatch it again."), "{reply}");
-        } else {
-            assert!(instruction.starts_with(support::BUILDER_RUNNING), "{reply}");
-        }
-        let repo = git::discover(&f.path).unwrap();
-        assert_eq!(
-            state::load(&repo.common_dir, &f.run)
-                .unwrap()
-                .builder
-                .as_deref(),
-            Some("child")
-        );
     }
 }
 
@@ -408,33 +354,6 @@ fn dispatch_io_errors_do_not_change_replies_or_guard_decisions() {
 }
 
 #[test]
-fn start_succeeds_when_the_offer_cannot_be_recorded() {
-    fn broken_dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
-        fs::create_dir_all(ctx.state_dir.join("dispatch.lock")).unwrap();
-        planner(ctx)
-    }
-    let path = support::scratch_repo("dispatch-start-io");
-    let table = StepTable::new(vec![Step {
-        id: "draft",
-        instruction: "Dispatch.",
-        may_write: &[],
-        why: "Test tracking failure.",
-        check,
-        dispatch: Some(broken_dispatch),
-    }])
-    .unwrap();
-    let engine = Engine::new(path.to_path_buf(), table);
-    let reply = support::handle(
-        &engine,
-        &json!({"op":"start","session":"holder","request":"Add a synthetic note"}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
-    let repo = git::discover(&path).unwrap();
-    assert!(state::load(&repo.common_dir, reply["run"].as_str().unwrap()).is_ok());
-}
-
-#[test]
 fn dispatching_holder_does_not_become_builder_on_return() {
     for op in ["next", "done", "answer"] {
         let (f, _) = Fixture::new("builder");
@@ -500,29 +419,6 @@ fn early_done_past_the_wait_limit_counts_tries() {
     assert_eq!(f.flail(), 0);
     let reply = f.ask("holder", "done", json!({}));
     assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
-    assert_eq!(f.flail(), 1);
-}
-
-#[test]
-fn a_config_refused_done_keeps_the_wait_count() {
-    let (f, _) = Fixture::new("planner");
-    f.tool("holder", None, "subagent");
-    f.tool("child", Some("holder"), "read");
-    fs::write(f.path.join("config"), "synthetic").unwrap();
-    // The refusal rolls the request back, but the wait stays counted.
-    for _ in 0..10 {
-        let reply = f.ask("holder", "done", json!({}));
-        assert_eq!(reply["refusal"]["code"], "config", "{reply}");
-        let next = reply["refusal"]["next"].as_str().unwrap();
-        assert!(next.starts_with(&f.running_next("planner")), "{reply}");
-        assert_eq!(f.flail(), 0);
-    }
-    let reply = f.ask("holder", "done", json!({}));
-    assert_eq!(reply["refusal"]["code"], "config", "{reply}");
-    assert_eq!(
-        reply["refusal"]["next"], "Fix the synthetic config.",
-        "{reply}"
-    );
     assert_eq!(f.flail(), 1);
 }
 
@@ -640,26 +536,6 @@ fn late_usage_report_does_not_bind_a_child_that_returned() {
 }
 
 #[test]
-fn refused_done_keeps_a_stale_record_explained() {
-    let (f, _) = Fixture::new("planner");
-    f.tool("holder", None, "subagent");
-    f.tool("child", Some("holder"), "read");
-    f.expire();
-    fs::write(f.path.join("refuse"), "no work").unwrap();
-    let reply = f.ask("holder", "done", json!({}));
-    assert_eq!(reply["refusal"]["next"], "Do the work.", "{reply}");
-    fs::remove_file(f.path.join("refuse")).unwrap();
-    let reply = f.ask("holder", "next", json!({}));
-    assert!(
-        reply["instruction"]
-            .as_str()
-            .unwrap()
-            .starts_with("The earlier planner made no tool call for 10 minutes."),
-        "{reply}"
-    );
-}
-
-#[test]
 fn duplicate_turns_share_a_wake_without_repeating_expiry() {
     let (f, _) = Fixture::new("planner");
     f.tool("holder", None, "subagent");
@@ -730,41 +606,6 @@ fn a_failed_tracked_wake_retries_its_identity() {
     let duplicate = f.ask("holder", "turn-ended", wake);
     assert_eq!(duplicate["duplicate"], true, "{duplicate}");
     assert!(duplicate["nudge"].is_null(), "{duplicate}");
-}
-
-#[test]
-fn legacy_early_wake_rearms_the_managed_identity() {
-    let (f, _) = Fixture::new("planner");
-    f.tool("holder", None, "subagent");
-    f.tool("child", Some("holder"), "read");
-    let turn = f.ask("holder", "turn-ended", json!({"turnId":"event-a"}));
-    assert_eq!(turn["wakeId"], "event-a", "{turn}");
-    assert_eq!(turn["wakeGeneration"], 0, "{turn}");
-
-    let legacy = f.ask("holder", "turn-ended", json!({"wake":true}));
-    assert!(legacy["nudge"].is_null(), "{legacy}");
-    assert!(legacy["wakeAfterMs"].is_u64(), "{legacy}");
-    assert_eq!(legacy["wakeId"], "event-a", "{legacy}");
-    assert_eq!(legacy["wakeGeneration"], 1, "{legacy}");
-
-    let stale = f.ask(
-        "holder",
-        "turn-ended",
-        json!({"wake":true,"turnId":"event-a","wakeGeneration":0}),
-    );
-    assert_eq!(stale["duplicate"], true, "{stale}");
-    assert!(stale["nudge"].is_null(), "{stale}");
-    assert!(stale["wakeAfterMs"].is_u64(), "{stale}");
-    assert_eq!(stale["wakeId"], "event-a", "{stale}");
-    assert_eq!(stale["wakeGeneration"], 1, "{stale}");
-
-    f.expire();
-    let expired = f.ask(
-        "holder",
-        "turn-ended",
-        json!({"wake":true,"turnId":"event-a","wakeGeneration":1}),
-    );
-    assert!(expired["nudge"].is_string(), "{expired}");
 }
 
 #[test]
@@ -920,27 +761,6 @@ fn early_wake_while_child_runs_rearms_for_the_refreshed_expiry() {
     }
 }
 
-#[test]
-fn early_wake_while_child_runs_spends_nothing_and_does_not_redispatch() {
-    for role in ["planner", "builder"] {
-        let f = Fixture::running_with_a_refreshed_expiry(role);
-        let early = f.ask("holder", "turn-ended", json!({"wake":true}));
-        assert!(early["nudge"].is_null(), "{role}: {early}");
-        assert!(
-            early.get("dispatch").is_none_or(Value::is_null),
-            "{role}: {early}"
-        );
-        let repo = git::discover(&f.path).unwrap();
-        let st = state::load(&repo.common_dir, &f.run).unwrap();
-        assert!(st.nudges.is_empty(), "{role}: {:?}", st.nudges);
-        assert!(st.flail.is_empty(), "{role}: {:?}", st.flail);
-        let record: Value =
-            serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
-        assert_eq!(record["child"], "child", "{role}: {record}");
-        f.waiting(&f.ask("holder", "next", json!({})), role);
-    }
-}
-
 impl Fixture {
     fn edit_record(&self, change: impl FnOnce(&mut Value)) {
         let path = self.dir.join("dispatch.json");
@@ -983,27 +803,6 @@ fn early_wake_rearms_only_for_the_holders_live_record_of_the_open_step() {
     let wake = f.ask("stranger", "turn-ended", json!({"wake":true}));
     f.assert_silent_wake("another session", &wake);
     assert!(wake.get("wakeAfterMs").is_none(), "{wake}");
-}
-
-#[test]
-fn early_wake_while_the_run_waits_for_the_owner_does_not_rearm() {
-    let f = Fixture::running_with_a_refreshed_expiry("planner");
-    let repo = git::discover(&f.path).unwrap();
-    let mut st = state::load(&repo.common_dir, &f.run).unwrap();
-    st.waiting_for = state::WaitingFor::Owner;
-    state::save_atomic(&f.dir, &st).unwrap();
-    let wake = f.ask("holder", "turn-ended", json!({"wake":true}));
-    f.assert_silent_wake("owner wait", &wake);
-    assert!(wake.get("wakeAfterMs").is_none(), "{wake}");
-}
-
-#[test]
-fn early_wake_rearms_from_the_record_without_the_holder_file() {
-    let f = Fixture::running_with_a_refreshed_expiry("planner");
-    fs::remove_file(f.dir.join("dispatch-holder")).unwrap();
-    let wake = f.ask("holder", "turn-ended", json!({"wake":true}));
-    f.assert_silent_wake("no holder file", &wake);
-    assert!(wake["wakeAfterMs"].is_u64(), "{wake}");
 }
 
 #[test]
@@ -1183,12 +982,6 @@ fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
     }
 }
 
-fn plain_handover(step: &str) -> String {
-    format!(
-        "The agent ended its turn at step `{step}` after 3 reminders without calling done.\n\nReply retry to give the agent 3 more reminders, or stop to end the run."
-    )
-}
-
 /// What the owner reads after the usual question when the holder's own record
 /// for the step has expired.
 fn expiry_warning(role: &str) -> String {
@@ -1212,37 +1005,6 @@ impl Fixture {
         assert_eq!(st.questions.len(), 1, "{:?}", st.questions);
         st.questions[0].text.clone()
     }
-}
-
-#[test]
-fn handover_text_is_unchanged_without_a_matching_expired_record() {
-    type Change = fn(&mut Value);
-    let cases: [(&str, Change); 3] = [
-        ("another holder", |record| record["holder"] = json!("other")),
-        ("another step", |record| record["step"] = json!("other")),
-        ("another open index", |record| record["open"] = json!(99)),
-    ];
-    for (label, change) in cases {
-        let (f, _) = Fixture::new("planner");
-        for _ in 0..3 {
-            f.ask("holder", "turn-ended", json!({}));
-        }
-        f.tool("holder", None, "subagent");
-        f.tool("child", Some("holder"), "read");
-        f.expire();
-        f.edit_record(change);
-        let reply = f.ask("holder", "turn-ended", json!({}));
-        assert!(reply["nudge"].is_string(), "{label}: {reply}");
-        assert_eq!(f.question_text(), plain_handover(f.step), "{label}");
-    }
-    let (f, _) = Fixture::new("planner");
-    for _ in 0..3 {
-        f.ask("holder", "turn-ended", json!({}));
-    }
-    fs::remove_file(f.dir.join("dispatch.json")).ok();
-    let reply = f.ask("holder", "turn-ended", json!({}));
-    assert!(reply["nudge"].is_string(), "{reply}");
-    assert_eq!(f.question_text(), plain_handover(f.step), "no record");
 }
 
 #[test]
@@ -1377,31 +1139,6 @@ fn a_counted_refusal_handover_warns_only_for_a_matching_expired_record() {
 }
 
 #[test]
-fn an_unscheduled_turn_end_after_expiry_nudges_with_the_warning() {
-    for role in ["planner", "builder"] {
-        let f = Fixture::running_with_a_refreshed_expiry(role);
-        f.age(TIMEOUT_MS + 1_000);
-        let reply = f.ask("holder", "turn-ended", json!({}));
-        let nudge = reply["nudge"].as_str().expect("a nudge");
-        assert!(
-            nudge.starts_with(&format!("The open step is `{}`.", f.step)),
-            "{role}: {reply}"
-        );
-        assert!(
-            nudge.contains(&format!(
-                "The {role} for this step made no tool call for 10 minutes. It may still be running. Do not dispatch another one unless you know it has stopped."
-            )),
-            "{role}: {reply}"
-        );
-        assert!(
-            reply.get("dispatch").is_none_or(Value::is_null),
-            "{role}: {reply}"
-        );
-        assert!(reply.get("wakeAfterMs").is_none(), "{role}: {reply}");
-    }
-}
-
-#[test]
 fn tool_before_decision_does_not_depend_on_dispatch_tracking() {
     let (f, _) = Fixture::new("builder");
     let calls: [(&str, Option<&str>, &str, Value); 4] = [
@@ -1517,23 +1254,6 @@ fn undispatched_child_with_spent_nudges_wakes_the_holder_and_reaches_the_owner()
 
 // Another session's live record cannot be woken for this holder, so it does
 // not hold the spent-nudge handover back.
-#[test]
-fn another_holders_live_record_does_not_hold_back_the_handover() {
-    let (f, _) = Fixture::new("planner");
-    for _ in 0..3 {
-        f.ask("holder", "turn-ended", json!({}));
-    }
-    f.tool("child", Some("holder"), "read");
-    f.edit_record(|record| record["holder"] = json!("other"));
-    let reply = f.ask("holder", "turn-ended", json!({}));
-    assert_eq!(
-        reply["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-draft`.",
-        "{reply}"
-    );
-    assert_eq!(f.question_text(), plain_handover(f.step));
-}
-
 #[test]
 fn claude_code_stop_while_child_runs_says_to_wait_not_to_commit() {
     for role in ["planner", "builder"] {

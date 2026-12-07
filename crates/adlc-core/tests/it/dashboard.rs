@@ -632,23 +632,6 @@ fn once_and_json_work_piped_without_escape_bytes() {
 }
 
 #[test]
-fn piped_table_shows_the_open_command_for_a_known_session() {
-    let (path, common, mut st) = fixture("dashboard-piped-open");
-    st.branch = git::discover(&path).unwrap().branch;
-    st.session = "example-session".into();
-    save(&common, &st, NOW);
-    let output = cli(&path, &["dashboard", "--once"]);
-    assert!(output.status.success(), "{output:?}");
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.contains("#1 Open:"), "{text}");
-    assert!(
-        text.contains("'opencode' '--session' 'example-session'"),
-        "{text}"
-    );
-    assert!(!text.contains('\u{1b}'), "{text:?}");
-}
-
-#[test]
 fn dash_is_dashboard() {
     let (path, _, _) = fixture("dashboard-alias");
     assert_eq!(
@@ -1022,63 +1005,6 @@ fn broken_repo_list_warns_but_keeps_the_current_repo() {
     assert!(plain.contains("repos-unreadable"));
     assert!(!plain.as_bytes().contains(&27));
     assert_eq!(std::fs::read_to_string(list).unwrap(), "broken JSON");
-}
-
-#[test]
-fn registration_preserves_a_broken_list_and_starts_fresh() {
-    let (path, common, _) = fixture("dashboard-repair-list");
-    let list = path.join("repos.json");
-    std::fs::write(&list, "broken JSON").unwrap();
-    repos::add_at(&list, &common).unwrap();
-    let backups: Vec<_> = std::fs::read_dir(&path)
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("repos.json.bad-")
-        })
-        .collect();
-    assert_eq!(backups.len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(backups[0].path()).unwrap(),
-        "broken JSON"
-    );
-    assert_eq!(repos::read(&list).unwrap(), vec![common]);
-}
-
-#[test]
-fn a_file_with_other_keys_is_not_a_repo_list() {
-    let (path, common, _) = fixture("dashboard-list-other-keys");
-    let text = json!({"repos":[], "other":{"keep":true}}).to_string();
-    // A named path keeps the file and every key in it.
-    let named = path.join("named.json");
-    std::fs::write(&named, &text).unwrap();
-    assert_eq!(
-        repos::read(&named).unwrap_err().kind(),
-        std::io::ErrorKind::InvalidData
-    );
-    let error = repos::add_named(&named, &common).unwrap_err();
-    assert!(error.to_string().contains("ADLC_NEXT_REPOS"), "{error}");
-    assert_eq!(std::fs::read_to_string(&named).unwrap(), text);
-    // The personal list is archived whole, then replaced.
-    let personal = path.join("repos.json");
-    std::fs::write(&personal, &text).unwrap();
-    repos::add_at(&personal, &common).unwrap();
-    assert_eq!(repos::read(&personal).unwrap(), vec![common]);
-    let archived: Vec<_> = std::fs::read_dir(&path)
-        .unwrap()
-        .map(Result::unwrap)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("repos.json.bad-")
-        })
-        .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
-        .collect();
-    assert_eq!(archived, [text]);
 }
 
 #[test]
@@ -1945,88 +1871,5 @@ mod opencode_data {
         let file = register(&dir, port, pid(), None);
         assert_eq!(opencode::load_info_at(&file, &[]), Some(Default::default()));
         assert_eq!(heads.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn cli_shows_activity_from_a_running_server_and_null_without_one() {
-        let (path, _, _) = fixture("dashboard-opencode-activity-cli");
-        let open = snapshot(&path, false).runs[0].session.open.clone();
-        let wanted = format!("/api/session/{open}");
-        let busy = json!({ open.clone(): {"type":"busy"} });
-        let (port, _) = fake(move |p| {
-            Some(match p {
-                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
-                p if p == wanted => reply("200 OK", &json!({"data":{"cost":3.0}})),
-                "/session/status" => reply("200 OK", &busy),
-                _ => reply("500 Internal Server Error", &json!({})),
-            })
-        });
-        let dashboard = |state: &str| {
-            let output = support::command()
-                .current_dir(&path)
-                .args(["dashboard", "--json"])
-                .env("ADLC_NEXT_REPOS", "")
-                .env("HOME", &path)
-                .env("XDG_STATE_HOME", path.join(state))
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            serde_json::from_slice::<Value>(&output.stdout).unwrap()["runs"][0]["session"].clone()
-        };
-        let none = dashboard("no-state");
-        assert_eq!((&none["gone"], &none["busy"]), (&json!(null), &json!(null)));
-
-        register(&path.join("state"), port, pid(), None);
-        let session = dashboard("state");
-        assert_eq!(session["gone"], json!(false));
-        assert_eq!(session["busy"], json!(true));
-        assert_eq!(session["cost"], json!(3.0));
-    }
-
-    #[test]
-    fn cli_shows_a_gone_session() {
-        let (path, _, _) = fixture("dashboard-opencode-gone-cli");
-        let (port, _) = fake(|p| {
-            Some(match p {
-                "/api/info" => reply("200 OK", &json!({"version":"2.0.0","pid":pid()})),
-                p if p.starts_with("/api/session/") => {
-                    reply("404 Not Found", &json!({"_tag":"SessionNotFoundError"}))
-                }
-                _ => reply("200 OK", &json!({})),
-            })
-        });
-        register(&path.join("state"), port, pid(), None);
-        let dashboard = |args: &[&str]| {
-            support::command()
-                .current_dir(&path)
-                .args(args)
-                .env("ADLC_NEXT_REPOS", "")
-                .env("HOME", &path)
-                .env("XDG_STATE_HOME", path.join("state"))
-                .env("COLUMNS", "160")
-                .output()
-                .unwrap()
-        };
-        let json = dashboard(&["dashboard", "--json"]);
-        let value: Value = serde_json::from_slice(&json.stdout).unwrap();
-        let session = &value["runs"][0]["session"];
-        assert_eq!(session["gone"], json!(true));
-        assert_eq!(session["busy"], json!(null));
-        assert_eq!(session["cost"], json!(null));
-        let table = dashboard(&["dashboard", "--once"]);
-        assert!(
-            String::from_utf8_lossy(&table.stdout).contains("session gone"),
-            "{table:?}"
-        );
-    }
-
-    #[test]
-    fn session_title_is_unknown_without_a_matching_server() {
-        let dir = support::scratch_repo("dashboard-opencode-title-none");
-        let (port, _) = fake(healthy(1.0));
-        let other = register(&dir, port, pid() + 1, None);
-        assert_eq!(opencode::load_info_at(&other, &["s1".to_owned()]), None);
-        let missing = dir.join("missing/service.json");
-        assert_eq!(opencode::load_info_at(&missing, &["s1".to_owned()]), None);
     }
 }

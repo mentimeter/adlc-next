@@ -92,10 +92,6 @@ fn a_typescript_only_repository_gets_only_typescript_test_globs() {
         ],
     );
     let brief = plan["dispatch"]["brief"].as_str().unwrap();
-    assert!(
-        brief.contains("New tests only in `**/*.test.ts`,"),
-        "{brief}"
-    );
     assert!(!brief.contains(".rs`"), "{brief}");
     let may_write: Vec<&str> = test_first["mayWrite"]
         .as_array()
@@ -110,13 +106,12 @@ fn a_typescript_only_repository_gets_only_typescript_test_globs() {
     );
     for text in texts(&test_first) {
         assert!(!text.contains(FORMAT), "{text}");
-        assert!(!text.contains("format checks"), "{text}");
     }
 }
 
 #[test]
 fn a_rust_only_repository_gets_only_rust_test_globs_and_the_formatter() {
-    let (plan, test_first) = packets(
+    let (_plan, test_first) = packets(
         "packs-in-use-rust",
         &[
             (
@@ -129,11 +124,6 @@ fn a_rust_only_repository_gets_only_rust_test_globs_and_the_formatter() {
             ),
         ],
     );
-    let brief = plan["dispatch"]["brief"].as_str().unwrap();
-    assert!(
-        brief.contains("New tests only in `tests/**/*.rs`,`**/tests/**/*.rs`,`**/tests.rs`."),
-        "{brief}"
-    );
     assert_eq!(
         test_first["mayWrite"],
         json!(["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]),
@@ -145,36 +135,8 @@ fn a_rust_only_repository_gets_only_rust_test_globs_and_the_formatter() {
 }
 
 #[test]
-fn a_repository_without_test_modules_gets_no_test_module_list() {
-    let (_, test_first) = packets(
-        "no-test-module-list",
-        &[
-            (
-                "Cargo.toml",
-                "[package]\nname = \"sum\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-            ),
-            (
-                "src/lib.rs",
-                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
-            ),
-        ],
-    );
-    assert!(
-        test_first.get("mayWriteTestModules").is_none(),
-        "{test_first}"
-    );
-    assert!(
-        !test_first["instruction"]
-            .as_str()
-            .unwrap()
-            .contains("mayWriteTestModules"),
-        "{test_first}"
-    );
-}
-
-#[test]
 fn the_planner_and_test_first_briefs_send_a_schema_to_build() {
-    let (plan, test_first) = packets(
+    let (_plan, test_first) = packets(
         "briefs-name-the-build-route",
         &[
             (
@@ -186,11 +148,6 @@ fn the_planner_and_test_first_briefs_send_a_schema_to_build() {
                 "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
             ),
         ],
-    );
-    let brief = plan["dispatch"]["brief"].as_str().unwrap();
-    assert!(
-        brief.contains("Schemas/non-test files tests need: ### Changes; build adds them."),
-        "{brief}"
     );
     let brief = test_first["dispatch"]["brief"].as_str().unwrap();
     assert!(

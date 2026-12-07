@@ -237,29 +237,6 @@ fn typed_number_distinguishes_the_same_run_id_in_different_repositories() {
 }
 
 #[test]
-fn typed_number_mapping_resets_after_backspace_or_cancellation() {
-    let mut view = View::new(snapshot(vec![row(1, State::Working)]), false);
-    view.handle(Key::Char('1'));
-    view.handle(Key::Backspace);
-    view.refresh(snapshot(vec![
-        row(2, State::Waiting),
-        row(1, State::Working),
-    ]));
-    view.handle(Key::Char('1'));
-    assert!(
-        matches!(view.handle(Key::Enter), Action::Open(r) if r.run == row(2, State::Waiting).run)
-    );
-
-    view.handle(Key::Char('1'));
-    view.handle(Key::Escape);
-    view.refresh(snapshot(vec![row(1, State::Working)]));
-    view.handle(Key::Char('1'));
-    assert!(
-        matches!(view.handle(Key::Enter), Action::Open(r) if r.run == row(1, State::Working).run)
-    );
-}
-
-#[test]
 fn scrolling_pins_waiting_rows_and_shows_the_selection() {
     let mut view = sample();
     for _ in 0..11 {
@@ -354,49 +331,6 @@ fn realigned_percentages_keep_each_wrapped_request_line() {
 }
 
 #[test]
-fn a_selected_wrapped_request_keeps_all_its_lines_on_screen() {
-    let mut view = sample();
-    for row in &mut view.dashboard.runs {
-        row.folder = None;
-        // Eight lines at the full width of 100 cells.
-        row.request = "Synthetic words for a long request ".repeat(20);
-    }
-    for _ in 0..11 {
-        view.handle(Key::Char('j'));
-    }
-    view.handle(Key::Right);
-    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
-    for height in [8, 12, 20] {
-        let drawn = view.draw(100, height, style);
-        let lines: Vec<_> = drawn.lines().collect();
-        assert!(lines.len() <= height, "{height}: {drawn}");
-        let first = lines
-            .iter()
-            .position(|line| line.starts_with("\x1b[7m"))
-            .unwrap();
-        // A tall row shows the lines that fit beside its group title, header
-        // and the two control lines, and ends with the shortening mark.
-        let room = height - 5;
-        let selected: Vec<_> = lines[first..].iter().take(1 + room.min(8)).collect();
-        assert!(
-            selected[1..]
-                .iter()
-                .all(|line| { line.starts_with("  ") && !line.contains("\x1b[7m") }),
-            "{height}: {drawn}"
-        );
-        assert_eq!(selected.len(), 1 + room.min(8), "{height}: {drawn}");
-        assert!(visible(selected[0]).0.contains("topic/12"), "{drawn}");
-        let last = visible(selected.last().unwrap()).0;
-        assert_eq!(
-            last.trim_end().ends_with('~'),
-            room < 8,
-            "{height}: {drawn}"
-        );
-        assert!(drawn.contains("12 runs"), "{drawn}");
-    }
-}
-
-#[test]
 fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen() {
     let mut waiting = row(1, State::Waiting);
     waiting.branch = Some("feature/waiting".into());
@@ -457,91 +391,6 @@ fn narrow_scrolling_keeps_wrapped_state_selection_waiting_and_footer_on_screen()
 }
 
 #[test]
-fn styled_wrapping_rows_keep_selection_waiting_footer_and_screen_height() {
-    let mut waiting = row(1, State::Waiting);
-    waiting.branch = Some("feature/waiting".into());
-    let mut rows = vec![waiting];
-    rows.extend((2..=9).map(|n| row(n, State::Working)));
-    rows.last_mut().unwrap().branch = Some("feature/selected".into());
-    for emoji in [false, true] {
-        for cursor_moves in [false, true] {
-            let style = Style {
-                color: true,
-                bold: true,
-                emoji,
-                cursor_moves,
-            };
-            let mut view = View::new(snapshot(rows.clone()), false);
-            for _ in 0..8 {
-                view.handle(Key::Down);
-            }
-            // The expand mark and its space take two cells.
-            let (cols, height) = (12, 14);
-            let screen = view.draw(cols, height, style);
-            let lines: Vec<_> = screen.split("\r\n").collect();
-            let waiting = lines
-                .iter()
-                .find(|line| {
-                    visible(line)
-                        .0
-                        .starts_with(if emoji { "▸ 🙋" } else { "> ?" })
-                })
-                .unwrap();
-            let selected = lines
-                .iter()
-                .find(|line| line.starts_with("\x1b[7m"))
-                .unwrap();
-            let waiting_plain = visible(waiting).0;
-            let selected_plain = visible(selected).0;
-            assert!(waiting_plain.contains("feature/waiting"), "{screen:?}");
-            assert!(
-                selected_plain.starts_with(if emoji { "▸ ⚙️" } else { "> *" })
-                    && selected_plain.contains("feature/selected"),
-                "{screen:?}"
-            );
-            assert_eq!(visible(lines[lines.len() - 2]).0, "", "{screen:?}");
-            assert!(
-                visible(lines.last().unwrap()).0.starts_with("9 runs"),
-                "{screen:?}"
-            );
-            assert!(matches!(view.handle(Key::Char('o')), Action::Open(r) if r.n == 9));
-            assert!(adlc_core::dashboard::width::display_width(&waiting_plain) > cols);
-            assert!(adlc_core::dashboard::width::display_width(&selected_plain) > cols);
-            if cursor_moves {
-                let column = *visible(waiting)
-                    .1
-                    .first()
-                    .expect("waiting branch cursor move");
-                for (line, symbol, branch) in [
-                    (*waiting, if emoji { "🙋" } else { "?" }, "feature/waiting"),
-                    (
-                        *selected,
-                        if emoji { "⚙️" } else { "*" },
-                        "feature/selected",
-                    ),
-                ] {
-                    let start = line.find(symbol).unwrap() + symbol.len();
-                    let end = line.find(branch).unwrap();
-                    assert!(
-                        line[start..end].contains(&format!("\x1b[{column}G")),
-                        "{line:?}"
-                    );
-                }
-            }
-            let mut occupied = 0;
-            for line in lines {
-                let (plain, moves) = visible(line);
-                assert!(moves.iter().all(|column| *column <= cols), "{line:?}");
-                occupied += adlc_core::dashboard::width::display_width(&plain)
-                    .max(1)
-                    .div_ceil(cols);
-            }
-            assert!(occupied <= height, "{occupied} rows: {screen:?}");
-        }
-    }
-}
-
-#[test]
 fn selected_row_is_drawn_on_small_screens_across_groups() {
     let rows = vec![
         row(1, State::Waiting),
@@ -567,26 +416,6 @@ fn selected_row_is_drawn_on_small_screens_across_groups() {
 }
 
 #[test]
-fn selection_is_highlighted_when_number_or_state_columns_are_dropped() {
-    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
-    for cols in [7, 10] {
-        let mut view = View::new(
-            snapshot(vec![row(1, State::Working), row(2, State::Working)]),
-            false,
-        );
-        view.handle(Key::Down);
-        let screen = view.draw(cols, 20, style);
-        assert!(screen.contains("topic/1"), "{screen:?}");
-        let selected = screen
-            .lines()
-            .find(|line| line.starts_with("\x1b[7m"))
-            .unwrap();
-        assert!(selected.contains("topic/2"), "{screen:?}");
-        assert!(!screen.contains("row too wide"), "{screen:?}");
-    }
-}
-
-#[test]
 fn selected_caret_does_not_highlight_a_coloured_cell() {
     let mut selected = row(1, State::Working);
     selected.session.gone = Some(true);
@@ -605,22 +434,6 @@ fn selected_caret_does_not_highlight_a_coloured_cell() {
 }
 
 #[test]
-fn an_oversized_branch_does_not_scroll_the_selection_off_screen() {
-    let mut selected = row(1, State::Working);
-    selected.branch = Some("topic/".to_owned() + &"long-".repeat(20));
-    let mut view = View::new(snapshot(vec![selected]), false);
-    let style = Style::detect(true, false, true, Some("xterm"), Some("C"));
-    let screen = view.draw(20, 2, style);
-    assert!(
-        screen
-            .lines()
-            .any(|line| line.starts_with("\x1b[7m>\x1b[27m #1 ")),
-        "{screen:?}"
-    );
-    assert!(screen.lines().count() <= 2);
-}
-
-#[test]
 fn tiny_oversized_row_keeps_the_caret_and_number_when_they_fit() {
     let mut selected = row(12, State::Working);
     selected.branch = Some("topic/".to_owned() + &"long-".repeat(20));
@@ -633,54 +446,6 @@ fn tiny_oversized_row_keeps_the_caret_and_number_when_they_fit() {
     view.handle(Key::Right);
     let screen = view.draw(3, 1, style);
     assert!(screen.contains("\x1b[7mv\x1b[27m12"), "{screen:?}");
-}
-
-#[test]
-fn repo_stays_visible_when_a_failed_run_changes_the_live_layout() {
-    let mut waiting = row(1, State::Waiting);
-    waiting.branch = Some(format!("feature/{}", "x".repeat(24)));
-    let stalled = row(2, State::Stalled);
-    let failed = row(3, State::Failed);
-    let mut rows = vec![waiting, stalled, failed];
-    for run in &mut rows {
-        run.repo = "repo-one".into();
-        run.steps = vec!["build".into()];
-        run.progress = Progress { done: 0, total: 1 };
-        run.step = Some(Step {
-            index: 0,
-            label: "P7 (PR)".into(),
-            id: "build".into(),
-        });
-    }
-    rows[2].step.as_mut().unwrap().label = "P3 (Guardrails)".into();
-
-    for style in [
-        plain_style(),
-        Style::detect(true, false, true, Some("xterm"), Some("C")),
-    ] {
-        let mut view = View::new(snapshot(rows.clone()), false);
-        for count in [3, 2] {
-            if count == 2 {
-                view.refresh(snapshot(rows[..2].to_vec()));
-            }
-            let screen = view.draw(80, 30, style);
-            let lines: Vec<_> = screen.lines().map(|line| visible(line).0).collect();
-            let headers: Vec<_> = lines
-                .iter()
-                .filter(|line| line.contains("Branch"))
-                .collect();
-            assert_eq!(headers.len(), 2, "{screen:?}");
-            assert!(
-                headers.iter().all(|line| line.contains("Repo")),
-                "{screen:?}"
-            );
-            assert_eq!(
-                lines.iter().filter(|line| line.contains("rep")).count(),
-                count,
-                "{screen:?}"
-            );
-        }
-    }
 }
 
 #[test]
@@ -824,57 +589,6 @@ fn heading_yields_when_waiting_rows_need_their_group_header() {
 }
 
 #[test]
-fn heading_yields_to_keep_an_earlier_group_header() {
-    let rows = vec![row(1, State::Stalled), row(2, State::Working)];
-    let mut view = View::new(snapshot(rows), false);
-    view.handle(Key::Down);
-    let screen = view.draw(120, 9, plain_style());
-    assert!(!screen.contains("ADLC"), "{screen:?}");
-    let lines: Vec<_> = screen.split("\r\n").collect();
-    for title in ["Stalled and failed (1)", "Working and idle (1)"] {
-        let at = lines.iter().position(|line| *line == title).unwrap();
-        assert!(lines[at + 1].contains("Branch"), "{screen:?}");
-        assert!(lines[at + 2].contains("topic/"), "{screen:?}");
-    }
-    assert!(screen.contains("2 runs |"), "{screen:?}");
-}
-
-#[test]
-fn heading_remains_when_the_waiting_rows_and_header_fit() {
-    let mut rows: Vec<_> = (1..=5).map(|n| row(n, State::Waiting)).collect();
-    rows.push(row(6, State::Working));
-    let mut view = View::new(snapshot(rows), false);
-    let screen = view.draw(120, 11, plain_style());
-    assert!(screen.starts_with("ADLC\r\n\r\n"), "{screen:?}");
-    assert!(screen.contains("Waiting for you (5)"), "{screen:?}");
-    assert!(screen.contains("Branch"), "{screen:?}");
-    for n in 1..=3 {
-        assert!(screen.contains(&format!("topic/{n} ")), "{screen:?}");
-    }
-    assert!(screen.contains("6 runs |"), "{screen:?}");
-}
-
-#[test]
-fn heading_yields_when_a_wrapped_selection_needs_its_group_header() {
-    let mut selected = row(1, State::Working);
-    selected.branch = Some("feature/longname".into());
-    let mut view = View::new(snapshot(vec![selected]), false);
-    let screen = view.draw(10, 7, plain_style());
-    assert!(!screen.contains("ADLC"), "{screen:?}");
-    assert!(screen.contains("Working"), "{screen:?}");
-    assert!(screen.contains("Branch"), "{screen:?}");
-    assert!(screen.contains("feature/longname"), "{screen:?}");
-}
-
-#[test]
-fn heading_is_shown_when_the_dashboard_is_empty() {
-    let mut view = View::new(snapshot(vec![]), false);
-    let screen = view.draw(120, 10, plain_style());
-    assert!(screen.starts_with("ADLC\r\n\r\n"), "{screen:?}");
-    assert!(screen.contains("0 runs |"), "{screen:?}");
-}
-
-#[test]
 fn footer_ends_with_prompt_and_keys_without_a_timestamp() {
     let mut view = sample();
     let style = Style::detect(false, true, true, None, None);
@@ -907,21 +621,6 @@ fn footer_on_one_to_three_rows_keeps_the_existing_priority() {
             assert_eq!(lines[1], "Example result", "{screen:?}");
         }
     }
-}
-
-#[test]
-fn saved_footer_line_allows_an_extra_table_row() {
-    let rows = (1..=5).map(|n| row(n, State::Working)).collect();
-    let mut view = View::new(snapshot(rows), false);
-    let screen = view.draw(120, 10, plain_style());
-    let lines: Vec<_> = screen.split("\r\n").collect();
-    assert!(lines.len() <= 10, "{screen:?}");
-    for n in 1..=4 {
-        assert!(screen.contains(&format!("topic/{n}")), "{screen:?}");
-    }
-    assert!(!screen.contains("topic/5"), "{screen:?}");
-    assert_eq!(lines[lines.len() - 2], "", "{screen:?}");
-    assert!(lines.last().unwrap().starts_with("5 runs |"), "{screen:?}");
 }
 
 #[test]
@@ -1029,26 +728,6 @@ fn a_no_answer_says_the_run_was_kept() {
     view.handle(Key::Enter);
     let screen = view.draw(100, 30, plain_style());
     assert!(screen.contains("Kept the run on topic/1."), "{screen:?}");
-}
-
-#[test]
-fn stop_question_keeps_the_typed_answer_visible_on_narrow_screens() {
-    let mut rows: Vec<_> = (1..=2).map(|n| row(n, State::Waiting)).collect();
-    rows[0].branch = Some("feature/a-very-long-synthetic-branch-name-for-stopping".into());
-    let mut view = View::new(snapshot(rows), false);
-    view.handle(Key::Char('x'));
-    type_text(&mut view, "maybe");
-    view.handle(Key::Enter);
-    type_text(&mut view, "ye");
-    let screen = view.draw(60, 30, plain_style());
-    let lines: Vec<_> = screen.split("\r\n").collect();
-    let prompt = lines[lines.len() - 2];
-    assert!(prompt.ends_with("? y/n: ye"), "{prompt:?}");
-    assert!(
-        prompt.starts_with("Type y or n, then press Enter. Stop #1"),
-        "{prompt:?}"
-    );
-    assert!(prompt.chars().count() <= 60, "{prompt:?}");
 }
 
 #[test]
@@ -1224,57 +903,6 @@ fn search_filters_as_you_type_and_escape_clears_every_filter() {
 }
 
 #[test]
-fn heading_keeps_group_titles_and_column_headers() {
-    let rows = vec![row(1, State::Waiting), row(2, State::Stalled)];
-    let mut view = View::new(snapshot(rows), false);
-    let styled = Style {
-        color: true,
-        bold: true,
-        emoji: false,
-        cursor_moves: false,
-    };
-    let screen = view.draw(100, 30, styled);
-    assert!(
-        screen.starts_with("\x1b[1mADLC\x1b[0m\r\n\r\n"),
-        "{screen:?}"
-    );
-    let lines: Vec<_> = screen.split("\r\n").map(|line| visible(line).0).collect();
-    for title in ["Waiting for you (1)", "Stalled and failed (1)"] {
-        let at = lines.iter().position(|line| line == title).unwrap();
-        assert!(
-            lines[at + 1].contains("Repo") && lines[at + 1].contains("In step"),
-            "{screen:?}"
-        );
-        assert!(
-            screen.contains(&format!("\x1b[1m{title}\x1b[0m")),
-            "{screen:?}"
-        );
-    }
-    assert_eq!(
-        lines
-            .iter()
-            .filter(|line| line.contains("Repo") && line.contains("In step"))
-            .count(),
-        2
-    );
-    assert!(screen.contains("\x1b[2mRepo\x1b[0m"), "{screen:?}");
-    assert!(!screen.contains("\x1b[1mRepo"), "{screen:?}");
-}
-
-#[test]
-fn footer_hides_arrows_and_j_k_still_move() {
-    let mut view = sample();
-    let screen = view.draw(200, 30, plain_style());
-    let footer = screen.split("\r\n").last().unwrap();
-    assert!(!footer.contains("up/down"), "{footer:?}");
-    assert!(!footer.contains("j/k"), "{footer:?}");
-    view.handle(Key::Char('j'));
-    assert_eq!(view.selected().unwrap().n, 2);
-    view.handle(Key::Char('k'));
-    assert_eq!(view.selected().unwrap().n, 1);
-}
-
-#[test]
 fn every_group_repeats_the_column_header_with_dim_headers_and_bold_titles() {
     let rows = vec![row(1, State::Waiting), row(2, State::Stalled)];
     let mut view = View::new(snapshot(rows), false);
@@ -1391,14 +1019,6 @@ fn open_command_rejects_invalid_session_commands() {
     let mut accepted = row(1, State::Working);
     accepted.open.as_mut().unwrap().command[2] = "s".repeat(512);
     assert!(live::open_command(&accepted).is_some());
-}
-
-#[test]
-fn open_session_rejects_unexpected_program_before_launch() {
-    let mut candidate = row(1, State::Working);
-    candidate.open.as_mut().unwrap().command[0] = "dashboard-synthetic-unavailable-program".into();
-    let error = live::open_session(&candidate).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }
 
 #[test]

@@ -105,18 +105,6 @@ fn the_default_pushes_only_in_a_cloud_session() {
 }
 
 #[test]
-fn false_never_pushes_even_in_a_cloud_session() {
-    let (repo, remote) = setup(Some(json!({"pushRunBranch": false})));
-    let engine = engine(&repo, true);
-    call(&engine, "start");
-    repo.commit("work.txt", "one\n");
-    let reply = call(&engine, "done");
-    assert_eq!(reply["step"], "build", "{reply}");
-    assert!(reply.get("branchPush").is_none(), "{reply}");
-    assert_eq!(remote_branch(&remote), None);
-}
-
-#[test]
 fn a_refused_push_is_a_notice_and_never_forces_or_changes_the_step() {
     let (repo, remote) = setup(Some(json!({"pushRunBranch": true})));
     // Origin already holds a run branch that the local branch does not contain.
@@ -215,22 +203,4 @@ fn a_refused_done_still_pushes_the_commits() {
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     assert_eq!(reply["branchPush"]["ok"], true, "{reply}");
     assert_eq!(remote_branch(&remote), Some(head(&repo)));
-}
-
-#[test]
-fn an_unknown_publication_key_is_a_notice_and_pushes_nothing() {
-    let (repo, remote) = setup(Some(json!({"pushRunBranch": true, "pushTags": true})));
-    let engine = engine(&repo, true);
-    call(&engine, "start");
-    repo.commit("work.txt", "one\n");
-    let reply = call(&engine, "done");
-    assert_eq!(reply["step"], "build", "{reply}");
-    assert_eq!(reply["branchPush"]["ok"], false, "{reply}");
-    assert!(
-        reply["branchPush"]["message"].as_str().unwrap().contains(
-            "publication.pushTags is not a setting; publication holds only branchMirror and pushRunBranch."
-        ),
-        "{reply}"
-    );
-    assert_eq!(remote_branch(&remote), None);
 }

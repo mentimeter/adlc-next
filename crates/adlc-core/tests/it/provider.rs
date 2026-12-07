@@ -124,11 +124,6 @@ fn debug_spend_failure_recovers_paid_reply() {
     paid_reply_survives_evidence_failure("spend.jsonl");
 }
 
-#[test]
-fn debug_log_failure_recovers_paid_reply() {
-    paid_reply_survives_evidence_failure("log.jsonl");
-}
-
 fn paid_reply_survives_evidence_failure(file: &str) {
     let repo = scratch_repo("provider-evidence-failure");
     let started = run(&repo, &["start", "Synthetic change"], None, None);

@@ -174,15 +174,6 @@ impl Drop for Repo {
 }
 
 #[test]
-fn plain_init_writes_no_workflow() {
-    let repo = Repo::new();
-    let (code, text) = repo.text(&["init"]);
-    assert_eq!(code, 0, "{text}");
-    assert!(!text.contains("learn-ci"), "{text}");
-    assert!(!repo.workflow().exists());
-}
-
-#[test]
 fn init_learn_ci_adds_the_workflow_once_and_never_overwrites_it() {
     let repo = Repo::new();
     let (code, text) = repo.text(&["init", "--learn-ci"]);

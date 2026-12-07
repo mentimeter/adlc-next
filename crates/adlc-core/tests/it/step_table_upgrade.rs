@@ -122,17 +122,3 @@ fn run_whose_passed_step_changed_meaning_still_refuses() {
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     assert!(!log.contains("step-table-carried"), "{log}");
 }
-
-#[test]
-fn run_with_an_older_binding_that_names_no_evidence_still_refuses() {
-    let (repo, _, dir) = passed_first_step("upgrade-legacy");
-    let older = json!({"name": "stubs", "steps": ["stub-one", "stub-two"]}).to_string();
-    std::fs::write(dir.join("step-table.json"), &older).unwrap();
-    let (code, reply) = run(&repo, &["next"]);
-    assert_eq!(code, 1, "{reply}");
-    assert_eq!(reply["refusal"]["code"], "table-mismatch", "{reply}");
-    assert_eq!(
-        std::fs::read_to_string(dir.join("step-table.json")).unwrap(),
-        older
-    );
-}

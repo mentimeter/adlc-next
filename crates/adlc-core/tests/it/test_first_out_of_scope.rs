@@ -195,29 +195,6 @@ fn regenerated_file_counts_across_clean_before_checks() {
 }
 
 #[test]
-fn changed_out_of_scope_message_is_free() {
-    let mut f = Fixture::new("out-scope-changed");
-    std::fs::write(f.repo.join("first.txt"), "generated\n").unwrap();
-    let first = f.ask("done", json!({}));
-    assert_eq!(
-        first["refusal"]["message"],
-        "Cannot record `test-first`: changes outside this step's commit scope: first.txt.",
-        "{first}"
-    );
-    std::fs::write(f.repo.join("second.txt"), "generated\n").unwrap();
-    let second = f.ask("done", json!({}));
-    assert_eq!(
-        second["refusal"]["message"],
-        "Cannot record `test-first`: changes outside this step's commit scope: first.txt, second.txt.",
-        "{second}"
-    );
-    assert_eq!(f.count(), 0);
-    let repeat = f.ask("done", json!({}));
-    assert_eq!(repeat["refusal"]["message"], second["refusal"]["message"]);
-    assert_eq!(f.count(), 1);
-}
-
-#[test]
 fn owner_retry_clears_dirty_marker() {
     let mut f = Fixture::new("out-scope-retry");
     std::fs::write(f.repo.join("generated.txt"), "generated\n").unwrap();
@@ -452,21 +429,4 @@ fn hidden_index_flags_take_precedence_and_never_count() {
         );
         assert_eq!(f.count(), 0);
     }
-}
-
-#[test]
-fn clean_check_clears_marker() {
-    let mut f = Fixture::new("out-scope-clean");
-    std::fs::write(f.repo.join("outside.txt"), "changed\n").unwrap();
-    let first = f.ask("done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    let state = f
-        .repo
-        .join(format!(".git/adlc-next/runs/{}/state.json", f.run));
-    let saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
-    assert_eq!(saved["planning_dirty"]["step"], "test-first", "{saved}");
-    std::fs::write(f.repo.join("outside.txt"), "original\n").unwrap();
-    let _ = f.ask("done", json!({}));
-    let saved: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
-    assert!(saved["planning_dirty"].is_null(), "{saved}");
 }

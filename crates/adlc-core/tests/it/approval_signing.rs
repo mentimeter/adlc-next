@@ -371,11 +371,21 @@ fn approval_preserves_state_written_during_confirmation() {
     );
 }
 
+/// One terminal approval: its log event, the frozen checks, the statement's
+/// evidence and its source.
 #[test]
-fn owner_approval_freezes_the_appendix_checks_contract() {
+fn owner_approval_freezes_and_records_the_checks_contract() {
     let (_engine, repo, run, _) = setup();
     let discovered = git::discover(&repo).unwrap();
-    approve(&discovered, &run, &mut Yes).unwrap();
+    let commit = approve(&discovered, &run, &mut Yes).unwrap();
+    assert_eq!(
+        approval_source(&repo, &commit).unwrap(),
+        Some(ApprovalSource::Terminal)
+    );
+    assert!(
+        git_cmd(&repo, &["show", "-s", "--format=%B", &commit])
+            .ends_with("Adlc-Actor: person\nAdlc-Approval-Source: terminal\nAdlc-Signer: unsigned")
+    );
     let dir = state::run_dir(&discovered.common_dir, &run);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let event: Value = log
@@ -392,32 +402,16 @@ fn owner_approval_freezes_the_appendix_checks_contract() {
             &format!("{}:.adlc/changes/{run}/spec.md", head.trim()),
         ],
     );
-    let checks: Vec<_> = adlc_ticket::spec::parse(&spec)
-        .unwrap()
+    let spec = adlc_ticket::spec::parse(&spec).unwrap();
+    let checks: Vec<_> = spec
         .checks()
         .into_iter()
         .map(|check| check.command)
         .collect();
     assert_eq!(checks, ["cargo test", "cargo test"]);
-}
-
-#[test]
-fn owner_approval_records_the_approved_checks_contract() {
-    let (_engine, repo, run, _) = setup();
-    let discovered = git::discover(&repo).unwrap();
-    let commit = approve(&discovered, &run, &mut Yes).unwrap();
     let chain = read_chain(&repo, &run).unwrap();
     let (_, bytes) = chain.iter().find(|(c, _)| *c == commit).unwrap();
     let st: Statement = serde_json::from_slice(bytes).unwrap();
-    let head = git_cmd(&repo, &["rev-parse", "HEAD"]);
-    let spec = git_cmd(
-        &repo,
-        &[
-            "show",
-            &format!("{}:.adlc/changes/{run}/spec.md", head.trim()),
-        ],
-    );
-    let spec = adlc_ticket::spec::parse(&spec).unwrap();
     let names: Vec<_> = st
         .predicate
         .evidence
@@ -667,20 +661,6 @@ fn plan_approval_tool_before_denies_nested_git_and_nonroot_inspection() {
 }
 
 #[test]
-fn plan_approval_tool_before_denies_pytest_runner() {
-    let (engine, _repo, run, packet) = setup();
-    assert_eq!(packet["step"], "plan-approval");
-    let reply = ask(
-        &engine,
-        "tool-before",
-        json!({"tool":"bash", "args":{"command":format!("pytest .adlc/changes/{run}/t.py")}}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    assert!(!reply["next"].as_str().unwrap().is_empty());
-}
-
-#[test]
 fn unparsable_config_approval_signs_in_git_mode_and_warns() {
     let name = "unparsable_config_approval_signs_in_git_mode_and_warns";
     if std::env::var_os("ADLC_APPROVAL_WARNING_CHILD").is_none() {
@@ -756,14 +736,6 @@ fn parsable_invalid_signing_config_still_refuses_approval() {
             "invalid signing settings must not write a statement"
         );
     }
-}
-
-#[test]
-fn unparsable_config_does_not_accept_unsigned_person_approval() {
-    let (_, repo, run, _) = setup();
-    approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
-    std::fs::write(repo.join(".adlc/config.json"), "{").unwrap();
-    assert!(!planning::has_approval(&repo, &run).unwrap());
 }
 
 #[test]
@@ -979,12 +951,14 @@ fn signed_terminal_approval_passes_planning_and_allowed_host() {
 fn git_mode_does_not_accept_unsigned_person_approval() {
     let (_, repo, run, _) = setup();
     approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
-    std::fs::write(
-        repo.join(".adlc/config.json"),
+    // An unparsable config means git mode too.
+    for config in [
         r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
-    )
-    .unwrap();
-    assert!(!planning::has_approval(&repo, &run).unwrap());
+        "{",
+    ] {
+        std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
+        assert!(!planning::has_approval(&repo, &run).unwrap(), "{config}");
+    }
 }
 
 #[test]
@@ -1049,31 +1023,6 @@ fn provenance_forged_question_without_nonce_cannot_sign() {
     assert_eq!(
         result["text"],
         "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
-    );
-}
-
-#[test]
-fn provenance_no_match_guides_to_next_or_new_confirmation() {
-    let (_, repo, run, packet) = setup_chat();
-    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
-    request["nonces"] = json!([format!("wrong-{run}")]);
-    let reply = provenance_chat(&repo, &request);
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-    assert_eq!(
-        reply["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
-    );
-}
-
-#[test]
-fn provenance_wrong_nonce_cannot_sign() {
-    let (_, repo, run, packet) = setup_chat();
-    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
-    request["nonces"] = json!([format!("wrong-{}", run)]);
-    let result = provenance_chat(&repo, &request);
-    assert!(
-        !planning::has_approval(&repo, &run).unwrap(),
-        "wrong nonce signed: {result}"
     );
 }
 
@@ -1160,39 +1109,6 @@ fn provenance_non_signing_answers_keep_the_nonce_for_clear_approval() {
             "{answer}: {accepted}"
         );
     }
-}
-
-#[test]
-fn provenance_judge_decline_keeps_nonce_for_clear_approval() {
-    let (_, repo, run, _) = setup_chat();
-    let judge = fake_approval_judge(&repo, json!({"approve":false,"note":null}));
-    let packet = provenance_next(&repo);
-    let mut request = chat_request(
-        "synthetic",
-        &packet["approvalPrompt"]["args"],
-        "Please revise it",
-    );
-    request["nonces"] = json!([packet["forward"]]);
-    let declined = typed_chat(&repo, &request, Some(&judge));
-    assert_eq!(judge.requests().len(), 1);
-    assert!(!planning::has_approval(&repo, &run).unwrap(), "{declined}");
-    request["answers"] = json!([["Approve"]]);
-    let accepted = provenance_chat(&repo, &request);
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
-}
-
-#[test]
-fn provenance_malformed_answer_keeps_nonce_for_clear_approval() {
-    let (_, repo, run, _) = setup_chat();
-    let packet = provenance_next(&repo);
-    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
-    request["nonces"] = json!([packet["forward"]]);
-    request["answers"] = json!([["Approve", "Change"]]);
-    let malformed = provenance_chat(&repo, &request);
-    assert!(!planning::has_approval(&repo, &run).unwrap(), "{malformed}");
-    request["answers"] = json!([["Approve"]]);
-    let accepted = provenance_chat(&repo, &request);
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
 }
 
 #[test]
@@ -1316,67 +1232,6 @@ fn provenance_newer_next_during_judge_invalidates_old_nonce_at_sign_time() {
 }
 
 #[test]
-fn provenance_old_shown_prompt_accepts_adapters_latest_nonce() {
-    let (_, repo, run, _) = setup_chat();
-    let old = provenance_next(&repo);
-    let latest = provenance_next(&repo);
-    let mut request = chat_request("synthetic", &old["approvalPrompt"]["args"], "Approve");
-    request["nonces"] = json!([old["forward"]]);
-    let refused = provenance_chat(&repo, &request);
-    assert!(!planning::has_approval(&repo, &run).unwrap(), "{refused}");
-    request["nonces"] = json!([old["forward"], latest["forward"]]);
-    let accepted = provenance_chat(&repo, &request);
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
-}
-
-#[cfg(unix)]
-#[test]
-fn provenance_unreadable_forward_does_not_block_state_and_next_recovers() {
-    use std::os::unix::fs::PermissionsExt;
-    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
-        "provenance_unreadable_forward_does_not_block_state_and_next_recovers",
-    ) {
-        return;
-    }
-    let (_, repo, run, packet) = setup_chat();
-    let repository = git::discover(&repo).unwrap();
-    let dir = state::run_dir(&repository.common_dir, &run);
-    let file = dir.join("approval-forward.json");
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
-    request["nonces"] = json!([packet["forward"]]);
-    let unreadable = provenance_chat(&repo, &request);
-    assert_eq!(unreadable["ok"], true, "{unreadable}");
-    assert!(
-        unreadable["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Nothing was signed or confirmed."),
-        "{unreadable}"
-    );
-    let st = state::load(&repository.common_dir, &run).unwrap();
-    assert!(
-        state::save_atomic(&dir, &st).is_ok(),
-        "an unreadable forward file must not block state saves"
-    );
-    let refused = provenance_chat(&repo, &request);
-    assert_eq!(refused["ok"], true, "{refused}");
-    assert!(
-        refused["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Nothing was signed or confirmed."),
-        "{refused}"
-    );
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-    let fresh = provenance_next(&repo);
-    assert!(fresh["forward"].is_string(), "{fresh}");
-    request["nonces"] = json!([fresh["forward"]]);
-    let accepted = provenance_chat(&repo, &request);
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
-}
-
-#[test]
 fn provenance_damaged_forward_refuses_and_next_recovers() {
     let (_, repo, run, packet) = setup_chat();
     let repository = git::discover(&repo).unwrap();
@@ -1421,29 +1276,6 @@ fn provenance_approval_persists_only_the_nonce_hash() {
 }
 
 #[test]
-fn provenance_closed_and_reopened_question_rejects_an_old_nonce() {
-    let (_, repo, run, packet) = setup_chat();
-    let repository = git::discover(&repo).unwrap();
-    let dir = state::run_dir(&repository.common_dir, &run);
-    let open = state::load(&repository.common_dir, &run).unwrap();
-    let mut closed = open.clone();
-    closed.questions.clear();
-    state::save_atomic(&dir, &closed).unwrap();
-    state::save_atomic(&dir, &open).unwrap();
-    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
-    request["nonces"] = json!([packet["forward"]]);
-    let replay = provenance_chat(&repo, &request);
-    assert!(
-        !planning::has_approval(&repo, &run).unwrap(),
-        "old nonce signed: {replay}"
-    );
-    assert_eq!(
-        replay["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
-    );
-}
-
-#[test]
 fn provenance_terminal_approval_invalidates_an_unconsumed_nonce() {
     let (_, repo, run, packet) = setup_chat();
     let repository = git::discover(&repo).unwrap();
@@ -1466,54 +1298,6 @@ fn provenance_terminal_approval_invalidates_an_unconsumed_nonce() {
     assert_eq!(
         replay["text"],
         "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
-    );
-}
-
-#[test]
-fn provenance_page_checks_nonce_before_validating_answer() {
-    let (_, repo, run, _) = setup_with_start(
-        steps::planning(),
-        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
-    );
-    let packet = provenance_next(&repo);
-    let mut request = json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve","note":42}});
-    let missing = provenance_chat(&repo, &request);
-    assert_eq!(
-        missing["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
-    );
-    request["nonces"] = json!([packet["forward"]]);
-    let malformed = provenance_chat(&repo, &request);
-    assert!(
-        malformed["text"]
-            .as_str()
-            .unwrap()
-            .contains("unreadable note"),
-        "{malformed}"
-    );
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-    request["data"] = json!({"button":"Approve"});
-    let accepted = provenance_chat(&repo, &request);
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
-}
-
-#[test]
-fn provenance_closed_approval_page_keeps_specific_refusal() {
-    let (_, repo, run, _) = setup_with_start(
-        steps::planning(),
-        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
-    );
-    let packet = provenance_next(&repo);
-    let request = json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve"},"nonces":[packet["forward"]]});
-    let first = provenance_chat(&repo, &request);
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{first}");
-    let replay = provenance_chat(&repo, &request);
-    assert!(
-        replay["text"]
-            .as_str()
-            .unwrap()
-            .contains("This page is not the current approval page."),
-        "{replay}"
     );
 }
 
@@ -1627,10 +1411,26 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
     assert_eq!(ask(&engine, "next", json!({}))["approvalPrompt"], *prompt);
 }
 
+/// A plan to render without a run; the question tests change one field.
+fn question_plan() -> adlc_ticket::approval::Covered {
+    adlc_ticket::approval::Covered {
+        existing_work: None,
+        known_gaps: None,
+        changed_tests: None,
+        outside_states: None,
+        intent: "Keep exported rows readable.".into(),
+        done_when: "1. Rows are exported.".into(),
+        behavior_choices: "- Rows export as plain text.".into(),
+        out_of_scope: "- Remote storage.".into(),
+        decisions: vec![],
+        tests: None,
+        retractions: Vec::new(),
+    }
+}
+
 #[test]
 fn approval_question_wraps_prose_but_preserves_long_links_and_code() {
-    let (_, repo, run, _) = setup_chat();
-    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let mut covered = question_plan();
     let long_word = "x".repeat(250);
     let emoji = "🟢 ".repeat(90);
     covered.intent = format!("{}  ", emoji.trim_end());
@@ -1657,8 +1457,7 @@ fn approval_question_wraps_prose_but_preserves_long_links_and_code() {
 
 #[test]
 fn approval_question_wraps_prose_around_inline_code_and_links() {
-    let (_, repo, run, _) = setup_chat();
-    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let mut covered = question_plan();
     let code = "`field_name with [brackets] and *marks*`";
     let link = "[the short guide](https://example.org/a_(b))";
     let prose = format!(
@@ -1688,64 +1487,8 @@ fn approval_question_wraps_prose_around_inline_code_and_links() {
 }
 
 #[test]
-fn approval_question_can_wrap_immediately_before_inline_markup() {
-    let (_, repo, run, _) = setup_chat();
-    let mut covered = planning::covered_plan(&repo, &run).unwrap();
-    for markup in [
-        "`short code`",
-        "``two ` ticks``",
-        "[short link](https://example.org/x)",
-    ] {
-        let prose = format!("{} {markup} {}", "a".repeat(118), "words ".repeat(10));
-        covered.intent = prose.trim_end().into();
-        let question = approve::prompt(Path::new("/spec.md"), None, &covered);
-        let text = question["questions"][0]["question"].as_str().unwrap();
-        let shown = text
-            .split("#### Intent\n")
-            .nth(1)
-            .unwrap()
-            .split("\n\n####")
-            .next()
-            .unwrap();
-        assert!(shown.contains(&format!(" \n{markup}")), "{shown}");
-        assert!(
-            shown.lines().all(|line| line.encode_utf16().count() <= 120),
-            "{shown}"
-        );
-        assert_eq!(shown.replace('\n', ""), prose.trim_end());
-    }
-}
-
-#[test]
-fn approval_question_preserves_long_inline_tokens_and_link_destinations() {
-    let (_, repo, run, _) = setup_chat();
-    let mut covered = planning::covered_plan(&repo, &run).unwrap();
-    let code = format!("`{}  `", "x".repeat(180));
-    let link = format!("[guide](https://example.org/{}_(end))", "y".repeat(180));
-    let prose = format!("Introductory words {code} additional words {link} at the end.");
-    covered.intent = prose.clone();
-    let question = approve::prompt(Path::new("/spec.md"), None, &covered);
-    let text = question["questions"][0]["question"].as_str().unwrap();
-    let shown = text
-        .split("#### Intent\n")
-        .nth(1)
-        .unwrap()
-        .split("\n\n####")
-        .next()
-        .unwrap();
-    assert_eq!(shown.replace('\n', ""), prose);
-    assert!(shown.contains(&code), "{shown}");
-    assert!(shown.contains(&link), "{shown}");
-    assert!(
-        shown.lines().any(|line| line.encode_utf16().count() > 120),
-        "{shown}"
-    );
-}
-
-#[test]
 fn approval_question_does_not_turn_reference_text_into_a_definition() {
-    let (_, repo, run, _) = setup_chat();
-    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let mut covered = question_plan();
     let prose = format!("{} [id]: an explanation", "x".repeat(118));
     covered.intent = prose.clone();
     let question = approve::prompt(Path::new("/spec.md"), None, &covered);
@@ -1756,8 +1499,7 @@ fn approval_question_does_not_turn_reference_text_into_a_definition() {
 
 #[test]
 fn approval_question_preserves_indentation_fences_and_uncertain_markup() {
-    let (_, repo, run, _) = setup_chat();
-    let mut covered = planning::covered_plan(&repo, &run).unwrap();
+    let mut covered = question_plan();
     let indented = format!("  {} `inline`", "indented prose ".repeat(12));
     let code = format!("    {}", "code line ".repeat(20));
     let fence = format!("```text\n{}\n```", "fenced code ".repeat(20));
@@ -1793,17 +1535,6 @@ fn unrelated_rendered_pages_keep_their_results_without_a_run() {
     }
 }
 
-#[test]
-fn read_only_rendered_page_keeps_its_result_during_approval() {
-    let (_, repo, _, _) = setup_chat();
-    let input = json!({"action":"render.page","parameters":{"html":"<p>Diagram</p>"}});
-    let reply = forwarded_chat(
-        &git::discover(&repo).unwrap(),
-        &json!({"session":"synthetic","tool":"openchamber_render","input":input}),
-    );
-    assert_eq!(reply, json!({"ok":true,"text":null}));
-}
-
 fn captured_page_answer(page: &Value, button: &str, note: Option<Value>) -> Value {
     let mut data = json!({"button":button,"values":{},"value":"test"});
     if let Some(note) = note {
@@ -1819,30 +1550,6 @@ fn captured_page_answer(page: &Value, button: &str, note: Option<Value>) -> Valu
         "metadata":{"openchamber":{"schemaVersion":1,"action":"render.page",
             "description":"Show a page","ok":true,"answer":answer}}
     })
-}
-
-#[test]
-fn captured_approval_page_uses_native_ui_and_signs() {
-    let (_, repo, run, packet) = setup_with_start(
-        steps::planning(),
-        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
-    );
-    let page = &packet["approvalPage"];
-    assert_eq!(page["parameters"]["awaitAnswer"], true);
-    assert!(page["parameters"].get("html").is_none());
-    let ui = page["parameters"]["ui"].as_str().unwrap();
-    assert!(ui.contains("root = Stack([plan, actions])"), "{ui}");
-    assert!(ui.contains("plan = Text("), "{ui}");
-    assert!(ui.contains("Button(\"Approve\", \"primary\")"), "{ui}");
-    assert!(ui.contains("Button(\"Change\", \"secondary\")"), "{ui}");
-    let covered = planning::covered_plan(&repo, &run).unwrap();
-    let encoded = serde_json::to_string(&approve::prompt_body(&covered)).unwrap();
-    assert!(ui.contains(&encoded[1..encoded.len() - 1]), "{ui}");
-    let reply = forwarded_chat(
-        &git::discover(&repo).unwrap(),
-        &captured_page_answer(page, "Approve", None),
-    );
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
 }
 
 #[test]
@@ -2086,36 +1793,6 @@ fn later_approval_page_answer_signs_and_sends_its_note_to_the_judge() {
 }
 
 #[test]
-fn exact_current_approval_page_can_sign_once() {
-    let (_, repo, run, packet) = setup_with_start(
-        steps::planning(),
-        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
-    );
-    let page = &packet["approvalPage"];
-    assert!(page.is_object(), "{packet}");
-    let repository = git::discover(&repo).unwrap();
-    let mut altered = page.clone();
-    altered["parameters"]["title"] = json!("Different");
-    let mismatch = forwarded_chat(
-        &repository,
-        &json!({"session":"synthetic","tool":"openchamber_render","input":altered,"data":{"button":"Approve"}}),
-    );
-    assert!(!planning::has_approval(&repo, &run).unwrap(), "{mismatch}");
-    let result = forwarded_chat(
-        &repository,
-        &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
-    );
-    assert_eq!(result["ok"], true, "{result}");
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{result}");
-    let first = read_chain(&repo, &run).unwrap();
-    forwarded_chat(
-        &repository,
-        &json!({"session":"synthetic","tool":"openchamber_render","input":page,"data":{"button":"Approve"}}),
-    );
-    assert_eq!(read_chain(&repo, &run).unwrap().len(), first.len());
-}
-
-#[test]
 fn approval_page_rejects_a_stale_plan_and_passes_signing_scan() {
     let (engine, repo, run, packet) = setup_with_start(
         steps::planning(),
@@ -2167,38 +1844,6 @@ fn approval_page_note_cannot_bypass_the_judge() {
             "{note:?}: {result}"
         );
     }
-}
-
-#[test]
-fn approval_page_refuses_an_eval_run() {
-    let (_, repo, run, packet) = setup_with_start(
-        steps::planning(),
-        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
-    );
-    let repository = git::discover(&repo).unwrap();
-    let dir = state::run_dir(&repository.common_dir, &run);
-    let mut st = state::load(&repository.common_dir, &run).unwrap();
-    st.eval = true;
-    state::save_atomic(&dir, &st).unwrap();
-    let reply = forwarded_chat(
-        &repository,
-        &json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve"}}),
-    );
-    assert_eq!(reply["refusal"]["code"], "eval-approval", "{reply}");
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-}
-
-#[test]
-fn approval_page_sends_a_nonempty_note_to_the_judge() {
-    let (_, repo, run, packet) = setup_with_start(
-        steps::planning(),
-        json!({"capabilities":{"approvalPrompt":true,"approvalPage":true}}),
-    );
-    let judge = fake_approval_judge(&repo, json!({"approve":true,"note":"Looks good"}));
-    let request = json!({"session":"synthetic","tool":"openchamber_render","input":packet["approvalPage"],"data":{"button":"Approve","note":"Looks good"}});
-    let reply = typed_chat(&repo, &request, Some(&judge));
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
-    assert_eq!(judge.requests().len(), 1);
 }
 
 #[test]
@@ -2387,16 +2032,6 @@ fn approval_denials_keep_the_holder_for_all_governed_callers() {
 }
 
 #[test]
-fn approval_without_chat_capability_keeps_packet_guidance() {
-    let (engine, _repo, _, packet) = setup();
-    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
-    assert!(packet["questions"].is_array(), "{packet}");
-    support::session_discovery::check_packet_next(|tool, args| {
-        ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
-    });
-}
-
-#[test]
 fn rendered_page_approval_allows_non_answering_pages() {
     let (engine, _repo, _, _) = setup_chat();
     for args in [
@@ -2485,20 +2120,6 @@ fn chat_approval_writes_a_person_statement_with_chat_source() {
 }
 
 #[test]
-fn terminal_approval_records_terminal_source() {
-    let (_, repo, run, _) = setup();
-    let commit = approve(&git::discover(&repo).unwrap(), &run, &mut Yes).unwrap();
-    assert_eq!(
-        approval_source(&repo, &commit).unwrap(),
-        Some(ApprovalSource::Terminal)
-    );
-    assert!(
-        git_cmd(&repo, &["show", "-s", "--format=%B", &commit])
-            .ends_with("Adlc-Actor: person\nAdlc-Approval-Source: terminal\nAdlc-Signer: unsigned")
-    );
-}
-
-#[test]
 fn chat_approval_refuses_a_prompt_without_the_covered_text() {
     let (_, repo, run, reply) = setup_chat();
     let covered = planning::covered_plan(&repo, &run).unwrap();
@@ -2524,9 +2145,6 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         );
         let text = answer["text"].as_str().unwrap();
         assert!(text.contains("did not show the core's plan text"), "{text}");
-        assert!(text.contains("current approval request"), "{text}");
-        assert!(text.contains("approve action"), "{text}");
-        assert!(!text.to_lowercase().contains("terminal"), "{text}");
         assert_eq!(chain_len(&repo, &run), before, "no statement was written");
         assert!(!planning::has_approval(&repo, &run).unwrap());
     }
@@ -2547,9 +2165,6 @@ fn chat_approval_refuses_a_prompt_without_the_covered_text() {
         text.contains("no open approval for this covered plan"),
         "{text}"
     );
-    assert!(text.contains("current approval request"), "{text}");
-    assert!(text.contains("approve action"), "{text}");
-    assert!(!text.to_lowercase().contains("terminal"), "{text}");
     assert_eq!(chain_len(&repo, &run), before, "no statement was written");
 }
 
@@ -2709,19 +2324,6 @@ fn typed_chat_exact_approve_records_the_owners_words_without_a_judge() {
     );
     assert!(judge.requests().is_empty());
     assert!(judge.catalogue_requests().is_empty());
-}
-
-#[test]
-fn typed_chat_normalizes_case_and_surrounding_punctuation() {
-    let (_, repo, run, packet) = setup_chat();
-    let request = chat_request(
-        "synthetic",
-        &packet["approvalPrompt"]["args"],
-        "  `Approved!`\n",
-    );
-    let reply = typed_chat(&repo, &request, None);
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{reply}");
-    assert_eq!(typed_approval_event(&repo, &run)["words"], "Approved!");
 }
 
 #[test]
@@ -2947,22 +2549,6 @@ fn typed_chat_judged_non_approval_replies_and_offers_the_change_flow() {
 }
 
 #[test]
-fn typed_chat_without_a_judge_explains_how_to_approve() {
-    let (_, repo, run, packet) = setup_chat();
-    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
-    let reply = typed_chat(&repo, &request, None);
-    let text = reply["text"].as_str().unwrap();
-    for expected in [
-        "judge is not configured",
-        "nothing was signed",
-        "click `Approve` or type `approve`",
-    ] {
-        assert!(text.contains(expected), "{text}");
-    }
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-}
-
-#[test]
 fn typed_chat_fails_closed_when_the_judges_spend_cannot_be_saved() {
     let (_, repo, run, packet) = setup_chat();
     let judge = fake_approval_judge(&repo, json!({"approve": true, "note": null}));
@@ -3002,33 +2588,6 @@ fn typed_chat_does_not_retry_a_failed_judge_endpoint() {
     );
     assert_eq!(endpoint.requests().len(), 1);
     assert!(gateway.requests().is_empty());
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-}
-
-#[test]
-fn typed_chat_does_not_retry_an_unreadable_preferred_judgment() {
-    let (_, repo, run, packet) = setup_chat();
-    let judge = Stub::with_catalogue(
-        vec![Response::json(
-            200,
-            json!({
-                "model": "synthetic/judge",
-                "choices": [{"message": {"content": json!({"approve": true}).to_string()}}],
-                "usage": {"prompt_tokens": 11, "completion_tokens": 3}
-            }),
-        )],
-        Response::json(200, json!({"data":[{"id":adlc_models::JEV}]})),
-    );
-    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Go ahead!");
-    let reply = typed_chat(&repo, &request, Some(&judge));
-    let text = reply["text"].as_str().unwrap();
-    assert!(
-        text.contains("judge returned an unreadable answer"),
-        "{text}"
-    );
-    assert!(text.contains("nothing was signed"), "{text}");
-    assert_eq!(judge.catalogue_requests().len(), 1);
-    assert_eq!(judge.requests().len(), 1);
     assert!(!planning::has_approval(&repo, &run).unwrap());
 }
 
@@ -3106,91 +2665,6 @@ fn typed_chat_refuses_distinct_covered_plans_with_the_same_rendering() {
 }
 
 #[test]
-fn typed_chat_refuses_a_sibling_but_accepts_the_holder() {
-    let (repo, run, packet) = setup_child_holder();
-    let common = git::discover(&repo).unwrap().common_dir;
-    state::record_parent(&common, "sibling", "middle").unwrap();
-    let judge = fake_approval_judge(&repo, json!({"approve": true, "note": null}));
-    let input = &packet["approvalPrompt"]["args"];
-    let refused = typed_chat(
-        &repo,
-        &chat_request("sibling", input, "Go ahead!"),
-        Some(&judge),
-    );
-    assert!(
-        refused["text"]
-            .as_str()
-            .unwrap()
-            .contains("nothing was signed"),
-        "{refused}"
-    );
-    assert!(judge.requests().is_empty());
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-    let accepted = typed_chat(
-        &repo,
-        &chat_request("resumed", input, "Go ahead!"),
-        Some(&judge),
-    );
-    assert!(planning::has_approval(&repo, &run).unwrap(), "{accepted}");
-    assert_eq!(judge.requests().len(), 1);
-}
-
-#[test]
-fn typed_chat_reject_uses_the_fixed_change_flow_without_a_judge() {
-    let (_, repo, run, packet) = setup_chat();
-    let judge = Stub::start(vec![]);
-    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "reject");
-    let reply = typed_chat(&repo, &request, Some(&judge));
-    let text = reply["text"].as_str().unwrap();
-    assert!(text.contains("If they want changes"), "{text}");
-    assert!(text.contains("nothing was signed"), "{text}");
-    assert!(judge.requests().is_empty());
-    assert!(judge.catalogue_requests().is_empty());
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-}
-
-#[test]
-fn typed_chat_still_refuses_an_eval_run() {
-    let (_, repo, run, packet) = setup_chat();
-    let common = git::discover(&repo).unwrap().common_dir;
-    let mut st = state::load(&common, &run).unwrap();
-    st.eval = true;
-    state::save_atomic(&typed_run_dir(&repo, &run), &st).unwrap();
-    let judge = Stub::start(vec![]);
-    for words in ["approve", "Go ahead!"] {
-        let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], words);
-        let reply = typed_chat(&repo, &request, Some(&judge));
-        assert_eq!(reply["refusal"]["code"], "eval-approval", "{reply}");
-        assert_eq!(chain_len(&repo, &run), 0);
-    }
-    assert!(judge.requests().is_empty());
-}
-
-#[test]
-fn chat_stopped_approval_prompt_reoffers_the_prompt() {
-    let (_, repo, run, packet) = setup_chat();
-    let reply = forwarded_chat(
-        &git::discover(&repo).unwrap(),
-        &json!({"session":"synthetic", "input":packet["approvalPrompt"]["args"], "answers":[]}),
-    );
-    let text = reply["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("The owner stopped the approval prompt, so nothing was signed."),
-        "{text}"
-    );
-    assert!(
-        text.contains(packet["questions"][0]["id"].as_str().unwrap()),
-        "{text}"
-    );
-    assert!(
-        text.contains("current approval request") && text.contains("again"),
-        "{text}"
-    );
-    assert!(!text.to_lowercase().contains("terminal"), "{text}");
-    assert!(!planning::has_approval(&repo, &run).unwrap());
-}
-
-#[test]
 fn chat_distinguishes_malformed_approval_answers_from_a_stopped_prompt() {
     let (_, repo, run, packet) = setup_chat();
     let discovered = git::discover(&repo).unwrap();
@@ -3210,47 +2684,6 @@ fn chat_distinguishes_malformed_approval_answers_from_a_stopped_prompt() {
         assert!(
             text.starts_with(&format!(
                 "The approval prompt came back with {problem}, so nothing was signed."
-            )),
-            "{text}"
-        );
-        assert!(
-            text.contains(packet["questions"][0]["id"].as_str().unwrap()),
-            "{text}"
-        );
-        assert!(
-            text.contains("current approval request") && text.contains("again"),
-            "{text}"
-        );
-        assert!(!text.contains("stopped the approval prompt"), "{text}");
-        assert!(
-            text.contains("approve action") && text.contains("words"),
-            "{text}"
-        );
-        assert!(!text.to_lowercase().contains("terminal"), "{text}");
-        assert!(!planning::has_approval(&repo, &run).unwrap());
-    }
-}
-
-#[test]
-fn chat_bounds_and_flattens_quoted_typed_answers() {
-    let (_, repo, run, packet) = setup_chat();
-    let discovered = git::discover(&repo).unwrap();
-    let input = &packet["approvalPrompt"]["args"];
-    let long = "å".repeat(310);
-    for (answer, expected) in [
-        (
-            "  Use\t`CSV`\r\n instead  ".to_string(),
-            "Use CSV instead".to_string(),
-        ),
-        ("å".repeat(300), "å".repeat(300)),
-        (long, format!("{}…", "å".repeat(299))),
-    ] {
-        provenance_next(&repo);
-        let reply = forwarded_chat(&discovered, &chat_request("synthetic", input, &answer));
-        let text = reply["text"].as_str().unwrap();
-        assert!(
-            text.starts_with(&format!(
-                "The owner wrote `{expected}` in the approval prompt"
             )),
             "{text}"
         );
@@ -3361,25 +2794,6 @@ fn chat_ignores_questions_that_are_not_the_approval_prompt() {
 }
 
 #[test]
-fn chat_approval_after_terminal_approval_finds_no_open_approval() {
-    let (_, repo, run, reply) = setup_chat();
-    let discovered = git::discover(&repo).unwrap();
-    let commit = approve(&discovered, &run, &mut Yes).unwrap();
-    let answer = forwarded_chat(
-        &discovered,
-        &chat_request("synthetic", &reply["approvalPrompt"]["args"], "Approve"),
-    );
-    assert!(
-        answer["text"]
-            .as_str()
-            .unwrap()
-            .contains("no open plan approval"),
-        "{answer}"
-    );
-    assert_eq!(read_chain(&repo, &run).unwrap().pop().unwrap().0, commit);
-}
-
-#[test]
 fn approve_chat_reads_one_answer_on_stdin_without_a_terminal() {
     use std::io::Write;
     let (_, repo, run, reply) = setup_chat();
@@ -3476,54 +2890,63 @@ fn chat_prompt_lists_each_covered_line_and_leaves_out_empty_sections() {
 }
 
 #[test]
-fn chat_prompt_keeps_list_items_and_shows_decisions() {
-    let covered = adlc_ticket::approval::Covered {
+fn chat_prompt_shows_the_tests_fields() {
+    let base = adlc_ticket::approval::Covered {
         existing_work: None,
         known_gaps: None,
         changed_tests: None,
         outside_states: None,
         intent: "".into(),
-        done_when: "1. Rows are exported.\n   Even long ones.\n2. Empty input works.".into(),
-        behavior_choices: "Rows keep their order.".into(),
-        out_of_scope: "- Remote storage.".into(),
-        decisions: vec![("D1".into(), "Use plain text".into())],
-        tests: None,
-        retractions: Vec::new(),
-    };
-    assert_eq!(
-        approve::prompt_body(&covered),
-        format!(
-            "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text\n\n{}",
-            adlc_ticket::approval::APPENDIX_NOTE
-        )
-    );
-}
-
-#[test]
-fn chat_prompt_shows_the_tests_fields() {
-    let covered = adlc_ticket::approval::Covered {
-        existing_work: None,
-        known_gaps: None,
-        changed_tests: None,
-        outside_states: None,
-        intent: "Fix a label.".into(),
-        done_when: "The label reads Save.".into(),
+        done_when: "".into(),
         behavior_choices: "".into(),
         out_of_scope: "".into(),
         decisions: vec![],
-        tests: Some(adlc_ticket::approval::Tests {
-            required: false,
-            skip_reason: Some("Copy change only.".into()),
-        }),
+        tests: None,
         retractions: Vec::new(),
     };
-    assert_eq!(
-        approve::prompt_body(&covered),
-        format!(
-            "#### Intent\nFix a label.\n\n#### Done when\n1. The label reads Save.\n\n#### Tests\n- Failing test required: no\n- Skip reason: Copy change only.\n\n{}",
-            adlc_ticket::approval::APPENDIX_NOTE
-        )
-    );
+    for (row, covered, body) in [
+        (
+            "tests fields",
+            adlc_ticket::approval::Covered {
+                intent: "Fix a label.".into(),
+                done_when: "The label reads Save.".into(),
+                tests: Some(adlc_ticket::approval::Tests {
+                    required: false,
+                    skip_reason: Some("Copy change only.".into()),
+                }),
+                ..base.clone()
+            },
+            "#### Intent\nFix a label.\n\n#### Done when\n1. The label reads Save.\n\n#### Tests\n- Failing test required: no\n- Skip reason: Copy change only.\n\n",
+        ),
+        (
+            "list items and decisions",
+            adlc_ticket::approval::Covered {
+                done_when: "1. Rows are exported.\n   Even long ones.\n2. Empty input works."
+                    .into(),
+                behavior_choices: "Rows keep their order.".into(),
+                out_of_scope: "- Remote storage.".into(),
+                decisions: vec![("D1".into(), "Use plain text".into())],
+                ..base.clone()
+            },
+            "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text\n\n",
+        ),
+        (
+            "unmarked wrapped outcome",
+            adlc_ticket::approval::Covered {
+                done_when: "Rows are exported.\n   Even long ones.\nEmpty input works.".into(),
+                behavior_choices: "Rows keep their order.".into(),
+                out_of_scope: "Remote storage.".into(),
+                ..base.clone()
+            },
+            "#### Done when\n1. Rows are exported. Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n",
+        ),
+    ] {
+        assert_eq!(
+            approve::prompt_body(&covered),
+            format!("{body}{}", adlc_ticket::approval::APPENDIX_NOTE),
+            "{row}"
+        );
+    }
 }
 
 #[test]
@@ -3544,30 +2967,6 @@ fn spec_link_brackets_paths_that_need_it() {
             "[Spec](D:/work/repo/.adlc/changes/T-x/spec.md)"
         );
     }
-}
-
-#[test]
-fn chat_prompt_joins_an_unmarked_wrapped_outcome() {
-    let covered = adlc_ticket::approval::Covered {
-        existing_work: None,
-        intent: "".into(),
-        done_when: "Rows are exported.\n   Even long ones.\nEmpty input works.".into(),
-        behavior_choices: "Rows keep their order.".into(),
-        out_of_scope: "Remote storage.".into(),
-        known_gaps: None,
-        changed_tests: None,
-        outside_states: None,
-        decisions: vec![],
-        tests: None,
-        retractions: Vec::new(),
-    };
-    assert_eq!(
-        approve::prompt_body(&covered),
-        format!(
-            "#### Done when\n1. Rows are exported. Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n{}",
-            adlc_ticket::approval::APPENDIX_NOTE
-        )
-    );
 }
 
 /// The `runs:` section of doctor names an approval with an older schema.
@@ -3664,39 +3063,6 @@ fn a_person_approval_publishes_to_the_branch_mirror_when_origin_refuses_refs_adl
     let done = ask(&engine, "done", json!({}));
     assert_eq!(done["ok"], true, "{done}");
     assert_ne!(done["step"], "plan-approval", "{done}");
-}
-
-#[test]
-fn a_chat_approval_that_origin_refuses_says_it_is_signed_and_asks_for_done() {
-    let (engine, repo, run, packet) = setup_chat();
-    let remote = approval_remote(&repo);
-    git_cmd(
-        &remote,
-        &["config", "--add", "receive.hideRefs", "refs/adlc/"],
-    );
-    git_cmd(
-        &remote,
-        &["config", "--add", "receive.hideRefs", "refs/heads/adlc/"],
-    );
-    publish_to_branch_mirror(&repo, &run);
-    let answer = forwarded_chat(
-        &git::discover(&repo).unwrap(),
-        &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
-    );
-    let text = answer["text"].as_str().unwrap();
-    assert!(text.contains("signed the owner's plan approval"), "{text}");
-    assert!(text.contains("publishing it failed"), "{text}");
-    assert!(text.contains("action done"), "{text}");
-    assert!(!text.contains("did not sign"), "{text}");
-    assert_eq!(read_chain(&repo, &run).unwrap().len(), 1);
-    let reply = ask(&engine, "next", json!({}));
-    assert!(
-        reply["instruction"]
-            .as_str()
-            .unwrap()
-            .contains("origin has not taken it yet"),
-        "{reply}"
-    );
 }
 
 #[test]

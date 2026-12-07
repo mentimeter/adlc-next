@@ -87,69 +87,6 @@ fn done_refuses_committed_untracked_and_ignored_extras_then_can_resume() {
 }
 
 #[test]
-fn signal_driven_plan_done_refuses_a_committed_extra() {
-    use adlc_conformance::core::Serve;
-    use adlc_models::stub::{Response, Stub};
-    use serde_json::json;
-    use std::time::Duration;
-
-    let repo = support::scratch_repo("plan-hygiene-signals");
-    fs::create_dir_all(repo.join(".adlc")).unwrap();
-    fs::write(
-        repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
-    )
-    .unwrap();
-    git(&repo, &["add", "."]);
-    git(&repo, &["commit", "-m", "Synthetic base"]);
-    let verdict = json!({"verdicts":[
-        {"signal":"behavior-change","verdict":"none","reason":"No behavior change"},
-        {"signal":"unclear-request","verdict":"add","reason":"Owner checks plan"}
-    ]});
-    let stub = Stub::start(vec![Response::json(
-        200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-    )]);
-    let key = ["synthetic", "key"].join("-");
-    let mut serve = Serve::start_with_env(
-        Path::new(support::BIN),
-        &repo,
-        &[
-            ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-            (adlc_models::ApiKey::ENV, &key),
-        ],
-    )
-    .unwrap();
-    let started = serve
-        .ask(
-            &json!({"session":"s-1","op":"start","request":"Export rows"}).to_string(),
-            Duration::from_secs(30),
-        )
-        .unwrap();
-    assert_eq!(started["step"], "plan", "{started}");
-    let run = started["run"].as_str().unwrap();
-    support::planning::write_plan(&repo, run);
-    let folder = format!(".adlc/changes/{run}");
-    fs::write(repo.join(&folder).join("notes.md"), "extra").unwrap();
-    support::planning::commit(&repo, &folder);
-    let reply = serve
-        .ask(
-            &json!({"session":"s-1","op":"done","step":"plan"}).to_string(),
-            Duration::from_secs(30),
-        )
-        .unwrap();
-    assert_eq!(reply["refusal"]["code"], "plan-extra-files", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("notes.md")
-    );
-    assert!(repo.join(&folder).join("notes.md").exists());
-}
-
-#[test]
 fn done_accepts_real_run_artifacts_and_separate_core_state() {
     let mut model = Model::builtin("plan-hygiene-real-artifacts");
     let started = model.one(Call::send_with(

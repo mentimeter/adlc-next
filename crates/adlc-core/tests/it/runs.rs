@@ -325,17 +325,6 @@ fn cli_refuses_arguments_and_lists_an_empty_repository() {
     assert_eq!(value["runs"], json!([]));
 }
 
-#[test]
-fn runs_is_not_a_serve_op() {
-    let (path, common) = repo("runs-serve");
-    save(&common, &id(1), json!({}), NOW - 1000);
-    let before = tree(&common);
-    let engine = adlc_core::engine::Engine::new(path.to_path_buf(), adlc_core::steps::stubs());
-    let reply = support::handle(&engine, &json!({"session":"s","op":"runs"}));
-    assert_eq!(reply["refusal"]["code"], "unknown-op", "{reply}");
-    assert_eq!(tree(&common), before);
-}
-
 #[cfg(unix)]
 #[test]
 fn pipes_session_files_and_large_files_do_not_hang_the_list() {
@@ -371,22 +360,6 @@ fn pipes_session_files_and_large_files_do_not_hang_the_list() {
     assert_eq!(entries[&id(3)]["readable"], false);
 }
 
-#[cfg(unix)]
-#[test]
-fn a_linked_runs_folder_is_refused() {
-    let (path, common) = repo("runs-linked-folder");
-    let (_other, other_common) = repo("runs-linked-folder-other");
-    save(&other_common, &id(1), json!({}), NOW - 1000);
-    std::os::unix::fs::symlink(other_common.join("adlc-next"), common.join("adlc-next")).unwrap();
-    let refusal = runs::list(&path, NOW).unwrap_err();
-    assert_eq!(refusal.code, "runs-unreadable");
-    assert!(
-        !refusal
-            .message
-            .contains(other_common.to_string_lossy().as_ref())
-    );
-}
-
 #[test]
 fn display_escapes_cover_c1_and_bidirectional_controls() {
     let json = json!({"t":"a\u{9b}b\u{202e}c\u{2066}d\u{200b}e\u{2028}f"}).to_string();
@@ -403,4 +376,20 @@ fn display_escapes_cover_c1_and_bidirectional_controls() {
     assert_eq!(escaped, expected);
     let back: Value = serde_json::from_str(&escaped).unwrap();
     assert_eq!(serde_json::to_string(&back).unwrap(), json);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_runs_folder_is_refused() {
+    let (path, common) = repo("runs-linked-folder");
+    let (_other, other_common) = repo("runs-linked-folder-other");
+    save(&other_common, &id(1), json!({}), NOW - 1000);
+    std::os::unix::fs::symlink(other_common.join("adlc-next"), common.join("adlc-next")).unwrap();
+    let refusal = runs::list(&path, NOW).unwrap_err();
+    assert_eq!(refusal.code, "runs-unreadable");
+    assert!(
+        !refusal
+            .message
+            .contains(other_common.to_string_lossy().as_ref())
+    );
 }

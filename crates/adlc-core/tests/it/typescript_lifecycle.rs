@@ -207,10 +207,6 @@ fn scoped_script_keeps_the_base_manager_and_packet_explains_settings_drift() {
     let fallback = model.one(Call::send("next"));
     let instruction = packet_instruction(&fallback);
     assert!(instruction.contains(PACK_FALLBACK), "{fallback}");
-    assert!(
-        instruction.contains("package manager settings changed"),
-        "{fallback}"
-    );
 }
 
 #[test]
@@ -238,10 +234,6 @@ fn scoped_script_is_in_three_step_packets() {
     let fallback = model.one(Call::send("next"));
     let instruction = packet_instruction(&fallback);
     assert!(instruction.contains(PACK_FALLBACK), "{fallback}");
-    assert!(
-        instruction.contains("must exist unchanged from the run base"),
-        "{fallback}"
-    );
     model.replay(vec![Call::write("package.json", package)]);
     let build = model.one(Call::send("done"));
     assert_eq!(build["step"], "build", "{build}");

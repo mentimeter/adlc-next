@@ -158,25 +158,29 @@ fn next_without_run_on_a_setup_only_branch_does_not_offer_existing_work() {
 }
 
 #[test]
-fn an_added_config_key_init_does_not_write_is_not_setup() {
-    let mut f = Fixture::new("setup-review-key");
-    f.write(
-        ".adlc/config.json",
-        "{\"signing\":{\"mode\":\"unsigned\"},\"review\":{\"reviewers\":{\"spec-diff\":{\"files\":5}}}}\n",
-    );
-    f.commit("Change review settings");
-    f.assert_existing_work();
-}
-
-#[test]
-fn a_changed_config_value_is_not_setup() {
-    let mut f = Fixture::new("setup-changed-value");
-    f.write(
-        ".adlc/config.json",
-        "{\"signing\":{\"mode\":\"unsigned\",\"emailDomain\":\"example.test\"}}\n",
-    );
-    f.commit("Change signing");
-    f.assert_existing_work();
+fn other_config_and_ignore_changes_are_not_setup() {
+    for (row, path, text) in [
+        (
+            "a config key init does not write",
+            ".adlc/config.json",
+            "{\"signing\":{\"mode\":\"unsigned\"},\"review\":{\"reviewers\":{\"spec-diff\":{\"files\":5}}}}\n".to_string(),
+        ),
+        (
+            "a changed config value",
+            ".adlc/config.json",
+            "{\"signing\":{\"mode\":\"unsigned\",\"emailDomain\":\"example.test\"}}\n".to_string(),
+        ),
+        (
+            "another ignore line",
+            ".gitignore",
+            format!("{BASE_IGNORE}!/.adlc/changes/\n!/.adlc/changes/**\nsrc/\n"),
+        ),
+    ] {
+        let mut f = Fixture::new("setup-other-change");
+        f.write(path, &text);
+        f.commit(row);
+        f.assert_existing_work();
+    }
 }
 
 #[cfg(unix)]
@@ -233,17 +237,6 @@ fn a_config_symlink_to_an_unchanged_file_is_not_setup() {
     std::fs::remove_file(f.repo.join(".adlc/config.json")).unwrap();
     std::os::unix::fs::symlink(CONFIG_WITH_TEST, f.repo.join(".adlc/config.json")).unwrap();
     f.commit("Replace the config with a link");
-    f.assert_existing_work();
-}
-
-#[test]
-fn another_ignore_line_is_not_setup() {
-    let mut f = Fixture::new("setup-other-line");
-    f.write(
-        ".gitignore",
-        &format!("{BASE_IGNORE}!/.adlc/changes/\n!/.adlc/changes/**\nsrc/\n"),
-    );
-    f.commit("Ignore sources");
     f.assert_existing_work();
 }
 

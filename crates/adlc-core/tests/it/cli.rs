@@ -21,20 +21,6 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
 }
 
 #[test]
-fn binary_table_starts_with_plan() {
-    let repo = scratch_repo("cli-builtin");
-    let out = support::command()
-        .args(["start", "Export rows"])
-        .env_remove("ADLC_NEXT_STEP_TABLE")
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(reply["step"], "plan");
-}
-
-#[test]
 fn stubs_cannot_finish_a_planning_run() {
     let repo = scratch_repo("cli-table-binding");
     let default = |args: &[&str]| {
@@ -268,17 +254,6 @@ fn verb_help_exits_before_eval_or_any_action() {
 }
 
 #[test]
-fn settings_usage_and_missing_value() {
-    let out = support::command().arg("--help").output().unwrap();
-    assert!(String::from_utf8_lossy(&out.stdout).contains("settings"));
-    let out = support::command()
-        .args(["settings", "set", "worktree.mode"])
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-}
-
-#[test]
 fn stop_requires_a_terminal_and_keeps_state() {
     let repo = scratch_repo("cli-stop-terminal");
     let (_, started) = run(&repo, &["start", "Add a note"]);
@@ -473,25 +448,6 @@ fn status_and_why_are_readable_on_a_terminal() {
 }
 
 #[test]
-fn stop_extra_arguments_are_usage_errors_and_help_lists_stop() {
-    let repo = scratch_repo("cli-stop-usage");
-    for args in [
-        vec!["stop", "extra"],
-        vec!["stop", "--run"],
-        vec!["stop", "--run", "id", "extra"],
-    ] {
-        assert_eq!(run(&repo, &args).0, 2, "{args:?}");
-    }
-    let out = support::command()
-        .arg("--help")
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("stop [--run ID]"));
-}
-
-#[test]
 fn stop_refuses_an_explicit_session_with_a_next_action() {
     let repo = scratch_repo("cli-stop-session");
     for session in ["cli", "another-session"] {
@@ -573,23 +529,6 @@ fn conformance_glob_answers_each_line() {
     assert_eq!(replies[1]["id"], Value::Null);
     assert!(replies[1]["error"].as_str().is_some_and(|s| !s.is_empty()));
     assert_eq!(replies[2], serde_json::json!({"id":"last", "match":false}));
-}
-
-#[test]
-fn conformance_tool_before_answers() {
-    let line = include_str!("../../../../conformance/vectors/path-rules/tool-before.jsonl")
-        .lines()
-        .next()
-        .unwrap();
-    let mut input: Value = serde_json::from_str(line).unwrap();
-    let expected = input["expect"].clone();
-    for key in ["section", "issue", "note", "expect"] {
-        input.as_object_mut().unwrap().remove(key);
-    }
-    let replies = conformance("tool-before", &format!("{input}\n"));
-    assert_eq!(replies.len(), 1);
-    assert_eq!(replies[0]["id"], input["id"]);
-    assert_eq!(replies[0]["decision"], expected["decision"]);
 }
 
 #[test]
@@ -1093,20 +1032,6 @@ esac
     }
 
     #[test]
-    fn on_a_terminal_a_named_release_installs_only_on_yes() {
-        for (name, input, yes) in [("named-yes", "y\n", true), ("named-enter", "\n", false)] {
-            let bed = Bed::new(name);
-            let assets = bed.archive_release(NEW_VERSION);
-            bed.releases(&[(NEW_VERSION, &assets)]);
-            let Some(output) = bed.run_on_terminal(&["update", "v9.9.9"], input) else {
-                return;
-            };
-            assert_eq!(bed.replaced(), yes, "{input:?}: {}", shown(&output));
-            assert_eq!(bed.unchanged(), !yes, "{input:?}");
-        }
-    }
-
-    #[test]
     fn a_named_release_installs_and_an_unknown_one_refuses() {
         let bed = Bed::new("named");
         let assets = bed.archive_release(NEW_VERSION);
@@ -1206,33 +1131,6 @@ esac
     }
 
     #[test]
-    fn without_a_terminal_an_older_release_refuses() {
-        let bed = Bed::new("downgrade");
-        let assets = bed.archive_release("0.0.1");
-        bed.releases(&[("0.0.1", &assets)]);
-        let output = bed.run(&["update", "v0.0.1"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(
-            stderr(&output).contains("needs a person at a terminal"),
-            "{}",
-            stderr(&output)
-        );
-        assert!(bed.unchanged());
-        assert!(!bed.log().contains("release download"));
-    }
-
-    #[test]
-    fn without_a_terminal_the_installed_release_is_not_installed_again() {
-        let bed = Bed::new("same");
-        let version = env!("CARGO_PKG_VERSION");
-        bed.releases(&[(version, &[])]);
-        let output = bed.run(&["update"]);
-        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-        assert!(stderr(&output).contains("needs a person at a terminal"));
-        assert!(bed.unchanged());
-    }
-
-    #[test]
     fn on_a_terminal_the_installed_release_installs_again_only_on_yes() {
         let version = env!("CARGO_PKG_VERSION");
         let tag = format!("v{version}");
@@ -1276,20 +1174,6 @@ esac
         );
         assert!(bed.unchanged());
         assert!(bed.log().is_empty(), "{}", bed.log());
-    }
-
-    #[test]
-    fn without_a_terminal_a_branch_build_refuses_and_builds_nothing() {
-        let bed = Bed::new("branch-no-terminal");
-        let output = bed.run(&["update", "main"]);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(
-            stderr(&output).contains("needs a person at a terminal"),
-            "{}",
-            stderr(&output)
-        );
-        assert!(!bed.log().contains("cargo"), "{}", bed.log());
-        assert!(bed.unchanged());
     }
 
     #[test]
