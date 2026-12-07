@@ -317,14 +317,21 @@ fn mutation_preflights_the_baseline_syntax_tool() {
     setup_refusal(outcome, "baseline syntaxCheck");
 }
 
+const NESTED_TOOL: &str = "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n";
+
 /// A scenario whose `src` folder is a nested package, as in a repository whose
-/// root `package.json` has no dependencies. Mutation reaches the baseline.
-fn nested_package_mutation(label: &str, tool: Option<&str>) -> (Scenario, Verdict) {
-    let s = Scenario::with_files(
+/// root `package.json` has no dependencies.
+fn nested_package(
+    label: &str,
+    required: bool,
+    command: &str,
+    overrides: serde_json::Value,
+) -> Scenario {
+    Scenario::with_files(
         label,
-        true,
-        "node --test test/strong.test.ts",
-        json!({"typescript/typecheck":"node --version"}),
+        required,
+        command,
+        overrides,
         &[
             (
                 "src/package.json",
@@ -332,12 +339,44 @@ fn nested_package_mutation(label: &str, tool: Option<&str>) -> (Scenario, Verdic
             ),
             ("src/.gitignore", "node_modules/\n"),
         ],
+    )
+}
+
+/// Installs a stand-in for the TypeScript compiler in the nested package. It writes
+/// the folder it ran in to `ran.txt` beside it.
+fn install_nested_tool(s: &Scenario) {
+    let path = s.top.join("src/node_modules/typescript/bin/tsc");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, NESTED_TOOL).unwrap();
+}
+
+/// Asserts that the nested tool ran, first in the nested package.
+fn assert_nested_tool_ran(s: &Scenario, what: &str) {
+    let ran = std::fs::read_to_string(s.top.join("src/node_modules/typescript/bin/ran.txt"))
+        .unwrap_or_else(|_| panic!("the nested {what} ran"));
+    let first = std::path::Path::new(ran.lines().next().unwrap());
+    assert_eq!(
+        first.canonicalize().unwrap(),
+        s.top.join("src").canonicalize().unwrap(),
+        "{what} must start in the nested package"
     );
-    if let Some(tool) = tool {
-        let path = s.top.join("src/node_modules/typescript/bin/tsc");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, tool).unwrap();
+}
+
+#[test]
+fn mutation_runs_the_syntax_tool_of_the_nearest_package_and_names_it_when_missing() {
+    if !support::needs_node(
+        "mutation_runs_the_syntax_tool_of_the_nearest_package_and_names_it_when_missing",
+        false,
+    ) {
+        return;
     }
+    // Mutation reaches the baseline.
+    let s = nested_package(
+        "mutation-nested",
+        true,
+        "node --test test/strong.test.ts",
+        json!({"typescript/typecheck":"node --version"}),
+    );
     let source = s.top.join("src/shipping.ts");
     let original = std::fs::read_to_string(&source).unwrap();
     std::fs::write(&source, original.replace(">=", "<")).unwrap();
@@ -350,18 +389,6 @@ fn nested_package_mutation(label: &str, tool: Option<&str>) -> (Scenario, Verdic
     .unwrap();
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
     let outcome = steps::mutation(&s.ctx());
-    (s, outcome)
-}
-
-#[test]
-fn mutation_refuses_a_missing_nested_syntax_tool_and_names_the_package() {
-    if !support::needs_node(
-        "mutation_refuses_a_missing_nested_syntax_tool_and_names_the_package",
-        false,
-    ) {
-        return;
-    }
-    let (_s, outcome) = nested_package_mutation("mutation-nested-missing", None);
     let Verdict::Setup { message, next } = outcome else {
         panic!("expected setup, got {outcome:?}");
     };
@@ -375,56 +402,13 @@ fn mutation_refuses_a_missing_nested_syntax_tool_and_names_the_package() {
     assert!(next.contains("Install them in the `src` folder."), "{next}");
     assert!(next.contains("npm ci"), "{next}");
     assert!(!next.contains("repository root"), "{next}");
-}
-
-#[test]
-fn mutation_runs_the_syntax_tool_of_the_nearest_package() {
-    if !support::needs_node(
-        "mutation_runs_the_syntax_tool_of_the_nearest_package",
-        false,
-    ) {
-        return;
-    }
-    let (s, outcome) = nested_package_mutation(
-        "mutation-nested-tool",
-        Some(
-            "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n",
-        ),
-    );
+    install_nested_tool(&s);
+    let outcome = steps::mutation(&s.ctx());
     assert!(
         !matches!(outcome, Verdict::Setup { .. }),
         "the nested tool must satisfy setup, got {outcome:?}"
     );
-    let ran = std::fs::read_to_string(s.top.join("src/node_modules/typescript/bin/ran.txt"))
-        .expect("the nested syntaxCheck tool ran");
-    let first = std::path::Path::new(ran.lines().next().unwrap());
-    assert_eq!(
-        first.canonicalize().unwrap(),
-        s.top.join("src").canonicalize().unwrap(),
-        "syntaxCheck must start in the nested package"
-    );
-}
-
-#[test]
-fn typescript_static_checks_refuse_type_errors_and_accept_valid_code() {
-    if !support::needs_node(
-        "typescript_static_checks_refuse_type_errors_and_accept_valid_code",
-        true,
-    ) {
-        return;
-    }
-    let s = Scenario::new(
-        "typecheck",
-        false,
-        "node --test test/passing.test.ts",
-        json!({}),
-    );
-    s.tools();
-    s.change_source("\nexport const count: number = 'wrong';\n");
-    s.built();
-    refusal(steps::static_checks(&s.ctx()), "typescript/typecheck");
-    s.change_source("\nexport const count: number = 1;\n");
-    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    assert_nested_tool_ran(&s, "syntaxCheck");
 }
 
 #[test]
@@ -471,6 +455,7 @@ fn scoped_script_falls_back_when_absent_added_or_edited() {
     if !support::needs_node("scoped_script_falls_back_when_absent_added_or_edited", true) {
         return;
     }
+    // The `absent` case is the shipped type check: it refuses a type error and accepts valid code.
     for case in ["absent", "added", "edited"] {
         let s = Scenario::new(case, false, "node --version", json!({}));
         if case == "edited" {
@@ -643,31 +628,6 @@ fn assert_scoped_marker(s: &Scenario, step: &str) {
 }
 
 #[test]
-fn typescript_security_lint_refuses_eval_and_function_constructor() {
-    if !support::needs_node(
-        "typescript_security_lint_refuses_eval_and_function_constructor",
-        true,
-    ) {
-        return;
-    }
-    let s = Scenario::new(
-        "security",
-        false,
-        "node --test test/passing.test.ts",
-        json!({}),
-    );
-    s.tools();
-    for code in [
-        "export function risky() { return eval('1'); }",
-        "export function risky() { return new Function('return 1'); }",
-    ] {
-        s.change_source(&format!("\n{code}\n"));
-        s.built();
-        refusal(steps::static_checks(&s.ctx()), "typescript/security-lint");
-    }
-}
-
-#[test]
 fn typescript_missing_installed_tools_names_install_or_override_action() {
     if !support::needs_node(
         "typescript_missing_installed_tools_names_install_or_override_action",
@@ -696,41 +656,18 @@ fn typescript_missing_installed_tools_names_install_or_override_action() {
     );
 }
 
-/// A scenario whose `src` folder is a nested package, with the shipped type check, at `static-checks`.
-fn nested_static_checks(label: &str, tool: Option<&str>) -> (Scenario, Verdict) {
-    let s = Scenario::with_files(
-        label,
-        false,
-        "node --version",
-        json!({}),
-        &[
-            (
-                "src/package.json",
-                "{\"name\":\"nested\",\"private\":true}\n",
-            ),
-            ("src/.gitignore", "node_modules/\n"),
-        ],
-    );
-    if let Some(tool) = tool {
-        let path = s.top.join("src/node_modules/typescript/bin/tsc");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, tool).unwrap();
-    }
-    s.change_source("\n// Changed source.\n");
-    s.built();
-    let outcome = steps::static_checks(&s.ctx());
-    (s, outcome)
-}
-
 #[test]
-fn static_checks_refuse_a_missing_nested_tool_and_name_the_package() {
+fn static_checks_run_the_shipped_type_check_in_the_nearest_package_and_name_it_when_missing() {
     if !support::needs_node(
-        "static_checks_refuse_a_missing_nested_tool_and_name_the_package",
+        "static_checks_run_the_shipped_type_check_in_the_nearest_package_and_name_it_when_missing",
         false,
     ) {
         return;
     }
-    let (_s, outcome) = nested_static_checks("static-nested-missing", None);
+    let s = nested_package("static-nested", false, "node --version", json!({}));
+    s.change_source("\n// Changed source.\n");
+    s.built();
+    let outcome = steps::static_checks(&s.ctx());
     let Verdict::Setup { message, next } = outcome else {
         panic!("expected setup, got {outcome:?}");
     };
@@ -743,31 +680,9 @@ fn static_checks_refuse_a_missing_nested_tool_and_name_the_package() {
     assert!(next.contains("Install them in the `src` folder."), "{next}");
     assert!(next.contains("staticChecks"), "{next}");
     assert!(!next.contains("repository root"), "{next}");
-}
-
-#[test]
-fn static_checks_run_the_shipped_type_check_in_the_nearest_package() {
-    if !support::needs_node(
-        "static_checks_run_the_shipped_type_check_in_the_nearest_package",
-        false,
-    ) {
-        return;
-    }
-    let (s, outcome) = nested_static_checks(
-        "static-nested-tool",
-        Some(
-            "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n",
-        ),
-    );
-    assert_eq!(outcome, Verdict::Pass);
-    let ran = std::fs::read_to_string(s.top.join("src/node_modules/typescript/bin/ran.txt"))
-        .expect("the nested type check ran");
-    let first = std::path::Path::new(ran.lines().next().unwrap());
-    assert_eq!(
-        first.canonicalize().unwrap(),
-        s.top.join("src").canonicalize().unwrap(),
-        "the type check must start in the nested package"
-    );
+    install_nested_tool(&s);
+    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    assert_nested_tool_ran(&s, "type check");
 }
 
 #[test]
@@ -862,9 +777,9 @@ fn core_has_no_typescript_specific_code() {
 }
 
 #[test]
-fn real_security_lint_checks_changed_files_not_unchanged_eval() {
+fn security_lint_refuses_eval_and_function_constructor_in_changed_files_only() {
     if !support::needs_node(
-        "real_security_lint_checks_changed_files_not_unchanged_eval",
+        "security_lint_refuses_eval_and_function_constructor_in_changed_files_only",
         true,
     ) {
         return;
@@ -884,6 +799,10 @@ fn real_security_lint_checks_changed_files_not_unchanged_eval() {
     s.built();
     assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
     std::fs::write(s.top.join("src/changed.ts"), eval).unwrap();
+    refusal(steps::static_checks(&s.ctx()), "typescript/security-lint");
+    std::fs::remove_file(s.top.join("src/changed.ts")).unwrap();
+    s.change_source("\nexport function risky() { return new Function('return 1'); }\n");
+    s.built();
     refusal(steps::static_checks(&s.ctx()), "typescript/security-lint");
 }
 

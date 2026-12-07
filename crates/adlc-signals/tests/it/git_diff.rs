@@ -421,13 +421,10 @@ fn index_flag_refuses_instead_of_hiding_committed_changes(flag: &str) {
 }
 
 #[test]
-fn assume_unchanged_refuses_instead_of_hiding_committed_changes() {
-    index_flag_refuses_instead_of_hiding_committed_changes("--assume-unchanged");
-}
-
-#[test]
-fn skip_worktree_refuses_instead_of_hiding_committed_changes() {
-    index_flag_refuses_instead_of_hiding_committed_changes("--skip-worktree");
+fn index_flags_refuse_instead_of_hiding_committed_changes() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        index_flag_refuses_instead_of_hiding_committed_changes(flag);
+    }
 }
 
 #[test]
