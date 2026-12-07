@@ -1109,9 +1109,8 @@ fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
             keys: table.grant_key_values.len(),
             required: table.remote_approval_required,
             prompt: table.prompt_approval_allowed && !table.remote_approval_required,
-            chat: table.chat_approval_allowed
-                && !table.remote_approval_required
-                && !table.owner_countersign_required,
+            chat: crate::chat_approval::base_setting(Some(&table))
+                == crate::chat_approval::BaseSetting::Allowed,
         },
         None => RemoteRoute {
             keys: 0,
@@ -1200,10 +1199,9 @@ pub(crate) fn approval_route_line(
     let prompt = route.prompt && crate::claude_code::native_question();
     let relay = route.chat && crate::claude_code::native_question();
     if cloud && relay {
-        // A cloud owner, in `auto` mode too, can approve in the chat.
-        return Some(format!(
-            "chat-approval: ok (humanGates.chatApproval on {reference} allows it: the owner approves the plan in this chat, in their own words, and the agent relays them)"
-        ));
+        // A cloud owner, in `auto` mode too, can approve in the chat. The `chat-approval`
+        // line says so.
+        return None;
     }
     let why = only_remote(
         route.required,

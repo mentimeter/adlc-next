@@ -66,6 +66,23 @@ fn contract_states_the_chat_approval_opt_in_limits_and_routes() {
     }
     // The setting is in the humanGates table, off by default.
     assert!(contract.contains("| `chatApproval` | `off` or `allowed`."));
+    // Doctor prints one chat-approval line, read from the default branch as the core reads it.
+    let doctor = section(
+        &contract,
+        "**Chat approval.** In a repository",
+        "**Worktrees.**",
+    );
+    for text in [
+        "doctor prints one `chat-approval:` line after the `proxy-answers:` line.",
+        "It reads `humanGates.chatApproval` from the local default branch ref with the same resolver as the core, and never from the working tree",
+        "| `chat-approval: allowed on <ref>` | The base allows a relayed chat approval. |",
+        "| `chat-approval: off on <ref>` | The base sets `off`, or does not set the key. |",
+        "| `chat-approval: off on <ref>: humanGates.chatApproval is allowed, but <setting> is required there, so the core refuses a chat approval` |",
+        "The line names each such setting.",
+        "| `chat-approval: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |",
+    ] {
+        assert!(doctor.contains(text), "§7.1 must say {text}");
+    }
     // A cloud owner with the opt-in has a route, so start and doctor say so.
     let route = section(
         &contract,

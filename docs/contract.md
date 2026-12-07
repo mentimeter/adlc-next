@@ -5198,6 +5198,23 @@ tree (§12, "Proxy answers").
   the base.
 - An off line suggests nothing. The line does not fail doctor.
 
+**Chat approval.** In a repository, doctor prints one `chat-approval:` line after the `proxy-answers:` line. It reads
+`humanGates.chatApproval` from the local default branch ref with the same resolver as the core, and never from the
+working tree (§8, "Plan approval in the chat under Claude Code").
+
+| Line | When |
+|---|---|
+| `chat-approval: allowed on <ref>` | The base allows a relayed chat approval. |
+| `chat-approval: ok (humanGates.chatApproval on <ref> allows it: ...)` | The same, in a Claude Code cloud session whose adapter reports `nativeQuestion` (§7.1, "When only a remote approval is left"). |
+| `chat-approval: off on <ref>` | The base sets `off`, or does not set the key. |
+| `chat-approval: off on <ref>: humanGates.chatApproval is allowed, but <setting> is required there, so the core refuses a chat approval` | The base allows it, but `humanGates.remoteApproval` or `humanGates.ownerCountersign` is `required`. The line names each such setting. |
+| `chat-approval: off (no default branch ref to read)` | No default branch ref is found. |
+| `chat-approval: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |
+
+- When this line and the working-tree `human-gates chatApproval` line disagree, this line decides: the core reads the
+  base.
+- An off line suggests nothing. The line does not fail doctor.
+
 **Worktrees.** In a repository, doctor prints one `worktrees:` line after the human gate lines. It reports the managed
 worktrees of §7.1 ("New work in a worktree").
 
@@ -7326,7 +7343,8 @@ approval. A run that has commits cannot move to a newer base, so the only fix is
   cases, or without a default branch ref, doctor prints no line.
 - In a cloud session whose adapter reports `nativeQuestion`, when the local default branch ref allows
   `humanGates.chatApproval`, doctor prints a `chat-approval` line instead. It is `ok` and says that the owner approves
-  the plan in the chat, in their own words, and that the agent relays them.
+  the plan in the chat, in their own words, and that the agent relays them. It is the one `chat-approval:` line of
+  §7.1, "Check the setup".
 
 The agent can set the variables that name a cloud session, and the adapter reports the capabilities. These values
 decide only whether the notice and the line show. They never approve, sign or open a gate. The keys,
