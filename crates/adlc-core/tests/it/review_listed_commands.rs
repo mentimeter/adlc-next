@@ -452,7 +452,11 @@ fn review_denies_extra_args() {
 
 #[test]
 fn review_denies_unlisted_node() {
-    with_test("review", TEST).assert_unknown("node -e 'console.log(1)'");
+    let fixture = with_test("review", TEST);
+    fixture.assert_unknown("node check.js");
+    fixture.assert_shell("node -e \"require('fs').writeFileSync('x', '')\"", "deny");
+    // Read-only inline code is a read form in every step (contract, "Read-only inline code").
+    fixture.assert_shell("node -e 'console.log(1)'", "allow");
 }
 
 #[test]

@@ -2904,6 +2904,39 @@ pub(crate) fn repair_reads(command: &str) -> bool {
         .iter()
         .any(|token| matches!(token, Token::Redirect(_) | Token::Sep(Sep::Background)))
         && read_only_programs(command)
+        && git_reads_from_the_root(command)
+}
+
+/// The repair guard reads from the repository root only (contract, "test config repair"). A
+/// planning step may name a folder inside the repository with `git -C`; here only `.` and `''`
+/// may follow it.
+fn git_reads_from_the_root(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().all(|cmd| {
+        let words = &cmd.words;
+        if words.first().is_none_or(|word| word.text != "git") {
+            return true;
+        }
+        let mut i = 1;
+        while let Some(word) = words.get(i).filter(|word| word.text.starts_with('-')) {
+            match word.text.as_str() {
+                "-C" => {
+                    if !words
+                        .get(i + 1)
+                        .is_some_and(|dir| matches!(dir.text.as_str(), "" | "."))
+                    {
+                        return false;
+                    }
+                    i += 2;
+                }
+                "-c" => i += 2,
+                _ => i += 1,
+            }
+        }
+        true
+    })
 }
 
 /// Read the words of one literal command, including its leading assignments.
