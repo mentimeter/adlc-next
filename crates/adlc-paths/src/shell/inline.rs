@@ -362,7 +362,7 @@ const PROCESS_ATTRIBUTES: &[&str] = &[
 ];
 
 /// Built-in modules that Node code may load. None writes a file or runs a program.
-const NODE_MODULES: &[&str] = &[
+const NODE_BUILTINS: &[&str] = &[
     "util",
     "path",
     "url",
@@ -460,7 +460,7 @@ pub(super) fn node_code_reads(code: &str) -> bool {
                 return false;
             };
             let name = name.strip_prefix("node:").unwrap_or(name);
-            if !NODE_MODULES.contains(&name) || !tail.trim_start().starts_with(')') {
+            if !NODE_BUILTINS.contains(&name) || !tail.trim_start().starts_with(')') {
                 return false;
             }
         }
