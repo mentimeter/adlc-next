@@ -295,3 +295,117 @@ fn a_fetch_in_a_linked_worktree_reads_that_worktrees_branch() {
     assert_eq!(run(&ctx, "git fetch origin main:feature"), Decision::Allow);
     denied(&ctx, "git fetch origin main:topic");
 }
+
+#[test]
+fn a_forced_fetch_may_not_write_the_mirror_of_the_adlc_refs() {
+    let r = repo("fetch-mirror");
+    for (step, may_write) in STEPS {
+        let ctx = context(&r.root, step, may_write);
+        for command in [
+            "git fetch origin '+refs/heads/main:refs/heads/adlc/cert/x'",
+            "git fetch origin +main:refs/heads/adlc/evidence/x",
+            "git fetch origin main:refs/heads/ADLC/cert/x",
+            "git fetch origin main:heads/adlc/cert/x",
+        ] {
+            let reason = denied(&ctx, command);
+            assert!(reason.contains("refs/heads/adlc/"), "{command}: {reason}");
+        }
+        assert_eq!(
+            run(&ctx, "git fetch origin main:refs/heads/adlcx"),
+            Decision::Allow,
+            "{step}"
+        );
+    }
+}
+
+/// Adds a fetch refspec through a path that a raw read of `.git/config` does not see.
+fn bad_refspec_through(r: &Repo, how: &str) {
+    const BAD: &str = "+refs/adlc/*:refs/adlc/*";
+    match how {
+        "include" => {
+            let extra = r.base.join("extra.cfg");
+            fs::write(&extra, format!("[remote \"origin\"]\n\tfetch = {BAD}\n")).unwrap();
+            git(
+                &r.root,
+                &["config", "include.path", extra.to_str().unwrap()],
+            );
+        }
+        "continued" => {
+            let config = r.root.join(".git/config");
+            let mut text = fs::read_to_string(&config).unwrap();
+            text.push_str("[remote \"origin\"]\n\tfetch = +refs/adlc/*:\\\nrefs/adlc/*\n");
+            fs::write(config, text).unwrap();
+        }
+        "worktree" => {
+            git(&r.root, &["config", "extensions.worktreeConfig", "true"]);
+            git(
+                &r.root,
+                &["config", "--worktree", "remote.origin.fetch", BAD],
+            );
+        }
+        other => panic!("{other}"),
+    }
+}
+
+#[test]
+fn a_refspec_that_a_raw_read_of_the_config_misses_is_still_refused() {
+    for how in ["include", "continued", "worktree"] {
+        let r = repo(&format!("fetch-config-{how}"));
+        git(
+            &r.root,
+            &[
+                "config",
+                "remote.origin.url",
+                "https://example.invalid/r.git",
+            ],
+        );
+        let ctx = context(&r.root, "build", &["src/**"]);
+        assert_eq!(run(&ctx, "git fetch origin"), Decision::Allow, "{how}");
+        bad_refspec_through(&r, how);
+        for command in ["git fetch", "git fetch origin", "git fetch origin main"] {
+            let reason = denied(&ctx, command);
+            assert!(reason.contains("repository config"), "{how}: {reason}");
+            assert!(reason.contains("refs/adlc"), "{how}: {reason}");
+        }
+    }
+}
+
+#[test]
+fn a_remote_only_fetch_reads_that_remotes_refspecs() {
+    let r = repo("fetch-config-remote");
+    git(
+        &r.root,
+        &[
+            "config",
+            "remote.upstream.url",
+            "https://example.invalid/u.git",
+        ],
+    );
+    git(
+        &r.root,
+        &[
+            "config",
+            "remote.upstream.fetch",
+            "+refs/adlc/*:refs/adlc/*",
+        ],
+    );
+    let ctx = context(&r.root, "build", &["src/**"]);
+    assert_eq!(run(&ctx, "git fetch origin"), Decision::Allow);
+    denied(&ctx, "git fetch upstream");
+    // A plain fetch may use any remote, so it reads them all.
+    denied(&ctx, "git fetch");
+}
+
+#[test]
+fn a_config_that_git_cannot_read_refuses_every_fetch() {
+    let r = repo("fetch-config-broken");
+    let config = r.root.join(".git/config");
+    let mut text = fs::read_to_string(&config).unwrap();
+    text.push_str("[remote\n");
+    fs::write(config, text).unwrap();
+    let ctx = context(&r.root, "build", &["src/**"]);
+    for command in ["git fetch", "git fetch origin main"] {
+        let reason = denied(&ctx, command);
+        assert!(reason.contains("git cannot list"), "{reason}");
+    }
+}
