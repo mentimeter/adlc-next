@@ -440,16 +440,24 @@ fn wrong_identity(ticket: bool) {
         st._type = "https://example.invalid/other-statement".into();
     }
     let commit = plumbing_statement(&repo.0, &st, &[&root], "100644", false);
-    point_and_check_fails(&repo.0, &commit);
+    git(
+        &repo.0,
+        &["update-ref", &format!("refs/adlc/cert/{TICKET}"), &commit],
+    );
+    let row = if ticket {
+        "another ticket"
+    } else {
+        "another type"
+    };
+    let error = check_chain(&repo.0, TICKET, &Verify::Unsigned)
+        .err()
+        .unwrap_or_else(|| panic!("{row}: the chain must be refused"));
+    assert!(!error.next.is_empty(), "{row}: {error:?}");
 }
 
 #[test]
-fn statement_refuses_another_ticket() {
+fn statement_refuses_another_ticket_or_type() {
     wrong_identity(true);
-}
-
-#[test]
-fn statement_refuses_another_type() {
     wrong_identity(false);
 }
 

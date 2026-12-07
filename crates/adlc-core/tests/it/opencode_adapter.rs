@@ -742,17 +742,21 @@ fn opencode_done_waits_for_the_turns_other_calls() {
     assert_eq!(r[0]["result"]["ok"], true, "{r:?}");
     assert_eq!(r[0]["result"]["step"], "questions", "{r:?}");
 }
+/// A core that exits, crashes, refuses at start, prints junk, replies with an unknown or a
+/// null id, or stays silent blocks writes and names its cause.
 #[test]
-fn opencode_core_that_exits_blocks_writes() {
-    broken_core("exit");
-}
-#[test]
-fn opencode_core_that_crashes_names_its_exit_code() {
-    broken_core("crash");
-}
-#[test]
-fn opencode_core_that_refuses_at_start_shows_its_refusal() {
-    broken_core("refuse-start");
+fn opencode_broken_core_blocks_writes_and_names_its_cause() {
+    for mode in [
+        "exit",
+        "crash",
+        "refuse-start",
+        "junk",
+        "unknown-id",
+        "null-id",
+        "silent",
+    ] {
+        broken_core(mode);
+    }
 }
 #[test]
 fn opencode_start_that_misses_its_limit_says_the_core_is_still_running() {
@@ -1069,6 +1073,8 @@ fn open_run_repo() -> adlc_conformance::fixture::Scratch {
 }
 
 fn broken_core(mode: &str) {
+    // The shared checks below do not name the mode; the log line does.
+    eprintln!("broken core mode: {mode}");
     // Small scales only for tests measuring the timeout or immediate bad-id rejection.
     let scale = match mode {
         "silent" => 0.01,
@@ -1091,16 +1097,16 @@ fn broken_core(mode: &str) {
         return;
     };
     for i in [1, 4] {
-        assert_eq!(r[i]["decision"], "deny", "{r:?}");
+        assert_eq!(r[i]["decision"], "deny", "{mode}: {r:?}");
         assert_recovery_message(&r[i]);
     }
-    assert_eq!(r[3]["decision"], "allow", "{r:?}");
+    assert_eq!(r[3]["decision"], "allow", "{mode}: {r:?}");
     if mode == "silent" {
         // The missed limit keeps the core; 60 s of silence then stops it (#510).
         let first = r[1]["message"].as_str().unwrap();
         let later = r[4]["message"].as_str().unwrap();
-        assert!(first.contains("still running"), "{r:?}");
-        assert!(later.contains("stopped"), "{r:?}");
+        assert!(first.contains("still running"), "{mode}: {r:?}");
+        assert!(later.contains("stopped"), "{mode}: {r:?}");
         assert_failure_cause(first, None);
         assert_failure_cause(later, Some(TIMEOUT));
     } else {
@@ -1115,7 +1121,10 @@ fn broken_core(mode: &str) {
     }
     if mode == "crash" {
         let message = r[1]["message"].as_str().unwrap();
-        assert!(message.contains("exited with code 101"), "{message}");
+        assert!(
+            message.contains("exited with code 101"),
+            "{mode}: {message}"
+        );
     }
     if mode == "refuse-start" {
         // The core's own text reaches the reader, not only the cause (contract §7.3).
@@ -1125,7 +1134,7 @@ fn broken_core(mode: &str) {
                 message.starts_with(
                     "adlc-next refused to serve: Synthetic launch refusal. Start OpenCode from a clean shell."
                 ),
-                "{message}"
+                "{mode}: {message}"
             );
         }
     }
@@ -2077,22 +2086,6 @@ fn opencode_delivers_a_late_wake_and_its_late_nudge_once() {
     );
 }
 
-#[test]
-fn opencode_core_that_prints_junk_blocks_writes() {
-    broken_core("junk");
-}
-#[test]
-fn opencode_core_with_unknown_reply_id_fails_closed() {
-    broken_core("unknown-id");
-}
-#[test]
-fn opencode_core_with_null_reply_id_fails_closed() {
-    broken_core("null-id");
-}
-#[test]
-fn opencode_silent_core_times_out_and_blocks_writes() {
-    broken_core("silent");
-}
 #[test]
 fn opencode_non_head_replies_do_not_extend_the_oldest_deadline() {
     let Some(r) = fake_scaled_in(

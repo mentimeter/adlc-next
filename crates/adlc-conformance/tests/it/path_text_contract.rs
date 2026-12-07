@@ -2,7 +2,6 @@
 //! every platform, and an absolute path is its root, then `/` and the part below it.
 use crate::fixture;
 use adlc_conformance::core::{self, Serve};
-use adlc_conformance::vectors;
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -14,27 +13,6 @@ fn ask(serve: &mut Serve, op: &str, mut input: Value) -> Value {
     serve
         .ask(&input.to_string(), Duration::from_secs(90))
         .unwrap()
-}
-
-#[test]
-fn contract_states_the_text_form_of_paths() {
-    let contract = std::fs::read_to_string(vectors::repo_root().join("docs/contract.md")).unwrap();
-    let start = contract
-        .find("## 2. What lives where")
-        .expect("contract has §2");
-    let end = contract.find("## 3. The ticket").expect("contract has §3");
-    let section = contract[start..end]
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    for text in [
-        "#### Paths in text",
-        "A relative path uses `/` between its parts on every platform",
-        "An absolute path is a root in platform form, then `/` and the part below the root.",
-        "The text form changes no path check.",
-    ] {
-        assert!(section.contains(text), "§2 must say {text}");
-    }
 }
 
 #[test]

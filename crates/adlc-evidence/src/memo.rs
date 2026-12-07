@@ -137,7 +137,7 @@ pub(crate) fn publisher(
 ) -> Result<std::rc::Rc<crate::program::Publisher>, crate::Error> {
     // This is a read-phase snapshot, not immutable object data. Check boundaries
     // discard it. The engine's first build must happen after the person's check;
-    // done_builds_its_first_publisher_after_the_check pins that ordering.
+    // checked_done_reads_once_and_runs_the_check_without_live_batches pins that ordering.
     if !active() {
         return build().map(std::rc::Rc::new);
     }

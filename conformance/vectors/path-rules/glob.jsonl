@@ -43,3 +43,21 @@
 {"id":"glob.newline-in-name","section":"8","issue":3,"note":"Git allows a newline in a path; '**' must cross it, or a frozen file escapes.","pattern":"src/**/frozen.md","path":"src/a\nb/frozen.md","match":true}
 {"id":"glob.star-crosses-newline","section":"8","issue":3,"pattern":"src/*","path":"src/a\nb","match":true}
 {"id":"glob.many-double-stars-near-miss","section":"8","issue":3,"note":"Must answer at once. A backtracking matcher takes minutes here.","pattern":"**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/**/x","path":"a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/y","match":false}
+{"id":"glob.literal-longer-prefix","section":"8","pattern":"src/lib.rs","path":"xsrc/lib.rs","match":false}
+{"id":"glob.literal-case-sensitive-name","section":"8","pattern":"src/lib.rs","path":"SRC/lib.rs","match":false}
+{"id":"glob.literal-punctuation","section":"8","pattern":"a.b+c(d)","path":"a.b+c(d)","match":true}
+{"id":"glob.literal-dot-is-not-any","section":"8","pattern":"a.b","path":"axb","match":false}
+{"id":"glob.star-matches-empty-name","section":"8","pattern":"src/*","path":"src/","match":true}
+{"id":"glob.star-not-across-two-slashes","section":"8","pattern":"src/*","path":"src/a/b.rs","match":false}
+{"id":"glob.star-middle","section":"8","pattern":"a/*/c","path":"a/b/c","match":true}
+{"id":"glob.star-middle-empty","section":"8","pattern":"a/*/c","path":"a//c","match":true}
+{"id":"glob.star-middle-not-two-segments","section":"8","pattern":"a/*/c","path":"a/b/d/c","match":false}
+{"id":"glob.double-star-slash-two-folders","section":"8","pattern":"**/frozen.md","path":"x/y/frozen.md","match":true}
+{"id":"glob.three-stars-are-double-then-single","section":"8","pattern":"a/***","path":"a/x/y","match":true}
+{"id":"glob.three-stars-then-literal","section":"8","pattern":"a/***b","path":"a/x/yb","match":true}
+{"id":"glob.no-dot-slash-normalising-path","section":"8","pattern":"src/**","path":"./src/a.rs","match":false}
+{"id":"glob.non-ascii-literal-prefix","section":"8","pattern":"docs/ü*","path":"docs/ünï.md","match":true}
+{"id":"glob.plan-may-write-inside","section":"8","pattern":".adlc/changes/T-X/**","path":".adlc/changes/T-X/spec.md","match":true}
+{"id":"glob.plan-may-write-outside","section":"8","pattern":".adlc/changes/T-X/**","path":"src/lib.rs","match":false}
+{"id":"glob.frozen-file-literal","section":"8","pattern":"tests/fee_test.rs","path":"tests/fee_test.rs","match":true}
+{"id":"glob.harness-owned-folder","section":"8","pattern":".harness/scratch/**","path":".harness/scratch/out.json","match":true}

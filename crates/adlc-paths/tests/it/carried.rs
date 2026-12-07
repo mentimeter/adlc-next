@@ -1,6 +1,7 @@
 //! Existing links must be checked again at their copy or move destination.
 #![cfg(unix)]
 
+use crate::table::{DENY, Want, expect, next, reason, report};
 use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
@@ -30,6 +31,190 @@ fn denied(ctx: &StepContext, command: &str) -> (String, String) {
         Decision::Deny { reason, next } => (reason, next),
         Decision::Allow => panic!("must deny {command}"),
     }
+}
+
+const OUTSIDE: Want = reason(&["outside"]);
+const SEPARATELY: Want = next(&["copy or move the link"]);
+
+/// One row: group, mayWrite, command, working folder and the expected decision.
+type Row = (
+    &'static str,
+    &'static [&'static str],
+    String,
+    Option<&'static str>,
+    Want,
+);
+
+#[test]
+fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
+    let src: &[&str] = &["src/**"];
+    let all: &[&str] = &["**"];
+    // (group, mayWrite, command, workdir, expected)
+    let mut rows: Vec<Row> = Vec::new();
+    let mut add =
+        |group: &'static str, may_write: &'static [&'static str], commands: &[&str], want: Want| {
+            for command in commands {
+                rows.push((group, may_write, command.to_string(), None, want));
+            }
+        };
+    add(
+        "kept links are checked at their new depth",
+        src,
+        &[
+            "cp -P src/a/b/up src/up",
+            "cp -a src/a/b src/b",
+            "mv -t src src/a/b/up",
+            "git mv src/a/b/up src/up",
+        ],
+        OUTSIDE,
+    );
+    add(
+        "a same-depth copy is allowed",
+        src,
+        &["cp -P src/a/b/up src/a/c/up"],
+        Want::Allow,
+    );
+    add(
+        "writing through a same-depth copy needs another call",
+        src,
+        &[
+            "cp -P src/a/b/up src/a/c/up && echo hi > src/a/c/up",
+            "echo hi > src/a/c/up | cp -P src/a/b/up src/a/c/up",
+            "cp -P src/a/b/up src/a/c/up > src/a/c/up",
+        ],
+        next(&[
+            "Run the commands separately: copy or move the link in one command, then write through it in the next, so the core can follow the link.",
+        ]),
+    );
+    add(
+        "missing sources carry nothing and plain copies do not keep links",
+        src,
+        &[
+            "cp -P src/missing src/up && echo hi > src/up",
+            "mv src/missing src/up && echo hi > src/up",
+            "cp src/a/b/up src/up && echo hi > src/up",
+            "cp -RL src/a/b/up src/up && echo hi > src/up",
+        ],
+        Want::Allow,
+    );
+    add(
+        "hard-link copies carry existing symlinks",
+        src,
+        &[
+            "cp -lP src/a/b/up src/up",
+            "cp -l src/a/b/up src/up && echo hi > src/up",
+            "cp --link -P src/a/b/up src/up",
+            "cp --link src/a/b/up src/up && echo hi > src/up",
+            "cp -lR src/a/b src/b",
+            "mklink /H src/up src/a/b/up",
+        ],
+        OUTSIDE,
+    );
+    add(
+        "hard-link copies carry existing symlinks in a broad step",
+        all,
+        &[
+            "cp -lP src/a/b/up up && echo hi > up",
+            "cp -lR src/a/b bb && echo hi > bb/up",
+            "ln src/a/b/up up && echo hi > up",
+        ],
+        OUTSIDE,
+    );
+    add(
+        "ln hard links carry existing symlinks",
+        src,
+        &[
+            "ln -P src/a/b/up src/up",
+            "ln src/a/b/up src/up && echo hi > src/up",
+            "ln -L src/a/b/up src/up",
+            "ln --physical src/a/b/up src/up",
+            "ln --logical src/a/b/up src/up",
+            "link src/a/b/up src/up && echo hi > src/up",
+            "ln src/a/b/up src/",
+            "ln -t src src/a/b/up",
+            "ln -T src/a/b/up src/up",
+            "ln src/x src/a/b/up src/",
+        ],
+        OUTSIDE,
+    );
+    add(
+        "hard links still allow regular files and safe carried links",
+        src,
+        &[
+            "cp -l src/x src/copy && echo hi > src/copy",
+            "cp --link src/x src/copy",
+            "cp -lP src/a/b/up src/a/c/up",
+            "cp --link src/a/b/up src/a/c/up",
+            "ln -P src/a/b/up src/a/c/up",
+            "ln src/a.rs src/b.rs",
+            "ln src/a.rs src/b.rs && echo hi > src/b.rs",
+            "cp --parents -P src/a/b/up src/z",
+            "cp --parents -P ./src/a/b/up src/z",
+        ],
+        Want::Allow,
+    );
+    add(
+        "writing through a safe carried link needs another call",
+        src,
+        &[
+            "cp -lP src/a/b/up src/a/c/up && echo hi > src/a/c/up",
+            "cp --parents -P src/a/b/up src/z && echo hi > src/z/src/a/b/up",
+            "cp --parents -P ./src/a/b/up src/z && echo hi > src/z/src/a/b/up",
+        ],
+        SEPARATELY,
+    );
+    add(
+        "ln through a safe carried link names the link",
+        src,
+        &["ln src/a/b/up src/a/c/up && echo hi > src/a/c/up"],
+        Want::Deny {
+            reason: &["goes through the link"],
+            next: &["copy or move the link"],
+        },
+    );
+    rows.push((
+        "--parents sources with parent segments fail closed",
+        all,
+        "cp --parents -P ../up ../.. && echo hi > ../../../up".into(),
+        Some("src/a/b/k"),
+        DENY,
+    ));
+    rows.push((
+        "--parents sources with parent segments fail closed",
+        src,
+        "cp --parents -P ../up ..".into(),
+        Some("src/a/b/k"),
+        DENY,
+    ));
+    rows.push((
+        "--parents sources with absolute paths fail closed",
+        all,
+        "cp --parents -P {root}/src/a/b/up src/z".into(),
+        None,
+        DENY,
+    ));
+
+    let (scratch, base) = repo();
+    fs::create_dir_all(scratch.path.join("repo/src/a/b/k")).unwrap();
+    fs::create_dir_all(scratch.path.join("repo/src/z")).unwrap();
+    fs::write(scratch.path.join("repo/src/a.rs"), "").unwrap();
+    let mut failures = Vec::new();
+    for (group, may_write, command, workdir, want) in rows {
+        let mut ctx = base.clone();
+        ctx.may_write = may_write.iter().map(|p| p.to_string()).collect();
+        let command = command.replace("{root}", &ctx.root);
+        let args = match workdir {
+            Some(workdir) => json!({"command": command, "workdir": workdir}),
+            None => json!({ "command": command }),
+        };
+        expect(
+            &mut failures,
+            format!("{group}: {command}"),
+            decide(&ctx, "bash", &args),
+            want,
+        );
+    }
+    report(failures);
 }
 
 #[test]
@@ -78,44 +263,6 @@ fn carried_trailing_dot_place_blocks_its_folded_spelling() {
 }
 
 #[test]
-fn kept_links_are_checked_at_their_new_depth() {
-    let (_scratch, ctx) = repo();
-    for command in [
-        "cp -P src/a/b/up src/up",
-        "cp -a src/a/b src/b",
-        "mv -t src src/a/b/up",
-        "git mv src/a/b/up src/up",
-    ] {
-        let (reason, _) = denied(&ctx, command);
-        assert!(reason.contains("outside"), "{command}: {reason}");
-    }
-}
-
-#[test]
-fn same_depth_copy_is_allowed_but_writing_through_it_needs_another_call() {
-    let (_scratch, ctx) = repo();
-    assert_eq!(
-        decide(
-            &ctx,
-            "bash",
-            &json!({"command":"cp -P src/a/b/up src/a/c/up"})
-        ),
-        Decision::Allow
-    );
-    for command in [
-        "cp -P src/a/b/up src/a/c/up && echo hi > src/a/c/up",
-        "echo hi > src/a/c/up | cp -P src/a/b/up src/a/c/up",
-        "cp -P src/a/b/up src/a/c/up > src/a/c/up",
-    ] {
-        let (_, next) = denied(&ctx, command);
-        assert_eq!(
-            next,
-            "Run the commands separately: copy or move the link in one command, then write through it in the next, so the core can follow the link."
-        );
-    }
-}
-
-#[test]
 fn nested_folder_links_are_found_without_following_linked_folders() {
     let (scratch, ctx) = repo();
     symlink(".", scratch.path.join("repo/src/a/b/loop")).unwrap();
@@ -145,23 +292,6 @@ fn carried_folder_scan_has_a_shared_entry_limit() {
 }
 
 #[test]
-fn missing_sources_carry_nothing_and_plain_copies_do_not_keep_links() {
-    let (_scratch, ctx) = repo();
-    for command in [
-        "cp -P src/missing src/up && echo hi > src/up",
-        "mv src/missing src/up && echo hi > src/up",
-        "cp src/a/b/up src/up && echo hi > src/up",
-        "cp -RL src/a/b/up src/up && echo hi > src/up",
-    ] {
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command":command})),
-            Decision::Allow,
-            "{command}"
-        );
-    }
-}
-
-#[test]
 fn unreadable_link_text_fails_closed() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let (scratch, ctx) = repo();
@@ -176,91 +306,6 @@ fn unreadable_link_text_fails_closed() {
         "{reason}"
     );
     assert!(reason.contains("UTF-8"), "{reason}");
-}
-
-#[test]
-fn hard_link_copies_carry_existing_symlinks() {
-    let (_scratch, mut ctx) = repo();
-    for command in [
-        "cp -lP src/a/b/up src/up",
-        "cp -l src/a/b/up src/up && echo hi > src/up",
-        "cp --link -P src/a/b/up src/up",
-        "cp --link src/a/b/up src/up && echo hi > src/up",
-        "cp -lR src/a/b src/b",
-    ] {
-        let (reason, _) = denied(&ctx, command);
-        assert!(reason.contains("outside"), "{command}: {reason}");
-    }
-    ctx.may_write = vec!["**".into()];
-    for command in [
-        "cp -lP src/a/b/up up && echo hi > up",
-        "cp -lR src/a/b bb && echo hi > bb/up",
-    ] {
-        let (reason, _) = denied(&ctx, command);
-        assert!(reason.contains("outside"), "{command}: {reason}");
-    }
-}
-
-#[test]
-fn hard_link_copies_still_allow_regular_files_and_safe_carried_links() {
-    let (_scratch, ctx) = repo();
-    for command in [
-        "cp -l src/x src/copy && echo hi > src/copy",
-        "cp --link src/x src/copy",
-        "cp -lP src/a/b/up src/a/c/up",
-        "cp --link src/a/b/up src/a/c/up",
-    ] {
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command":command})),
-            Decision::Allow,
-            "{command}"
-        );
-    }
-    let (_, next) = denied(&ctx, "cp -lP src/a/b/up src/a/c/up && echo hi > src/a/c/up");
-    assert!(next.contains("copy or move the link"), "{next}");
-}
-
-#[test]
-fn ln_hard_links_carry_existing_symlinks() {
-    let (_scratch, mut ctx) = repo();
-    for command in [
-        "ln -P src/a/b/up src/up",
-        "ln src/a/b/up src/up && echo hi > src/up",
-        "ln -L src/a/b/up src/up",
-        "ln --physical src/a/b/up src/up",
-        "ln --logical src/a/b/up src/up",
-        "link src/a/b/up src/up && echo hi > src/up",
-        "ln src/a/b/up src/",
-        "ln -t src src/a/b/up",
-        "ln -T src/a/b/up src/up",
-        "ln src/x src/a/b/up src/",
-    ] {
-        let (reason, _) = denied(&ctx, command);
-        assert!(reason.contains("outside"), "{command}: {reason}");
-    }
-    ctx.may_write = vec!["**".into()];
-    let (reason, _) = denied(&ctx, "ln src/a/b/up up && echo hi > up");
-    assert!(reason.contains("outside"), "{reason}");
-}
-
-#[test]
-fn ln_hard_links_still_allow_regular_files_and_safe_carried_links() {
-    let (scratch, ctx) = repo();
-    fs::write(scratch.path.join("repo/src/a.rs"), "").unwrap();
-    for command in [
-        "ln -P src/a/b/up src/a/c/up",
-        "ln src/a.rs src/b.rs",
-        "ln src/a.rs src/b.rs && echo hi > src/b.rs",
-    ] {
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command":command})),
-            Decision::Allow,
-            "{command}"
-        );
-    }
-    let (reason, next) = denied(&ctx, "ln src/a/b/up src/a/c/up && echo hi > src/a/c/up");
-    assert!(reason.contains("goes through the link"), "{reason}");
-    assert!(next.contains("copy or move the link"), "{next}");
 }
 
 #[test]
@@ -301,49 +346,6 @@ fn recursive_hard_link_copy_cannot_alias_an_outside_file() {
 }
 
 #[test]
-fn parents_sources_with_parent_segments_or_absolute_paths_fail_closed() {
-    let (scratch, mut ctx) = repo();
-    fs::create_dir_all(scratch.path.join("repo/src/a/b/k")).unwrap();
-    for (patterns, command) in [
-        (
-            vec!["**".into()],
-            "cp --parents -P ../up ../.. && echo hi > ../../../up",
-        ),
-        (vec!["src/**".into()], "cp --parents -P ../up .."),
-    ] {
-        ctx.may_write = patterns;
-        let decision = decide(
-            &ctx,
-            "bash",
-            &json!({"command":command, "workdir":"src/a/b/k"}),
-        );
-        assert!(
-            matches!(decision, Decision::Deny { .. }),
-            "{command}: {decision:?}"
-        );
-    }
-    ctx.may_write = vec!["**".into()];
-    let command = format!("cp --parents -P {}/src/a/b/up src/z", ctx.root);
-    denied(&ctx, &command);
-}
-
-#[test]
-fn parents_copy_checks_the_full_destination_path() {
-    let (scratch, ctx) = repo();
-    fs::create_dir_all(scratch.path.join("repo/src/z")).unwrap();
-    for source in ["src/a/b/up", "./src/a/b/up"] {
-        let command = format!("cp --parents -P {source} src/z");
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command":command})),
-            Decision::Allow,
-            "{command}"
-        );
-        let (_, next) = denied(&ctx, &format!("{command} && echo hi > src/z/src/a/b/up"));
-        assert!(next.contains("copy or move the link"), "{next}");
-    }
-}
-
-#[test]
 fn carried_scans_share_one_budget_across_sources_and_commands() {
     let (scratch, ctx) = repo();
     for dir in ["first", "second"] {
@@ -365,13 +367,6 @@ fn carried_scans_share_one_budget_across_sources_and_commands() {
         assert!(reason.contains("limit"), "{reason}");
     }
 }
-#[test]
-fn mklink_hard_links_carry_existing_symlinks() {
-    let (_scratch, ctx) = repo();
-    let (reason, _) = denied(&ctx, "mklink /H src/up src/a/b/up");
-    assert!(reason.contains("outside"), "{reason}");
-}
-
 #[test]
 fn ln_carried_links_check_frozen_targets_at_the_new_depth() {
     let (scratch, mut ctx) = repo();

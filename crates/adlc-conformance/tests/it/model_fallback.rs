@@ -207,39 +207,6 @@ fn judge_endpoint_without_gateway_key_follows_the_contract() {
     assert!(endpoint.catalogue_requests().is_empty());
 }
 
-#[test]
-fn contract_specifies_system_one_signal_judge() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let contract = std::fs::read_to_string(root.join("docs/contract.md")).unwrap();
-    for term in ["/v1/systemone", "jev-latest", "32 KiB", "0.20", "0.70"] {
-        assert!(contract.contains(term), "contract must specify {term}");
-    }
-}
-
-#[test]
-fn contract_names_the_endpoint_and_fallback_evidence() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let contract = std::fs::read_to_string(root.join("docs/contract.md")).unwrap();
-    for term in [
-        "ADLC_JUDGE_URL",
-        "ADLC_JUDGE_API_KEY",
-        "ADLC_JUDGE_MODEL",
-        "model-fallback",
-        "GH_CONFIG_DIR",
-    ] {
-        assert!(contract.contains(term), "contract must name {term}");
-    }
-    for rule in [
-        "HTTP 400, 404, 408, 429 or 5xx",
-        "A pinned resolution never falls back.",
-    ] {
-        assert!(
-            contract.contains(rule),
-            "contract must state the fallback rule {rule:?}"
-        );
-    }
-}
-
 fn three_models(roles: Value) -> ModelsConfig {
     ModelsConfig::from_config_json(Some(
         &json!({"models":{
@@ -541,22 +508,5 @@ fn per_role_fallback_setting_is_checked() {
         json!({"second-opinion":{"strength":"frontier","fallback":"acme/other"}}),
     ] {
         assert!(parse(roles.clone()).is_ok(), "{roles}");
-    }
-}
-
-#[test]
-fn contract_states_the_step_budget_fallback_rules() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let contract = std::fs::read_to_string(root.join("docs/contract.md")).unwrap();
-    for rule in [
-        "A timeout falls back only when the time left in the step budget holds a full call",
-        "A fallback never moves to another strength.",
-        "`fallback`",
-        "The judge keeps its preferred-attempt rule",
-    ] {
-        assert!(
-            contract.contains(rule),
-            "contract must state the fallback rule {rule:?}"
-        );
     }
 }

@@ -733,6 +733,88 @@ impl Run {
     }
 }
 
+/// A copy of a run's repository, its origin and run folder included. Several cases start
+/// from one setup: each case restores the copy to the same path, so every absolute path in
+/// the run's state stays valid.
+struct Snapshot(std::path::PathBuf);
+
+impl Snapshot {
+    fn take(run: &Run) -> Self {
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let mut name = run.repo.0.file_name().unwrap().to_owned();
+        name.push(format!(
+            "-snapshot-{}",
+            COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let copy = run.repo.0.with_file_name(name);
+        copy_tree(&run.repo.0, &copy);
+        Self(copy)
+    }
+    /// Puts the run's repository back as it was when the copy was taken.
+    fn restore(&self, run: &Run) {
+        remove_tree(&run.repo.0);
+        copy_tree(&self.0, &run.repo.0);
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            remove_tree(&self.0);
+        }
+    }
+}
+
+/// Copies the folder `from` to the new folder `to`. File times are kept, so git and cargo
+/// see the same tree as before.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else if kind.is_symlink() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path()).unwrap(), &target).unwrap();
+            #[cfg(not(unix))]
+            panic!("cannot copy the link {:?}", entry.path());
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+            // A read-only file descriptor can set the times of a file that this user owns.
+            #[cfg(unix)]
+            std::fs::File::open(&target)
+                .unwrap()
+                .set_modified(entry.metadata().unwrap().modified().unwrap())
+                .unwrap();
+        }
+    }
+}
+
+/// Removes the folder `path`. Windows refuses to remove read-only files, such as git objects.
+fn remove_tree(path: &std::path::Path) {
+    #[cfg(windows)]
+    fn writable(path: &std::path::Path) {
+        for entry in std::fs::read_dir(path).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                writable(&path);
+            }
+            let mut permissions = path.metadata().unwrap().permissions();
+            if permissions.readonly() {
+                // Windows-only: clear FILE_ATTRIBUTE_READONLY for cleanup.
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                std::fs::set_permissions(&path, permissions).unwrap();
+            }
+        }
+    }
+    #[cfg(windows)]
+    writable(path);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
 fn test_first_after_minimal(test: &str) -> Run {
     let run = Run::open_with_mode(
         true,
@@ -753,10 +835,23 @@ fn test_first_after_minimal_proves_the_pre_change_tree_and_passes_gate() {
     ) {
         return;
     }
+    // A test that also passes on the pre-change tree proves nothing.
     let run = test_first_after_minimal(
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+        "#[test]\nfn expected() { assert!(synthetic_answer::answer() <= 42); }\n",
     );
-    let test_commit = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    let packet = run.call(&["done"]);
+    assert_eq!(
+        packet["refusal"]["message"], "The tests pass on the base, so they prove nothing.",
+        "{packet}"
+    );
+    assert_eq!(run.call(&["next"])["step"], "test-first");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "test-first")
+    );
+    // A test that fails there is the proof.
+    let test_commit = run.repo.commit("tests/expected.rs", MINIMAL_TEST);
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "build", "{packet}");
     let statement = run.chain().last().unwrap().1.clone();
@@ -798,29 +893,6 @@ fn test_first_after_minimal_proves_the_pre_change_tree_and_passes_gate() {
     );
 }
 
-#[test]
-fn test_first_after_minimal_refuses_tests_that_pass_on_the_pre_change_tree() {
-    if fixture::isolated(
-        "run_passes_gate::test_first_after_minimal_refuses_tests_that_pass_on_the_pre_change_tree",
-    ) {
-        return;
-    }
-    let run = test_first_after_minimal(
-        "#[test]\nfn expected() { assert!(synthetic_answer::answer() <= 42); }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(
-        packet["refusal"]["message"], "The tests pass on the base, so they prove nothing.",
-        "{packet}"
-    );
-    assert_eq!(run.call(&["next"])["step"], "test-first");
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, st)| st.predicate.step != "test-first")
-    );
-}
-
 const MINIMAL_TEST: &str =
     "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
 
@@ -845,6 +917,13 @@ fn test_first_after_minimal_proves_against_start_even_when_static_checks_move_th
     assert_eq!(
         refused["refusal"]["message"],
         "Files outside tests and this run's planning folder changed since minimal.",
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("Ask the owner to restore"),
         "{refused}"
     );
     run.repo
@@ -887,39 +966,13 @@ fn moved_boundary_with_red_base(test: &str) -> Run {
 }
 
 #[test]
-fn test_first_after_minimal_accepts_red_head_after_moving_a_red_base_boundary() {
+fn test_first_after_minimal_needs_a_red_head_after_moving_a_red_base_boundary() {
     if fixture::isolated(
-        "run_passes_gate::test_first_after_minimal_accepts_red_head_after_moving_a_red_base_boundary",
+        "run_passes_gate::test_first_after_minimal_needs_a_red_head_after_moving_a_red_base_boundary",
     ) {
         return;
     }
-    let run = moved_boundary_with_red_base(&MINIMAL_TEST.replace("42", "43"));
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert!(!run.dir().join("base-proof.json").exists());
-    let output = run.dir().join("output/test-first");
-    assert!(output.join("run-a.log").is_file());
-    assert!(output.join("test.log").is_file());
-    let chain = run.chain();
-    let statement = &chain.last().unwrap().1;
-    assert_eq!(statement.predicate.step, "test-first");
-    assert_eq!(statement.predicate.result, StepResult::Pass);
-    assert!(
-        statement
-            .predicate
-            .evidence
-            .iter()
-            .all(|entry| entry.name != "base-proof")
-    );
-}
-
-#[test]
-fn test_first_after_minimal_refuses_green_head_after_moving_a_red_base_boundary() {
-    if fixture::isolated(
-        "run_passes_gate::test_first_after_minimal_refuses_green_head_after_moving_a_red_base_boundary",
-    ) {
-        return;
-    }
+    // A green head cannot be told from a red base.
     let run = moved_boundary_with_red_base(MINIMAL_TEST);
     let packet = run.call(&["done"]);
     assert_eq!(
@@ -938,6 +991,26 @@ fn test_first_after_minimal_refuses_green_head_after_moving_a_red_base_boundary(
     assert!(
         next.contains("fails at HEAD") && next.contains("green base"),
         "{packet}"
+    );
+    // A red head passes test-first without a base proof.
+    run.repo
+        .commit("tests/expected.rs", &MINIMAL_TEST.replace("42", "43"));
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(!run.dir().join("base-proof.json").exists());
+    let output = run.dir().join("output/test-first");
+    assert!(output.join("run-a.log").is_file());
+    assert!(output.join("test.log").is_file());
+    let chain = run.chain();
+    let statement = &chain.last().unwrap().1;
+    assert_eq!(statement.predicate.step, "test-first");
+    assert_eq!(statement.predicate.result, StepResult::Pass);
+    assert!(
+        statement
+            .predicate
+            .evidence
+            .iter()
+            .all(|entry| entry.name != "base-proof")
     );
 }
 
@@ -1012,6 +1085,16 @@ fn test_first_after_minimal_uses_the_saved_commit_when_scheduled_later() {
         return;
     }
     let run = delayed_test_first(|_| {});
+    // Rewritten history is refused, even when test-first runs later.
+    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    git(&run.repo.0, &["reset", "--soft", &run.base]);
+    run.commit_all();
+    let packet = run.call(&["done"]);
+    assert_eq!(
+        packet["refusal"]["message"], "HEAD no longer has the history checked at minimal.",
+        "{packet}"
+    );
+    git(&run.repo.0, &["reset", "--quiet", "--hard", &head]);
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "build", "{packet}");
     assert!(
@@ -1023,47 +1106,6 @@ fn test_first_after_minimal_uses_the_saved_commit_when_scheduled_later() {
             .evidence
             .iter()
             .any(|entry| entry.name == "base-proof")
-    );
-}
-
-#[test]
-fn test_first_after_minimal_refuses_rewritten_history_even_when_scheduled_later() {
-    if fixture::isolated(
-        "run_passes_gate::test_first_after_minimal_refuses_rewritten_history_even_when_scheduled_later",
-    ) {
-        return;
-    }
-    let run = delayed_test_first(|_| {});
-    git(&run.repo.0, &["reset", "--soft", &run.base]);
-    run.commit_all();
-    let packet = run.call(&["done"]);
-    assert_eq!(
-        packet["refusal"]["message"], "HEAD no longer has the history checked at minimal.",
-        "{packet}"
-    );
-}
-
-#[test]
-fn test_first_after_minimal_refuses_non_test_edits_after_that_step() {
-    if fixture::isolated(
-        "run_passes_gate::test_first_after_minimal_refuses_non_test_edits_after_that_step",
-    ) {
-        return;
-    }
-    let run = test_first_after_minimal(MINIMAL_TEST);
-    run.repo
-        .commit("src/lib.rs", "pub fn answer() -> u32 { 40 + 2 }\n");
-    let packet = run.call(&["done"]);
-    assert_eq!(
-        packet["refusal"]["message"],
-        "Files outside tests and this run's planning folder changed since minimal.",
-        "{packet}"
-    );
-    assert!(
-        packet["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("Ask the owner to restore")
     );
 }
 
@@ -1261,8 +1303,12 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
     ) {
         return;
     }
-    let run = wrong_frozen_test();
-    // Without the owner's confirmations, a frozen test change still refuses.
+    // The base allows a re-freeze through the harness's question prompt too.
+    let mut run = wrong_frozen_test_with_gates(json!({"promptRefreeze":"allowed"}));
+    let wrong = Snapshot::take(&run);
+
+    // On the core's confirmation page. Without the owner's confirmations, a frozen test
+    // change still refuses.
     let accept_first = run.serve(
         json!({"op":"confirm","kind":"refreeze-tests","reason":"The new assertion matches the plan."}),
     );
@@ -1287,6 +1333,28 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
     assert_eq!(
         other["decision"], "deny",
         "the config stays frozen: {other}"
+    );
+    // A weaker assertion also passes on the code that test-first froze, so it is refused.
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert!(synthetic_answer::answer() <= 42); }\n",
+    );
+    accept_test_change(&run, "assert!(synthetic_answer::answer() <= 42)");
+    let weak = run.call(&["done"]);
+    assert_eq!(weak["refusal"]["code"], "not-ready", "{weak}");
+    assert!(
+        weak["refusal"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("no longer show the missing behaviour")),
+        "{weak}"
+    );
+    assert_eq!(
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == "test-first")
+            .count(),
+        1,
+        "a refused re-freeze records no statement"
     );
     let fixed = WRONG_TEST.replace("41", "42");
     run.repo.commit("tests/expected.rs", &fixed);
@@ -1338,440 +1406,11 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
         )),
         "{text}"
     );
-}
 
-/// A builder's report that a frozen test is wrong asks the owner on the first try: no
-/// check runs, no try is spent, no dispatch repeats and nothing is unlocked.
-#[test]
-fn frozen_test_wrong_report_asks_the_owner_on_the_first_try() {
-    if fixture::isolated(
-        "run_passes_gate::frozen_test_wrong_report_asks_the_owner_on_the_first_try",
-    ) {
-        return;
-    }
-    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
-    let run = Run::behavior_change_open();
-    run.repo.commit("tests/expected.rs", WRONG_TEST);
-    // Before build, `text` on done is no report: test-first runs its check as always.
-    assert_eq!(
-        run.call(&["done", "--frozen-test-wrong", report])["step"],
-        "build"
-    );
-    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
-    assert_eq!(tries(&run), 0);
-
-    let asked = run.serve(json!({"op":"done","step":"build","text":report}));
-    assert_eq!(asked["questions"][0]["id"], "handover-build", "{asked}");
-    assert_eq!(asked["questions"][0]["options"], json!(["retry", "stop"]));
-    let text = asked["questions"][0]["text"].as_str().unwrap();
-    for part in [report, "allow a re-freeze", "Then reply `retry`"] {
-        assert!(text.contains(part), "{part}: {text}");
-    }
-    assert!(asked["dispatch"].is_null(), "{asked}");
-    assert_eq!(tries(&run), 0, "a report spends no try");
-    assert!(
-        !run.chain()
-            .iter()
-            .any(|(_, st)| st.predicate.step == "build"),
-        "a report records no statement"
-    );
-    // The run waits for the owner: the packet repeats no builder dispatch.
-    let packet = run.call(&["next"]);
-    assert!(packet["dispatch"].is_null(), "{packet}");
-    assert_eq!(packet["questions"][0]["id"], "handover-build", "{packet}");
-    let waiting = run.call(&["done"]);
-    assert_eq!(waiting["refusal"]["code"], "waiting-for-owner", "{waiting}");
-
-    // The report unlocks nothing; only the owner's re-freeze does.
-    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
-    let denied = run.serve(edit.clone());
-    assert_eq!(denied["decision"], "deny", "{denied}");
-    allow_test_change(&run);
-    let retried = run.call(&["answer", "handover-build", "retry"]);
-    assert!(retried["questions"].is_null(), "{retried}");
-    let allowed = run.serve(edit);
-    assert_eq!(allowed["decision"], "allow", "{allowed}");
-    // While a re-freeze is unlocked, the builder finishes it instead of reporting again.
-    let again = run.call(&["done", "--frozen-test-wrong", report]);
-    assert_eq!(again["refusal"]["code"], "refreeze-unlocked", "{again}");
-    assert_eq!(tries(&run), 0);
-}
-
-/// Saves the record of a failed `build` check at HEAD, as the build check writes it, so the
-/// builder's report names what failed.
-fn failed_at_build(run: &Run, frozen: &[&str], untouched: &[&str]) {
-    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
-    std::fs::write(
-        run.dir().join(adlc_packs::test_failure::FILE),
-        json!({"tree":tree,"frozen":frozen,"changed":[],"untouched":untouched}).to_string(),
-    )
-    .unwrap();
-}
-
-/// The run's decision record, as the core derives it from run state.
-fn decisions(run: &Run) -> Vec<Value> {
-    let st: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-    adlc_core::decision_record::build(&st)["decisions"]
-        .as_array()
-        .unwrap()
-        .clone()
-}
-
-#[test]
-fn report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words() {
-    if fixture::isolated(
-        "run_passes_gate::report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words",
-    ) {
-        return;
-    }
-    let report = "tests/report.rs fails on the base branch too; this change does not touch it.";
-    let run = Run::behavior_change_open();
-    run.repo.commit("tests/expected.rs", WRONG_TEST);
-    assert_eq!(run.call(&["done"])["step"], "build");
-    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
-    failed_at_build(&run, &[], &["report"]);
-
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
-    let question = &asked["questions"][0];
-    assert_eq!(question["id"], "handover-build", "{asked}");
-    assert_eq!(question["options"], json!(["retry", "stop"]));
-    let text = question["text"].as_str().unwrap();
-    for part in [
-        "failed in tests that this run did not freeze or change: `report`",
-        report,
-        "No answer skips a check",
-        "fix it on the base branch in a separate pull request",
-        "this machine or its setup",
-        "the decision record keeps your words",
-        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run",
-        "- `stop`: end the run. Start a new run once the fix is on the base branch.",
-    ] {
-        assert!(text.contains(part), "{part}: {text}");
-    }
-    for wrong in ["frozen test is wrong", "re-freeze"] {
-        assert!(!text.contains(wrong), "{wrong}: {text}");
-    }
-    assert!(asked["dispatch"].is_null(), "{asked}");
-    assert_eq!(tries(&run), 0, "a report spends no try");
-    // No answer but `retry` and `stop`: an answer never reads as accepting the failure.
-    for other in ["pre-existing", "environmental", "accept"] {
-        let refused = run.call(&["answer", "handover-build", other]);
-        assert!(refused["refusal"].is_object(), "{other}: {refused}");
-    }
-
-    // `retry` with the owner's reason: the record keeps their words.
-    let reason = "Pre-existing: it fails on the base branch; the machine is fixed now.";
-    let retried =
-        run.serve(json!({"op":"answer","question":"handover-build","text":"retry","reply":reason}));
-    assert!(retried["questions"].is_null(), "{retried}");
-    assert_eq!(retried["step"], "build", "{retried}");
-    let entry = decisions(&run).pop().unwrap();
-    assert_eq!(entry["id"], "handover-build", "{entry}");
-    assert_eq!(entry["kind"], "handover", "{entry}");
-    assert_eq!(entry["source"], "owner", "{entry}");
-    assert_eq!(entry["answer"], "retry", "{entry}");
-    assert_eq!(entry["reply"], reason, "{entry}");
-    // `retry` skips no check: build still runs its test command, and the frozen test fails.
-    let checked = run.call(&["done"]);
-    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
-    assert_eq!(tries(&run), 1, "{checked}");
-    assert!(
-        !run.chain()
-            .iter()
-            .any(|(_, st)| st.predicate.step == "build"),
-        "a retry records no build statement"
-    );
-
-    // `stop` ends the run.
-    failed_at_build(&run, &[], &["report"]);
-    run.call(&["done", "--frozen-test-wrong", report]);
-    let stopped = run.call(&["answer", "handover-build", "stop"]);
-    assert_eq!(run.state()["status"], "stopped", "{stopped}");
-    let entry = decisions(&run).pop().unwrap();
-    assert_eq!(entry["answer"], "stop", "{entry}");
-}
-
-#[test]
-fn report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head() {
-    if fixture::isolated(
-        "run_passes_gate::report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head",
-    ) {
-        return;
-    }
-    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
-    let run = Run::behavior_change_open();
-    run.repo.commit("tests/expected.rs", WRONG_TEST);
-    assert_eq!(run.call(&["done"])["step"], "build");
-    let ask = |run: &Run| {
-        let asked = run.call(&["done", "--frozen-test-wrong", report]);
-        let question = asked["questions"][0].clone();
-        assert_eq!(question["id"], "handover-build", "{asked}");
-        assert_eq!(question["options"], json!(["retry", "stop"]));
-        run.call(&["answer", "handover-build", "retry"]);
-        question["text"].as_str().unwrap().to_string()
-    };
-    // A frozen test failed too: the frozen-test question.
-    failed_at_build(&run, &["expected"], &["report"]);
-    assert!(ask(&run).contains("a frozen test is wrong"));
-    // A record of an older tree names nothing at HEAD.
-    failed_at_build(&run, &[], &["report"]);
-    run.repo
-        .commit("src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
-    let stale = ask(&run);
-    assert!(stale.contains("a frozen test is wrong"), "{stale}");
-    assert!(!stale.contains("did not freeze or change"), "{stale}");
-}
-
-#[test]
-fn report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it() {
-    if fixture::isolated(
-        "run_passes_gate::report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it",
-    ) {
-        return;
-    }
-    let report = "tests/report.rs fails on this machine; this change does not touch it.";
-    let run = Run::behavior_change_open();
-    run.repo.commit("tests/expected.rs", WRONG_TEST);
-    assert_eq!(run.call(&["done"])["step"], "build");
-    // The run folder's copy of the base test run, as `start` saves it from doctor's record.
-    let base_run = |run: &Run, failed: Value| {
-        std::fs::write(
-            run.dir().join("base-tests.json"),
-            json!({"schema":"adlc.base-tests/1","commit":"1".repeat(40),"tree":"2".repeat(40),
-                "command":"cargo test --no-fail-fast","outcome":"failed","exit":101,
-                "seconds":185,"failed":failed})
-            .to_string(),
-        )
-        .unwrap();
-    };
-    let ask = |run: &Run| {
-        failed_at_build(run, &[], &["report"]);
-        let asked = run.call(&["done", "--frozen-test-wrong", report]);
-        let question = asked["questions"][0].clone();
-        assert_eq!(question["id"], "handover-build", "{asked}");
-        assert_eq!(question["options"], json!(["retry", "stop"]));
-        run.call(&["answer", "handover-build", "retry"]);
-        let text = question["text"].as_str().unwrap().to_string();
-        assert!(text.contains("No answer skips a check"), "{text}");
-        text
-    };
-    let text = ask(&run);
-    assert!(
-        text.contains("No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor --run-base-tests` records one"),
-        "{text}"
-    );
-    base_run(&run, json!(["report", "other"]));
-    let text = ask(&run);
-    assert!(
-        text.contains("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s) failed in the same tests: `report`. They failed before the change."),
-        "{text}"
-    );
-    // The record only informs: after `retry`, build still runs its test command.
-    let checked = run.call(&["done"]);
-    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
-    assert!(
-        !run.chain()
-            .iter()
-            .any(|(_, st)| st.predicate.step == "build"),
-        "a base test run records no build statement"
-    );
-    base_run(&run, json!(["other"]));
-    let text = ask(&run);
-    assert!(text.contains("did not fail in `report`"), "{text}");
-}
-
-/// Saves the record of a failed `build` check at HEAD that names failed unit tests by kind.
-fn unit_tests_failed_at_build(run: &Run, frozen: &[&str], changed: &[&str], untouched: &[&str]) {
-    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
-    std::fs::write(
-        run.dir().join(adlc_packs::test_failure::FILE),
-        json!({"tree":tree,"frozen":[],"changed":[],"untouched":[],
-            "tests":{"frozen":frozen,"changed":changed,"untouched":untouched}})
-        .to_string(),
-    )
-    .unwrap();
-}
-
-#[test]
-fn report_asks_the_frozen_test_question_only_when_a_frozen_test_failed() {
-    if fixture::isolated(
-        "run_passes_gate::report_asks_the_frozen_test_question_only_when_a_frozen_test_failed",
-    ) {
-        return;
-    }
-    let report = "lock::tests::free fails under load; this change does not touch it.";
-    let run = Run::behavior_change_open();
-    run.repo.commit("tests/expected.rs", WRONG_TEST);
-    assert_eq!(run.call(&["done"])["step"], "build");
-    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
-
-    // A unit test outside the change failed again alone: the question names it by name,
-    // says it is outside the change and not frozen, and recommends retry.
-    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
-    let question = &asked["questions"][0];
-    assert_eq!(question["id"], "handover-build", "{asked}");
-    assert_eq!(question["options"], json!(["retry", "stop"]));
-    assert_eq!(question["recommended"], "retry", "{asked}");
-    assert!(
-        question["reason"]
-            .as_str()
-            .unwrap()
-            .contains("outside the change and not frozen"),
-        "{asked}"
-    );
-    let text = question["text"].as_str().unwrap();
-    for part in [
-        "failed in tests that this run did not freeze or change: `lock::tests::free`",
-        "They are outside the change and are not frozen tests.",
-        "runs them once more, alone, before it asks",
-        "No base test run is recorded for this run's base",
-        report,
-    ] {
-        assert!(text.contains(part), "{part}: {text}");
-    }
-    for wrong in ["frozen test is wrong", "re-freeze"] {
-        assert!(!text.contains(wrong), "{wrong}: {text}");
-    }
-    assert_eq!(tries(&run), 0, "a report spends no try");
-    run.call(&["answer", "handover-build", "retry"]);
-
-    // The base test run passed: the unit test did not fail on the run base.
-    std::fs::write(
-        run.dir().join("base-tests.json"),
-        json!({"schema":"adlc.base-tests/1","commit":"1".repeat(40),"tree":"2".repeat(40),
-            "command":"cargo test","outcome":"passed","exit":0,"seconds":65,"failed":[]})
-        .to_string(),
-    )
-    .unwrap();
-    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
-    let text = asked["questions"][0]["text"].as_str().unwrap();
-    assert!(
-        text.contains("passed, so these tests did not fail there."),
-        "{text}"
-    );
-    run.call(&["answer", "handover-build", "retry"]);
-
-    // Only the change's own tests failed: no question, the builder fixes them.
-    unit_tests_failed_at_build(&run, &[], &["plan::tests::mine"], &["lock::tests::free"]);
-    let refused = run.call(&["done", "--frozen-test-wrong", report]);
-    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-    let message = refused["refusal"]["message"].as_str().unwrap();
-    assert!(
-        message.contains("failed in no frozen test") && message.contains("`plan::tests::mine`"),
-        "{refused}"
-    );
-    assert!(refused["questions"].is_null(), "{refused}");
-    assert_eq!(tries(&run), 0, "a refused report spends no try");
-
-    // A frozen unit test failed: the frozen-test question, with no recommendation.
-    unit_tests_failed_at_build(&run, &["expected_mod::tests::answer"], &[], &[]);
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
-    let question = &asked["questions"][0];
-    assert!(
-        question["text"]
-            .as_str()
-            .unwrap()
-            .contains("a frozen test is wrong"),
-        "{asked}"
-    );
-    assert!(question["recommended"].is_null(), "{asked}");
-}
-
-/// The session that holds the run in these tests, as the CLI calls name it.
-const RUN_SESSION: &str = "cli";
-
-/// Marks the run as one whose harness reported Claude Code's native question prompt, as
-/// `start` records it from `capabilities.nativeQuestion`.
-fn with_native_prompt(run: &Run) {
-    let path = run.dir().join("state.json");
-    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    st["capabilities"]["nativeQuestion"] = json!(true);
-    std::fs::write(&path, st.to_string()).unwrap();
-}
-
-/// One Claude Code hook event for the run's session. Returns the hook's printed JSON, or
-/// `Null` when it printed nothing.
-fn claude_hook(run: &Run, event: &str, input: Value) -> Value {
-    use std::io::Write;
-    let mut child = run
-        .command()
-        .args(["hook", event])
-        .env("CLAUDE_PROJECT_DIR", &run.repo.0)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
-    let text = text.trim();
-    if text.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
-    }
-}
-
-fn ask_pre(call: &str, questions: &Value) -> Value {
-    json!({"session_id":RUN_SESSION,"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
-        "tool_use_id":call,"tool_input":{"questions":questions}})
-}
-
-/// The text that the PostToolUse hook gives the agent for the person's `answer`.
-fn ask_post(run: &Run, call: &str, questions: &Value, answer: &str) -> String {
-    ask_post_in(run, call, questions, answer, "default")
-}
-
-/// As [`ask_post`], from a session in Claude Code permission mode `mode`.
-fn ask_post_in(run: &Run, call: &str, questions: &Value, answer: &str, mode: &str) -> String {
-    let text = questions[0]["question"].as_str().unwrap();
-    let reply = claude_hook(
-        run,
-        "post-tool-use",
-        json!({"session_id":RUN_SESSION,"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
-            "permission_mode":mode,"tool_use_id":call,"tool_input":{"questions":questions},
-            "tool_response":{"questions":questions,"answers":{text: answer}}}),
-    );
-    reply["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{reply}"))
-        .to_string()
-}
-
-/// The agent's `refreeze` request, as the `adlc_next` MCP tool sends it to the core.
-fn ask_refreeze(run: &Run, files: Option<&[&str]>, reason: &str) -> Value {
-    let mut request = json!({"op":"confirm","kind":"refreeze-tests","reason":reason,"params":{}});
-    if let Some(files) = files {
-        request["params"]["files"] = json!(files);
-    }
-    run.serve_as(RUN_SESSION, request, &[])
-}
-
-/// A wrong frozen test at build, in a run whose harness has the native prompt.
-fn wrong_frozen_test_with_prompt(gates: Value) -> Run {
-    EXTRA_CONFIG.with(|extra| extra.borrow_mut().insert("humanGates".into(), gates));
-    let run = wrong_frozen_test();
-    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    // Through the harness's question prompt, which binds each answer to its request.
+    wrong.restore(&run);
     with_native_prompt(&run);
-    run
-}
-
-#[test]
-fn owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate() {
-    if fixture::isolated(
-        "run_passes_gate::owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate",
-    ) {
-        return;
-    }
-    let run = wrong_frozen_test_with_prompt(json!({"promptRefreeze":"allowed"}));
+    run.models = Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
     let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
     assert_eq!(unlock["ok"], true, "{unlock}");
     assert!(unlock.get("confirmPage").is_none(), "{unlock}");
@@ -1904,29 +1543,10 @@ fn owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate() {
         )),
         "{text}"
     );
-}
 
-#[test]
-fn refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen() {
-    if fixture::isolated(
-        "run_passes_gate::refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen",
-    ) {
-        return;
-    }
-    // Without the base's opt-in, a harness without a page cannot ask at all.
-    let run = wrong_frozen_test_with_prompt(json!({"promptApproval":"allowed"}));
-    let off = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
-    assert_eq!(off["refusal"]["code"], "refreeze-prompt-off", "{off}");
-    assert!(
-        off["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("humanGates.promptRefreeze"),
-        "{off}"
-    );
-
-    // With it, Refuse closes the request and the tests stay frozen.
-    let run = wrong_frozen_test_with_prompt(json!({"promptRefreeze":"allowed"}));
+    // Refuse closes the request and the tests stay frozen.
+    wrong.restore(&run);
+    with_native_prompt(&run);
     let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
     let questions = unlock["nativeQuestion"]["args"]["questions"].clone();
     claude_hook(&run, "pre-tool-use", ask_pre("call-1", &questions));
@@ -1964,36 +1584,405 @@ fn refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_
     assert_eq!(st["status"], "stopped", "{st}");
 }
 
+/// Saves the record of a failed `build` check at HEAD, as the build check writes it, so the
+/// builder's report names what failed.
+fn failed_at_build(run: &Run, frozen: &[&str], untouched: &[&str]) {
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(
+        run.dir().join(adlc_packs::test_failure::FILE),
+        json!({"tree":tree,"frozen":frozen,"changed":[],"untouched":untouched}).to_string(),
+    )
+    .unwrap();
+}
+
+/// The run's decision record, as the core derives it from run state.
+fn decisions(run: &Run) -> Vec<Value> {
+    let st: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
+    adlc_core::decision_record::build(&st)["decisions"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Saves the record of a failed `build` check at HEAD that names failed unit tests by kind.
+fn unit_tests_failed_at_build(run: &Run, frozen: &[&str], changed: &[&str], untouched: &[&str]) {
+    let tree = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    std::fs::write(
+        run.dir().join(adlc_packs::test_failure::FILE),
+        json!({"tree":tree,"frozen":[],"changed":[],"untouched":[],
+            "tests":{"frozen":frozen,"changed":changed,"untouched":untouched}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// The builder reports a failed test at build. A report that a frozen test is wrong asks
+/// the owner on the first try: no check runs, no try is spent, no dispatch repeats and
+/// nothing is unlocked. A report of other failures asks with words that fit the failure
+/// record; each part names what it checks. Each part starts from the same run at build.
 #[test]
-fn refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first() {
+fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     if fixture::isolated(
-        "run_passes_gate::refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first",
+        "run_passes_gate::report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure",
     ) {
         return;
     }
-    let run = wrong_frozen_test();
-    allow_test_change(&run);
-    // A weaker assertion also passes on the code that test-first froze.
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert!(synthetic_answer::answer() <= 42); }\n",
+    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    // Before build, `text` on done is no report: test-first runs its check as always.
+    assert_eq!(
+        run.call(&["done", "--frozen-test-wrong", report])["step"],
+        "build"
     );
-    accept_test_change(&run, "assert!(synthetic_answer::answer() <= 42)");
-    let refused = run.call(&["done"]);
-    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let at_build = Snapshot::take(&run);
+    {
+        let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
+        assert_eq!(tries(&run), 0);
+
+        let asked = run.serve(json!({"op":"done","step":"build","text":report}));
+        assert_eq!(asked["questions"][0]["id"], "handover-build", "{asked}");
+        assert_eq!(asked["questions"][0]["options"], json!(["retry", "stop"]));
+        let text = asked["questions"][0]["text"].as_str().unwrap();
+        for part in [report, "allow a re-freeze", "Then reply `retry`"] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(asked["dispatch"].is_null(), "{asked}");
+        assert_eq!(tries(&run), 0, "a report spends no try");
+        assert!(
+            !run.chain()
+                .iter()
+                .any(|(_, st)| st.predicate.step == "build"),
+            "a report records no statement"
+        );
+        // The run waits for the owner: the packet repeats no builder dispatch.
+        let packet = run.call(&["next"]);
+        assert!(packet["dispatch"].is_null(), "{packet}");
+        assert_eq!(packet["questions"][0]["id"], "handover-build", "{packet}");
+        let waiting = run.call(&["done"]);
+        assert_eq!(waiting["refusal"]["code"], "waiting-for-owner", "{waiting}");
+
+        // The report unlocks nothing; only the owner's re-freeze does.
+        let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
+        let denied = run.serve(edit.clone());
+        assert_eq!(denied["decision"], "deny", "{denied}");
+        allow_test_change(&run);
+        let retried = run.call(&["answer", "handover-build", "retry"]);
+        assert!(retried["questions"].is_null(), "{retried}");
+        let allowed = run.serve(edit);
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
+        // While a re-freeze is unlocked, the builder finishes it instead of reporting again.
+        let again = run.call(&["done", "--frozen-test-wrong", report]);
+        assert_eq!(again["refusal"]["code"], "refreeze-unlocked", "{again}");
+        assert_eq!(tries(&run), 0);
+    }
+    at_build.restore(&run);
+    let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
+    // The run folder's copy of the base test run, as `start` saves it from doctor's record.
+    let base_tests = run.dir().join("base-tests.json");
+    let base_run = |outcome: &str, seconds: u64, failed: Value| {
+        std::fs::write(
+            &base_tests,
+            json!({"schema":"adlc.base-tests/1","commit":"1".repeat(40),"tree":"2".repeat(40),
+                "command":"cargo test --no-fail-fast","outcome":outcome,
+                "exit":if outcome == "passed" { 0 } else { 101 },
+                "seconds":seconds,"failed":failed})
+            .to_string(),
+        )
+        .unwrap();
+    };
+
+    // Unit tests by kind. A unit test outside the change failed again alone: the question
+    // names it, says it is outside the change and not frozen, and recommends retry.
+    let report = "lock::tests::free fails under load; this change does not touch it.";
+    let spent = tries(&run);
+    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let question = &asked["questions"][0];
+    assert_eq!(question["id"], "handover-build", "{asked}");
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    assert_eq!(question["recommended"], "retry", "{asked}");
     assert!(
-        refused["refusal"]["message"]
+        question["reason"]
             .as_str()
-            .is_some_and(|text| text.contains("no longer show the missing behaviour")),
+            .unwrap()
+            .contains("outside the change and not frozen"),
+        "{asked}"
+    );
+    let text = question["text"].as_str().unwrap();
+    for part in [
+        "failed in tests that this run did not freeze or change: `lock::tests::free`",
+        "They are outside the change and are not frozen tests.",
+        "runs them once more, alone, before it asks",
+        "No base test run is recorded for this run's base",
+        report,
+    ] {
+        assert!(text.contains(part), "unit tests: {part}: {text}");
+    }
+    for wrong in ["frozen test is wrong", "re-freeze"] {
+        assert!(!text.contains(wrong), "unit tests: {wrong}: {text}");
+    }
+    assert_eq!(tries(&run), spent, "a report spends no try");
+    run.call(&["answer", "handover-build", "retry"]);
+    // The base test run passed: the unit test did not fail on the run base.
+    base_run("passed", 65, json!([]));
+    unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let text = asked["questions"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("passed, so these tests did not fail there."),
+        "{text}"
+    );
+    run.call(&["answer", "handover-build", "retry"]);
+    // Only the change's own tests failed: no question, the builder fixes them.
+    unit_tests_failed_at_build(&run, &[], &["plan::tests::mine"], &["lock::tests::free"]);
+    let refused = run.call(&["done", "--frozen-test-wrong", report]);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("failed in no frozen test") && message.contains("`plan::tests::mine`"),
         "{refused}"
     );
-    assert_eq!(
-        run.chain()
+    assert!(refused["questions"].is_null(), "{refused}");
+    assert_eq!(tries(&run), spent, "a refused report spends no try");
+    // A frozen unit test failed: the frozen-test question, with no recommendation.
+    unit_tests_failed_at_build(&run, &["expected_mod::tests::answer"], &[], &[]);
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let question = &asked["questions"][0];
+    assert!(
+        question["text"]
+            .as_str()
+            .unwrap()
+            .contains("a frozen test is wrong"),
+        "{asked}"
+    );
+    assert!(question["recommended"].is_null(), "{asked}");
+    run.call(&["answer", "handover-build", "retry"]);
+
+    // The question says whether the base test run failed the same tests.
+    std::fs::remove_file(&base_tests).unwrap();
+    let report = "tests/report.rs fails on this machine; this change does not touch it.";
+    let ask = |run: &Run, report: &str| {
+        failed_at_build(run, &[], &["report"]);
+        let asked = run.call(&["done", "--frozen-test-wrong", report]);
+        let question = asked["questions"][0].clone();
+        assert_eq!(question["id"], "handover-build", "{asked}");
+        assert_eq!(question["options"], json!(["retry", "stop"]));
+        run.call(&["answer", "handover-build", "retry"]);
+        let text = question["text"].as_str().unwrap().to_string();
+        assert!(text.contains("No answer skips a check"), "{text}");
+        text
+    };
+    let text = ask(&run, report);
+    assert!(
+        text.contains("No base test run is recorded for this run's base, so the core cannot say whether these tests failed before the change. `adlc-next doctor --run-base-tests` records one"),
+        "{text}"
+    );
+    base_run("failed", 185, json!(["report", "other"]));
+    let text = ask(&run, report);
+    assert!(
+        text.contains("The base test run before this run (`adlc-next doctor --run-base-tests`, on 111111111111, 3 min 5 s) failed in the same tests: `report`. They failed before the change."),
+        "{text}"
+    );
+    // The record only informs: after `retry`, build still runs its test command.
+    let checked = run.call(&["done"]);
+    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+    assert!(
+        !run.chain()
             .iter()
-            .filter(|(_, st)| st.predicate.step == "test-first")
-            .count(),
-        1,
-        "a refused re-freeze records no statement"
+            .any(|(_, st)| st.predicate.step == "build"),
+        "a base test run records no build statement"
+    );
+    base_run("failed", 185, json!(["other"]));
+    let text = ask(&run, report);
+    assert!(text.contains("did not fail in `report`"), "{text}");
+    std::fs::remove_file(&base_tests).unwrap();
+
+    // The frozen-test question stays unless only untouched tests failed at HEAD.
+    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
+    // A frozen test failed too: the frozen-test question.
+    let frozen_question = |run: &Run| {
+        let asked = run.call(&["done", "--frozen-test-wrong", report]);
+        let question = asked["questions"][0].clone();
+        assert_eq!(question["id"], "handover-build", "{asked}");
+        assert_eq!(question["options"], json!(["retry", "stop"]));
+        run.call(&["answer", "handover-build", "retry"]);
+        question["text"].as_str().unwrap().to_string()
+    };
+    failed_at_build(&run, &["expected"], &["report"]);
+    assert!(frozen_question(&run).contains("a frozen test is wrong"));
+    // A record of an older tree names nothing at HEAD.
+    failed_at_build(&run, &[], &["report"]);
+    let lib = std::fs::read_to_string(run.repo.0.join("src/lib.rs")).unwrap();
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
+    let stale = frozen_question(&run);
+    assert!(stale.contains("a frozen test is wrong"), "{stale}");
+    assert!(!stale.contains("did not freeze or change"), "{stale}");
+    run.repo.commit("src/lib.rs", &lib);
+
+    // Only tests outside the change failed: the words fit that, and `retry` and `stop` act.
+    let report = "tests/report.rs fails on the base branch too; this change does not touch it.";
+    let spent = tries(&run);
+    failed_at_build(&run, &[], &["report"]);
+    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let question = &asked["questions"][0];
+    assert_eq!(question["id"], "handover-build", "{asked}");
+    assert_eq!(question["options"], json!(["retry", "stop"]));
+    let text = question["text"].as_str().unwrap();
+    for part in [
+        "failed in tests that this run did not freeze or change: `report`",
+        report,
+        "No answer skips a check",
+        "fix it on the base branch in a separate pull request",
+        "this machine or its setup",
+        "the decision record keeps your words",
+        "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run",
+        "- `stop`: end the run. Start a new run once the fix is on the base branch.",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    for wrong in ["frozen test is wrong", "re-freeze"] {
+        assert!(!text.contains(wrong), "{wrong}: {text}");
+    }
+    assert!(asked["dispatch"].is_null(), "{asked}");
+    assert_eq!(tries(&run), spent, "a report spends no try");
+    // No answer but `retry` and `stop`: an answer never reads as accepting the failure.
+    for other in ["pre-existing", "environmental", "accept"] {
+        let refused = run.call(&["answer", "handover-build", other]);
+        assert!(refused["refusal"].is_object(), "{other}: {refused}");
+    }
+    // `retry` with the owner's reason: the record keeps their words.
+    let reason = "Pre-existing: it fails on the base branch; the machine is fixed now.";
+    let retried =
+        run.serve(json!({"op":"answer","question":"handover-build","text":"retry","reply":reason}));
+    assert!(retried["questions"].is_null(), "{retried}");
+    assert_eq!(retried["step"], "build", "{retried}");
+    let entry = decisions(&run).pop().unwrap();
+    assert_eq!(entry["id"], "handover-build", "{entry}");
+    assert_eq!(entry["kind"], "handover", "{entry}");
+    assert_eq!(entry["source"], "owner", "{entry}");
+    assert_eq!(entry["answer"], "retry", "{entry}");
+    assert_eq!(entry["reply"], reason, "{entry}");
+    // `retry` skips no check: build still runs its test command, and the frozen test fails.
+    let checked = run.call(&["done"]);
+    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+    assert_eq!(tries(&run), spent + 1, "{checked}");
+    assert!(
+        !run.chain()
+            .iter()
+            .any(|(_, st)| st.predicate.step == "build"),
+        "a retry records no build statement"
+    );
+    // `stop` ends the run.
+    failed_at_build(&run, &[], &["report"]);
+    run.call(&["done", "--frozen-test-wrong", report]);
+    let stopped = run.call(&["answer", "handover-build", "stop"]);
+    assert_eq!(run.state()["status"], "stopped", "{stopped}");
+    let entry = decisions(&run).pop().unwrap();
+    assert_eq!(entry["answer"], "stop", "{entry}");
+}
+
+/// The session that holds the run in these tests, as the CLI calls name it.
+const RUN_SESSION: &str = "cli";
+
+/// Marks the run as one whose harness reported Claude Code's native question prompt, as
+/// `start` records it from `capabilities.nativeQuestion`.
+fn with_native_prompt(run: &Run) {
+    let path = run.dir().join("state.json");
+    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    st["capabilities"]["nativeQuestion"] = json!(true);
+    std::fs::write(&path, st.to_string()).unwrap();
+}
+
+/// One Claude Code hook event for the run's session. Returns the hook's printed JSON, or
+/// `Null` when it printed nothing.
+fn claude_hook(run: &Run, event: &str, input: Value) -> Value {
+    use std::io::Write;
+    let mut child = run
+        .command()
+        .args(["hook", event])
+        .env("CLAUDE_PROJECT_DIR", &run.repo.0)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    if text.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
+    }
+}
+
+fn ask_pre(call: &str, questions: &Value) -> Value {
+    json!({"session_id":RUN_SESSION,"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
+        "tool_use_id":call,"tool_input":{"questions":questions}})
+}
+
+/// The text that the PostToolUse hook gives the agent for the person's `answer`.
+fn ask_post(run: &Run, call: &str, questions: &Value, answer: &str) -> String {
+    ask_post_in(run, call, questions, answer, "default")
+}
+
+/// As [`ask_post`], from a session in Claude Code permission mode `mode`.
+fn ask_post_in(run: &Run, call: &str, questions: &Value, answer: &str, mode: &str) -> String {
+    let text = questions[0]["question"].as_str().unwrap();
+    let reply = claude_hook(
+        run,
+        "post-tool-use",
+        json!({"session_id":RUN_SESSION,"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+            "permission_mode":mode,"tool_use_id":call,"tool_input":{"questions":questions},
+            "tool_response":{"questions":questions,"answers":{text: answer}}}),
+    );
+    reply["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"))
+        .to_string()
+}
+
+/// The agent's `refreeze` request, as the `adlc_next` MCP tool sends it to the core.
+fn ask_refreeze(run: &Run, files: Option<&[&str]>, reason: &str) -> Value {
+    let mut request = json!({"op":"confirm","kind":"refreeze-tests","reason":reason,"params":{}});
+    if let Some(files) = files {
+        request["params"]["files"] = json!(files);
+    }
+    run.serve_as(RUN_SESSION, request, &[])
+}
+
+/// A wrong frozen test at build, in a run whose base has the human gates `gates`.
+fn wrong_frozen_test_with_gates(gates: Value) -> Run {
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().insert("humanGates".into(), gates));
+    let run = wrong_frozen_test();
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run
+}
+
+#[test]
+fn refreeze_through_the_prompt_needs_the_base_opt_in() {
+    if fixture::isolated("run_passes_gate::refreeze_through_the_prompt_needs_the_base_opt_in") {
+        return;
+    }
+    // Without the base's opt-in, a harness without a page cannot ask at all.
+    let run = wrong_frozen_test_with_gates(json!({"promptApproval":"allowed"}));
+    with_native_prompt(&run);
+    let off = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
+    assert_eq!(off["refusal"]["code"], "refreeze-prompt-off", "{off}");
+    assert!(
+        off["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("humanGates.promptRefreeze"),
+        "{off}"
     );
 }
 
@@ -2067,72 +2056,6 @@ fn build_statement_records_frozen_tests_that_the_core_did_not_prove() {
             .iter()
             .all(|entry| entry.name != adlc_evidence::UNPROVEN_EVIDENCE)
     );
-}
-
-#[test]
-fn scoped_test_command_is_named_in_test_first_and_build_statements() {
-    if fixture::isolated(
-        "run_passes_gate::scoped_test_command_is_named_in_test_first_and_build_statements",
-    ) {
-        return;
-    }
-    let scope = json!({"paths":["src/**","tests/**"],"command":"cargo test --offline"});
-    let run = Run::open_with(
-        true,
-        json!({
-            "command":"cargo test --offline --no-such-flag", "scopes":[scope.clone()]
-        }),
-        Run::default_static_checks(),
-        |_| {},
-    );
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    let red = run.call(&["done"]);
-    assert_eq!(red["step"], "build", "{red}");
-    assert!(
-        red["notice"]
-            .as_str()
-            .unwrap()
-            .contains("Step `test-first` ran the scoped test command `cargo test --offline`."),
-        "{red}"
-    );
-    run.repo
-        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    let built = run.call(&["done"]);
-    assert_eq!(built["step"], "static-checks", "{built}");
-    assert!(
-        built["notice"]
-            .as_str()
-            .unwrap()
-            .contains("Step `build` ran the scoped test command `cargo test --offline`."),
-        "{built}"
-    );
-    let chain = run.chain();
-    for step in ["test-first", "build"] {
-        let statement = &chain
-            .iter()
-            .find(|(_, st)| st.predicate.step == step)
-            .unwrap()
-            .1;
-        assert_eq!(statement.predicate.evidence.len(), 1);
-        let entry = &statement.predicate.evidence[0];
-        assert_eq!(entry.name, "test-scope");
-        let digest = entry.digest.strip_prefix("sha256:").unwrap();
-        let raw = git(
-            &run.repo.0,
-            &[
-                "show",
-                &format!(
-                    "refs/adlc/evidence/{}/{}:sha256/{digest}",
-                    adlc_evidence::shard(&run.id),
-                    run.id
-                ),
-            ],
-        );
-        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), scope);
-    }
 }
 
 #[test]
@@ -2287,84 +2210,6 @@ fn static_checks_record_the_scope_selected_after_the_build_tree_changes() {
     assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), scope);
 }
 
-#[test]
-fn replaced_security_lint_is_named_and_its_command_is_stored() {
-    if fixture::isolated(
-        "run_passes_gate::replaced_security_lint_is_named_and_its_command_is_stored",
-    ) {
-        return;
-    }
-    let run = Run::open_with_static_checks(
-        true,
-        None,
-        json!({
-            "rust/format":"git --version",
-            "rust/clippy":"git --version",
-            "typescript/typecheck":"git --version",
-            "typescript/security-lint":"git --version"
-        }),
-    );
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    let failing = run.call(&["done"]);
-    assert_eq!(failing["step"], "build", "{failing}");
-    run.repo
-        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    run.repo
-        .commit("example.ts", "// Synthetic documentation example\n");
-    let built = run.call(&["done"]);
-    assert_eq!(built["step"], "static-checks", "{built}");
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(
-        reply["notice"]
-            .as_str()
-            .unwrap()
-            .contains("typescript/security-lint")
-    );
-    let chain = run.chain();
-    let statement = &chain
-        .iter()
-        .find(|(_, st)| st.predicate.step == "static-checks")
-        .unwrap()
-        .1;
-    assert_eq!(statement.predicate.result, StepResult::Pass);
-    assert_eq!(statement.predicate.evidence.len(), 4);
-    let entry = statement
-        .predicate
-        .evidence
-        .iter()
-        .find(|e| e.name == "replaced:typescript/security-lint")
-        .unwrap();
-    let digest = entry.digest.strip_prefix("sha256:").unwrap();
-    let raw = git(
-        &run.repo.0,
-        &[
-            "show",
-            &format!(
-                "refs/adlc/evidence/{}/{}:sha256/{digest}",
-                adlc_evidence::shard(&run.id),
-                run.id
-            ),
-        ],
-    );
-    let stored: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(
-        stored,
-        json!({"check":"typescript/security-lint","command":"git --version"})
-    );
-    use sha2::Digest;
-    assert_eq!(
-        format!(
-            "sha256:{}",
-            adlc_evidence::lower_hex(&sha2::Sha256::digest(raw.as_bytes()))
-        ),
-        entry.digest
-    );
-}
-
 fn replacement_run(static_checks: Value) -> Run {
     let run = Run::open_with_static_checks(true, None, static_checks);
     run.repo.commit(
@@ -2410,6 +2255,15 @@ fn assert_replacement_evidence(run: &Run, expected: Value) {
         assert_eq!(
             serde_json::from_str::<Value>(&raw).unwrap(),
             json!({"check":check,"command":command})
+        );
+        use sha2::Digest;
+        assert_eq!(
+            format!(
+                "sha256:{}",
+                adlc_evidence::lower_hex(&sha2::Sha256::digest(raw.as_bytes()))
+            ),
+            entry.digest,
+            "{check}"
         );
     }
 }
@@ -2484,9 +2338,13 @@ fn static_checks_reuse_the_shipped_check_that_ran_beside_build_and_name_its_time
     assert!(checks[0]["ms"].is_u64(), "{stored}");
 }
 
+/// Every replaced check is named and its command stored: a security lint, a command equal to
+/// the shipped one, and checks whose record the run forged empty.
 #[test]
-fn replacement_identical_to_shipped_command_is_named() {
-    if fixture::isolated("run_passes_gate::replacement_identical_to_shipped_command_is_named") {
+fn replaced_static_checks_are_named_and_their_commands_are_stored() {
+    if fixture::isolated(
+        "run_passes_gate::replaced_static_checks_are_named_and_their_commands_are_stored",
+    ) {
         return;
     }
     let shipped = adlc_packs::manifest::builtin()
@@ -2500,28 +2358,27 @@ fn replacement_identical_to_shipped_command_is_named() {
         .unwrap()
         .command
         .clone();
-    let overrides = json!({"rust/format":shipped,"rust/clippy":"git --version"});
+    let overrides = json!({
+        "rust/format":shipped,
+        "rust/clippy":"git --version",
+        "typescript/typecheck":"git --version",
+        "typescript/security-lint":"git --version"
+    });
     let run = replacement_run(overrides.clone());
+    run.repo
+        .commit("example.ts", "// Synthetic documentation example\n");
     assert_eq!(run.call(&["done"])["step"], "static-checks");
+    // A forged empty record of the checks that ran hides no replacement.
+    std::fs::write(run.dir().join("static-checks.json"), "[]").unwrap();
     let reply = run.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_replacement_evidence(&run, overrides);
-}
-
-#[test]
-fn forged_empty_static_check_record_does_not_hide_replacements() {
-    if fixture::isolated(
-        "run_passes_gate::forged_empty_static_check_record_does_not_hide_replacements",
-    ) {
-        return;
-    }
-    let overrides = json!({"rust/format":"git --version","rust/clippy":"git --version"});
-    let run = replacement_run(overrides.clone());
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    let folder = run.repo.0.join(format!(".git/adlc-next/runs/{}", run.id));
-    std::fs::write(folder.join("static-checks.json"), "[]").unwrap();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        reply["notice"]
+            .as_str()
+            .unwrap()
+            .contains("typescript/security-lint"),
+        "{reply}"
+    );
     assert_replacement_evidence(&run, overrides);
 }
 
@@ -2612,16 +2469,38 @@ fn detached_writer_cannot_hide_static_check_replacements() {
     assert_replacement_evidence(&run, overrides);
 }
 
+/// The git starts of one traced `done`, as `(argv, event)` pairs in order.
+fn trace_events(trace: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The number of git starts in `events` whose arguments match `args`.
+fn starts(events: &[Value], args: impl Fn(&[Value]) -> bool) -> usize {
+    events
+        .iter()
+        .filter(|event| event["event"] == "start")
+        .filter(|event| args(event["argv"].as_array().unwrap()))
+        .count()
+}
+
+/// The git work of a checked `done`, as GIT_TRACE2 shows it: what it reads once, how often
+/// it checks the tree, and what it does before and after the person's check command.
 #[test]
-fn done_reads_each_statement_object_once() {
-    if fixture::isolated("run_passes_gate::done_reads_each_statement_object_once") {
+fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
+    if fixture::isolated(
+        "run_passes_gate::checked_done_reads_once_and_runs_the_check_without_live_batches",
+    ) {
         return;
     }
     let run = Run::build_open();
     let chain = run.chain();
     assert!(!chain.is_empty());
     let expected = fixture::chain_objects(&run.repo.0, &chain);
-    let trace = run.repo.0.join(".git/object-reads.jsonl");
+    let trace = run.repo.0.join(".git/build-done.jsonl");
     // The machine-wide lock lives in TMPDIR. A parallel test that holds it makes
     // the check wait and start again, which is one more read phase. A private
     // TMPDIR keeps this count free of other tests.
@@ -2633,120 +2512,29 @@ fn done_reads_each_statement_object_once() {
             ("TMPDIR", temp.as_os_str()),
         ],
     );
+    assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "static-checks", "{reply}");
     // State checks, step setup and recording are separated by command boundaries.
     // Immutable raw bytes survive those boundaries: each statement object is
     // still requested exactly once across the whole request, not once per batch.
     fixture::assert_batch_trace_phases(&trace, &expected, 3);
-}
-
-#[test]
-#[should_panic(expected = "repeated batch request")]
-fn batch_trace_rejects_duplicate_requests_within_a_phase() {
-    let repo = Repo::new();
-    let trace = repo.0.join("duplicate.jsonl");
-    let oid = "a".repeat(40);
-    let event = json!({"event":"adlc_batch_request", "oid":oid});
-    std::fs::write(&trace, format!("{event}\n{event}\n")).unwrap();
-    fixture::assert_batch_trace_phases(&trace, &[oid], 1);
-}
-
-#[test]
-fn done_discovers_the_repository_once() {
-    if fixture::isolated("run_passes_gate::done_discovers_the_repository_once") {
-        return;
-    }
-    let run = Run::build_open();
-    let trace = run.repo.0.join(".git/discovery.jsonl");
-    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
-    assert_eq!(reply["step"], "static-checks", "{reply}");
-    let discoveries = std::fs::read_to_string(trace)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|event| event["event"] == "start")
-        .filter(|event| {
-            event["argv"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|arg| arg == "--show-toplevel")
-        })
-        .count();
-    assert_eq!(discoveries, 1, "one done must discover the repository once");
-}
-
-#[test]
-fn checked_done_checks_the_clean_tree_twice() {
-    if fixture::isolated("run_passes_gate::checked_done_checks_the_clean_tree_twice") {
-        return;
-    }
-    let run = Run::build_open();
-    for (index, next) in [json!("static-checks"), Value::Null]
-        .into_iter()
-        .enumerate()
-    {
-        let trace = run.repo.0.join(format!(".git/clean-count-{index}.jsonl"));
-        let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["step"], next, "{reply}");
-        let count = std::fs::read_to_string(trace)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|event| event["event"] == "start")
-            .filter(|event| {
-                event["argv"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|arg| arg == "status")
-            })
-            .count();
-        assert_eq!(
-            count, 2,
-            "one checked done needs only the pre-check and post-check status reads"
-        );
-    }
-}
-
-#[test]
-fn done_reads_publication_settings_once() {
-    if fixture::isolated("run_passes_gate::done_reads_publication_settings_once") {
-        return;
-    }
-    let run = Run::build_open();
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    let trace = run.repo.0.join(".git/publisher-count.jsonl");
-    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(reply["step"].is_null(), "{reply}");
-    let count = std::fs::read_to_string(trace)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|event| event["event"] == "start")
-        .filter(|event| {
-            let args = event["argv"].as_array().unwrap();
-            args.iter().any(|arg| arg == "config") && args.iter().any(|arg| arg == "--list")
-        })
-        .count();
-    assert_eq!(count, 1, "one request must read publication settings once");
-}
-
-#[test]
-fn done_closes_batches_before_check_commands() {
-    if fixture::isolated("run_passes_gate::done_closes_batches_before_check_commands") {
-        return;
-    }
-    let run = Run::build_open();
-    let trace = run.repo.0.join(".git/check-command-boundary.jsonl");
-    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
-    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let events = trace_events(&trace);
+    assert_eq!(
+        starts(&events, |args| args
+            .iter()
+            .any(|arg| arg == "--show-toplevel")),
+        1,
+        "one done must discover the repository once"
+    );
+    assert_eq!(
+        starts(&events, |args| args.iter().any(|arg| arg == "status")),
+        2,
+        "build: one checked done needs only the pre-check and post-check status reads"
+    );
+    // A person's check command never inherits a live batch.
     let mut open = 0;
     let mut commands = 0;
-    for line in std::fs::read_to_string(trace).unwrap().lines() {
-        let event: Value = serde_json::from_str(line).unwrap();
+    for event in &events {
         if event["event"] == "adlc_batch_closed" {
             open -= 1;
         }
@@ -2772,22 +2560,7 @@ fn done_closes_batches_before_check_commands() {
     }
     assert!(commands > 0);
     assert_eq!(open, 0);
-}
-
-#[test]
-fn done_builds_its_first_publisher_after_the_check() {
-    if fixture::isolated("run_passes_gate::done_builds_its_first_publisher_after_the_check") {
-        return;
-    }
-    let run = Run::build_open();
-    let trace = run.repo.0.join(".git/publisher-order.jsonl");
-    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
-    assert_eq!(reply["step"], "static-checks", "{reply}");
-    let events: Vec<Value> = std::fs::read_to_string(trace)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    // Publication settings are read after the person's check.
     let checked = events
         .iter()
         .position(|e| e["event"] == "adlc_check_finished")
@@ -2800,37 +2573,293 @@ fn done_builds_its_first_publisher_after_the_check() {
         publisher > checked,
         "publication settings must be read after the person's check"
     );
+
+    let trace = run.repo.0.join(".git/static-checks-done.jsonl");
+    let reply = run.call_with_env(&["done"], Some(("GIT_TRACE2_EVENT", trace.as_os_str())));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    let events = trace_events(&trace);
+    assert_eq!(
+        starts(&events, |args| args.iter().any(|arg| arg == "status")),
+        2,
+        "static-checks: one checked done needs only the pre-check and post-check status reads"
+    );
+    assert_eq!(
+        starts(&events, |args| {
+            args.iter().any(|arg| arg == "config") && args.iter().any(|arg| arg == "--list")
+        }),
+        1,
+        "one request must read publication settings once"
+    );
 }
 
 #[test]
-fn index_flags_cannot_hide_tracked_edits() {
-    if fixture::isolated("run_passes_gate::index_flags_cannot_hide_tracked_edits") {
+#[should_panic(expected = "repeated batch request")]
+fn batch_trace_rejects_duplicate_requests_within_a_phase() {
+    let repo = Repo::new();
+    let trace = repo.0.join("duplicate.jsonl");
+    let oid = "a".repeat(40);
+    let event = json!({"event":"adlc_batch_request", "oid":oid});
+    std::fs::write(&trace, format!("{event}\n{event}\n")).unwrap();
+    fixture::assert_batch_trace_phases(&trace, &[oid], 1);
+}
+
+/// Each kind of uncommitted change refuses `done`, writes no statement and keeps the step
+/// open. One documentation run goes through them in turn and cleans up after each.
+#[test]
+fn uncommitted_changes_refuse_done_and_write_no_statement() {
+    if fixture::isolated("run_passes_gate::uncommitted_changes_refuse_done_and_write_no_statement")
+    {
         return;
     }
-    for flag in ["--skip-worktree", "--assume-unchanged"] {
-        let run = Run::build_open();
-        let before = run.chain();
-        git(&run.repo.0, &["update-index", flag, "guide.md"]);
-        std::fs::write(run.repo.0.join("guide.md"), "Hidden edit\n").unwrap();
-        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    let run = Run::build_open();
+    let before = run.chain();
+    let refused = |case: &str, step: &str| -> Value {
         let reply = run.call(&["done"]);
         assert_eq!(
             reply["refusal"]["code"], "uncommitted-changes",
-            "{flag}: {reply}"
+            "{case}: {reply}"
         );
+        assert_eq!(run.call(&["next"])["step"], step, "{case}");
+        reply
+    };
+
+    // A changed tracked file.
+    std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted documentation\n").unwrap();
+    let reply = refused("tracked edit", "build");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("guide.md"),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Commit or remove these changes, then retry done."
+    );
+    assert_eq!(run.chain(), before);
+    git(&run.repo.0, &["checkout", "--", "guide.md"]);
+
+    // An untracked file.
+    std::fs::write(run.repo.0.join("untracked.md"), "# Untracked\n").unwrap();
+    let reply = refused("untracked file", "build");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("untracked.md"),
+        "{reply}"
+    );
+    assert_eq!(run.chain(), before);
+    std::fs::remove_file(run.repo.0.join("untracked.md")).unwrap();
+
+    // The list names run notes too, and shows at most four paths.
+    let note = format!(".adlc/changes/{}/notes.md", run.id);
+    std::fs::write(run.repo.0.join(&note), "Uncommitted run note\n").unwrap();
+    for i in 0..6 {
+        std::fs::write(run.repo.0.join(format!("dirty-{i}.md")), "Untracked\n").unwrap();
+    }
+    let reply = refused("many paths", "build");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains(&note), "{message}");
+    for i in 0..4 {
+        assert!(message.contains(&format!("dirty-{i}.md")), "{message}");
+    }
+    assert!(!message.contains("dirty-4.md"), "{message}");
+    assert!(!message.contains("dirty-5.md"), "{message}");
+    assert!(message.contains("+2 more"), "{message}");
+    assert_eq!(run.chain(), before);
+    std::fs::remove_file(run.repo.0.join(&note)).unwrap();
+    for i in 0..6 {
+        std::fs::remove_file(run.repo.0.join(format!("dirty-{i}.md"))).unwrap();
+    }
+
+    // An index flag cannot hide a tracked edit.
+    for (flag, undo) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&run.repo.0, &["update-index", flag, "guide.md"]);
+        std::fs::write(run.repo.0.join("guide.md"), "Hidden edit\n").unwrap();
+        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+        let reply = refused(flag, "build");
         assert!(
             reply["refusal"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("guide.md")
+                .contains("guide.md"),
+            "{flag}: {reply}"
         );
         assert_eq!(
             reply["refusal"]["next"],
             "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then retry done."
         );
         assert_eq!(run.chain(), before);
-        assert_eq!(run.call(&["next"])["step"], "build");
+        git(&run.repo.0, &["update-index", undo, "guide.md"]);
+        git(&run.repo.0, &["checkout", "--", "guide.md"]);
     }
+
+    // A retry after the commit records the pass.
+    std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted change\n").unwrap();
+    refused("retry", "build");
+    assert_eq!(run.chain(), before);
+    run.commit_all();
+    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let chain = run.chain();
+    assert_eq!(chain.len(), before.len() + 1);
+    let last = &chain.last().unwrap().1;
+    assert_eq!(last.predicate.step, "build");
+    assert_eq!(last.predicate.result, StepResult::Pass);
+    assert_eq!(last.subject[0].digest.git_commit, head);
+
+    // A dirty submodule that the config tells git status to ignore.
+    let before = run.chain();
+    let source = Repo::new();
+    git(
+        &run.repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--",
+            source.0.to_str().unwrap(),
+            "module",
+        ],
+    );
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-am",
+            "Synthetic submodule",
+        ],
+    );
+    git(&run.repo.0, &["config", "submodule.module.ignore", "all"]);
+    std::fs::write(run.repo.0.join("module/base.txt"), "Dirty submodule\n").unwrap();
+    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    let reply = refused("ignored submodule", "static-checks");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("module"),
+        "{reply}"
+    );
+    assert_eq!(run.chain(), before);
+    std::fs::write(run.repo.0.join("module/base.txt"), "base\n").unwrap();
+
+    // A risky change that was committed and then undone in the work tree cannot close.
+    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+    run.repo.commit(".github/workflows/ci.yml", "run: true\n");
+    std::fs::remove_file(run.repo.0.join(".github/workflows/ci.yml")).unwrap();
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(".github/workflows/ci.yml"),
+        "{reply}"
+    );
+    assert_eq!(run.chain(), before);
+    assert_eq!(run.call(&["status"])["finished"], false);
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| !matches!(st.predicate.step.as_str(), "certificate" | "minimal"))
+    );
+}
+
+/// A refused `done` whose statement could not be written or published keeps the step open,
+/// and a retry after the fix records each statement once.
+#[test]
+fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
+    if fixture::isolated(
+        "run_passes_gate::evidence_failures_keep_the_step_open_until_a_retry_records_it_once",
+    ) {
+        return;
+    }
+    let run = Run::build_open();
+    let signing_key = |path: &std::path::Path| {
+        git(
+            &run.repo.0,
+            &["config", "user.signingkey", path.to_str().unwrap()],
+        );
+    };
+
+    // HEAD on another branch than the run's.
+    git(&run.repo.0, &["checkout", "-q", "-b", "other"]);
+    run.repo.commit("other.md", "# Other change\n");
+    let reply = run.call(&["--run", &run.id, "done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(
+        reply["refusal"]["next"],
+        "Check out change, then retry done."
+    );
+    assert_eq!(run.chain().len(), 1);
+    assert_eq!(run.call(&["--run", &run.id, "next"])["step"], "build");
+    git(&run.repo.0, &["checkout", "-q", "change"]);
+
+    // A signing key that does not exist: the step cannot finish without its statement.
+    signing_key(&run.repo.0.join("absent-key"));
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(run.call(&["next"])["step"], "build");
+    assert_eq!(run.chain().len(), 1);
+    assert_eq!(run.chain()[0].1.predicate.step, "plan-approval");
+    signing_key(&run.repo.0.join(".git/synthetic-signing-key"));
+
+    // A push that fails: the retry publishes the same statement and writes no second one.
+    let missing = run.repo.0.join("missing.git");
+    run.push_to(&missing);
+    for _ in 0..2 {
+        let reply = run.call(&["done"]);
+        assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+        assert!(!reply["refusal"]["next"].as_str().unwrap().is_empty());
+        assert_eq!(run.call(&["next"])["step"], "build");
+        assert_eq!(run.chain().len(), 2);
+    }
+    let tip = run.chain().last().unwrap().0.clone();
+    run.push_to(&run.remote);
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_eq!(run.chain().last().unwrap().0, tip);
+    assert_eq!(
+        git(
+            &run.remote,
+            &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
+        ),
+        tip
+    );
+
+    // The certificate cannot be signed: the last step stays open.
+    // Stage the checked result, but not its closing statement. Publication is
+    // now batched after closing, so a push failure would already retain both.
+    let mut checked = run.chain().last().unwrap().1.clone();
+    checked.predicate.step = "static-checks".into();
+    let tip =
+        adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
+            .unwrap();
+    signing_key(&run.repo.0.join("absent-key"));
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    assert_eq!(run.call(&["next"])["step"], "static-checks");
+    assert_eq!(run.call(&["status"])["finished"], false);
+    assert_eq!(run.chain().last().unwrap().0, tip);
+    signing_key(&run.repo.0.join(".git/synthetic-signing-key"));
+    assert_eq!(run.call(&["done"])["ok"], true);
+    assert_eq!(
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == "static-checks")
+            .count(),
+        1
+    );
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
 }
 
 #[test]
@@ -2955,116 +2984,71 @@ fn sparse_checkout_run_finishes_with_an_absent_index_entry() {
     assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
 }
 
+/// A test command that would clean a dirty tree does not run, and a test command that dirties
+/// the tree or moves HEAD writes no statement. The test command is `.git/check.sh`, which
+/// each case writes. Each case starts from the same run at build.
 #[test]
-fn ignored_dirty_submodule_refuses_done() {
-    if fixture::isolated("run_passes_gate::ignored_dirty_submodule_refuses_done") {
+fn check_that_touches_the_tree_writes_no_statement() {
+    if fixture::isolated("run_passes_gate::check_that_touches_the_tree_writes_no_statement") {
         return;
     }
-    let source = Repo::new();
-    let run = Run::build_open();
-    git(
-        &run.repo.0,
-        &[
-            "-c",
-            "protocol.file.allow=always",
-            "submodule",
-            "add",
-            "--",
-            source.0.to_str().unwrap(),
-            "module",
-        ],
-    );
-    git(
-        &run.repo.0,
-        &[
-            "commit",
-            "--quiet",
-            "--no-gpg-sign",
-            "-am",
-            "Synthetic submodule",
-        ],
-    );
-    git(&run.repo.0, &["config", "submodule.module.ignore", "all"]);
-    std::fs::write(run.repo.0.join("module/base.txt"), "Dirty submodule\n").unwrap();
-    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+    let run = Run::open_with_command(false, Some("sh .git/check.sh"));
+    let at_build = Snapshot::take(&run);
     let before = run.chain();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("module")
-    );
-    assert_eq!(run.chain(), before);
-    assert_eq!(run.call(&["next"])["step"], "build");
-}
+    let check = |script: &str| std::fs::write(run.repo.0.join(".git/check.sh"), script).unwrap();
+    let refused = |case: &str| -> Value {
+        let reply = run.call(&["done"]);
+        assert_eq!(
+            reply["refusal"]["code"], "uncommitted-changes",
+            "{case}: {reply}"
+        );
+        assert_eq!(run.chain(), before, "{case}");
+        reply
+    };
 
-#[test]
-fn dirty_tree_does_not_run_a_check_that_would_clean_it() {
-    if fixture::isolated("run_passes_gate::dirty_tree_does_not_run_a_check_that_would_clean_it") {
-        return;
-    }
-    let run = Run::open_with_command(false, Some("git restore --worktree guide.md"));
-    let before = run.chain();
+    // A dirty tree refuses before the check that would clean it runs.
+    check("git restore --worktree guide.md\n");
     std::fs::write(run.repo.0.join("guide.md"), "Do not erase this edit\n").unwrap();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    refused("dirty tree");
     assert_eq!(
         std::fs::read_to_string(run.repo.0.join("guide.md")).unwrap(),
         "Do not erase this edit\n"
     );
-    assert_eq!(run.chain(), before);
     assert_eq!(run.call(&["next"])["step"], "build");
-}
 
-#[test]
-fn check_that_dirties_the_tree_writes_no_statement() {
-    if fixture::isolated("run_passes_gate::check_that_dirties_the_tree_writes_no_statement") {
-        return;
-    }
-    let run = Run::open_with_command(false, Some("git apply .git/dirty.patch"));
+    // A check that dirties the tree.
+    at_build.restore(&run);
+    check("git apply .git/dirty.patch\n");
     std::fs::write(run.repo.0.join(".git/dirty.patch"), "diff --git a/guide.md b/guide.md\n--- a/guide.md\n+++ b/guide.md\n@@ -1 +1 @@\n-# Synthetic guide\n+# Changed by check\n").unwrap();
-    let before = run.chain();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    let reply = refused("check dirties the tree");
     assert!(
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("guide.md")
+            .contains("guide.md"),
+        "{reply}"
     );
     assert_eq!(
         std::fs::read_to_string(run.repo.0.join("guide.md")).unwrap(),
         "# Changed by check\n"
     );
-    assert_eq!(run.chain(), before);
-}
 
-#[test]
-fn check_that_changes_head_writes_no_statement() {
-    if fixture::isolated("run_passes_gate::check_that_changes_head_writes_no_statement") {
-        return;
-    }
-    let run = Run::open_with_command(
-        false,
-        Some(
-            "git -c core.hooksPath=.git/no-hooks commit --allow-empty --no-gpg-sign -m Synthetic-check-change",
-        ),
+    // A check that moves HEAD.
+    at_build.restore(&run);
+    check(
+        "git -c core.hooksPath=.git/no-hooks commit --allow-empty --no-gpg-sign -m Synthetic-check-change\n",
     );
-    let before = run.chain();
     let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    let reply = refused("check moves HEAD");
     assert!(
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("HEAD")
+            .contains("HEAD"),
+        "{reply}"
     );
     assert!(!reply["refusal"]["next"].as_str().unwrap().is_empty());
     assert_ne!(git(&run.repo.0, &["rev-parse", "HEAD"]), head);
-    assert_eq!(run.chain(), before);
     assert_eq!(run.call(&["next"])["step"], "build");
 }
 
@@ -3076,6 +3060,68 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
         return;
     }
     let run = Run::build_open();
+    let at_build = Snapshot::take(&run);
+
+    // A late ownership change asks a person, without a second opinion.
+    std::fs::create_dir_all(run.repo.0.join(".github")).unwrap();
+    run.repo
+        .commit(".github/CODEOWNERS", "* @example/synthetic-owners\n");
+    let late = run.call(&["done"]);
+    // The earlier approval did not cover the ownership change, so a person approves again.
+    assert_eq!(late["step"], "plan-approval", "{late}");
+    let question = late["questions"][0]["text"].as_str().unwrap_or_default();
+    assert!(
+        question.contains("`ownership-change`: `.github/CODEOWNERS`"),
+        "{late}"
+    );
+    assert!(!question.contains("`trust-root-change`"), "{late}");
+    let why = question
+        .split("#### Why a person decides")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Why a person decides block: {late}"));
+    for part in [
+        "`ownership-change`",
+        "`ownershipChange` needs a person",
+        "The second opinion does not run",
+        "`humanGates.gates.ownershipChange`",
+        "`signals.trust-root-change.paths`",
+        "`.adlc/config.json`",
+    ] {
+        assert!(why.contains(part), "{part}: {late}");
+    }
+    support::signing::approve_signal_plan(&run.repo.0, &run.id);
+    let approval = run
+        .chain()
+        .into_iter()
+        .rfind(|(_, st)| st.predicate.step == "plan-approval")
+        .unwrap()
+        .1;
+    assert!(
+        approval
+            .predicate
+            .signals
+            .iter()
+            .any(|id| id == "ownership-change"),
+        "{:?}",
+        approval.predicate.signals
+    );
+    // A person approved; the schedule holds no second opinion for an ownership-only run.
+    let steps = step_ids(&run);
+    assert!(
+        steps.iter().any(|step| step == "plan-approval"),
+        "{steps:?}"
+    );
+    assert!(
+        !steps.iter().any(|step| step == "second-opinion"),
+        "{steps:?}"
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert_ne!(packet["step"], "plan-approval", "{packet}");
+    assert_ne!(packet["step"], "second-opinion", "{packet}");
+
+    // A late trust-root change reopens approval and adds a second opinion.
+    at_build.restore(&run);
     std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
     run.repo.commit(
         ".github/workflows/README.md",
@@ -3151,72 +3197,6 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-}
-
-#[test]
-fn late_codeowners_change_asks_a_person_without_a_second_opinion() {
-    if fixture::isolated(
-        "run_passes_gate::late_codeowners_change_asks_a_person_without_a_second_opinion",
-    ) {
-        return;
-    }
-    let run = Run::build_open();
-    std::fs::create_dir_all(run.repo.0.join(".github")).unwrap();
-    run.repo
-        .commit(".github/CODEOWNERS", "* @example/synthetic-owners\n");
-    let late = run.call(&["done"]);
-    // The earlier approval did not cover the ownership change, so a person approves again.
-    assert_eq!(late["step"], "plan-approval", "{late}");
-    let question = late["questions"][0]["text"].as_str().unwrap_or_default();
-    assert!(
-        question.contains("`ownership-change`: `.github/CODEOWNERS`"),
-        "{late}"
-    );
-    assert!(!question.contains("`trust-root-change`"), "{late}");
-    let why = question
-        .split("#### Why a person decides")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no Why a person decides block: {late}"));
-    for part in [
-        "`ownership-change`",
-        "`ownershipChange` needs a person",
-        "The second opinion does not run",
-        "`humanGates.gates.ownershipChange`",
-        "`signals.trust-root-change.paths`",
-        "`.adlc/config.json`",
-    ] {
-        assert!(why.contains(part), "{part}: {late}");
-    }
-    support::signing::approve_signal_plan(&run.repo.0, &run.id);
-    let approval = run
-        .chain()
-        .into_iter()
-        .rfind(|(_, st)| st.predicate.step == "plan-approval")
-        .unwrap()
-        .1;
-    assert!(
-        approval
-            .predicate
-            .signals
-            .iter()
-            .any(|id| id == "ownership-change"),
-        "{:?}",
-        approval.predicate.signals
-    );
-    // A person approved; the schedule holds no second opinion for an ownership-only run.
-    let steps = step_ids(&run);
-    assert!(
-        steps.iter().any(|step| step == "plan-approval"),
-        "{steps:?}"
-    );
-    assert!(
-        !steps.iter().any(|step| step == "second-opinion"),
-        "{steps:?}"
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert_ne!(packet["step"], "plan-approval", "{packet}");
-    assert_ne!(packet["step"], "second-opinion", "{packet}");
 }
 
 /// Checks that HEAD is the core's decision record commit, which changes only the record, and
@@ -3310,16 +3290,8 @@ fn real_run_passes_verify_in_enforce_mode() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("Pass"));
-}
 
-#[test]
-fn deleting_a_statement_fails_verify() {
-    if fixture::isolated("run_passes_gate::deleting_a_statement_fails_verify") {
-        return;
-    }
-    let run = Run::build_open();
-    run.finish(false);
-    let chain = run.chain();
+    // Deleting a statement fails verify.
     let removed = chain
         .iter()
         .position(|(_, st)| st.predicate.step == "build")
@@ -3394,227 +3366,34 @@ fn deleting_a_statement_fails_verify() {
 }
 
 #[test]
-fn push_failure_refuses_done_and_retry_does_not_duplicate() {
-    if fixture::isolated("run_passes_gate::push_failure_refuses_done_and_retry_does_not_duplicate")
-    {
-        return;
-    }
-    let run = Run::build_open();
-    let missing = run.repo.0.join("missing.git");
-    git(
-        &run.repo.0,
-        &[
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            missing.to_str().unwrap(),
-        ],
-    );
-    for _ in 0..2 {
-        let reply = run.call(&["done"]);
-        assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-        assert!(!reply["refusal"]["next"].as_str().unwrap().is_empty());
-        assert_eq!(run.call(&["next"])["step"], "build");
-        assert_eq!(run.chain().len(), 2);
-    }
-    let tip = run.chain().last().unwrap().0.clone();
-    git(
-        &run.repo.0,
-        &[
-            "remote",
-            "set-url",
-            "--push",
-            "origin",
-            run.remote.to_str().unwrap(),
-        ],
-    );
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    assert_eq!(run.chain().last().unwrap().0, tip);
-    assert_eq!(
-        git(
-            &run.remote,
-            &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
-        ),
-        tip
-    );
-}
-
-#[test]
-fn dirty_tree_refuses_done_and_writes_no_statement() {
-    if fixture::isolated("run_passes_gate::dirty_tree_refuses_done_and_writes_no_statement") {
-        return;
-    }
-    let run = Run::build_open();
-    let before = run.chain();
-    std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted documentation\n").unwrap();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("guide.md")
-    );
-    assert_eq!(
-        reply["refusal"]["next"],
-        "Commit or remove these changes, then retry done."
-    );
-    assert_eq!(run.chain(), before);
-    assert_eq!(run.call(&["next"])["step"], "build");
-}
-
-#[test]
-fn untracked_file_refuses_done() {
-    if fixture::isolated("run_passes_gate::untracked_file_refuses_done") {
-        return;
-    }
-    let run = Run::build_open();
-    let before = run.chain();
-    std::fs::write(run.repo.0.join("untracked.md"), "# Untracked\n").unwrap();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("untracked.md")
-    );
-    assert_eq!(run.chain(), before);
-    assert_eq!(run.call(&["next"])["step"], "build");
-}
-
-#[test]
-fn dirty_paths_include_run_notes_and_limit_the_list() {
-    if fixture::isolated("run_passes_gate::dirty_paths_include_run_notes_and_limit_the_list") {
-        return;
-    }
-    let run = Run::build_open();
-    let before = run.chain();
-    let note = format!(".adlc/changes/{}/notes.md", run.id);
-    std::fs::write(run.repo.0.join(&note), "Uncommitted run note\n").unwrap();
-    for i in 0..6 {
-        std::fs::write(run.repo.0.join(format!("dirty-{i}.md")), "Untracked\n").unwrap();
-    }
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
-    let message = reply["refusal"]["message"].as_str().unwrap();
-    assert!(message.contains(&note), "{message}");
-    for i in 0..4 {
-        assert!(message.contains(&format!("dirty-{i}.md")), "{message}");
-    }
-    assert!(!message.contains("dirty-4.md"), "{message}");
-    assert!(!message.contains("dirty-5.md"), "{message}");
-    assert!(message.contains("+2 more"), "{message}");
-    assert_eq!(run.chain(), before);
-    assert_eq!(run.call(&["next"])["step"], "build");
-}
-
-#[test]
-fn undone_risky_change_cannot_close() {
-    if fixture::isolated("run_passes_gate::undone_risky_change_cannot_close") {
-        return;
-    }
-    let run = Run::build_open();
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
-    run.repo.commit(".github/workflows/ci.yml", "run: true\n");
-    std::fs::remove_file(run.repo.0.join(".github/workflows/ci.yml")).unwrap();
-    let before = run.chain();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(".github/workflows/ci.yml")
-    );
-    assert_eq!(run.chain(), before);
-    assert_eq!(run.call(&["status"])["finished"], false);
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, st)| !matches!(st.predicate.step.as_str(), "certificate" | "minimal"))
-    );
-}
-
-#[test]
-fn step_cannot_finish_without_statement() {
-    if fixture::isolated("run_passes_gate::step_cannot_finish_without_statement") {
-        return;
-    }
-    let run = Run::build_open();
-    git(
-        &run.repo.0,
-        &[
-            "config",
-            "user.signingkey",
-            run.repo.0.join("absent-key").to_str().unwrap(),
-        ],
-    );
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    assert_eq!(run.call(&["next"])["step"], "build");
-    assert_eq!(run.chain().len(), 1);
-    assert_eq!(run.chain()[0].1.predicate.step, "plan-approval");
-}
-
-#[test]
-fn certificate_signing_failure_keeps_the_last_step_open() {
-    if fixture::isolated("run_passes_gate::certificate_signing_failure_keeps_the_last_step_open") {
-        return;
-    }
-    let run = Run::build_open();
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    // Stage the checked result, but not its closing statement. Publication is
-    // now batched after closing, so a push failure would already retain both.
-    let mut checked = run.chain().last().unwrap().1.clone();
-    checked.predicate.step = "static-checks".into();
-    let tip =
-        adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
-            .unwrap();
-    git(
-        &run.repo.0,
-        &[
-            "config",
-            "user.signingkey",
-            run.repo.0.join("absent-key").to_str().unwrap(),
-        ],
-    );
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    assert_eq!(run.call(&["next"])["step"], "static-checks");
-    assert_eq!(run.call(&["status"])["finished"], false);
-    assert_eq!(run.chain().last().unwrap().0, tip);
-    git(
-        &run.repo.0,
-        &[
-            "config",
-            "user.signingkey",
-            run.repo
-                .0
-                .join(".git/synthetic-signing-key")
-                .to_str()
-                .unwrap(),
-        ],
-    );
-    assert_eq!(run.call(&["done"])["ok"], true);
-    assert_eq!(
-        run.chain()
-            .iter()
-            .filter(|(_, st)| st.predicate.step == "static-checks")
-            .count(),
-        1
-    );
-    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
-}
-
-#[test]
 fn committed_test_first_passes_verify() {
     if fixture::isolated("run_passes_gate::committed_test_first_passes_verify") {
         return;
     }
-    let run = Run::behavior_change_open();
+    // The clone has no `refs/remotes/origin/HEAD`, as after a first push.
+    let run = Run::open_with_mode_and_clone(
+        true,
+        Run::test_config(true, None),
+        Run::default_static_checks(),
+        |_| {},
+        Start::Planned,
+        CloneKind::NoOriginHead,
+    );
+    assert_eq!(
+        fixture::output(
+            &run.repo.0,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "refs/remotes/origin/HEAD"
+            ],
+            &[]
+        )
+        .status
+        .code(),
+        Some(1)
+    );
     let ticket = run
         .repo
         .0
@@ -3723,78 +3502,99 @@ fn committed_test_first_passes_verify() {
     );
 }
 
+/// A base that `done` cannot find refuses with the recovery for its cause and writes no
+/// statement. After each recovery the run goes on, and it finishes and passes verify.
 #[test]
-fn head_different_from_run_branch_refuses_done() {
-    if fixture::isolated("run_passes_gate::head_different_from_run_branch_refuses_done") {
-        return;
-    }
-    let run = Run::build_open();
-    git(&run.repo.0, &["checkout", "-q", "-b", "other"]);
-    run.repo.commit("other.md", "# Other change\n");
-    let reply = run.call(&["--run", &run.id, "done"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    assert_eq!(
-        reply["refusal"]["next"],
-        "Check out change, then retry done."
-    );
-    assert_eq!(run.chain().len(), 1);
-    assert_eq!(run.call(&["--run", &run.id, "next"])["step"], "build");
-}
-
-#[test]
-fn clone_without_origin_head_records_test_first() {
-    if fixture::isolated("run_passes_gate::clone_without_origin_head_records_test_first") {
-        return;
-    }
-    let run = Run::open_with_mode_and_clone(
-        true,
-        Run::test_config(true, None),
-        Run::default_static_checks(),
-        |_| {},
-        Start::Planned,
-        CloneKind::NoOriginHead,
-    );
-    assert_eq!(
-        fixture::output(
-            &run.repo.0,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "refs/remotes/origin/HEAD"
-            ],
-            &[]
-        )
-        .status
-        .code(),
-        Some(1)
-    );
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert!(
-        run.chain()
-            .iter()
-            .any(|(_, st)| st.predicate.step == "test-first")
-    );
-}
-
-#[test]
-fn missing_origin_head_refuses_done_with_recovery() {
-    if fixture::isolated("run_passes_gate::missing_origin_head_refuses_done_with_recovery") {
+fn unresolved_base_refuses_done_with_its_recovery() {
+    if fixture::isolated("run_passes_gate::unresolved_base_refuses_done_with_its_recovery") {
         return;
     }
     let run = Run::build_open();
     let before = run.chain();
+    let refused = |case: &str| -> Value {
+        let reply = run.call(&["done"]);
+        assert_eq!(reply["refusal"]["code"], "evidence", "{case}: {reply}");
+        assert_eq!(run.chain(), before, "{case}");
+        reply
+    };
+    let still_open = |case: &str| {
+        assert_eq!(run.call(&["next"])["step"], "build", "{case}");
+        assert_eq!(run.call(&["status"])["finished"], false, "{case}");
+    };
+
+    // git merge-base fails: the refusal quotes git.
+    let parent = git(
+        &run.repo.0,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-m",
+            "Synthetic missing parent",
+        ],
+    );
+    let broken = git(
+        &run.repo.0,
+        &[
+            "commit-tree",
+            "HEAD^{tree}",
+            "-p",
+            &parent,
+            "-m",
+            "Synthetic base",
+        ],
+    );
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &broken],
+    );
+    std::fs::remove_file(
+        run.repo
+            .0
+            .join(".git/objects")
+            .join(&parent[..2])
+            .join(&parent[2..]),
+    )
+    .unwrap();
+    let output = fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[]);
+    if output.status.code() == Some(1) {
+        // Older git (2.43) reports "no merge base" for a missing parent instead of an error,
+        // so this repository cannot plant the git error that the check needs.
+        adlc_conformance::test_env::skip_for_missing_git_feature(
+            "unresolved_base_refuses_done_with_its_recovery",
+            "report a missing parent commit in `merge-base` as an error",
+        );
+    } else {
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap()
+            .to_string();
+        let reply = refused("merge-base error");
+        assert_eq!(
+            reply["refusal"]["message"],
+            format!(
+                "Cannot find the run's merge base: git merge-base exited with {}. git merge-base said: {stderr}",
+                output.status
+            ),
+            "{reply}"
+        );
+        assert_eq!(
+            reply["refusal"]["next"], "Fix the git error above, then retry done.",
+            "{reply}"
+        );
+    }
+    git(
+        &run.repo.0,
+        &["update-ref", "refs/remotes/origin/main", &run.base],
+    );
+
+    // With origin/HEAD gone, a second default-branch candidate leaves the base ambiguous.
     git(
         &run.repo.0,
         &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
-    // With origin/HEAD gone, a second default-branch candidate leaves the
-    // base ambiguous.
     git(
         &run.repo.0,
         &[
@@ -3803,31 +3603,18 @@ fn missing_origin_head_refuses_done_with_recovery() {
             "refs/remotes/origin/main",
         ],
     );
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let reply = refused("missing origin/HEAD");
+    still_open("missing origin/HEAD");
     assert_eq!(
         reply["refusal"]["next"],
         "Run `git remote set-head origin --auto`, then retry done."
     );
-    assert_eq!(run.chain(), before);
-    assert_eq!(run.call(&["next"])["step"], "build");
-    assert_eq!(run.call(&["status"])["finished"], false);
     git(
         &run.repo.0,
         &["update-ref", "-d", "refs/remotes/origin/master"],
     );
     git(&run.repo.0, &["remote", "set-head", "origin", "--auto"]);
-    run.finish(false);
-    assert!(run.verify().status.success());
-}
 
-#[test]
-fn merge_base_failure_refuses_done_with_history_recovery() {
-    if fixture::isolated("run_passes_gate::merge_base_failure_refuses_done_with_history_recovery") {
-        return;
-    }
-    let run = Run::build_open();
-    let before = run.chain();
     // A parentless commit makes origin/HEAD valid but unrelated to the run.
     let unrelated = git(
         &run.repo.0,
@@ -3855,9 +3642,8 @@ fn merge_base_failure_refuses_done_with_history_recovery() {
             .code(),
         Some(1)
     );
-
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let reply = refused("no shared history");
+    still_open("no shared history");
     assert_eq!(
         reply["refusal"]["message"],
         "The origin default branch and the run branch have no shared history.",
@@ -3868,14 +3654,11 @@ fn merge_base_failure_refuses_done_with_history_recovery() {
         "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then retry done.",
         "{reply}"
     );
-    assert_eq!(run.chain(), before);
-    assert_eq!(run.call(&["next"])["step"], "build");
-    assert_eq!(run.call(&["status"])["finished"], false);
-
     git(
         &run.repo.0,
         &["update-ref", "refs/remotes/origin/main", &run.base],
     );
+
     run.finish(false);
     assert!(run.verify().status.success());
 }
@@ -3939,80 +3722,9 @@ fn shallow_clone_without_common_history_refuses_done() {
     assert!(run.verify().status.success());
 }
 
-#[test]
-fn merge_base_git_error_refuses_done_with_stderr() {
-    if fixture::isolated("run_passes_gate::merge_base_git_error_refuses_done_with_stderr") {
-        return;
-    }
-    let run = Run::build_open();
-    let parent = git(
-        &run.repo.0,
-        &[
-            "commit-tree",
-            "HEAD^{tree}",
-            "-m",
-            "Synthetic missing parent",
-        ],
-    );
-    let base = git(
-        &run.repo.0,
-        &[
-            "commit-tree",
-            "HEAD^{tree}",
-            "-p",
-            &parent,
-            "-m",
-            "Synthetic base",
-        ],
-    );
-    git(
-        &run.repo.0,
-        &["update-ref", "refs/remotes/origin/main", &base],
-    );
-    std::fs::remove_file(
-        run.repo
-            .0
-            .join(".git/objects")
-            .join(&parent[..2])
-            .join(&parent[2..]),
-    )
-    .unwrap();
-    let output = fixture::output(&run.repo.0, &["merge-base", "origin/HEAD", "HEAD"], &[]);
-    if output.status.code() == Some(1) {
-        // Older git (2.43) reports "no merge base" for a missing parent instead of an error,
-        // so this repository cannot plant the git error that the check needs.
-        adlc_conformance::test_env::skip_for_missing_git_feature(
-            "merge_base_git_error_refuses_done_with_stderr",
-            "report a missing parent commit in `merge-base` as an error",
-        );
-        return;
-    }
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap()
-        .to_string();
-    let before = run.chain();
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    assert_eq!(
-        reply["refusal"]["message"],
-        format!(
-            "Cannot find the run's merge base: git merge-base exited with {}. git merge-base said: {stderr}",
-            output.status
-        ),
-        "{reply}"
-    );
-    assert_eq!(
-        reply["refusal"]["next"], "Fix the git error above, then retry done.",
-        "{reply}"
-    );
-    assert_eq!(run.chain(), before);
-}
-
-#[cfg(unix)]
+/// A commit after build makes the build statement's patch id stale for verify. On Unix, a
+/// certificate push that fails keeps the run open until a retry publishes both refs. Both
+/// cases start from the same run at static-checks.
 #[test]
 fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
     if fixture::isolated(
@@ -4022,56 +3734,10 @@ fn certificate_push_failure_keeps_run_open_until_retry_publishes_both_refs() {
     }
     let run = Run::build_open();
     assert_eq!(run.call(&["done"])["step"], "static-checks");
-    git(
-        &run.remote,
-        &["config", "receive.hideRefs", "refs/adlc/cert/"],
-    );
-    for _ in 0..2 {
-        let reply = run.call(&["done"]);
-        assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-        assert_eq!(run.call(&["status"])["finished"], false);
-        assert_eq!(run.call(&["next"])["step"], "static-checks");
-    }
-    let chain = run.chain();
-    let tip = &chain.last().unwrap().0;
-    assert_eq!(chain.last().unwrap().1.predicate.step, "certificate");
-    assert_ne!(
-        git(
-            &run.remote,
-            &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
-        ),
-        *tip
-    );
-    git(&run.remote, &["config", "--unset", "receive.hideRefs"]);
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(reply["step"].is_null(), "{reply}");
-    assert_eq!(run.call(&["status"])["finished"], true);
-    assert_eq!(run.chain().len(), chain.len());
-    assert_eq!(
-        git(
-            &run.remote,
-            &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
-        ),
-        *tip
-    );
-    assert_eq!(
-        git(
-            &run.remote,
-            &["rev-parse", &format!("refs/adlc/reviewed/{}", run.id)]
-        ),
-        git(&run.repo.0, &["rev-parse", "HEAD"])
-    );
-    assert!(run.verify().status.success());
-}
+    #[cfg(unix)]
+    let at_static_checks = Snapshot::take(&run);
 
-#[test]
-fn commit_after_build_fails_verify_for_stale_patch_id() {
-    if fixture::isolated("run_passes_gate::commit_after_build_fails_verify_for_stale_patch_id") {
-        return;
-    }
-    let run = Run::build_open();
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    // A commit after build makes the build statement's patch id stale for verify.
     run.repo.commit("guide.md", "# Changed after build\n");
     let reply = run.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -4083,14 +3749,57 @@ fn commit_after_build_fails_verify_for_stale_patch_id() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
+
+    #[cfg(unix)]
+    {
+        // The certificate push fails until the retry publishes both refs.
+        at_static_checks.restore(&run);
+        git(
+            &run.remote,
+            &["config", "receive.hideRefs", "refs/adlc/cert/"],
+        );
+        for _ in 0..2 {
+            let reply = run.call(&["done"]);
+            assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+            assert_eq!(run.call(&["status"])["finished"], false);
+            assert_eq!(run.call(&["next"])["step"], "static-checks");
+        }
+        let chain = run.chain();
+        let tip = &chain.last().unwrap().0;
+        assert_eq!(chain.last().unwrap().1.predicate.step, "certificate");
+        assert_ne!(
+            git(
+                &run.remote,
+                &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
+            ),
+            *tip
+        );
+        git(&run.remote, &["config", "--unset", "receive.hideRefs"]);
+        let reply = run.call(&["done"]);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply["step"].is_null(), "{reply}");
+        assert_eq!(run.call(&["status"])["finished"], true);
+        assert_eq!(run.chain().len(), chain.len());
+        assert_eq!(
+            git(
+                &run.remote,
+                &["rev-parse", &format!("refs/adlc/cert/{}", run.id)]
+            ),
+            *tip
+        );
+        assert_eq!(
+            git(
+                &run.remote,
+                &["rev-parse", &format!("refs/adlc/reviewed/{}", run.id)]
+            ),
+            git(&run.repo.0, &["rev-parse", "HEAD"])
+        );
+        assert!(run.verify().status.success());
+    }
 }
 
 fn scoped_review_open() -> Run {
-    scoped_review_open_with_checks(Run::default_static_checks())
-}
-
-fn scoped_review_open_with_checks(checks: Value) -> Run {
-    let run = scoped_mutation_open(checks);
+    let run = scoped_mutation_open(Run::default_static_checks());
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "review", "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
@@ -4250,13 +3959,36 @@ fn mutation_rechecks_a_test_restored_after_static_checks() {
     );
 }
 
+/// Tests added at mutation: a change to a frozen line of the run's own test is refused;
+/// added tests, in a new file or added to the run's own test, finish without a rebuild and
+/// pass verify. A test added after the run finished makes the statements stale.
 #[cfg(unix)]
 #[test]
-fn mutation_added_clean_test_finishes_without_rebuilding() {
-    if fixture::isolated("run_passes_gate::mutation_added_clean_test_finishes_without_rebuilding") {
+fn mutation_added_tests_finish_without_rebuilding_and_pass_verify() {
+    if fixture::isolated(
+        "run_passes_gate::mutation_added_tests_finish_without_rebuilding_and_pass_verify",
+    ) {
         return;
     }
     let run = scoped_mutation_open(Run::default_static_checks());
+    // tests/expected.rs is the test that this run created at test-first.
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 43 - 1); }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], false, "{packet}");
+    assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
+    let message = packet["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("`tests/expected.rs`"), "{packet}");
+    assert!(message.contains("other than added lines"), "{packet}");
+    git(&run.repo.0, &["reset", "--quiet", "--hard", "HEAD~1"]);
+
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n\
+         #[test]\nfn added() { assert_ne!(synthetic_answer::answer(), 41); }\n",
+    );
     let final_head = run.repo.commit(
         "tests/extra.rs",
         "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
@@ -4285,83 +4017,14 @@ fn mutation_added_clean_test_finishes_without_rebuilding() {
             .1;
         assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
     }
-    // Mutation checked the added test on the final tree, so the older build and
+    // Mutation checked the added tests on the final tree, so the older build and
     // static-checks statements are not stale for verify.
     let output = run.verify();
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(!text.contains("Missing or different patch id"), "{text}");
-}
-
-#[cfg(unix)]
-#[test]
-fn mutation_test_added_to_the_run_owned_test_passes_verify() {
-    if fixture::isolated("run_passes_gate::mutation_test_added_to_the_run_owned_test_passes_verify")
-    {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    // tests/expected.rs is the test that this run created at test-first.
-    let final_head = run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n\
-         #[test]\nfn extra() { assert_ne!(synthetic_answer::answer(), 41); }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "review", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    let chain = run.chain();
-    let mutation = &chain
-        .iter()
-        .rfind(|(_, st)| st.predicate.step == "mutation")
-        .unwrap()
-        .1;
-    assert_eq!(mutation.subject[0].digest.git_commit, final_head);
-    let output = run.verify();
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{text}");
     assert!(!text.contains("Changed frozen file"), "{text}");
-}
 
-#[cfg(unix)]
-#[test]
-fn mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused() {
-    if fixture::isolated(
-        "run_passes_gate::mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused",
-    ) {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 43 - 1); }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], false, "{packet}");
-    assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
-    let message = packet["refusal"]["message"].as_str().unwrap();
-    assert!(message.contains("`tests/expected.rs`"), "{packet}");
-    assert!(message.contains("other than added lines"), "{packet}");
-}
-
-#[cfg(unix)]
-#[test]
-fn test_added_after_mutation_still_fails_verify_for_stale_patch_ids() {
-    if fixture::isolated(
-        "run_passes_gate::test_added_after_mutation_still_fails_verify_for_stale_patch_ids",
-    ) {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    run.repo.commit(
-        "tests/extra.rs",
-        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    assert_eq!(run.call(&["done"])["step"], "review");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
     run.repo.commit(
         "tests/after.rs",
         "#[test]\nfn after() { assert_eq!(synthetic_answer::answer(), 42); }\n",
@@ -4375,6 +4038,310 @@ fn test_added_after_mutation_still_fails_verify_for_stale_patch_ids() {
             "{text}"
         );
     }
+}
+
+/// Mutation without a source change does not reopen build: no tree change, or only the
+/// run's data changed. On Unix, review reopens build when it cannot trust that mutation's
+/// late files passed static checks: the mutation evidence is unreadable, is based on older
+/// static checks, or is a legacy record without static-check evidence.
+#[test]
+fn review_rechecks_when_the_mutation_evidence_cannot_be_trusted() {
+    if fixture::isolated(
+        "run_passes_gate::review_rechecks_when_the_mutation_evidence_cannot_be_trusted",
+    ) {
+        return;
+    }
+    let run = scoped_mutation_open(Run::default_static_checks());
+    let at_mutation = Snapshot::take(&run);
+    let builds = |run: &Run| {
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == "build")
+            .count()
+    };
+
+    // Only the run's data changed.
+    run.repo.commit(
+        &format!(".adlc/changes/{}/mutation.json", run.id),
+        &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "run data only: {packet}");
+    assert_eq!(builds(&run), 1, "run data only");
+
+    // No tree change.
+    at_mutation.restore(&run);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "review", "no tree change: {packet}");
+    assert_eq!(builds(&run), 1, "no tree change");
+
+    #[cfg(unix)]
+    {
+        let mut run = run;
+        // Each review below runs its two reviewers again.
+        let reviewers = || Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
+        let latest = |run: &Run, step: &str| {
+            run.chain()
+                .iter()
+                .rfind(|(_, s)| s.predicate.step == step)
+                .unwrap()
+                .1
+                .clone()
+        };
+        let reopens_build = |run: &Run, case: &str| {
+            let packet = run.call(&["done"]);
+            assert_eq!(packet["step"], "build", "{case}: {packet}");
+            assert!(
+                run.chain()
+                    .iter()
+                    .all(|(_, s)| s.predicate.step != "certificate"),
+                "{case}"
+            );
+        };
+
+        // Unreadable mutation evidence.
+        let checked = latest(&run, "static-checks");
+        let mut mutation = latest(&run, "mutation");
+        assert_eq!(
+            checked.subject[0].digest.git_tree,
+            mutation.subject[0].digest.git_tree
+        );
+        let entry = mutation
+            .predicate
+            .evidence
+            .iter_mut()
+            .find(|e| e.name == "mutation")
+            .unwrap();
+        entry.digest = adlc_evidence::sha256(b"missing synthetic mutation evidence");
+        mutation.predicate.previous = None;
+        adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
+            .unwrap();
+        reopens_build(&run, "unreadable");
+
+        // Tests added at mutation, which checks them on top of the static-checks tree.
+        at_mutation.restore(&run);
+        let intermediate = run.repo.commit(
+            "tests/extra.rs",
+            "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+        );
+        run.repo.commit(
+            "tests/another.rs",
+            "#[test]\nfn another() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+        );
+        assert_eq!(run.call(&["done"])["step"], "review");
+        let at_review = Snapshot::take(&run);
+
+        // A mutation based on older static checks than the latest.
+        run.models = reviewers();
+        let mut checked = latest(&run, "static-checks");
+        let mut mutation = latest(&run, "mutation");
+        assert_eq!(checked.predicate.result, StepResult::Pass);
+        assert_eq!(mutation.predicate.result, StepResult::Pass);
+        let old_tree = checked.subject[0].digest.git_tree.clone();
+        let new_tree = git(
+            &run.repo.0,
+            &["rev-parse", &format!("{intermediate}^{{tree}}")],
+        );
+        assert_ne!(old_tree, new_tree);
+        assert_ne!(mutation.subject[0].digest.git_tree, new_tree);
+        let entry = mutation
+            .predicate
+            .evidence
+            .iter()
+            .find(|e| e.name == "mutation")
+            .unwrap();
+        let evidence: Value = serde_json::from_str(&git(
+            &run.repo.0,
+            &[
+                "show",
+                &format!(
+                    "refs/adlc/evidence/{}/{}:sha256/{}",
+                    adlc_evidence::shard(&run.id),
+                    run.id,
+                    entry.digest.strip_prefix("sha256:").unwrap()
+                ),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(evidence["staticCheckBase"], old_tree);
+        checked.subject[0].digest.git_commit = intermediate;
+        checked.subject[0].digest.git_tree = new_tree;
+        checked.predicate.previous = None;
+        adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
+            .unwrap();
+        mutation.predicate.previous = None;
+        adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
+            .unwrap();
+        // checked_tree accepts mutation only when its base equals the latest static tree.
+        reopens_build(&run, "older static checks");
+
+        // A legacy mutation statement without static-check evidence.
+        at_review.restore(&run);
+        run.models = reviewers();
+        let mut legacy = latest(&run, "mutation");
+        let totals = json!({"selected":0,"run":0,"carriedOver":0,"skipped":{},"ms":0}).to_string();
+        let mut entry = adlc_evidence::put_evidence(
+            &run.repo.0,
+            &run.id,
+            adlc_evidence::EvidenceKind::TestOutput,
+            totals.as_bytes(),
+        )
+        .unwrap();
+        entry.name = "mutation".into();
+        legacy.predicate.evidence = vec![entry];
+        legacy.predicate.previous = None;
+        adlc_evidence::append_local(&run.repo.0, &run.id, legacy, &adlc_evidence::Signer::Git)
+            .unwrap();
+        reopens_build(&run, "legacy");
+    }
+}
+
+/// Static checks at mutation run on the new test paths only, never trust the built cache,
+/// and do not run at all when the tree or only the run's data changed. None of these
+/// reopens build.
+#[cfg(unix)]
+#[test]
+fn mutation_static_checks_run_on_the_new_test_paths_only() {
+    use sha2::{Digest, Sha256};
+    if fixture::isolated("run_passes_gate::mutation_static_checks_run_on_the_new_test_paths_only") {
+        return;
+    }
+    let run = scoped_mutation_open(
+        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
+    );
+    let log = run.repo.0.join(".git/static-scopes");
+    let before = std::fs::read_to_string(&log).unwrap();
+    let at_mutation = Snapshot::take(&run);
+    let reaches_review = |run: &Run, case: &str| {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "review", "{case}: {packet}");
+        assert_eq!(
+            run.chain()
+                .iter()
+                .filter(|(_, st)| st.predicate.step == "build")
+                .count(),
+            1,
+            "{case}"
+        );
+    };
+
+    // No tree change.
+    reaches_review(&run, "no tree change");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), before);
+
+    // Only the run's data changed.
+    at_mutation.restore(&run);
+    run.repo.commit(
+        &format!(".adlc/changes/{}/mutation.json", run.id),
+        &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
+    );
+    reaches_review(&run, "run data only");
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), before);
+
+    // A new test, which a changed built cache claims build already checked.
+    at_mutation.restore(&run);
+    let text = "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n";
+    run.repo.commit("tests/extra.rs", text);
+    let cache = run.dir().join("built.json");
+    let mut built: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    built["files"].as_array_mut().unwrap().push(
+        json!({"path":"tests/extra.rs","sha256":adlc_evidence::lower_hex(&Sha256::digest(text.as_bytes()))}),
+    );
+    std::fs::write(cache, built.to_string()).unwrap();
+    reaches_review(&run, "new test");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!("{before}tests/extra.rs\n")
+    );
+}
+
+/// A change that breaks a static check is refused wherever it comes in after build: at
+/// mutation, even with a changed built cache; after mutation checked a test; committed
+/// before review; and as a review fix.
+#[cfg(unix)]
+#[test]
+fn static_check_failure_after_build_is_refused_before_the_certificate() {
+    use sha2::{Digest, Sha256};
+    if fixture::isolated(
+        "run_passes_gate::static_check_failure_after_build_is_refused_before_the_certificate",
+    ) {
+        return;
+    }
+    const FAILING: &str = "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n";
+    let mut run = scoped_mutation_open(
+        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
+    );
+    let at_mutation = Snapshot::take(&run);
+
+    // At mutation, a changed built cache cannot skip the static checks.
+    run.repo.commit("src/lib.rs", FAILING);
+    let cache = run.dir().join("built.json");
+    let mut built: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+    built["files"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["path"] == "src/lib.rs")
+        .unwrap()["sha256"] = json!(adlc_evidence::lower_hex(&Sha256::digest(
+        FAILING.as_bytes()
+    )));
+    std::fs::write(cache, built.to_string()).unwrap();
+    let denied = run.call(&["done"]);
+    assert_eq!(denied["refusal"]["code"], "not-ready", "{denied}");
+    assert!(
+        denied.to_string().contains("synthetic-static-failure"),
+        "{denied}"
+    );
+    assert_eq!(run.call(&["next"])["step"], "mutation");
+    assert!(
+        run.chain()
+            .iter()
+            .all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate")
+    );
+
+    // A source change after mutation checked an added test.
+    at_mutation.restore(&run);
+    run.repo.commit(
+        "tests/extra.rs",
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    assert_eq!(run.call(&["done"])["step"], "review");
+    run.repo.commit("src/lib.rs", FAILING);
+    for step in ["build", "static-checks"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "after mutation: {packet}");
+    }
+    assert_final_static_refusal(&run);
+
+    // Committed before review, without a fix.
+    at_mutation.restore(&run);
+    assert_eq!(run.call(&["done"])["step"], "review");
+    let at_review = Snapshot::take(&run);
+    run.models = Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
+    run.repo.commit("src/lib.rs", FAILING);
+    for step in ["build", "static-checks"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "before review: {packet}");
+    }
+    assert_final_static_refusal(&run);
+
+    // A review fix.
+    at_review.restore(&run);
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
+    review_verdict(&run, "confirmed");
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
+    run.repo.commit("src/lib.rs", FAILING);
+    for step in ["build", "static-checks"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "review fix: {packet}");
+    }
+    assert_final_static_refusal(&run);
 }
 
 #[cfg(unix)]
@@ -4442,330 +4409,6 @@ fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn review_does_not_trust_a_legacy_mutation_without_static_check_evidence() {
-    if fixture::isolated(
-        "run_passes_gate::review_does_not_trust_a_legacy_mutation_without_static_check_evidence",
-    ) {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    run.repo.commit(
-        "tests/extra.rs",
-        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    assert_eq!(run.call(&["done"])["step"], "review");
-    let mut legacy = run
-        .chain()
-        .iter()
-        .rfind(|(_, st)| st.predicate.step == "mutation")
-        .unwrap()
-        .1
-        .clone();
-    let totals = json!({"selected":0,"run":0,"carriedOver":0,"skipped":{},"ms":0}).to_string();
-    let mut entry = adlc_evidence::put_evidence(
-        &run.repo.0,
-        &run.id,
-        adlc_evidence::EvidenceKind::TestOutput,
-        totals.as_bytes(),
-    )
-    .unwrap();
-    entry.name = "mutation".into();
-    legacy.predicate.evidence = vec![entry];
-    legacy.predicate.previous = None;
-    adlc_evidence::append_local(&run.repo.0, &run.id, legacy, &adlc_evidence::Signer::Git).unwrap();
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, st)| st.predicate.step != "certificate")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn review_rechecks_a_mutation_based_on_older_static_checks() {
-    if fixture::isolated("run_passes_gate::review_rechecks_a_mutation_based_on_older_static_checks")
-    {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    let intermediate = run.repo.commit(
-        "tests/extra.rs",
-        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    run.repo.commit(
-        "tests/another.rs",
-        "#[test]\nfn another() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    assert_eq!(run.call(&["done"])["step"], "review");
-    let chain = run.chain();
-    let mut checked = chain
-        .iter()
-        .rfind(|(_, s)| s.predicate.step == "static-checks")
-        .unwrap()
-        .1
-        .clone();
-    let mut mutation = chain
-        .iter()
-        .rfind(|(_, s)| s.predicate.step == "mutation")
-        .unwrap()
-        .1
-        .clone();
-    assert_eq!(checked.predicate.result, StepResult::Pass);
-    assert_eq!(mutation.predicate.result, StepResult::Pass);
-    let old_tree = checked.subject[0].digest.git_tree.clone();
-    let new_tree = git(
-        &run.repo.0,
-        &["rev-parse", &format!("{intermediate}^{{tree}}")],
-    );
-    assert_ne!(old_tree, new_tree);
-    assert_ne!(mutation.subject[0].digest.git_tree, new_tree);
-    let entry = mutation
-        .predicate
-        .evidence
-        .iter()
-        .find(|e| e.name == "mutation")
-        .unwrap();
-    let evidence: Value = serde_json::from_str(&git(
-        &run.repo.0,
-        &[
-            "show",
-            &format!(
-                "refs/adlc/evidence/{}/{}:sha256/{}",
-                adlc_evidence::shard(&run.id),
-                run.id,
-                entry.digest.strip_prefix("sha256:").unwrap()
-            ),
-        ],
-    ))
-    .unwrap();
-    assert_eq!(evidence["staticCheckBase"], old_tree);
-    checked.subject[0].digest.git_commit = intermediate;
-    checked.subject[0].digest.git_tree = new_tree;
-    checked.predicate.previous = None;
-    adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
-        .unwrap();
-    mutation.predicate.previous = None;
-    adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
-        .unwrap();
-    // checked_tree accepts mutation only when its base equals the latest static tree.
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, s)| s.predicate.step != "certificate")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn review_rechecks_when_mutation_evidence_is_unreadable() {
-    if fixture::isolated("run_passes_gate::review_rechecks_when_mutation_evidence_is_unreadable") {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    assert_eq!(run.call(&["done"])["step"], "review");
-    let chain = run.chain();
-    let checked = &chain
-        .iter()
-        .rfind(|(_, s)| s.predicate.step == "static-checks")
-        .unwrap()
-        .1;
-    let mut mutation = chain
-        .iter()
-        .rfind(|(_, s)| s.predicate.step == "mutation")
-        .unwrap()
-        .1
-        .clone();
-    assert_eq!(
-        checked.subject[0].digest.git_tree,
-        mutation.subject[0].digest.git_tree
-    );
-    let entry = mutation
-        .predicate
-        .evidence
-        .iter_mut()
-        .find(|e| e.name == "mutation")
-        .unwrap();
-    entry.digest = adlc_evidence::sha256(b"missing synthetic mutation evidence");
-    mutation.predicate.previous = None;
-    adlc_evidence::append_local(&run.repo.0, &run.id, mutation, &adlc_evidence::Signer::Git)
-        .unwrap();
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, s)| s.predicate.step != "certificate")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn mutation_static_checks_use_only_the_new_test_paths() {
-    if fixture::isolated("run_passes_gate::mutation_static_checks_use_only_the_new_test_paths") {
-        return;
-    }
-    let run = scoped_mutation_open(
-        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
-    );
-    let log = run.repo.0.join(".git/static-scopes");
-    let before = std::fs::read_to_string(&log).unwrap();
-    run.repo.commit(
-        "tests/extra.rs",
-        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    let packet = run.call(&["done"]);
-    let after = std::fs::read_to_string(log).unwrap();
-    assert_eq!(after, format!("{before}tests/extra.rs\n"));
-    assert_eq!(packet["step"], "review", "{packet}");
-}
-
-#[cfg(unix)]
-#[test]
-fn mutation_static_scope_does_not_trust_the_built_cache() {
-    use sha2::{Digest, Sha256};
-    if fixture::isolated("run_passes_gate::mutation_static_scope_does_not_trust_the_built_cache") {
-        return;
-    }
-    let run = scoped_mutation_open(
-        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
-    );
-    let log = run.repo.0.join(".git/static-scopes");
-    let before = std::fs::read_to_string(&log).unwrap();
-    let text = "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n";
-    run.repo.commit("tests/extra.rs", text);
-    let cache = run.dir().join("built.json");
-    let mut built: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
-    built["files"].as_array_mut().unwrap().push(
-        json!({"path":"tests/extra.rs","sha256":adlc_evidence::lower_hex(&Sha256::digest(text.as_bytes()))}),
-    );
-    std::fs::write(cache, built.to_string()).unwrap();
-    let packet = run.call(&["done"]);
-    assert_eq!(
-        std::fs::read_to_string(log).unwrap(),
-        format!("{before}tests/extra.rs\n")
-    );
-    assert_eq!(packet["step"], "review", "{packet}");
-}
-
-#[cfg(unix)]
-#[test]
-fn mutation_static_checks_cannot_be_skipped_by_a_changed_built_cache() {
-    use sha2::{Digest, Sha256};
-    if fixture::isolated(
-        "run_passes_gate::mutation_static_checks_cannot_be_skipped_by_a_changed_built_cache",
-    ) {
-        return;
-    }
-    let run = scoped_mutation_open(
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
-    );
-    let text = "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n";
-    run.repo.commit("src/lib.rs", text);
-    let cache = run.dir().join("built.json");
-    let mut built: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
-    built["files"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["path"] == "src/lib.rs")
-        .unwrap()["sha256"] = json!(adlc_evidence::lower_hex(&Sha256::digest(text.as_bytes())));
-    std::fs::write(cache, built.to_string()).unwrap();
-    let denied = run.call(&["done"]);
-    assert_eq!(denied["refusal"]["code"], "not-ready", "{denied}");
-    assert!(
-        denied.to_string().contains("synthetic-static-failure"),
-        "{denied}"
-    );
-    assert_eq!(run.call(&["next"])["step"], "mutation");
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, st)| st.predicate.step != "mutation" && st.predicate.step != "certificate")
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn mutation_without_tree_change_runs_no_extra_static_checks() {
-    if fixture::isolated(
-        "run_passes_gate::mutation_without_tree_change_runs_no_extra_static_checks",
-    ) {
-        return;
-    }
-    let run = scoped_mutation_open(
-        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
-    );
-    let log = run.repo.0.join(".git/static-scopes");
-    let before = std::fs::read_to_string(&log).unwrap();
-    let packet = run.call(&["done"]);
-    assert_eq!(std::fs::read_to_string(log).unwrap(), before);
-    assert_eq!(packet["step"], "review", "{packet}");
-}
-
-#[test]
-fn mutation_without_tree_change_does_not_reopen_build() {
-    if fixture::isolated("run_passes_gate::mutation_without_tree_change_does_not_reopen_build") {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "review", "{packet}");
-    assert_eq!(
-        run.chain()
-            .iter()
-            .filter(|(_, st)| st.predicate.step == "build")
-            .count(),
-        1
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn mutation_run_data_only_runs_no_extra_static_checks() {
-    if fixture::isolated("run_passes_gate::mutation_run_data_only_runs_no_extra_static_checks") {
-        return;
-    }
-    let run = scoped_mutation_open(
-        json!({"rust/format":"sh scope-static.sh {files}","rust/clippy":"git --version"}),
-    );
-    let log = run.repo.0.join(".git/static-scopes");
-    let before = std::fs::read_to_string(&log).unwrap();
-    run.repo.commit(
-        &format!(".adlc/changes/{}/mutation.json", run.id),
-        &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(std::fs::read_to_string(log).unwrap(), before);
-    assert_eq!(packet["step"], "review", "{packet}");
-}
-
-#[test]
-fn mutation_run_data_only_does_not_reopen_build() {
-    if fixture::isolated("run_passes_gate::mutation_run_data_only_does_not_reopen_build") {
-        return;
-    }
-    let run = scoped_mutation_open(Run::default_static_checks());
-    run.repo.commit(
-        &format!(".adlc/changes/{}/mutation.json", run.id),
-        &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "review", "{packet}");
-    assert_eq!(
-        run.chain()
-            .iter()
-            .filter(|(_, st)| st.predicate.step == "build")
-            .count(),
-        1
-    );
-}
-
 fn review_verdict(run: &Run, verdict: &str) {
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
     let verdicts: Vec<_> = state
@@ -4806,11 +4449,13 @@ fn review_reply(findings: Value) -> Response {
     )
 }
 
+/// A documentation run whose late trust-root change opens a second opinion. A confirmed
+/// finding's fix runs the scoped tests and reopens a full build. A change committed before the
+/// second opinion, without a fix, reruns the checks on the final head and passes verify. Each
+/// case starts from the same open second opinion.
 #[test]
-fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
-    if fixture::isolated(
-        "run_passes_gate::second_opinion_fix_runs_scoped_tests_and_reopens_full_build",
-    ) {
+fn second_opinion_reruns_the_checks_after_a_change() {
+    if fixture::isolated("run_passes_gate::second_opinion_reruns_the_checks_after_a_change") {
         return;
     }
     let command = "git config --local --add fixture.opinion-tests scoped";
@@ -4831,6 +4476,36 @@ fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], next, "{packet}");
     }
+    let at_opinion = Snapshot::take(&run);
+
+    // A change committed before the second opinion, without a fix.
+    let final_head = run.repo.commit(path, "# Workflow\n\nCheck the change.\n");
+    for next in ["build", "static-checks"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "without a fix: {packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    for step in ["build", "static-checks", "second-opinion"] {
+        let statement = &chain
+            .iter()
+            .rfind(|(_, st)| st.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
+    }
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A confirmed finding's fix.
+    at_opinion.restore(&run);
     run.models = Stub::start(vec![
         review_reply(json!([{
             "severity":"medium","path":path,"line":1,"text":"Clarify which checks run."
@@ -4873,107 +4548,18 @@ fn second_opinion_fix_runs_scoped_tests_and_reopens_full_build() {
     assert_eq!(recorded().lines().count(), before + 1);
 }
 
+/// A behavior change whose late trust-root change opens a second opinion after review. A
+/// change that breaks a static check is refused, whether the owner accepted a second opinion
+/// that did not run or a fix made it. Each case starts from the same open second opinion.
+#[cfg(unix)]
 #[test]
-fn second_opinion_without_fix_rechecks_a_change_committed_before_review() {
+fn second_opinion_change_breaking_a_static_check_is_refused() {
     if fixture::isolated(
-        "run_passes_gate::second_opinion_without_fix_rechecks_a_change_committed_before_review",
+        "run_passes_gate::second_opinion_change_breaking_a_static_check_is_refused",
     ) {
         return;
     }
-    let run = Run::open_with(
-        false,
-        json!({"command":"git --version"}),
-        Run::default_static_checks(),
-        |_| {},
-    );
-    let path = ".github/workflows/README.md";
-    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
-    run.repo.commit(path, "# Workflow\n");
-    run.reapprove_late_signal();
-    for step in ["static-checks", "second-opinion"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-    }
-    let final_head = run.repo.commit(path, "# Workflow\n\nCheck the change.\n");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    let chain = run.chain();
-    for step in ["build", "static-checks", "second-opinion"] {
-        let statement = &chain
-            .iter()
-            .rfind(|(_, st)| st.predicate.step == step)
-            .unwrap()
-            .1;
-        assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
-    }
-    let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn accepted_not_run_second_opinion_rechecks_a_changed_tree() {
-    if fixture::isolated("run_passes_gate::accepted_not_run_second_opinion_rechecks_a_changed_tree")
-    {
-        return;
-    }
-    let run = Run::open_with(
-        true,
-        json!({"command":"cargo test --offline","scopes":[{"paths":["src/**", ".github/workflows/**"],"command":"cargo test --offline"}]}),
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
-        |repo| {
-            repo.commit("static-check.sh", "if grep -q STATIC_FAILURE src/lib.rs; then echo synthetic-static-failure; exit 1; fi\n");
-        },
-    );
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    assert_eq!(run.call(&["done"])["step"], "build");
-    run.repo
-        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
-    run.repo
-        .commit(".github/workflows/README.md", "# Workflow\n");
-    run.reapprove_late_signal();
-    for step in ["static-checks", "mutation", "review", "second-opinion"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-    }
-    run.repo.commit(
-        "src/lib.rs",
-        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
-    );
-    let without_key = Some((adlc_models::ApiKey::ENV, std::ffi::OsStr::new("")));
-    let question = run.call_with_env(&["done"], without_key);
-    assert_eq!(
-        question["questions"][0]["id"], "not-run-second-opinion",
-        "{question}"
-    );
-    let answered = run.call(&["answer", "not-run-second-opinion", "continue"]);
-    assert_eq!(answered["ok"], true, "{answered}");
-    let packet = run.call_with_env(&["done"], without_key);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    assert_final_static_refusal(&run);
-}
-
-#[cfg(unix)]
-#[test]
-fn second_opinion_fix_breaking_static_check_is_refused() {
-    if fixture::isolated("run_passes_gate::second_opinion_fix_breaking_static_check_is_refused") {
-        return;
-    }
+    const FAILING: &str = "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n";
     let mut run = Run::open_with(
         true,
         json!({"command":"cargo test --offline","scopes":[{"paths":["src/**", ".github/workflows/**"],"command":"cargo test --offline"}]}),
@@ -4997,6 +4583,25 @@ fn second_opinion_fix_breaking_static_check_is_refused() {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], step, "{packet}");
     }
+    let at_opinion = Snapshot::take(&run);
+
+    // The owner accepts a second opinion that did not run, and the tree changed.
+    run.repo.commit("src/lib.rs", FAILING);
+    let without_key = Some((adlc_models::ApiKey::ENV, std::ffi::OsStr::new("")));
+    let question = run.call_with_env(&["done"], without_key);
+    assert_eq!(
+        question["questions"][0]["id"], "not-run-second-opinion",
+        "{question}"
+    );
+    let answered = run.call(&["answer", "not-run-second-opinion", "continue"]);
+    assert_eq!(answered["ok"], true, "{answered}");
+    let packet = run.call_with_env(&["done"], without_key);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+    assert_final_static_refusal(&run);
+
+    // A fix of a confirmed finding.
+    at_opinion.restore(&run);
     run.models = Stub::start(vec![
         review_reply(json!([{
             "severity":"medium","path":path,"line":1,"text":"Clarify the workflow."
@@ -5012,14 +4617,11 @@ fn second_opinion_fix_breaking_static_check_is_refused() {
         &json!({"verdicts":[{"id":state.results[0].findings[0].id,"verdict":"confirmed","reason":"Checked the workflow","checked":{"paths":[state.results[0].findings[0].path],"commands":[]}}]}).to_string(),
     );
     assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
-    run.repo.commit(
-        "src/lib.rs",
-        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
+    run.repo.commit("src/lib.rs", FAILING);
+    for step in ["build", "static-checks"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], step, "fix: {packet}");
+    }
     assert_final_static_refusal(&run);
 }
 
@@ -5037,557 +4639,19 @@ fn assert_final_static_refusal(run: &Run) {
     );
 }
 
-#[cfg(unix)]
+/// Review without a fix: a dismissed finding reopens nothing, and a review rerun refuses a
+/// test command changed after the freeze. On Unix, a change committed before review reruns
+/// the checks on the final head, rebuilds count against the review round limit, and a
+/// passing review reopens build without a builder. Each case starts from the same open review.
 #[test]
-fn review_without_fix_rebuilds_respect_the_review_round_limit() {
-    if fixture::isolated(
-        "run_passes_gate::review_without_fix_rebuilds_respect_the_review_round_limit",
-    ) {
+fn review_without_a_fix_reruns_only_the_checks_it_needs() {
+    if fixture::isolated("run_passes_gate::review_without_a_fix_reruns_only_the_checks_it_needs") {
         return;
     }
     let mut run = scoped_review_open();
-    run.models = Stub::start((0..4).map(|_| review_reply(json!([]))).collect());
-    let change = |round: usize| {
-        run.repo.commit(
-            "src/lib.rs",
-            &format!("// Change {round}.\npub fn answer() -> u32 {{ 42 }}\n"),
-        );
-    };
-    change(1);
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    change(2);
-    for step in ["static-checks", "mutation", "review"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-    }
-    change(3);
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    change(4);
-    for step in ["static-checks", "mutation", "review"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-    }
-    let handover = run.call(&["done"]);
-    assert_eq!(handover["waitingFor"], "owner", "{handover}");
-    assert_eq!(
-        handover["questions"][0]["id"], "handover-review",
-        "{handover}"
-    );
-    assert_eq!(
-        handover["questions"][0]["options"],
-        json!(["another round", "stop"])
-    );
-    assert!(
-        run.chain()
-            .iter()
-            .all(|(_, st)| st.predicate.step != "certificate")
-    );
-}
+    let at_review = Snapshot::take(&run);
 
-#[cfg(unix)]
-#[test]
-fn review_rechecks_a_source_change_after_mutation_checked_its_test() {
-    if fixture::isolated(
-        "run_passes_gate::review_rechecks_a_source_change_after_mutation_checked_its_test",
-    ) {
-        return;
-    }
-    let run = scoped_mutation_open(
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
-    );
-    run.repo.commit(
-        "tests/extra.rs",
-        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
-    );
-    assert_eq!(run.call(&["done"])["step"], "review");
-    run.repo.commit(
-        "src/lib.rs",
-        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    assert_final_static_refusal(&run);
-}
-
-#[cfg(unix)]
-#[test]
-fn review_without_fix_rechecks_a_static_failure_committed_before_review() {
-    if fixture::isolated(
-        "run_passes_gate::review_without_fix_rechecks_a_static_failure_committed_before_review",
-    ) {
-        return;
-    }
-    let run = scoped_review_open_with_checks(
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
-    );
-    run.repo.commit(
-        "src/lib.rs",
-        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
-    assert_final_static_refusal(&run);
-}
-
-#[cfg(unix)]
-#[test]
-fn review_without_fix_rechecks_a_clean_change_committed_before_review() {
-    if fixture::isolated(
-        "run_passes_gate::review_without_fix_rechecks_a_clean_change_committed_before_review",
-    ) {
-        return;
-    }
-    let run = scoped_review_open();
-    let final_head = run.repo.commit(
-        "src/lib.rs",
-        "// Document the answer.\npub fn answer() -> u32 { 42 }\n",
-    );
-    for step in ["build", "static-checks", "mutation"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], step, "{packet}");
-    }
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    let chain = run.chain();
-    for step in ["build", "static-checks", "mutation", "review"] {
-        let statement = &chain
-            .iter()
-            .rfind(|(_, st)| st.predicate.step == step)
-            .unwrap()
-            .1;
-        assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
-    }
-    let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn review_fix_breaking_static_check_is_refused() {
-    if fixture::isolated("run_passes_gate::review_fix_breaking_static_check_is_refused") {
-        return;
-    }
-    let mut run = scoped_review_open_with_checks(
-        json!({"rust/format":"sh static-check.sh","rust/clippy":"git --version"}),
-    );
-    run.models = Stub::start(vec![
-        review_finding(),
-        review_finding(),
-        review_reply(json!([])),
-        review_reply(json!([])),
-    ]);
-    assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
-    review_verdict(&run, "confirmed");
-    assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
-    run.repo.commit(
-        "src/lib.rs",
-        "// STATIC_FAILURE\npub fn answer() -> u32 { 42 }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
-    assert_final_static_refusal(&run);
-}
-
-fn review_finding() -> Response {
-    review_reply(json!([{
-        "severity":"medium","path":"src/lib.rs","line":1,
-        "text":"Name the returned constant to document the behavior."
-    }]))
-}
-
-#[cfg(unix)]
-fn scoped_review_fixed() -> (Run, String) {
-    let mut run = scoped_review_open();
-    run.models = Stub::start(vec![
-        review_finding(),
-        review_finding(),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-    ]);
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
-    review_verdict(&run, "confirmed");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
-    let final_head = run.repo.commit(
-        "src/lib.rs",
-        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert!(!run.repo.0.join(".git/full-test-heads").exists());
-    (run, final_head)
-}
-
-/// After a passing review, build only reruns the checks: no builder is
-/// dispatched or tracked, and the builder named before review is not waited on.
-#[cfg(unix)]
-#[test]
-fn review_pass_reopens_build_without_a_builder_dispatch() {
-    if fixture::isolated("run_passes_gate::review_pass_reopens_build_without_a_builder_dispatch") {
-        return;
-    }
-    let mut run = scoped_review_open();
-    let state_path = run.dir().join("state.json");
-    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    state["builder"] = json!("synthetic-builder");
-    state["builderStep"] = json!("build");
-    std::fs::write(&state_path, state.to_string()).unwrap();
-    let packet = run.call(&["next"]);
-    assert!(
-        packet["instruction"]
-            .as_str()
-            .unwrap()
-            .starts_with("Call done to start the review."),
-        "{packet}"
-    );
-    run.models = Stub::start(vec![
-        review_finding(),
-        review_finding(),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-    ]);
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
-    assert!(
-        packet["instruction"]
-            .as_str()
-            .unwrap()
-            .starts_with("Reviewers raised findings. Run the verifier dispatch"),
-        "{packet}"
-    );
-    review_verdict(&run, "confirmed");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
-    assert!(
-        packet["instruction"]
-            .as_str()
-            .unwrap()
-            .starts_with("The verifier confirmed findings. Run the fixer dispatch"),
-        "{packet}"
-    );
-    run.repo.commit(
-        "src/lib.rs",
-        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
-    );
-    let done = run.call(&["done"]);
-    let next = run.call(&["next"]);
-    for packet in [&done, &next] {
-        assert_eq!(packet["step"], "build", "{packet}");
-        assert!(packet["dispatch"].is_null(), "{packet}");
-        let instruction = packet["instruction"].as_str().unwrap();
-        assert!(
-            instruction.starts_with("The review passed, so nothing needs to change."),
-            "{packet}"
-        );
-        assert!(
-            instruction.contains("Call done to rerun the checks"),
-            "{packet}"
-        );
-    }
-    let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    assert!(state.get("builder").is_none(), "{state}");
-    assert!(state.get("builderStep").is_none(), "{state}");
-    assert!(
-        !run.dir().join("dispatch.json").exists(),
-        "no builder offer is tracked for the reopened build"
-    );
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "mutation", "{packet}");
-    assert!(
-        !packet["instruction"]
-            .as_str()
-            .unwrap()
-            .contains("already dispatched"),
-        "{packet}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn review_fix_reopens_full_build_and_verifies_the_final_head() {
-    if fixture::isolated(
-        "run_passes_gate::review_fix_reopens_full_build_and_verifies_the_final_head",
-    ) {
-        return;
-    }
-    let (run, final_head) = scoped_review_fixed();
-    for next in ["static-checks", "mutation"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], next, "{packet}");
-    }
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{final_head}\n")
-    );
-    let chain = run.chain();
-    for step in ["build", "static-checks", "mutation"] {
-        let latest = &chain
-            .iter()
-            .rfind(|(_, statement)| statement.predicate.step == step)
-            .unwrap()
-            .1;
-        assert_eq!(latest.subject[0].digest.git_commit, final_head, "{step}");
-        assert!(
-            latest
-                .predicate
-                .evidence
-                .iter()
-                .all(|e| e.name != "test-scope"),
-            "{step} must not cite a scope for the full rerun"
-        );
-    }
-    assert!(!names_reused_rerun(&run), "a scoped rerun is never reused");
-    let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// Whether the last `build` statement names a reused review rerun.
-fn names_reused_rerun(run: &Run) -> bool {
-    let chain = run.chain();
-    let build = &chain
-        .iter()
-        .rfind(|(_, statement)| statement.predicate.step == "build")
-        .unwrap()
-        .1;
-    build
-        .predicate
-        .evidence
-        .iter()
-        .any(|e| e.name.contains("rerun") && e.name.contains("reused"))
-}
-
-/// A fix outside every scope makes the review rerun use the full command.
-#[cfg(unix)]
-fn full_review_rerun() -> (Run, String) {
-    let mut run = scoped_review_open();
-    run.models = Stub::start(vec![
-        review_finding(),
-        review_finding(),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-        review_reply(json!([])),
-    ]);
-    assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
-    review_verdict(&run, "confirmed");
-    assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
-    run.repo
-        .commit("guide.md", "# Answer\n\nThe answer is a constant.\n");
-    let final_head = run.repo.commit(
-        "src/lib.rs",
-        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{final_head}\n"),
-        "the review rerun runs the full command once"
-    );
-    (run, final_head)
-}
-
-#[cfg(unix)]
-#[test]
-fn build_runs_the_full_command_again_after_a_full_review_rerun() {
-    if fixture::isolated(
-        "run_passes_gate::build_runs_the_full_command_again_after_a_full_review_rerun",
-    ) {
-        return;
-    }
-    use sha2::{Digest, Sha256};
-    let (run, final_head) = full_review_rerun();
-    // A file in the run folder claims that the full command passed on the final tree.
-    // The run can write that folder, so the claim proves nothing.
-    let tree = git(
-        &run.repo.0,
-        &["rev-parse", &format!("{final_head}^{{tree}}")],
-    );
-    let config = std::fs::read(run.repo.0.join(".adlc/config.json")).unwrap();
-    let digest = format!(
-        "sha256:{}",
-        adlc_evidence::lower_hex(&Sha256::digest(config))
-    );
-    let claim = json!({
-        "schema":"adlc.review-rerun/1", "step":"review", "round":1, "tree":tree,
-        "command":"sh full-tests.sh", "full":true, "exit":0,
-        "configDigest":digest, "wrapperDigest":null,
-    });
-    for name in ["review-full-rerun.json", "build-reused-rerun.json"] {
-        std::fs::write(run.dir().join(name), claim.to_string()).unwrap();
-    }
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
-    assert!(!packet.to_string().contains("reused"), "{packet}");
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{final_head}\n{final_head}\n"),
-        "build must run the full command itself"
-    );
-    assert!(!names_reused_rerun(&run));
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "mutation", "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    let chain = run.chain();
-    let build = &chain
-        .iter()
-        .rfind(|(_, statement)| statement.predicate.step == "build")
-        .unwrap()
-        .1;
-    assert!(
-        build
-            .predicate
-            .evidence
-            .iter()
-            .all(|e| e.name != "test-scope")
-    );
-    let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn build_runs_the_full_command_when_the_tree_moved_after_the_rerun() {
-    if fixture::isolated(
-        "run_passes_gate::build_runs_the_full_command_when_the_tree_moved_after_the_rerun",
-    ) {
-        return;
-    }
-    let (run, rerun_head) = full_review_rerun();
-    let final_head = run
-        .repo
-        .commit("guide.md", "# Answer\n\nThe answer stays 42.\n");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{rerun_head}\n{final_head}\n"),
-    );
-    assert!(!names_reused_rerun(&run));
-}
-
-#[cfg(unix)]
-#[test]
-fn review_reopens_on_only_the_diff_since_its_pass() {
-    if fixture::isolated("run_passes_gate::review_reopens_on_only_the_diff_since_its_pass") {
-        return;
-    }
-    let (run, _) = scoped_review_fixed();
-    let reviewed = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
-    let final_head = run.repo.commit(
-        "src/lib.rs",
-        "const ANSWER: u32 = 42;\n// The example always returns the same answer.\npub fn answer() -> u32 { ANSWER }\n",
-    );
-    for next in ["static-checks", "mutation", "review"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], next, "{packet}");
-    }
-    let handover = run.call(&["done"]);
-    assert_eq!(handover["waitingFor"], "owner", "{handover}");
-    assert_eq!(handover["questions"][0]["id"], "handover-review");
-    let grant = run.call(&["answer", "handover-review", "another round"]);
-    assert_eq!(grant["ok"], true, "{grant}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
-    assert_eq!(state.round, 3);
-    assert_eq!(state.from, reviewed);
-    // The finish commits the decision record on top of the reviewed head.
-    let checked = record_parent(&run);
-    assert_eq!(
-        state.to,
-        git(&run.repo.0, &["rev-parse", &format!("{checked}^{{tree}}")])
-    );
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{final_head}\n")
-    );
-    let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn review_reopens_build_if_rechecks_restore_the_reviewed_tree() {
-    if fixture::isolated(
-        "run_passes_gate::review_reopens_build_if_rechecks_restore_the_reviewed_tree",
-    ) {
-        return;
-    }
-    let (run, _) = scoped_review_fixed();
-    let path = "src/lib.rs";
-    let reviewed = std::fs::read_to_string(run.repo.0.join(path)).unwrap();
-    let intermediate = run
-        .repo
-        .commit(path, &format!("// An extra change.\n{reviewed}"));
-    assert_eq!(run.call(&["done"])["step"], "static-checks");
-    let final_head = run.repo.commit(path, &reviewed);
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    for next in ["static-checks", "mutation"] {
-        let packet = run.call(&["done"]);
-        assert_eq!(packet["step"], next, "{packet}");
-    }
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{intermediate}\n{final_head}\n")
-    );
-    let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-}
-
-#[test]
-fn review_without_code_change_does_not_reopen_build() {
-    if fixture::isolated("run_passes_gate::review_without_code_change_does_not_reopen_build") {
-        return;
-    }
-    let mut run = scoped_review_open();
+    // Dismissed findings change no code, so build does not reopen.
     run.models = Stub::start(vec![review_finding(), review_finding()]);
     let packet = run.call(&["done"]);
     assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
@@ -5596,15 +4660,9 @@ fn review_without_code_change_does_not_reopen_build() {
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
-}
 
-#[test]
-fn review_rerun_refuses_a_command_changed_after_the_freeze() {
-    if fixture::isolated("run_passes_gate::review_rerun_refuses_a_command_changed_after_the_freeze")
-    {
-        return;
-    }
-    let mut run = scoped_review_open();
+    // The review rerun refuses a test command changed after the freeze.
+    at_review.restore(&run);
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(run.repo.0.join(".adlc/config.json")).unwrap())
             .unwrap();
@@ -5641,30 +4699,395 @@ fn review_rerun_refuses_a_command_changed_after_the_freeze() {
             .unwrap()
             .contains("drifted-command")
     );
+
+    #[cfg(unix)]
+    {
+        // A clean change committed before review: every check reruns on the final head.
+        at_review.restore(&run);
+        run.models = Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
+        let final_head = run.repo.commit(
+            "src/lib.rs",
+            "// Document the answer.\npub fn answer() -> u32 { 42 }\n",
+        );
+        for step in ["build", "static-checks", "mutation"] {
+            let packet = run.call(&["done"]);
+            assert_eq!(packet["step"], step, "clean change: {packet}");
+        }
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["ok"], true, "{packet}");
+        assert!(packet["step"].is_null(), "{packet}");
+        let chain = run.chain();
+        for step in ["build", "static-checks", "mutation", "review"] {
+            let statement = &chain
+                .iter()
+                .rfind(|(_, st)| st.predicate.step == step)
+                .unwrap()
+                .1;
+            assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
+        }
+        let output = run.verify();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        // Rebuilds without a fix respect the review round limit.
+        at_review.restore(&run);
+        run.models = Stub::start((0..4).map(|_| review_reply(json!([]))).collect());
+        let change = |round: usize| {
+            run.repo.commit(
+                "src/lib.rs",
+                &format!("// Change {round}.\npub fn answer() -> u32 {{ 42 }}\n"),
+            );
+        };
+        change(1);
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "build", "{packet}");
+        change(2);
+        for step in ["static-checks", "mutation", "review"] {
+            let packet = run.call(&["done"]);
+            assert_eq!(packet["step"], step, "round limit: {packet}");
+        }
+        change(3);
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "build", "{packet}");
+        change(4);
+        for step in ["static-checks", "mutation", "review"] {
+            let packet = run.call(&["done"]);
+            assert_eq!(packet["step"], step, "round limit: {packet}");
+        }
+        let handover = run.call(&["done"]);
+        assert_eq!(handover["waitingFor"], "owner", "{handover}");
+        assert_eq!(
+            handover["questions"][0]["id"], "handover-review",
+            "{handover}"
+        );
+        assert_eq!(
+            handover["questions"][0]["options"],
+            json!(["another round", "stop"])
+        );
+        assert!(
+            run.chain()
+                .iter()
+                .all(|(_, st)| st.predicate.step != "certificate")
+        );
+
+        // After a passing review, build only reruns the checks: no builder is dispatched or
+        // tracked, and the builder named before review is not waited on.
+        at_review.restore(&run);
+        edit_state(&run, |state| {
+            state["builder"] = json!("synthetic-builder");
+            state["builderStep"] = json!("build");
+        });
+        let packet = run.call(&["next"]);
+        assert!(
+            packet["instruction"]
+                .as_str()
+                .unwrap()
+                .starts_with("Call done to start the review."),
+            "{packet}"
+        );
+        run.models = Stub::start(vec![
+            review_finding(),
+            review_finding(),
+            review_reply(json!([])),
+            review_reply(json!([])),
+            review_reply(json!([])),
+            review_reply(json!([])),
+        ]);
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+        assert!(
+            packet["instruction"]
+                .as_str()
+                .unwrap()
+                .starts_with("Reviewers raised findings. Run the verifier dispatch"),
+            "{packet}"
+        );
+        review_verdict(&run, "confirmed");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+        assert!(
+            packet["instruction"]
+                .as_str()
+                .unwrap()
+                .starts_with("The verifier confirmed findings. Run the fixer dispatch"),
+            "{packet}"
+        );
+        run.repo.commit(
+            "src/lib.rs",
+            "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+        );
+        let done = run.call(&["done"]);
+        let next = run.call(&["next"]);
+        for packet in [&done, &next] {
+            assert_eq!(packet["step"], "build", "{packet}");
+            assert!(packet["dispatch"].is_null(), "{packet}");
+            let instruction = packet["instruction"].as_str().unwrap();
+            assert!(
+                instruction.starts_with("The review passed, so nothing needs to change."),
+                "{packet}"
+            );
+            assert!(
+                instruction.contains("Call done to rerun the checks"),
+                "{packet}"
+            );
+        }
+        let state = run.state();
+        assert!(state.get("builder").is_none(), "{state}");
+        assert!(state.get("builderStep").is_none(), "{state}");
+        assert!(
+            !run.dir().join("dispatch.json").exists(),
+            "no builder offer is tracked for the reopened build"
+        );
+        assert_eq!(run.call(&["done"])["step"], "static-checks");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "mutation", "{packet}");
+        assert!(
+            !packet["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("already dispatched"),
+            "{packet}"
+        );
+    }
 }
 
+fn review_finding() -> Response {
+    review_reply(json!([{
+        "severity":"medium","path":"src/lib.rs","line":1,
+        "text":"Name the returned constant to document the behavior."
+    }]))
+}
+
+/// The reviewers raise a finding, the verifier confirms it and the fixer changes the source
+/// inside the test scope. Returns the fixed head, at the reopened build.
+#[cfg(unix)]
+fn fix_review(run: &mut Run) -> String {
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
+    review_verdict(run, "confirmed");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["dispatch"]["role"], "fixer", "{packet}");
+    let final_head = run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
+    final_head
+}
+
+#[cfg(unix)]
+fn scoped_review_fixed() -> (Run, String) {
+    let mut run = scoped_review_open();
+    let final_head = fix_review(&mut run);
+    (run, final_head)
+}
+
+/// Whether the last `build` statement names a reused review rerun.
+fn names_reused_rerun(run: &Run) -> bool {
+    let chain = run.chain();
+    let build = &chain
+        .iter()
+        .rfind(|(_, statement)| statement.predicate.step == "build")
+        .unwrap()
+        .1;
+    build
+        .predicate
+        .evidence
+        .iter()
+        .any(|e| e.name.contains("rerun") && e.name.contains("reused"))
+}
+
+/// After a review fix: the next review covers only the diff since its pass, build reopens
+/// when rechecks restore the reviewed tree, and a fix outside every scope reruns the full
+/// command, which build runs again itself. Each case starts from the same open review.
+#[cfg(unix)]
 #[test]
-fn retry_after_commit_records_pass() {
-    if fixture::isolated("run_passes_gate::retry_after_commit_records_pass") {
+fn review_fix_reruns_the_checks_on_the_final_head() {
+    use sha2::{Digest, Sha256};
+    if fixture::isolated("run_passes_gate::review_fix_reruns_the_checks_on_the_final_head") {
         return;
     }
-    let run = Run::build_open();
-    let before = run.chain();
-    std::fs::write(run.repo.0.join("guide.md"), "# Uncommitted change\n").unwrap();
-    assert_eq!(
-        run.call(&["done"])["refusal"]["code"],
-        "uncommitted-changes"
+    let mut run = scoped_review_open();
+    let at_review = Snapshot::take(&run);
+    fix_review(&mut run);
+    let fixed = Snapshot::take(&run);
+
+    // The next review covers only the diff since its pass.
+    let reviewed = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    let final_head = run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\n// The example always returns the same answer.\npub fn answer() -> u32 { ANSWER }\n",
     );
-    assert_eq!(run.chain(), before);
-    run.commit_all();
-    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    for next in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "diff since pass: {packet}");
+    }
+    let handover = run.call(&["done"]);
+    assert_eq!(handover["waitingFor"], "owner", "{handover}");
+    assert_eq!(handover["questions"][0]["id"], "handover-review");
+    let grant = run.call(&["answer", "handover-review", "another round"]);
+    assert_eq!(grant["ok"], true, "{grant}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
+    assert_eq!(state.round, 3);
+    assert_eq!(state.from, reviewed);
+    // The finish commits the decision record on top of the reviewed head.
+    let checked = record_parent(&run);
+    assert_eq!(
+        state.to,
+        git(&run.repo.0, &["rev-parse", &format!("{checked}^{{tree}}")])
+    );
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{final_head}\n")
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    // Rechecks that restore the reviewed tree still reopen build.
+    fixed.restore(&run);
+    let path = "src/lib.rs";
+    let reviewed = std::fs::read_to_string(run.repo.0.join(path)).unwrap();
+    let intermediate = run
+        .repo
+        .commit(path, &format!("// An extra change.\n{reviewed}"));
     assert_eq!(run.call(&["done"])["step"], "static-checks");
+    let final_head = run.repo.commit(path, &reviewed);
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    for next in ["static-checks", "mutation"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "restored tree: {packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{intermediate}\n{final_head}\n")
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    // A fix outside every scope makes the review rerun use the full command once.
+    at_review.restore(&run);
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
+    review_verdict(&run, "confirmed");
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
+    run.repo
+        .commit("guide.md", "# Answer\n\nThe answer is a constant.\n");
+    let rerun_head = run.repo.commit(
+        "src/lib.rs",
+        "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
+    );
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{rerun_head}\n"),
+        "the review rerun runs the full command once"
+    );
+    let full_rerun = Snapshot::take(&run);
+
+    // Build runs the full command again. A file in the run folder claims that the full
+    // command passed on the final tree; the run can write that folder, so the claim
+    // proves nothing.
+    let tree = git(
+        &run.repo.0,
+        &["rev-parse", &format!("{rerun_head}^{{tree}}")],
+    );
+    let config = std::fs::read(run.repo.0.join(".adlc/config.json")).unwrap();
+    let digest = format!(
+        "sha256:{}",
+        adlc_evidence::lower_hex(&Sha256::digest(config))
+    );
+    let claim = json!({
+        "schema":"adlc.review-rerun/1", "step":"review", "round":1, "tree":tree,
+        "command":"sh full-tests.sh", "full":true, "exit":0,
+        "configDigest":digest, "wrapperDigest":null,
+    });
+    for name in ["review-full-rerun.json", "build-reused-rerun.json"] {
+        std::fs::write(run.dir().join(name), claim.to_string()).unwrap();
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert!(!packet.to_string().contains("reused"), "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{rerun_head}\n{rerun_head}\n"),
+        "build must run the full command itself"
+    );
+    assert!(!names_reused_rerun(&run));
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "mutation", "{packet}");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
     let chain = run.chain();
-    assert_eq!(chain.len(), before.len() + 1);
-    let last = &chain.last().unwrap().1;
-    assert_eq!(last.predicate.step, "build");
-    assert_eq!(last.predicate.result, StepResult::Pass);
-    assert_eq!(last.subject[0].digest.git_commit, head);
+    let build = &chain
+        .iter()
+        .rfind(|(_, statement)| statement.predicate.step == "build")
+        .unwrap()
+        .1;
+    assert!(
+        build
+            .predicate
+            .evidence
+            .iter()
+            .all(|e| e.name != "test-scope")
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A tree moved after the full rerun: build runs the full command on the new head.
+    full_rerun.restore(&run);
+    let final_head = run
+        .repo
+        .commit("guide.md", "# Answer\n\nThe answer stays 42.\n");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{rerun_head}\n{final_head}\n"),
+    );
+    assert!(!names_reused_rerun(&run));
 }
 
 #[test]
@@ -5838,11 +5261,13 @@ fn a_schema_2_approval_reopens_plan_approval_at_each_later_step() {
     ) {
         return;
     }
+    let run = Run::schema_2_open();
+    let approved = Snapshot::take(&run);
     // The documentation run has these steps after plan-approval.
     let later = ["build", "static-checks"];
     for step in later {
         for op in ["done", "next", "status"] {
-            let run = Run::schema_2_open();
+            approved.restore(&run);
             let steps = step_ids(&run);
             let approval = steps.iter().position(|id| id == "plan-approval").unwrap();
             assert_eq!(steps[approval + 1..], later, "{steps:?}");
@@ -5881,16 +5306,9 @@ fn a_schema_2_approval_reopens_plan_approval_at_each_later_step() {
             assert_eq!(packet["step"], step, "{step} {op}: {packet}");
         }
     }
-}
 
-#[test]
-fn a_run_reapproved_after_a_schema_2_approval_passes_verify() {
-    if fixture::isolated(
-        "run_passes_gate::a_run_reapproved_after_a_schema_2_approval_passes_verify",
-    ) {
-        return;
-    }
-    let run = Run::schema_2_open();
+    // A run reapproved after a schema 2 approval finishes and passes verify.
+    approved.restore(&run);
     assert_eq!(run.call(&["done"])["step"], "plan-approval");
     support::signing::approve_signal_plan(&run.repo.0, &run.id);
     assert_eq!(run.call(&["done"])["step"], "build");
@@ -5996,52 +5414,11 @@ fn stopped_reopen() -> (Run, String) {
     (run, certified)
 }
 
-/// A reopen whose local writes fail after its statement is signed leaves a finished run
-/// whose chain ends with the round. The next call completes the round from the
-/// statement's round evidence, once.
-#[cfg(unix)]
-#[test]
-fn a_reopen_stopped_after_signing_completes_at_the_next_call() {
-    if fixture::isolated(
-        "run_passes_gate::a_reopen_stopped_after_signing_completes_at_the_next_call",
-    ) {
-        return;
-    }
-    let (run, certified) = stopped_reopen();
-
-    // The next call reopens the run from the signed round.
-    let packet = run.call(&["next"]);
-    assert_eq!(packet["step"], "build", "{packet}");
-    let round: Value = serde_json::from_slice(
-        &std::fs::read(run.dir().join(adlc_core::reopen::ROUND_FILE)).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(round["round"], 1, "{round}");
-    assert!(round["build"].is_u64(), "{round}");
-    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
-    let recovered: Vec<Value> = log
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|event| event["event"] == "feedback-round")
-        .collect();
-    assert_eq!(recovered.len(), 1, "{log}");
-    assert_eq!(recovered[0]["recovered"], true, "{log}");
-    assert_eq!(recovered[0]["source"], "terminal", "{log}");
-    // The round counts once: the chain holds one round, and the run is open.
-    assert_eq!(
-        run.chain()
-            .iter()
-            .filter(|(_, st)| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
-            .count(),
-        1
-    );
-    let again = reopen(&run, &certified, &["review-comment-61"], true).unwrap_err();
-    assert_eq!(again.code, "run-open");
-}
-
 /// Section 6: the reopen recovery vectors. Each stops a reopen after it signs, then makes
 /// one call. `next`, `done` and `status` complete the round once; a second reopen refuses
-/// and names `next`.
+/// and names `next`. A reopen whose local writes fail after its statement is signed leaves
+/// a finished run whose chain ends with the round; the next call completes the round from
+/// the statement's round evidence, once. Each case starts from the same stopped reopen.
 #[cfg(unix)]
 #[test]
 fn reopen_recover_vectors_pass() {
@@ -6055,12 +5432,14 @@ fn reopen_recover_vectors_pass() {
     )
     .expect("read the reopen recovery vectors");
     assert!(!cases.is_empty());
+    let (run, certified) = stopped_reopen();
+    let stopped = Snapshot::take(&run);
     let mut failures = Vec::new();
     for case in cases {
         adlc_conformance::schema::check_vector(FILE, &case.value)
             .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
         let expect = case.get("expect");
-        let (run, certified) = stopped_reopen();
+        stopped.restore(&run);
         let refusal = match case.str("call") {
             "reopen" => reopen(&run, &certified, &["review-comment-61"], true)
                 .err()
@@ -6127,6 +5506,36 @@ fn reopen_recover_vectors_pass() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    stopped.restore(&run);
+    // The next call reopens the run from the signed round.
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+    let round: Value = serde_json::from_slice(
+        &std::fs::read(run.dir().join(adlc_core::reopen::ROUND_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(round["round"], 1, "{round}");
+    assert!(round["build"].is_u64(), "{round}");
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    let recovered: Vec<Value> = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == "feedback-round")
+        .collect();
+    assert_eq!(recovered.len(), 1, "{log}");
+    assert_eq!(recovered[0]["recovered"], true, "{log}");
+    assert_eq!(recovered[0]["source"], "terminal", "{log}");
+    // The round counts once: the chain holds one round, and the run is open.
+    assert_eq!(
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+            .count(),
+        1
+    );
+    let again = reopen(&run, &certified, &["review-comment-61"], true).unwrap_err();
+    assert_eq!(again.code, "run-open");
 }
 
 /// A person reopens a certified run for a feedback round. The round builds, checks and
@@ -6144,6 +5553,37 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     }
     let finished = run.call(&["done"]);
     assert!(finished["step"].is_null(), "{finished}");
+    // The review fix reopened a full build: the full command ran once, on the final head,
+    // and the checks cover that head.
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
+        format!("{certified}\n")
+    );
+    let chain = run.chain();
+    for step in ["build", "static-checks", "mutation"] {
+        let latest = &chain
+            .iter()
+            .rfind(|(_, statement)| statement.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(latest.subject[0].digest.git_commit, certified, "{step}");
+        assert!(
+            latest
+                .predicate
+                .evidence
+                .iter()
+                .all(|e| e.name != "test-scope"),
+            "{step} must not cite a scope for the full rerun"
+        );
+    }
+    assert!(!names_reused_rerun(&run), "a scoped rerun is never reused");
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     // The finish commits the decision record on top of the checked head. The certificate and
     // the pull request hold that commit.
     assert_eq!(record_parent(&run), certified);

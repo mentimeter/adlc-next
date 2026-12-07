@@ -16,65 +16,9 @@ fn run_data_verbatim_patch_id_vectors() {
 }
 
 #[test]
-fn run_data_vectors_check_matching_subject_0() {
-    check_run_data_matching_subject(0, 8);
-}
-
-#[test]
-fn run_data_vectors_check_matching_subject_1() {
-    check_run_data_matching_subject(1, 8);
-}
-
-#[test]
-fn run_data_vectors_check_matching_subject_2() {
-    check_run_data_matching_subject(2, 8);
-}
-
-#[test]
-fn run_data_vectors_check_matching_subject_3() {
-    check_run_data_matching_subject(3, 8);
-}
-
-#[test]
-fn run_data_vectors_check_matching_subject_4() {
-    check_run_data_matching_subject(4, 8);
-}
-
-#[test]
-fn run_data_vectors_check_matching_subject_5() {
-    check_run_data_matching_subject(5, 8);
-}
-
-#[test]
-fn run_data_vectors_check_matching_subject_6() {
-    check_run_data_matching_subject(6, 8);
-}
-
-#[test]
-fn run_data_vectors_check_matching_subject_7() {
-    check_run_data_matching_subject(7, 8);
-}
-
-fn matching_subject_vectors(slice: usize, of: usize) -> impl Iterator<Item = serde_json::Value> {
-    assert!(slice < of);
-    run_data_vectors::vectors().skip(slice).step_by(of)
-}
-
-#[test]
-fn run_data_matching_subject_slices_cover_every_vector_once() {
-    let mut expected: Vec<_> = run_data_vectors::vectors().map(|v| v.to_string()).collect();
-    let mut actual: Vec<_> = (0..8)
-        .flat_map(|slice| matching_subject_vectors(slice, 8))
-        .map(|v| v.to_string())
-        .collect();
-    expected.sort();
-    actual.sort();
-    assert_eq!(actual, expected);
-}
-
-fn check_run_data_matching_subject(slice: usize, of: usize) {
+fn run_data_vectors_check_matching_subject() {
     let standard = Fixture::standard();
-    for v in matching_subject_vectors(slice, of) {
+    for v in run_data_vectors::vectors() {
         // An unsafe ticket cannot reach matching_subject: ticket validation
         // refuses it first. The pure and diff runners check those two vectors.
         if ["", ".."].contains(&v["run"].as_str().unwrap()) {
@@ -1220,16 +1164,12 @@ fn verify_reads_each_statement_object_once() {
 }
 
 #[test]
-fn verify_names_failed_certificate_fetch() {
-    check_failed_certificate_fetch(None);
+fn verify_names_failed_certificate_fetch_with_and_without_a_token() {
+    check_failed_certificate_fetch("no token", None);
+    check_failed_certificate_fetch("token", Some(["gh", "p_", &"x".repeat(36)].concat()));
 }
 
-#[test]
-fn verify_names_failed_certificate_fetch_with_token() {
-    check_failed_certificate_fetch(Some(["gh", "p_", &"x".repeat(36)].concat()));
-}
-
-fn check_failed_certificate_fetch(token: Option<String>) {
+fn check_failed_certificate_fetch(row: &str, token: Option<String>) {
     struct FailedFetch(adlc_gate::git::FetchingGit);
     impl GitRead for FailedFetch {
         fn repo(&self) -> &std::path::Path {
@@ -1283,18 +1223,22 @@ fn check_failed_certificate_fetch(token: Option<String>) {
         &Host("author@example.org"),
         &f.comments,
     );
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(r.text.contains(&message), "{}", r.text);
-    assert!(r.text.contains(&next), "{}", r.text);
-    assert!(!r.text.contains("Missing certificate ref"), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Fail, "{row}: {}", r.text);
+    assert!(r.text.contains(&message), "{row}: {}", r.text);
+    assert!(r.text.contains(&next), "{row}: {}", r.text);
+    assert!(
+        !r.text.contains("Missing certificate ref"),
+        "{row}: {}",
+        r.text
+    );
     assert!(
         !r.text.contains("fix the trusted base settings"),
         "{}",
         r.text
     );
-    assert!(!r.text.contains("bad config"), "{}", r.text);
+    assert!(!r.text.contains("bad config"), "{row}: {}", r.text);
     if let Some(token) = token {
-        assert!(!r.text.contains(&token), "{}", r.text);
+        assert!(!r.text.contains(&token), "{row}: {}", r.text);
     }
 }
 
@@ -3212,32 +3156,29 @@ fn comment_failure_keeps_enforce_pass_and_scrubs_error() {
 }
 
 #[test]
-fn comment_failure_keeps_enforce_fail() {
+fn comment_failure_keeps_enforce_fail_and_warn_and_reports_error() {
     let mut f = Fixture::standard();
     f.chain(Some("review"), None, true);
     f.comments.failure = Some("Synthetic comment failure".into());
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert_eq!(r.exit_code(), 1);
-    assert!(r.text.contains("Missing passing `review`"), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Fail, "enforce: {}", r.text);
+    assert_eq!(r.exit_code(), 1, "enforce: {}", r.text);
     assert!(
-        r.text.contains("Cannot update status comment"),
-        "{}",
+        r.text.contains("Missing passing `review`"),
+        "enforce: {}",
         r.text
     );
-}
-
-#[test]
-fn comment_failure_keeps_warn_and_reports_error() {
-    let mut f = Fixture::standard();
-    f.chain(Some("review"), None, true);
-    f.comments.failure = Some("Synthetic comment failure".into());
+    assert!(
+        r.text.contains("Cannot update status comment"),
+        "enforce: {}",
+        r.text
+    );
     let r = f.report(Mode::Warn);
-    assert_eq!(r.verdict, Verdict::Warn, "{}", r.text);
-    assert_eq!(r.exit_code(), 0);
+    assert_eq!(r.verdict, Verdict::Warn, "warn: {}", r.text);
+    assert_eq!(r.exit_code(), 0, "warn: {}", r.text);
     assert!(
         r.text.contains("Missing passing `review`") && r.text.contains("Synthetic comment failure"),
-        "{}",
+        "warn: {}",
         r.text
     );
 }

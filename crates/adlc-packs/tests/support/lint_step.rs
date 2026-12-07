@@ -158,8 +158,8 @@ fn oversized_rename_scenario() -> (Scenario, String) {
 }
 
 #[test]
-fn oversized_pure_git_rename_passes() {
-    let (s, _) = oversized_rename_scenario();
+fn oversized_pure_git_rename_passes_and_a_mode_change_or_an_edit_is_refused() {
+    let (s, text) = oversized_rename_scenario();
     support::git(&s.top, &["mv", "src/big.rs", "src/moved.rs"]);
     assert_eq!(check(&s), Verdict::Pass);
     let report: Value =
@@ -171,17 +171,25 @@ fn oversized_pure_git_rename_passes() {
             .iter()
             .any(|f| f["path"] == "src/moved.rs")
     );
-}
-
-#[test]
-fn oversized_git_rename_with_an_edit_is_refused() {
-    let (s, text) = oversized_rename_scenario();
-    support::git(&s.top, &["mv", "src/big.rs", "src/moved.rs"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let moved = s.top.join("src/moved.rs");
+        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o755)).unwrap();
+        refusal(check(&s), "lint-incomplete");
+        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     write(&s, "src/moved.rs", &format!("{text}// changed line\n"));
     refusal(check(&s), "lint-incomplete");
 }
 
-fn assert_oversized_type_rename_is_refused(from: &str, to: &str, contents: &str, on_base: bool) {
+/// Renames `from` to each of `targets` in turn and expects each rename to be refused.
+fn assert_oversized_type_rename_is_refused(
+    from: &str,
+    targets: &[&str],
+    contents: &str,
+    on_base: bool,
+) {
     let s = scenario(true);
     write(&s, from, contents);
     if on_base {
@@ -194,9 +202,17 @@ fn assert_oversized_type_rename_is_refused(from: &str, to: &str, contents: &str,
         support::commit(&s.top);
     }
     adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
-    std::fs::create_dir_all(s.top.join(to).parent().unwrap()).unwrap();
-    support::git(&s.top, &["mv", from, to]);
-    refusal(check(&s), "lint-incomplete");
+    let mut current = from;
+    for to in targets {
+        std::fs::create_dir_all(s.top.join(to).parent().unwrap()).unwrap();
+        support::git(&s.top, &["mv", current, to]);
+        let verdict = check(&s);
+        assert!(
+            matches!(&verdict, Verdict::NotReady { message, .. } if message.contains("lint-incomplete")),
+            "{from} renamed to {to}: {verdict:?}"
+        );
+        current = to;
+    }
 }
 
 fn oversized_hidden_code() -> String {
@@ -209,20 +225,10 @@ fn oversized_hidden_code() -> String {
 }
 
 #[test]
-fn oversized_lockfile_renamed_to_python_is_refused() {
+fn oversized_lockfile_renamed_to_python_or_shell_is_refused() {
     assert_oversized_type_rename_is_refused(
         "vendor/input.lock",
-        "tools/input.py",
-        &oversized_hidden_code(),
-        false,
-    );
-}
-
-#[test]
-fn oversized_lockfile_renamed_to_shell_is_refused() {
-    assert_oversized_type_rename_is_refused(
-        "vendor/input.lock",
-        "tools/input.sh",
+        &["tools/input.py", "tools/input.sh"],
         &oversized_hidden_code(),
         false,
     );
@@ -235,21 +241,7 @@ fn oversized_test_renamed_to_source_is_refused() {
         ["synthetic", "Value42"].concat(),
         " ".repeat(5 * 1024 * 1024)
     );
-    assert_oversized_type_rename_is_refused("src/a.test.ts", "src/a.ts", &text, true);
-}
-
-#[test]
-#[cfg(unix)]
-fn oversized_git_rename_with_a_mode_change_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
-    let (s, _) = oversized_rename_scenario();
-    support::git(&s.top, &["mv", "src/big.rs", "src/moved.rs"]);
-    std::fs::set_permissions(
-        s.top.join("src/moved.rs"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    refusal(check(&s), "lint-incomplete");
+    assert_oversized_type_rename_is_refused("src/a.test.ts", &["src/a.ts"], &text, true);
 }
 
 #[test]

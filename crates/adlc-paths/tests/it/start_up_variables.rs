@@ -73,25 +73,18 @@ fn refused_in_front_of_runners(variables: &[(&str, &str)]) {
 }
 
 #[test]
-fn dynamic_loader_variables_are_refused() {
+fn start_up_variables_are_refused_in_front_of_runners() {
     refused_in_front_of_runners(&[
+        // Dynamic loader variables.
         ("LD_PRELOAD", "src/e.so"),
         ("LD_LIBRARY_PATH", "src"),
         ("LD_AUDIT", "src/e.so"),
         ("DYLD_INSERT_LIBRARIES", "src/e.dylib"),
         ("DYLD_LIBRARY_PATH", "src"),
         ("GCONV_PATH", "src"),
-    ]);
-}
-
-#[test]
-fn the_program_search_path_is_refused() {
-    refused_in_front_of_runners(&[("PATH", "src")]);
-}
-
-#[test]
-fn shell_start_up_variables_are_refused() {
-    refused_in_front_of_runners(&[
+        // The program search path.
+        ("PATH", "src"),
+        // Shell start up variables.
         ("BASH_ENV", "src/rc"),
         ("ENV", "src/rc"),
         ("ZDOTDIR", "src"),
@@ -99,12 +92,7 @@ fn shell_start_up_variables_are_refused() {
         ("BASHOPTS", "extglob"),
         ("PROMPT_COMMAND", "true"),
         ("PS4", "x"),
-    ]);
-}
-
-#[test]
-fn interpreter_and_runner_option_variables_are_refused() {
-    refused_in_front_of_runners(&[
+        // Interpreter and runner option variables.
         ("NODE_OPTIONS", "--require=./src/x.js"),
         ("NODE_PATH", "src"),
         ("npm_config_node_options", "--require=./src/x.js"),
@@ -125,12 +113,7 @@ fn interpreter_and_runner_option_variables_are_refused() {
         ("RUSTC_WORKSPACE_WRAPPER", "src/w"),
         ("CARGO_BUILD_RUSTC_WRAPPER", "src/w"),
         ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "src/w"),
-    ]);
-}
-
-#[test]
-fn pytest_option_and_plugin_variables_are_refused() {
-    refused_in_front_of_runners(&[
+        // Pytest option and plugin variables.
         ("PYTEST_ADDOPTS", "-psrc.x"),
         ("PYTEST_ADDOPTS", "-cother.ini"),
         ("PYTEST_ADDOPTS", "--rootdir=src"),
@@ -138,12 +121,7 @@ fn pytest_option_and_plugin_variables_are_refused() {
         ("PYTEST_ADDOPTS", "--junitxml=tests/out.xml"),
         ("PYTEST_PLUGINS", "src.x"),
         ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"),
-    ]);
-}
-
-#[test]
-fn rust_compiler_and_cargo_tool_variables_are_refused() {
-    refused_in_front_of_runners(&[
+        // Rust compiler and cargo tool variables.
         ("RUSTC", "src/c"),
         ("RUSTDOC", "src/d"),
         ("CARGO_BUILD_RUSTC", "src/c"),
@@ -156,12 +134,7 @@ fn rust_compiler_and_cargo_tool_variables_are_refused() {
         ("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER", "src/r"),
         ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "src/l"),
         ("cargo_target_x86_64_pc_windows_msvc_linker", "src/l"),
-    ]);
-}
-
-#[test]
-fn rust_flags_with_a_linker_or_tool_option_are_refused() {
-    refused_in_front_of_runners(&[
+        // Rust flags with a linker or tool option.
         ("RUSTFLAGS", "-Clinker=src/l"),
         ("RUSTFLAGS", "-Clink-arg=src/l.o"),
         ("RUSTFLAGS", "@src/flags"),
@@ -184,24 +157,14 @@ fn rust_flags_with_a_linker_or_tool_option_are_refused() {
         ("RUSTDOCFLAGS", "--extern=x=src/libx.rlib"),
         ("CARGO_ENCODED_RUSTFLAGS", "-L\u{1f}src"),
         ("CARGO_BUILD_RUSTFLAGS", "-ldylib=x"),
-    ]);
-}
-
-#[test]
-fn c_compiler_variables_are_refused() {
-    refused_in_front_of_runners(&[
+        // C compiler variables.
         ("CC", "src/cc"),
         ("CXX", "src/cxx"),
         ("HOST_CC", "src/cc"),
         ("TARGET_CXX", "src/cxx"),
         ("CC_x86_64_unknown_linux_gnu", "src/cc"),
         ("CXX_aarch64_apple_darwin", "src/cxx"),
-    ]);
-}
-
-#[test]
-fn go_flags_with_a_tool_exec_option_are_refused() {
-    refused_in_front_of_runners(&[
+        // Go flags with a tool exec option.
         ("GOFLAGS", "-toolexec=src/x"),
         ("GOFLAGS", "-exec=src/x"),
         ("GOFLAGS", "-overlay=src/o.json"),
@@ -364,7 +327,8 @@ fn cargo_config_options_for_a_tool_are_refused() {
 }
 
 /// Near misses keep their rules: a flags value without a linker or tool option, a
-/// Cargo configuration key that sets no tool, and variables with a similar name.
+/// Cargo configuration key that sets no tool, variables with a similar name, and
+/// words that only name a listed variable.
 #[test]
 fn near_misses_keep_their_rules() {
     for ctx in not_broad() {
@@ -388,6 +352,11 @@ fn near_misses_keep_their_rules() {
             "PYTEST_ADDOPTS='-q --capture=no' pytest",
             "PYTEST_ADDOPTS='-x --tb=short -rA' pytest",
             "npm_config_loglevel=silent npm test",
+            // Other variables, and words that only name a listed variable.
+            "RUST_BACKTRACE=1 cargo test",
+            "NODE_ENV=test npm test",
+            "cargo test path",
+            "cargo test -- --exact env",
         ] {
             assert_eq!(
                 run(&ctx, command),
@@ -413,11 +382,19 @@ fn near_misses_keep_their_rules() {
             }
         }
     }
+    assert_eq!(
+        run(
+            &context("review", &[".adlc/changes/T-x/**"], &[]),
+            "grep -rn 'LD_PRELOAD=' src"
+        ),
+        Decision::Allow
+    );
 }
 
-/// Other spellings that set the variable for a later command count too.
+/// Other spellings that set the variable for a later command count too, in a step
+/// that is not broad.
 #[test]
-fn other_spellings_are_refused() {
+fn other_spellings_are_refused_only_when_the_step_is_not_broad() {
     let ctx = context("build", &["src/**"], &["tests/**"]);
     for command in [
         "LD_PRELOAD=src/e.so node src/run.js",
@@ -442,47 +419,15 @@ fn other_spellings_are_refused() {
             "{command} was allowed"
         );
     }
-}
-
-/// Other variables, and words that only name a listed variable, keep their rules.
-#[test]
-fn other_variables_keep_their_rules() {
-    for ctx in not_broad() {
-        for command in [
-            "RUST_BACKTRACE=1 cargo test",
-            "CARGO_TARGET_DIR=target/other cargo test",
-            "NODE_ENV=test npm test",
-            "cargo test path",
-            "cargo test -- --exact env",
-        ] {
-            assert_eq!(
-                run(&ctx, command),
-                Decision::Allow,
-                "{}: {command}",
-                ctx.step
-            );
-        }
-    }
-    assert_eq!(
-        run(
-            &context("review", &[".adlc/changes/T-x/**"], &[]),
-            "grep -rn 'LD_PRELOAD=' src"
-        ),
-        Decision::Allow
-    );
-}
-
-/// A broad step keeps its current rules.
-#[test]
-fn a_broad_step_keeps_its_rules() {
-    let ctx = context("build", &["**"], &[]);
+    // A broad step keeps its current rules.
+    let broad = context("build", &["**"], &[]);
     for command in [
         "LD_PRELOAD=src/e.so cargo test",
         "NODE_OPTIONS=--require=./src/x.js npm test",
         "BASH_ENV=src/rc cargo test",
         "PYTHONPATH=src pytest",
     ] {
-        assert_eq!(run(&ctx, command), Decision::Allow, "{command}");
+        assert_eq!(run(&broad, command), Decision::Allow, "{command}");
     }
 }
 

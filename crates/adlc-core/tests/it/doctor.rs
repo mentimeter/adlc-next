@@ -509,52 +509,46 @@ fn doctor_with_curl(label: &str, script: Option<&str>) -> Output {
         .unwrap()
 }
 
+/// Doctor reports the curl version and warns about a missing or old curl without failing.
+/// It never forwards the gateway or judge key to curl.
 #[cfg(unix)]
 #[test]
-fn doctor_warns_about_missing_curl_without_failing() {
-    let output = doctor_with_curl("doctor-missing-curl", None);
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        text.contains("warning") && text.contains("curl") && text.contains("ADLC_CURL"),
-        "{text}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn doctor_warns_about_old_curl_without_failing() {
-    let output = doctor_with_curl("doctor-old-curl", Some("echo 'curl 7.53.1 test'"));
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        text.contains("warning") && text.contains("7.53.1") && text.contains("7.54.0"),
-        "{text}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn doctor_checks_minimum_curl_without_forwarding_the_gateway_key() {
-    let output = doctor_with_curl(
-        "doctor-curl-no-key",
-        Some(
-            "test -z \"${AI_GATEWAY_API_KEY}\" || exit 1\ntest -z \"${ADLC_JUDGE_API_KEY}\" || exit 1\necho 'curl 7.54.0 test'",
+fn doctor_checks_the_curl_version_without_failing() {
+    let no_keys = "test -z \"${AI_GATEWAY_API_KEY}\" || exit 1\ntest -z \"${ADLC_JUDGE_API_KEY}\" || exit 1\n";
+    // Each case: its name, the fake curl script, and the text the report shows and lacks.
+    type Case<'a> = (&'a str, Option<String>, &'a [&'a str], &'a [&'a str]);
+    let cases: [Case; 4] = [
+        ("missing", None, &["warning", "curl", "ADLC_CURL"], &[]),
+        (
+            "old",
+            Some("echo 'curl 7.53.1 test'".into()),
+            &["warning", "7.53.1", "7.54.0"],
+            &[],
         ),
-    );
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("curl: 7.54.0"), "{text}");
-    assert!(!text.contains("warning"), "{text}");
-}
-
-#[cfg(unix)]
-#[test]
-fn doctor_reports_curl_version() {
-    let output = doctor_with_curl("doctor-curl-version", Some("echo 'curl 8.7.1 test'"));
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("curl: 8.7.1"), "{text}");
+        (
+            "minimum, without the keys",
+            Some(format!("{no_keys}echo 'curl 7.54.0 test'")),
+            &["curl: 7.54.0"],
+            &["warning"],
+        ),
+        (
+            "current",
+            Some("echo 'curl 8.7.1 test'".into()),
+            &["curl: 8.7.1"],
+            &[],
+        ),
+    ];
+    for (case, script, shown, absent) in cases {
+        let output = doctor_with_curl("doctor-curl", script.as_deref());
+        assert!(output.status.success(), "{case}: {output:?}");
+        let text = String::from_utf8_lossy(&output.stdout);
+        for part in shown {
+            assert!(text.contains(part), "{case}: {part}: {text}");
+        }
+        for part in absent {
+            assert!(!text.contains(part), "{case}: {part}: {text}");
+        }
+    }
 }
 #[test]
 fn doctor_installs_then_reports_ok() {

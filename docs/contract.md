@@ -2251,8 +2251,7 @@ These rules do not prove that a new assertion is as strong as the old one. Step 
 without the code change. Beyond that, the owner reads the diff, review sees the final tests in the run's diff, and
 mutation still runs on the final tree. The gate shows the reason in its status comment (§10).
 
-The pinning tests are `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` and
-`refreeze_refuses_tests_that_pass_on_the_code_frozen_at_test_first` in
+The pinning test is `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### A frozen test is wrong
@@ -2280,8 +2279,7 @@ At another step, or in a request that also has `question`, `text` is no report: 
 or longer report at `build` refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
 the builder finishes that change first.
 
-The pinning tests are `frozen_test_wrong_report_asks_the_owner_on_the_first_try` and
-`report_asks_the_frozen_test_question_only_when_a_frozen_test_failed` in
+The pinning test is `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### A test outside the change fails
@@ -2335,9 +2333,7 @@ does. This section's question `handover-build`:
 The owner's own words are the answer's `reply` (§7.2, "The decision record"). A `retry` with a `reply` keeps its own
 entry, so a later answer does not fold the reason away.
 
-The pinning tests are `report_of_a_failed_test_outside_the_change_asks_the_owner_with_fitting_words`,
-`report_keeps_the_frozen_test_question_unless_only_untouched_tests_failed_at_head` and
-`report_asks_the_frozen_test_question_only_when_a_frozen_test_failed` in
+The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs),
 `a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded`,
 `a_failed_unit_test_that_the_run_froze_or_changed_is_never_rerun` and
@@ -2388,7 +2384,7 @@ run starts, so the owner hears it before any build work. It only reports: it ski
   read the record, and no check reads it to pass or skip.
 
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
-`report_of_a_failed_test_outside_the_change_says_whether_the_base_test_run_failed_it` in
+`report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### `build`: a failed test command
@@ -2538,8 +2534,7 @@ The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line
   `mutation_test_added_to_a_base_test_file_is_refused`, `mutation_lints_the_tests_added_to_a_run_owned_file` and
   `mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
-- `mutation_test_added_to_the_run_owned_test_passes_verify` and
-  `mutation_change_to_a_frozen_line_of_the_run_owned_test_is_refused` in
+- `mutation_added_tests_finish_without_rebuilding_and_pass_verify` in
   [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs),
 - `typescript_survivor_tests_added_to_the_run_owned_test_pass_mutation` in
   [`typescript_lifecycle.rs`](../crates/adlc-core/tests/it/typescript_lifecycle.rs).
@@ -3285,9 +3280,8 @@ The cases of the planning reasons are in
 [`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
 
 The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/it/mutation_related.rs), with
-`rust_related_scoped_command_runs_only_the_mutated_crate`,
-`rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate` and
-`rust_related_falls_back_on_a_word_the_options_do_not_name`, and in
+`rust_related_runs_only_the_tested_crates_that_depend_on_the_mutated_crate` and
+`rust_related_falls_back_on_a_word_the_options_do_not_name_or_on_every_selected_package`, and in
 [`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
 
 #### Mutation: switched build
@@ -3746,8 +3740,7 @@ The checks are:
   `rust_target_that_fails_alone_never_kills_a_mutant` and `rust_run_with_few_mutants_measures_no_coverage` in
   [`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs). They use the real toolchain. On a machine
   without the coverage programs, they check the note and that every mutant runs the full command.
-- `coverage_contract_matches_the_rust_pack`, `coverage_contract_states_each_rule_that_keeps_the_verdict` and
-  `coverage_contract_names_its_checks` in
+- `coverage_contract_matches_the_rust_pack` and `coverage_contract_names_its_checks` in
   [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/it/mutation_coverage_contract.rs).
 
 #### Mutation: carry-over
@@ -4640,7 +4633,7 @@ The `review` packet instruction follows the phase in `review.json`:
 | `notrun` | Relay the owner question. |
 
 A refused `done` at `review` or `second-opinion` puts the concrete recovery action in `next`. That action is the last
-sentence of the review error. The pinning test is `review_pass_reopens_build_without_a_builder_dispatch` in
+sentence of the review error. The pinning test is `review_without_a_fix_reruns_only_the_checks_it_needs` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### `certificate`
@@ -9837,8 +9830,7 @@ Other rules:
   running, that a `retry` reply lets the next packet offer to dispatch that role again, and that a `stop` reply ends the
   run but the core does not stop a child that is still running. The usual text of that handover can have long lines.
 - [`dispatch_in_flight.rs`](../crates/adlc-core/tests/it/dispatch_in_flight.rs) pins both texts, in
-  `expired_wake_handover_tells_the_owner_the_child_may_still_be_running`,
-  `every_line_of_the_expired_spent_nudge_question_is_short` and
+  `expired_wake_with_spent_nudges_opens_only_the_owner_handover` and
   `a_counted_refusal_handover_warns_only_for_a_matching_expired_record`.
 
 A failed away take at an unscheduled turn end with spent nudges opens `handover-<step>` once.
@@ -11898,8 +11890,8 @@ changes nothing. One limit is stronger here:
 The gate accepts the source only where the trusted base allows it (§10, "Re-frozen tests").
 
 The [tests](../crates/adlc-core/tests/it/run_passes_gate.rs)
-`owner_refreeze_through_the_prompt_is_bound_to_its_request_and_passes_gate` and
-`refreeze_through_the_prompt_needs_the_base_opt_in_and_refuse_keeps_the_tests_frozen` cover these rules. The
+`owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` and
+`refreeze_through_the_prompt_needs_the_base_opt_in` cover these rules. The
 `claude-code.mcp-refreeze-only-asks` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins the tool action.
 
 ##### A Cursor adapter
@@ -17467,8 +17459,7 @@ are in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) and
 - `deleted_test_after_build_still_fails_verify`
 - `test_after_build_fails_verify_without_mutation_proof`
 - `test_after_build_fails_verify_when_build_follows_mutation`
-- `mutation_added_clean_test_finishes_without_rebuilding`
-- `test_added_after_mutation_still_fails_verify_for_stale_patch_ids`
+- `mutation_added_tests_finish_without_rebuilding_and_pass_verify`
 
 #### Existing work
 
@@ -18566,7 +18557,7 @@ Build after review always runs `test.command` itself. It does not reuse the resu
   that a test command ran and passed. A file in the run folder that claims an earlier pass changes nothing.
 - Build still runs every done-when check.
 
-The pinning tests are `build_runs_the_full_command_again_after_a_full_review_rerun` in
+The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs) and
 `a_review_rerun_keeps_no_record_for_build` in [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 

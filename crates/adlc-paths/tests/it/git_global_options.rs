@@ -149,11 +149,17 @@ fn unknown_commands_do_not_hide_an_earlier_repository_move() {
 }
 
 #[test]
-fn git_c_writers_cannot_race_with_other_writes() {
+fn git_c_writers_beside_other_writes_or_unreadable_text_fail_closed() {
     let (scratch, ctx) = context();
     let root = Path::new(&ctx.root);
     fs::create_dir_all(root.join("src/trap/.git")).unwrap();
     let protected = scratch.path.join("outside/settings.json");
+    let mut broad = ctx.clone();
+    broad.may_write = vec!["**".into()];
+    broad.frozen.clear();
+    // (command, whether the broad-step reason names `git -C`)
+    let mut rows: Vec<(String, bool)> = Vec::new();
+    // Other writes that race with the git -C writer.
     for command in [
         "git -C src/nested rm settings.json & mv src/nested src/old && mv src/trap src/nested",
         "git -C src/nested rm settings.json | mv src/nested src/old && mv src/trap src/nested",
@@ -167,24 +173,9 @@ fn git_c_writers_cannot_race_with_other_writes() {
         "git -C src/nested rm settings.json & mystery",
         "git -C src/nested rm settings.json | mystery",
     ] {
-        denied(&ctx, command);
-        let mut broad = ctx.clone();
-        broad.may_write = vec!["**".into()];
-        broad.frozen.clear();
-        denied(&broad, command);
-        assert!(
-            writes_protected_file(root, &protected, "bash", &json!({"command": command})),
-            "{command}"
-        );
+        rows.push((command.into(), false));
     }
-}
-
-#[test]
-fn piped_or_background_cd_cannot_hide_a_git_c_writer() {
-    let (scratch, ctx) = context();
-    let root = Path::new(&ctx.root);
-    fs::create_dir_all(root.join("src/trap/.git")).unwrap();
-    let protected = scratch.path.join("outside/settings.json");
+    // A piped or background cd cannot hide a git -C writer.
     for command in [
         "git -C src/nested rm settings.json & cd src && mv nested old && mv trap nested",
         "git -C src/nested rm settings.json | cd src && mv nested old && mv trap nested",
@@ -205,27 +196,9 @@ fn piped_or_background_cd_cannot_hide_a_git_c_writer() {
         "mv src/nested src/old & echo ok; cd $DIR; git -C src/nested rm settings.json",
         "cd src | mystery; git -C nested rm settings.json",
     ] {
-        denied(&ctx, command);
-        let mut broad = ctx.clone();
-        broad.may_write = vec!["**".into()];
-        broad.frozen.clear();
-        let Decision::Deny { reason, .. } = decision(&broad, command) else {
-            panic!("allowed {command}");
-        };
-        assert!(reason.contains("git -C"), "{command}: {reason}");
-        assert!(
-            writes_protected_file(root, &protected, "bash", &json!({"command": command})),
-            "{command}"
-        );
+        rows.push((command.into(), true));
     }
-}
-
-#[test]
-fn unreadable_lines_with_git_c_writers_fail_closed() {
-    let (scratch, ctx) = context();
-    let root = Path::new(&ctx.root);
-    fs::create_dir_all(root.join("src/trap/.git")).unwrap();
-    let protected = scratch.path.join("outside/settings.json");
+    // Unreadable lines with a git -C writer.
     for command in [
         "git -C src/nested rm -q settings.json & (mv src/nested src/old && mv src/trap src/nested)",
         "git -C src/nested rm -q settings.json | (cd src && mv nested old && mv trap nested)",
@@ -270,37 +243,39 @@ fn unreadable_lines_with_git_c_writers_fail_closed() {
         "bfs src -okdir git -C nested rm settings.json \\;",
         "git -C src/nested rm settings.json && cat <<EOF\nx\nEOF",
     ] {
-        denied(&ctx, command);
-        let mut broad = ctx.clone();
-        broad.may_write = vec!["**".into()];
-        broad.frozen.clear();
-        denied(&broad, command);
-        assert!(
-            writes_protected_file(root, &protected, "bash", &json!({"command": command})),
-            "{command}"
-        );
+        rows.push((command.into(), false));
     }
-    let deeply_wrapped = format!("{}git -C src/nested rm -q settings.json", "env ".repeat(12));
-    denied(&ctx, &deeply_wrapped);
-    let mut broad = ctx.clone();
-    broad.may_write = vec!["**".into()];
-    broad.frozen.clear();
-    denied(&broad, &deeply_wrapped);
-    assert!(writes_protected_file(
-        root,
-        &protected,
-        "bash",
-        &json!({"command": deeply_wrapped})
+    rows.push((
+        format!("{}git -C src/nested rm -q settings.json", "env ".repeat(12)),
+        false,
     ));
+    let mut failures = Vec::new();
+    for (command, names_git_c) in rows {
+        if !matches!(decision(&ctx, &command), Decision::Deny { .. }) {
+            failures.push(format!("allowed in a narrow step: {command}"));
+        }
+        match decision(&broad, &command) {
+            Decision::Deny { reason, .. } if !names_git_c || reason.contains("git -C") => {}
+            other => failures.push(format!("broad step: {command}: {other:?}")),
+        }
+        if !writes_protected_file(root, &protected, "bash", &json!({ "command": command })) {
+            failures.push(format!("protected file scan missed: {command}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
-fn unreadable_lines_without_git_c_writers_keep_their_existing_behavior() {
-    let (scratch, mut ctx) = context();
+fn lines_without_a_risky_git_c_writer_keep_their_existing_behavior() {
+    let (scratch, ctx) = context();
     let root = Path::new(&ctx.root);
     let protected = scratch.path.join("outside/settings.json");
-    ctx.may_write = vec!["**".into()];
-    ctx.frozen.clear();
+    let mut broad = ctx.clone();
+    broad.may_write = vec!["**".into()];
+    broad.frozen.clear();
+    // (step, command)
+    let mut rows: Vec<(&StepContext, &str)> = Vec::new();
+    // Unreadable lines without a git -C writer.
     for command in [
         "git -C src/nested status && mystery",
         "git -C src/nested log --oneline -1 | (cat)",
@@ -319,62 +294,20 @@ fn unreadable_lines_without_git_c_writers_keep_their_existing_behavior() {
         "git -C src/nested rm settings.json && cat src/readme",
         "git -C src/nested rm settings.json; touch src/other",
     ] {
-        // On a Windows root the guard denies an unquoted backslash, such as the one in
-        // `\;`, before it reads the rest of the line. That is stricter, not weaker.
-        if cfg!(windows) && command.contains("\\;") {
-            assert!(
-                matches!(
-                    decision(&ctx, command),
-                    Decision::Deny { ref reason, .. } if reason.contains("unquoted `\\`")
-                ),
-                "{command}"
-            );
-        } else {
-            assert_eq!(decision(&ctx, command), Decision::Allow, "{command}");
-        }
-        assert!(
-            !writes_protected_file(root, &protected, "bash", &json!({"command": command})),
-            "{command}"
-        );
+        rows.push((&broad, command));
     }
-}
-
-#[test]
-fn piped_or_background_cd_without_a_git_c_writer_keeps_its_existing_behavior() {
-    let (scratch, mut ctx) = context();
-    let root = Path::new(&ctx.root);
-    let protected = scratch.path.join("outside/settings.json");
-    ctx.may_write = vec!["**".into()];
-    ctx.frozen.clear();
+    // A piped or background cd without a git -C writer.
     for command in [
         "git -C src/nested log --oneline -1 & cd src && cat readme",
         "git -C src/nested log --oneline -1 | cd src && cat readme",
         "echo hi & cd src && cat readme",
-    ] {
-        assert_eq!(decision(&ctx, command), Decision::Allow, "{command}");
-        assert!(
-            !writes_protected_file(root, &protected, "bash", &json!({"command": command})),
-            "{command}"
-        );
-    }
-    for command in [
         "cd src && git -C nested rm settings.json",
         "cd src && git -C nested rm settings.json | cat",
         "git -C src/nested rm settings.json | cat && cd src",
     ] {
-        assert_eq!(decision(&ctx, command), Decision::Allow, "{command}");
-        assert!(
-            !writes_protected_file(root, &protected, "bash", &json!({"command": command})),
-            "{command}"
-        );
+        rows.push((&broad, command));
     }
-}
-
-#[test]
-fn git_c_writers_allow_read_only_pipeline_or_background_companions() {
-    let (scratch, ctx) = context();
-    let root = Path::new(&ctx.root);
-    let protected = scratch.path.join("outside/settings.json");
+    // A git -C writer with read-only pipeline or background companions.
     for command in [
         "git -C src/nested rm settings.json | cat",
         "cat src/readme | git -C src/nested rm settings.json",
@@ -383,12 +316,26 @@ fn git_c_writers_allow_read_only_pipeline_or_background_companions() {
         "git -C src/nested rm settings.json && true & cat src/readme",
         "cat src/readme && git -C src/nested rm settings.json & cat src/readme",
     ] {
-        assert_eq!(decision(&ctx, command), Decision::Allow, "{command}");
-        assert!(
-            !writes_protected_file(root, &protected, "bash", &json!({"command": command})),
-            "{command}"
-        );
+        rows.push((&ctx, command));
     }
+    let mut failures = Vec::new();
+    for (step, command) in rows {
+        // On a Windows root the guard denies an unquoted backslash, such as the one in
+        // `\;`, before it reads the rest of the line. That is stricter, not weaker.
+        let got = decision(step, command);
+        let ok = if cfg!(windows) && command.contains("\\;") {
+            matches!(&got, Decision::Deny { reason, .. } if reason.contains("unquoted `\\`"))
+        } else {
+            got == Decision::Allow
+        };
+        if !ok {
+            failures.push(format!("{command}: {got:?}"));
+        }
+        if writes_protected_file(root, &protected, "bash", &json!({ "command": command })) {
+            failures.push(format!("protected file scan flagged: {command}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

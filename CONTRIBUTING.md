@@ -36,13 +36,27 @@ issue. Comment `/recheck-intake` on a pull request to check it again.
   code, release configuration and `docs/contract.md`.
 - **Never weaken a test, a check or a vector to make a build pass.** If a check is wrong, say so in the pull request
   and leave it failing.
-- **A contract change comes with its conformance tests,** in the same pull request.
+- **A contract change comes with its vector or behaviour test,** in the same pull request.
+- **Tests check behaviour, not words.** See [writing tests](#writing-tests).
 - **While `main` is red, stop merging unrelated changes.** See [a red main](#a-red-main).
 - **Write as if the repository were public,** including commit messages, issues and pull requests:
   - no names of internal repositories, people, channels, tickets or customers;
   - no credentials, tokens or keys of any kind, and no credential-shaped test strings in committed files; build such
     strings at run time in tests;
   - synthetic test data only.
+
+### Writing tests
+
+nextest runs each test in its own process. A test costs its setup every time, so add as few as the change needs.
+
+- A test checks a result: a decision, a refusal code, a file or a field. It never checks the words of a document or
+  that another test exists.
+- A new case for an existing function is a new vector line or a new row in a table-driven test, not a new `#[test]`.
+  Each row has a name that the failure message shows.
+- A fix adds one regression test or one row for the bug.
+- Checks that need the same slow setup share one test. A `OnceLock` does not share a result between tests, because
+  each test runs in a new process.
+- Check the wording of a message in one test. Other tests check its code.
 
 ### Pull request titles
 

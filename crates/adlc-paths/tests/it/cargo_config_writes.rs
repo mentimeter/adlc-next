@@ -94,7 +94,20 @@ fn cargo_config_writes(folder: &str) -> Vec<(&'static str, Value)> {
 fn writes_under_a_cargo_folder_are_refused_in_steps_that_are_not_broad() {
     let mut wrong = Vec::new();
     for (ctx, folder) in not_broad() {
-        for (tool, args) in cargo_config_writes(folder) {
+        let mut calls = cargo_config_writes(folder);
+        // A hard link shares the file, so a later write through it changes the config.
+        calls.push(shell(&format!("ln .cargo/config.toml {folder}/a.toml")));
+        if ctx.may_write == ["src/**"] && ctx.step == "build" {
+            // Short and stream spellings of the folder.
+            for path in [
+                "src/CARGO~1/config.toml",
+                "src/.cargo::$INDEX_ALLOCATION/config.toml",
+                "src/.cargo  /config.toml",
+            ] {
+                calls.push(("write", json!({"filePath": path, "content": "x"})));
+            }
+        }
+        for (tool, args) in calls {
             if !refused(&ctx, tool, &args) {
                 wrong.push(format!(
                     "{} {:?}: {tool} {args}: {:?}",
@@ -109,29 +122,7 @@ fn writes_under_a_cargo_folder_are_refused_in_steps_that_are_not_broad() {
 }
 
 #[test]
-fn a_hard_link_to_a_cargo_config_file_is_refused() {
-    // A hard link shares the file, so a later write through it changes the config.
-    for (ctx, folder) in not_broad() {
-        let (tool, args) = shell(&format!("ln .cargo/config.toml {folder}/a.toml"));
-        assert!(refused(&ctx, tool, &args), "{}: {args}", ctx.step);
-    }
-}
-
-#[test]
-fn short_and_stream_spellings_are_refused() {
-    let (ctx, _) = &not_broad()[1];
-    for path in [
-        "src/CARGO~1/config.toml",
-        "src/.cargo::$INDEX_ALLOCATION/config.toml",
-        "src/.cargo  /config.toml",
-    ] {
-        let args = json!({"filePath": path, "content": "x"});
-        assert!(refused(ctx, "write", &args), "{path}");
-    }
-}
-
-#[test]
-fn a_broad_step_may_write_a_cargo_config_file() {
+fn similar_names_broad_steps_and_frozen_files_keep_their_own_rules() {
     let ctx = context("build", &["**"], &[]);
     for (tool, args) in [
         (
@@ -142,11 +133,23 @@ fn a_broad_step_may_write_a_cargo_config_file() {
     ] {
         assert_eq!(decide(&ctx, tool, &args), Decision::Allow, "{args}");
     }
-}
-
-#[test]
-fn similar_names_are_not_refused() {
+    let ctx = context("build", &["**"], &[".cargo/**"]);
+    let args = json!({"filePath": ".cargo/config.toml", "content": "x"});
+    assert!(matches!(
+        decide(&ctx, "write", &args),
+        Decision::Deny { reason, .. } if reason.contains("frozen")
+    ));
     for (ctx, folder) in not_broad() {
+        // A plain Cargo alias option passes where a `--config` option runs.
+        if decide(
+            &ctx,
+            "bash",
+            &shell("cargo --config net.offline=true test").1,
+        ) == Decision::Allow
+        {
+            let (tool, args) = shell("cargo --config 'alias.t=\"test\"' t");
+            assert_eq!(decide(&ctx, tool, &args), Decision::Allow, "{}", ctx.step);
+        }
         for path in [
             format!("{folder}/cargo/config.toml"),
             format!("{folder}/.cargo-notes.md"),
@@ -162,16 +165,6 @@ fn similar_names_are_not_refused() {
             );
         }
     }
-}
-
-#[test]
-fn a_frozen_cargo_config_file_keeps_the_frozen_reason() {
-    let ctx = context("build", &["**"], &[".cargo/**"]);
-    let args = json!({"filePath": ".cargo/config.toml", "content": "x"});
-    assert!(matches!(
-        decide(&ctx, "write", &args),
-        Decision::Deny { reason, .. } if reason.contains("frozen")
-    ));
 }
 
 /// A git repository whose `HEAD~1` holds `src/.cargo/config.toml` and whose `HEAD`
@@ -283,7 +276,7 @@ fn a_restore_that_changes_a_cargo_config_file_is_refused() {
 }
 
 #[test]
-fn a_restore_that_keeps_cargo_config_files_passes() {
+fn a_restore_that_keeps_cargo_config_files_or_runs_in_a_broad_step_passes() {
     let (_scratch, root) = history();
     let mut wrong = Vec::new();
     for ctx in [
@@ -307,27 +300,13 @@ fn a_restore_that_keeps_cargo_config_files_passes() {
             }
         }
     }
-    assert!(wrong.is_empty(), "not allowed:\n{}", wrong.join("\n"));
-}
-
-#[test]
-fn a_broad_step_may_restore_a_cargo_config_file() {
-    let (_scratch, root) = history();
+    // A broad step may restore a Cargo config file.
     let ctx = in_repo(&root, "build", &["**"], &[]);
     let decision = decide(&ctx, "bash", &shell_at(&root, "git checkout HEAD~1 -- src"));
-    assert_eq!(decision, Decision::Allow);
-}
-
-#[test]
-fn a_plain_cargo_alias_option_passes() {
-    for (ctx, _) in not_broad() {
-        let (tool, args) = shell("cargo --config net.offline=true test");
-        if decide(&ctx, tool, &args) != Decision::Allow {
-            continue;
-        }
-        let (tool, args) = shell("cargo --config 'alias.t=\"test\"' t");
-        assert_eq!(decide(&ctx, tool, &args), Decision::Allow, "{}", ctx.step);
+    if decision != Decision::Allow {
+        wrong.push(format!("broad: {decision:?}"));
     }
+    assert!(wrong.is_empty(), "not allowed:\n{}", wrong.join("\n"));
 }
 
 fn refused_for_cargo(ctx: &StepContext, root: &str, command: &str) -> Option<String> {

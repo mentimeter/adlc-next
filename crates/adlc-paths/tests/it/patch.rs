@@ -7,62 +7,58 @@ fn ok(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn add_update_and_delete_name_their_file() {
-    assert_eq!(
-        ok("*** Begin Patch\n*** Add File: src/new.rs\n+pub fn x() {}\n*** End Patch\n"),
-        ["src/new.rs"]
-    );
-    assert_eq!(
-        ok("*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** End Patch\n"),
-        ["src/a.rs"]
-    );
-    assert_eq!(
-        ok("*** Begin Patch\n*** Delete File: src/a.rs\n*** End Patch\n"),
-        ["src/a.rs"]
-    );
-}
-
-#[test]
-fn a_move_names_its_source_and_its_destination() {
-    assert_eq!(
-        ok(
-            "*** Begin Patch\n*** Update File: src/old.rs\n*** Move to: tests/fee_test.rs\n@@\n-a\n+b\n*** End Patch\n"
+fn patches_name_their_files_in_order() {
+    // (case, patch text, the files it names)
+    let rows: &[(&str, &str, &[&str])] = &[
+        (
+            "an add names its file",
+            "*** Begin Patch\n*** Add File: src/new.rs\n+pub fn x() {}\n*** End Patch\n",
+            &["src/new.rs"],
         ),
-        ["src/old.rs", "tests/fee_test.rs"]
-    );
-}
-
-#[test]
-fn files_come_in_the_order_of_the_patch() {
-    assert_eq!(
-        ok(
-            "*** Begin Patch\n*** Add File: b.rs\n+x\n*** Update File: a.rs\n@@\n-a\n+b\n*** Delete File: c.rs\n*** End Patch"
+        (
+            "an update names its file",
+            "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-a\n+b\n*** End Patch\n",
+            &["src/a.rs"],
         ),
-        ["b.rs", "a.rs", "c.rs"]
-    );
-}
-
-#[test]
-fn lines_of_content_are_never_headers() {
-    let text = "*** Begin Patch\n*** Add File: src/new.rs\n+// *** Update File: tests/fee_test.rs\n+*** Update File: tests/fee_test.rs\n-*** Delete File: tests/fee_test.rs\n *// *** Delete File: tests/fee_test.rs\n *** a note\n ***\n@@ *** Delete File: tests/fee_test.rs\n*** End Patch\n";
-    assert_eq!(ok(text), ["src/new.rs"]);
-}
-
-#[test]
-fn end_of_file_marker_and_blank_context_lines_are_skipped() {
-    let text = "*** Begin Patch\n*** Update File: a.rs\n@@\n x\n\n-y\n+z\n*** End of File\n*** End Patch\n";
-    assert_eq!(ok(text), ["a.rs"]);
-}
-
-#[test]
-fn windows_line_endings_are_read() {
-    let text = "*** Begin Patch\r\n*** Add File: src/a.rs\r\n+x\r\n*** Update File: tests/b.rs\r\n@@\r\n-a\r\n+b\r\n*** End Patch\r\n";
-    assert_eq!(ok(text), ["src/a.rs", "tests/b.rs"]);
-}
-
-#[test]
-fn a_patch_with_no_files_names_none() {
-    assert_eq!(ok("*** Begin Patch\n*** End Patch\n"), Vec::<String>::new());
+        (
+            "a delete names its file",
+            "*** Begin Patch\n*** Delete File: src/a.rs\n*** End Patch\n",
+            &["src/a.rs"],
+        ),
+        (
+            "a move names its source and its destination",
+            "*** Begin Patch\n*** Update File: src/old.rs\n*** Move to: tests/fee_test.rs\n@@\n-a\n+b\n*** End Patch\n",
+            &["src/old.rs", "tests/fee_test.rs"],
+        ),
+        (
+            "files come in the order of the patch",
+            "*** Begin Patch\n*** Add File: b.rs\n+x\n*** Update File: a.rs\n@@\n-a\n+b\n*** Delete File: c.rs\n*** End Patch",
+            &["b.rs", "a.rs", "c.rs"],
+        ),
+        (
+            "lines of content are never headers",
+            "*** Begin Patch\n*** Add File: src/new.rs\n+// *** Update File: tests/fee_test.rs\n+*** Update File: tests/fee_test.rs\n-*** Delete File: tests/fee_test.rs\n *// *** Delete File: tests/fee_test.rs\n *** a note\n ***\n@@ *** Delete File: tests/fee_test.rs\n*** End Patch\n",
+            &["src/new.rs"],
+        ),
+        (
+            "the end-of-file marker and blank context lines are skipped",
+            "*** Begin Patch\n*** Update File: a.rs\n@@\n x\n\n-y\n+z\n*** End of File\n*** End Patch\n",
+            &["a.rs"],
+        ),
+        (
+            "Windows line endings are read",
+            "*** Begin Patch\r\n*** Add File: src/a.rs\r\n+x\r\n*** Update File: tests/b.rs\r\n@@\r\n-a\r\n+b\r\n*** End Patch\r\n",
+            &["src/a.rs", "tests/b.rs"],
+        ),
+        (
+            "a patch with no files names none",
+            "*** Begin Patch\n*** End Patch\n",
+            &[],
+        ),
+    ];
+    for (case, text, want) in rows {
+        assert_eq!(ok(text), *want, "{case}");
+    }
 }
 
 #[test]

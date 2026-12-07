@@ -1,3 +1,4 @@
+use crate::table::{DENY, Want, expect, next, report};
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 
@@ -21,102 +22,75 @@ fn run(ctx: &StepContext, command: &str) -> Decision {
     )
 }
 
-#[test]
-fn the_commit_form_that_planning_names_passes() {
-    for step in ["plan", "plan-approval"] {
-        let ctx = context(step);
-        for command in [
+const EVERY_STEP: &[&str] = &[
+    "minimal",
+    "plan",
+    "questions",
+    "plan-approval",
+    "test-first",
+    "base-proof",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion",
+    "pull-request",
+    "custom",
+];
+
+/// Groups of commands, the steps they run in, and the decision each one needs.
+/// Every step may write only `.adlc/changes/T-x/**`.
+const ROWS: &[(&str, &[&str], &[&str], Want)] = &[
+    (
+        "the commit form that planning names passes",
+        &["plan", "plan-approval"],
+        &[
             "git add -- .adlc/changes/T-x",
             "git commit -m \"Plan files\" -- .adlc/changes/T-x",
             "git add -- .adlc/changes/T-x/spec.md .adlc/changes/T-x/ticket.json",
-        ] {
-            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
-        }
-    }
-}
-
-#[test]
-fn a_list_of_scoped_commit_forms_passes() {
-    for step in ["plan", "questions", "plan-approval", "test-first"] {
-        let ctx = context(step);
-        let command = "git add -- .adlc/changes/T-x && git commit -m x -- .adlc/changes/T-x";
-        assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
-    }
-}
-
-#[test]
-fn other_commit_forms_get_the_accepted_form() {
-    for step in ["plan", "questions", "plan-approval", "test-first"] {
-        let ctx = context(step);
-        for command in [
+        ],
+        Want::Allow,
+    ),
+    (
+        "a list of scoped commit forms passes",
+        &["plan", "questions", "plan-approval", "test-first"],
+        &["git add -- .adlc/changes/T-x && git commit -m x -- .adlc/changes/T-x"],
+        Want::Allow,
+    ),
+    (
+        "other commit forms get the accepted form",
+        &["plan", "questions", "plan-approval", "test-first"],
+        &[
             "git add .adlc/changes/T-x/spec.md .adlc/changes/T-x/ticket.json",
             "git commit -am x",
             "git -c core.hooksPath=/dev/null add .adlc/changes/T-x",
-        ] {
-            let Decision::Deny { next, .. } = run(&ctx, command) else {
-                panic!("{step}: {command} was allowed");
-            };
-            assert!(
-                next.contains("`git add -- <paths>`")
-                    && next.contains("`git commit -m \"<message>\" -- <paths>`"),
-                "{step}: {command}: {next}"
-            );
-        }
-    }
-}
-
-#[test]
-fn other_refusals_keep_their_own_advice() {
-    let ctx = context("plan");
-    let Decision::Deny { next, .. } = run(&ctx, "touch src/x") else {
-        panic!("touch src/x was allowed");
-    };
-    assert!(!next.contains("git add --"), "{next}");
-}
-
-#[test]
-fn read_only_ref_listings_and_cli_help_pass_narrow_steps() {
-    let ctx = context("plan");
-    for command in [
-        "git for-each-ref refs/adlc/",
-        "git for-each-ref '--format=%(refname)' refs/heads/",
-        "git show-ref",
-        "git show-ref --verify refs/heads/main",
-        "adlc-next --help",
-        "adlc-next help",
-        "adlc-next -h",
-        "adlc-next --version",
-        "adlc-next -V",
-    ] {
-        assert_eq!(run(&ctx, command), Decision::Allow, "{command}");
-    }
-}
-
-#[test]
-fn issue_command_passes_at_plan() {
-    let command = "git status --short | head; git log --oneline -5; git branch --show-current; git worktree list";
-    assert_eq!(run(&context("plan"), command), Decision::Allow);
-}
-
-#[test]
-fn read_only_git_passes_every_ordinary_step() {
-    for step in [
-        "minimal",
-        "plan",
-        "questions",
-        "plan-approval",
-        "test-first",
-        "base-proof",
-        "build",
-        "static-checks",
-        "mutation",
-        "review",
-        "second-opinion",
-        "pull-request",
-        "custom",
-    ] {
-        let ctx = context(step);
-        for command in [
+        ],
+        next(&[
+            "`git add -- <paths>`",
+            "`git commit -m \"<message>\" -- <paths>`",
+        ]),
+    ),
+    (
+        "read-only ref listings and CLI help pass narrow steps",
+        &["plan"],
+        &[
+            "git for-each-ref refs/adlc/",
+            "git for-each-ref '--format=%(refname)' refs/heads/",
+            "git show-ref",
+            "git show-ref --verify refs/heads/main",
+            "adlc-next --help",
+            "adlc-next help",
+            "adlc-next -h",
+            "adlc-next --version",
+            "adlc-next -V",
+        ],
+        Want::Allow,
+    ),
+    (
+        "read-only git passes every ordinary step",
+        EVERY_STEP,
+        &[
+            // The command that an issue names, at every step including plan.
             "git status --short | head; git log --oneline -5; git branch --show-current; git worktree list",
             "git worktree list --porcelain -z",
             "git worktree list --verbose",
@@ -140,17 +114,13 @@ fn read_only_git_passes_every_ordinary_step() {
             "git diff -- --help",
             "git for-each-ref refs/heads/",
             "git show-ref",
-        ] {
-            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
-        }
-    }
-}
-
-#[test]
-fn worktree_writers_and_unknown_forms_stay_guarded_in_narrow_steps() {
-    for step in ["plan", "questions", "plan-approval", "test-first", "review"] {
-        let ctx = context(step);
-        for command in [
+        ],
+        Want::Allow,
+    ),
+    (
+        "worktree writers and unknown forms stay guarded in narrow steps",
+        &["plan", "questions", "plan-approval", "test-first", "review"],
+        &[
             "git worktree add other",
             "git worktree remove other",
             "git worktree move other next",
@@ -166,20 +136,13 @@ fn worktree_writers_and_unknown_forms_stay_guarded_in_narrow_steps() {
             "git worktree list; git worktree prune",
             "git branch --list --delete old",
             "git branch --delete old",
-        ] {
-            assert!(
-                matches!(run(&ctx, command), Decision::Deny { .. }),
-                "{step}: {command}"
-            );
-        }
-    }
-}
-
-#[test]
-fn planning_git_reads_keep_program_and_directory_guards() {
-    for step in ["questions", "plan-approval"] {
-        let ctx = context(step);
-        for command in [
+        ],
+        DENY,
+    ),
+    (
+        "planning git reads keep program and folder guards",
+        &["questions", "plan-approval"],
+        &[
             "HOME=. git status",
             "git -c core.pager=helper status",
             "git -C ../T-x status",
@@ -197,80 +160,74 @@ fn planning_git_reads_keep_program_and_directory_guards() {
             "git for-each-ref --format='%(signature:grade)' refs/heads",
             "git for-each-ref --sort=signature:grade refs/heads",
             "git grep $OPTIONS pattern",
-        ] {
-            assert!(
-                matches!(run(&ctx, command), Decision::Deny { .. }),
-                "{step}: {command}"
-            );
-        }
-    }
-}
-
-#[test]
-fn command_help_passes_every_step() {
-    for step in [
-        "minimal",
-        "plan",
-        "questions",
-        "plan-approval",
-        "test-first",
-        "base-proof",
-        "build",
-        "static-checks",
-        "mutation",
-        "review",
-        "second-opinion",
-        "pull-request",
-        "custom",
-    ] {
-        let ctx = context(step);
-        for command in [
+        ],
+        DENY,
+    ),
+    (
+        "command help passes every step",
+        EVERY_STEP,
+        &[
             "adlc-next confirm --help",
             "adlc-next start --help",
             "adlc-next stop --help",
             "adlc-next approve --help",
             "adlc-next update --help",
             "adlc-next settings --help",
-        ] {
-            assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
-        }
-    }
-}
-
-#[test]
-fn command_help_cannot_hide_an_action() {
-    for step in ["plan", "questions", "plan-approval", "base-proof"] {
-        let ctx = context(step);
-        for command in [
+        ],
+        Want::Allow,
+    ),
+    (
+        "command help cannot hide an action",
+        &["plan", "questions", "plan-approval", "base-proof"],
+        &[
             "adlc-next confirm --help extra",
             "adlc-next $VERB --help",
             "adlc-next confirm --help > src/output",
             "adlc-next approve --chat --help",
             "adlc-next stop --help; adlc-next stop",
             "adlc-next update --help; adlc-next update branch",
-        ] {
-            assert!(
-                matches!(run(&ctx, command), Decision::Deny { .. }),
-                "{step}: {command}"
-            );
+        ],
+        DENY,
+    ),
+    (
+        "other CLI and ref forms stay guarded",
+        &["plan"],
+        &[
+            "adlc-next stop",
+            "adlc-next doctor",
+            "adlc-next help \"$X\"",
+            "adlc-next --session x --help",
+            "git for-each-ref refs/adlc/ > out.txt",
+            "git update-ref refs/heads/x HEAD",
+        ],
+        DENY,
+    ),
+];
+
+#[test]
+fn git_and_cli_forms_get_the_right_decision_in_each_step() {
+    let mut failures = Vec::new();
+    for (group, steps, commands, want) in ROWS {
+        for step in *steps {
+            let ctx = context(step);
+            for command in *commands {
+                expect(
+                    &mut failures,
+                    format!("{group}: {step}: {command}"),
+                    run(&ctx, command),
+                    *want,
+                );
+            }
         }
     }
+    report(failures);
 }
 
 #[test]
-fn other_cli_and_ref_forms_stay_guarded() {
+fn other_refusals_keep_their_own_advice() {
     let ctx = context("plan");
-    for command in [
-        "adlc-next stop",
-        "adlc-next doctor",
-        "adlc-next help \"$X\"",
-        "adlc-next --session x --help",
-        "git for-each-ref refs/adlc/ > out.txt",
-        "git update-ref refs/heads/x HEAD",
-    ] {
-        assert!(
-            matches!(run(&ctx, command), Decision::Deny { .. }),
-            "{command}"
-        );
-    }
+    let Decision::Deny { next, .. } = run(&ctx, "touch src/x") else {
+        panic!("touch src/x was allowed");
+    };
+    assert!(!next.contains("git add --"), "{next}");
 }

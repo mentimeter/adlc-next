@@ -1225,31 +1225,333 @@ mod tests {
     use super::risk;
     use adlc_conformance::fixture::Scratch;
 
-    #[test]
-    fn review_parameter_replacements_indirection_and_arrays_are_path_pieces() {
-        for word in [
-            "${X/a//tmp/x}",
-            "${X//a//tmp/x}",
-            "${X/#a//tmp/x}",
-            "${X/%a//tmp/x}",
-            "${!X:-/tmp/x}",
-            "${X[0]:-/tmp/x}",
-            "${!X[0]:+/tmp/x}",
-        ] {
-            assert!(super::path_pieces(word).contains(&"/tmp/x"), "{word}");
-            let command = format!("python3 gen.py {word}");
-            assert!(risk(&command, None, "/work/repo").is_some(), "{word}");
-        }
-        for word in ["${X/a/out.txt}", "${X[0]:-out.txt}", "${!X}"] {
-            assert_eq!(
-                risk(&format!("python3 gen.py {word}"), None, "/work/repo"),
-                None
-            );
+    /// Whether a row expects a risk, and a text that its reason holds.
+    #[derive(Clone, Debug)]
+    enum Want {
+        No,
+        Risk(String),
+    }
+
+    fn yes(text: &str) -> Want {
+        Want::Risk(text.into())
+    }
+
+    fn check(failures: &mut Vec<String>, name: String, got: Option<String>, want: &Want) {
+        let ok = match (&got, want) {
+            (None, Want::No) => true,
+            (Some(why), Want::Risk(text)) => why.contains(text.as_str()),
+            _ => false,
+        };
+        if !ok {
+            failures.push(format!("{name}: got {got:?}, want {want:?}"));
         }
     }
 
+    const ROOT: &str = "/work/repo";
+    const WINDOWS_ROOT: &str = r"C:\work\repo";
+
     #[test]
-    fn review_wrapper_option_values_keep_the_following_command_position() {
+    fn the_broad_step_scan_finds_paths_and_links_it_cannot_check() {
+        // (group, command, workdir, root, expected)
+        let mut rows: Vec<(&str, String, Option<&str>, &str, Want)> = Vec::new();
+        let mut add = |group: &'static str, commands: &[&str], want: Want| {
+            for command in commands {
+                rows.push((group, command.to_string(), None, ROOT, want.clone()));
+            }
+        };
+        add(
+            "parameter replacements, indirection and arrays are path pieces",
+            &[
+                "python3 gen.py ${X/a//tmp/x}",
+                "python3 gen.py ${X//a//tmp/x}",
+                "python3 gen.py ${X/#a//tmp/x}",
+                "python3 gen.py ${X/%a//tmp/x}",
+                "python3 gen.py ${!X:-/tmp/x}",
+                "python3 gen.py ${X[0]:-/tmp/x}",
+                "python3 gen.py ${!X[0]:+/tmp/x}",
+            ],
+            yes(""),
+        );
+        add(
+            "parameter forms without a path",
+            &[
+                "python3 gen.py ${X/a/out.txt}",
+                "python3 gen.py ${X[0]:-out.txt}",
+                "python3 gen.py ${!X}",
+            ],
+            Want::No,
+        );
+        add(
+            "ANSI-C escapes in broad steps are not decoded",
+            &[
+                r"python3 gen.py $'\057tmp\057x'",
+                r"echo hi > $'\057tmp\057x'",
+            ],
+            yes("ANSI-C"),
+        );
+        add(
+            "ANSI-C quotes without a path",
+            &[
+                "python3 gen.py $'out.txt'",
+                r"python3 gen.py '\057tmp\057x'",
+            ],
+            Want::No,
+        );
+        add(
+            "ANSI escapes deny path characters and parse errors",
+            &[
+                r"make $'\057'",
+                r"make $'\x2f'",
+                r"make $'\u002f'",
+                r"make $'\U0000002f'",
+                r"make $'\cA'",
+                r"make $'\\'",
+                "touch $'\\057tmp\\057x' \\",
+                "touch $'/'tmp/x",
+                "echo hi > $'/'tmp/x",
+                "cp a $'/'tmp/x",
+                "make $\"/\"tmp/x",
+            ],
+            yes(""),
+        );
+        add(
+            "other ANSI escapes are allowed",
+            &[
+                r"make $'\n'",
+                r"make $'\t'",
+                r"make $'\r'",
+                r"make $'\e'",
+                r"make $'\a'",
+                r"make $'\b'",
+                r"make $'\f'",
+                r"make $'\v'",
+                r"make $'\''",
+                r#"make $'\"'"#,
+                r"make $'\?'",
+                // A known limit: the guardrail does not decode escapes inside executed code.
+                r#"eval "touch $'\057tmp\057x'""#,
+            ],
+            Want::No,
+        );
+        add(
+            "find -exec and xcrun keep the command position",
+            &[
+                r"find src -exec ditto {} top \;",
+                r"find src -execdir ditto {} top \;",
+                r"find src -ok link a top \;",
+                r"find src -okdir link a top \;",
+                "xcrun ditto src/a/b top",
+            ],
+            yes("link command"),
+        );
+        add(
+            "find and xcrun with a plain program",
+            &[
+                r"find src -exec grep link {} \;",
+                "find src -name ditto",
+                "xcrun grep ditto src/a.rs",
+                "make -ok link",
+            ],
+            Want::No,
+        );
+        add(
+            "a split string and xcrun --find keep the command position",
+            &[
+                "env -S 'ditto src/a/b top'",
+                "env -S'ditto src/a/b top'",
+                "xcrun --find ditto",
+            ],
+            yes(""),
+        );
+        add(
+            "git globs protect the metadata",
+            &[
+                "python3 gen.py .g*/config",
+                "python3 gen.py .gi?/hooks/pre-commit",
+                "python3 gen.py .gi[t]",
+                "python3 gen.py .G*",
+                "python3 gen.py .*",
+                "python3 gen.py /work/repo/.g*/x",
+            ],
+            yes("frozen .git"),
+        );
+        add(
+            "plain stars are not git globs",
+            &[
+                "python3 gen.py *",
+                "python3 gen.py s*",
+                "python3 gen.py .gitignore",
+            ],
+            Want::No,
+        );
+        add(
+            "cd redirects do not supply a folder",
+            &[
+                "cd 2>/dev/null; echo hi > out.txt",
+                "cd > out.txt; echo hi > x",
+                "builtin cd; echo hi > out.txt",
+                "cd < in.txt >> log.txt; echo hi > x",
+            ],
+            yes("home folder"),
+        );
+        add(
+            "cd to an unknown folder",
+            &[
+                "cd -; echo hi > x",
+                "cd ''; echo hi > x",
+                "cd -P \"\"; echo hi > x",
+            ],
+            yes("contains a directory change to an unknown folder"),
+        );
+        add(
+            "cd redirects with a folder",
+            &[
+                "cd src 2>/dev/null; echo hi > x",
+                "cd 2>/dev/null src; echo hi > x",
+                "cd > log.txt src; echo hi > x",
+            ],
+            Want::No,
+        );
+        add(
+            "bare cd and options-only cd go home",
+            &[
+                "cd",
+                "cd; echo hi > out.txt",
+                "cd && python3 gen.py out.txt",
+                "cd -P; echo hi > out.txt",
+                "cd -L -P",
+                "cd --",
+            ],
+            yes("home"),
+        );
+        add(
+            "cd to a folder stays",
+            &[
+                "cd src && echo hi > out.txt",
+                "cd -P src && python3 gen.py out.txt",
+            ],
+            Want::No,
+        );
+        add(
+            "ditto is a link risk in command position",
+            &[
+                "ditto src/a/b top",
+                "ditto src/a/b top && echo hi > top/up",
+                "command ditto a b",
+                "bash -c 'ditto a b'",
+            ],
+            yes("link command"),
+        );
+        add("ditto as a word", &["make ditto"], Want::No);
+        add(
+            "git directory words are frozen",
+            &[
+                "python3 gen.py .git",
+                "python3 gen.py .git/config",
+                "python3 gen.py .GIT/config",
+                "python3 gen.py .git./config",
+                "python3 gen.py --basetemp=.git/adlc-next",
+                "python3 gen.py /work/repo/.git/hooks/pre-commit",
+            ],
+            yes(".git"),
+        );
+        add(
+            "git look-alikes are not frozen",
+            &[
+                "python3 gen.py .gitignore src/.git/config",
+                // A drive-relative word only counts under a Windows root.
+                "python3 gen.py D:x",
+            ],
+            Want::No,
+        );
+        add(
+            "quoted braces and adjacent quotes do not hide paths",
+            &[
+                "python3 -c \"print('{')\"; python3 gen.py ../x",
+                "python3 -c \"print('{')\"; python3 gen.py /outside/x",
+                "awk '{print > \"/outside/x\"}' a.txt",
+                "{ python3 gen.py /outside/x; }",
+                "python3 gen.py .''./x",
+                "python3 gen.py .\"\"./x",
+                "! link a b",
+                "if link a b; then :; fi",
+                "timeout 5 link a b",
+            ],
+            yes(""),
+        );
+        add(
+            "option values and brace paths are checked",
+            &[
+                "python3 gen.py -o../x",
+                "python3 gen.py -o/outside/x",
+                "python3 gen.py -o~/x",
+                "python3 gen.py -o$HOME/x",
+                "python3 gen.py --out:../x",
+                "python3 gen.py ${HOME:-/tmp}/x",
+                "python3 gen.py ${OUT:-x}/y",
+                "python3 gen.py {/outside,x}/y",
+                "python3 gen.py {.,.}./x",
+            ],
+            yes(""),
+        );
+        add(
+            "plain link words, copy boundaries and operators are allowed",
+            &[
+                "make link",
+                "python3 x.py --mode link",
+                "git commit -m \"Fix broken link in docs\"",
+                "cp .env.example .env && python3 -m pytest -sv",
+                "cp a b; make -s",
+                "cp a b && python3 manage.py runserver -l",
+                "python3 -c \"print(10 / 2)\"",
+                "python3 -c \"x = '/'\"",
+                "python3 -c \"print(~5)\"",
+            ],
+            Want::No,
+        );
+        add(
+            "visible risks are found even inside quotes",
+            &[
+                "bash -c 'ln -s a b'",
+                "command link a b",
+                "bash -c 'mklink a b'",
+                "bash -c 'cp -sl a b'",
+                "bash -c 'cp --symbolic-link a b'",
+                "bash -c 'cp --link a b'",
+                "python3 -c \"os.symlink('a', 'b')\"",
+                "node -e \"fs.symlinkSync('a', 'b')\"",
+                "python3 gen.py ../x",
+                r"python3 gen.py ..\x",
+                r"python3 gen.py a\..\x",
+                r"bash -c 'l\n -s a b'",
+                "python3 gen.py /outside/x",
+                "python3 gen.py /work/repo2/x",
+                "python3 gen.py /work/repo[2]/x",
+                "python3 gen.py /work/repo*/x",
+                "python3 gen.py /tmp/x",
+                "python3 gen.py /dev/null/x",
+                "python3 gen.py C:/outside/x",
+                r"python3 gen.py C:\outside\x",
+                "python3 gen.py ~/x",
+                "python3 gen.py ~user/x",
+                "python3 gen.py $HOME/x",
+                "python3 gen.py $HOME",
+                "python3 gen.py ${HOME}",
+                "python3 gen.py ${HOME}/x",
+                "python3 gen.py $TMPDIR/x",
+                r"python3 gen.py $TMPDIR\x",
+                r"python3 gen.py ${OUT}\x",
+                "python3 gen.py --out=${OUT}/x",
+                "python3 gen.py --out=$_OUT/x",
+            ],
+            yes(""),
+        );
+        let brace = format!("python3 gen.py {}", "{a,b}".repeat(12));
+        add(
+            "brace expansion uses a bounded candidate budget",
+            &[brace.as_str()],
+            yes("limit"),
+        );
         for (wrapper, options) in [
             ("xcrun", "-sdk --sdk -toolchain --toolchain"),
             ("nice", "-n --adjustment"),
@@ -1267,121 +1569,113 @@ mod tests {
         ] {
             for option in options.split_whitespace() {
                 let duration = if wrapper == "timeout" { " 5" } else { "" };
-                let command = format!("{wrapper} {option} value{duration} ditto src/a/b top");
-                let why = risk(&command, None, "/work/repo").expect(&command);
-                assert!(why.contains("link command"), "{command}: {why}");
-                let command = format!("{wrapper} {option} value{duration} grep link src/a.rs");
-                assert_eq!(risk(&command, None, "/work/repo"), None, "{command}");
+                let link = format!("{wrapper} {option} value{duration} ditto src/a/b top");
+                let plain = format!("{wrapper} {option} value{duration} grep link src/a.rs");
+                add(
+                    "wrapper option values keep the command position",
+                    &[link.as_str()],
+                    yes("link command"),
+                );
+                add(
+                    "wrapper option values before a plain program",
+                    &[plain.as_str()],
+                    Want::No,
+                );
             }
         }
-        assert_eq!(risk("make -ok link", None, "/work/repo"), None);
-        assert!(risk("xcrun --find ditto", None, "/work/repo").is_some());
-    }
-
-    #[test]
-    fn review_broad_ansi_c_escapes_are_not_decoded() {
-        for command in [
-            r"python3 gen.py $'\057tmp\057x'",
-            r"echo hi > $'\057tmp\057x'",
-        ] {
-            let why = risk(command, None, "/work/repo").expect(command);
-            assert!(why.contains("ANSI-C"), "{command}: {why}");
-        }
-        for command in [
-            "python3 gen.py $'out.txt'",
-            r"python3 gen.py '\057tmp\057x'",
-        ] {
-            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
-        }
-    }
-
-    #[test]
-    fn rereview_find_keeps_its_program_across_all_exec_clauses() {
         for program in ["find", "gfind", "bfs"] {
             for end in [r"\;", "+"] {
                 for option in ["-exec", "-execdir", "-ok", "-okdir"] {
                     let command =
                         format!("{program} . -exec true {{}} {end} {option} ditto src/a/b top \\;");
-                    assert!(risk(&command, None, "/work/repo").is_some(), "{command}");
+                    add(
+                        "find keeps its program across all exec clauses",
+                        &[command.as_str()],
+                        yes(""),
+                    );
                 }
             }
         }
-        for command in ["env -S 'ditto src/a/b top'", "env -S'ditto src/a/b top'"] {
-            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
+        for word in ["C:tests", "D:x", "C:../x", r"C:..\x"] {
+            rows.push((
+                "Windows drive-relative words are denied",
+                format!("python3 gen.py {word}"),
+                None,
+                WINDOWS_ROOT,
+                yes(""),
+            ));
         }
+        rows.push((
+            "the scan runs from a .git workdir",
+            "python3 gen.py config".into(),
+            Some(".git"),
+            ROOT,
+            yes(""),
+        ));
+        for workdir in [
+            "/outside",
+            "/work/repo2",
+            "../outside",
+            "~/work",
+            "$HOME",
+            "${OUT}/x",
+        ] {
+            rows.push((
+                "a workdir outside the worktree",
+                "python3 -c 1".into(),
+                Some(workdir),
+                ROOT,
+                yes(""),
+            ));
+        }
+        for workdir in ["", ".", "src", "/work/repo", "/work/repo/src"] {
+            rows.push((
+                "a workdir inside the worktree",
+                "python3 -c 1".into(),
+                Some(workdir),
+                ROOT,
+                Want::No,
+            ));
+        }
+        // Windows joins mix separators with this synthetic Unix root, so the disk scan fails closed.
+        rows.push((
+            "a git glob below a folder",
+            "python3 gen.py src/.g*/config".into(),
+            None,
+            ROOT,
+            if cfg!(windows) {
+                yes("contains a path `src/.g*/config` that is not known to be inside the worktree")
+            } else {
+                Want::No
+            },
+        ));
+
+        let mut failures = Vec::new();
+        for (group, command, workdir, root, want) in rows {
+            let got = risk(&command, workdir, root);
+            check(
+                &mut failures,
+                format!("{group}: {command} in {workdir:?}"),
+                got,
+                &want,
+            );
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]
-    fn rereview_ansi_escapes_only_deny_path_characters_and_parse_errors() {
-        for escape in [r"\057", r"\x2f", r"\u002f", r"\U0000002f", r"\cA", r"\\"] {
-            let command = format!("make $'{escape}'");
-            assert!(risk(&command, None, "/work/repo").is_some(), "{command}");
-        }
-        for escape in [
-            r"\n", r"\t", r"\r", r"\e", r"\a", r"\b", r"\f", r"\v", r"\'", r#"\""#, r"\?",
-        ] {
-            let command = format!("make $'{escape}'");
-            assert_eq!(risk(&command, None, "/work/repo"), None, "{command}");
-        }
-        assert!(risk("touch $'\\057tmp\\057x' \\", None, "/work/repo").is_some());
-        // known limit: the guardrail does not decode escapes inside executed code.
-        assert_eq!(
-            risk(r#"eval "touch $'\057tmp\057x'""#, None, "/work/repo"),
-            None
+    fn the_runner_scan_finds_words_it_cannot_check() {
+        // (group, program, words, folder, root, expected)
+        type Row = (
+            &'static str,
+            &'static str,
+            Vec<String>,
+            Option<&'static str>,
+            &'static str,
+            Want,
         );
-        for command in [
-            "touch $'/'tmp/x",
-            "echo hi > $'/'tmp/x",
-            "cp a $'/'tmp/x",
-            "make $\"/\"tmp/x",
-        ] {
-            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
-        }
-    }
-
-    #[test]
-    fn find_exec_and_xcrun_keep_command_position() {
-        for command in [
-            r"find src -exec ditto {} top \;",
-            r"find src -execdir ditto {} top \;",
-            r"find src -ok link a top \;",
-            r"find src -okdir link a top \;",
-            "xcrun ditto src/a/b top",
-        ] {
-            let why = risk(command, None, "/work/repo").expect(command);
-            assert!(why.contains("link command"), "{command}: {why}");
-        }
-        for command in [
-            r"find src -exec grep link {} \;",
-            "find src -name ditto",
-            "xcrun grep ditto src/a.rs",
-        ] {
-            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
-        }
-    }
-
-    #[test]
-    fn parameter_defaults_are_path_pieces() {
-        for (word, values) in [
-            ("${1:-/tmp/x}", vec!["/tmp/x"]),
-            ("${X=/tmp/x}", vec!["/tmp/x"]),
-            ("${X:=/tmp/x}", vec!["/tmp/x"]),
-            ("${X:+/tmp/x}", vec!["/tmp/x"]),
-            ("${X?/tmp/x}", vec!["/tmp/x"]),
-            ("${X:-${Y:-/tmp/x}}", vec!["${Y:-/tmp/x}", "/tmp/x"]),
-        ] {
-            let pieces = super::path_pieces(word);
-            for value in values {
-                assert!(pieces.contains(&value), "{word}: {pieces:?}");
-            }
-        }
-        for word in ["${#x}", "${1}"] {
-            assert_eq!(super::path_pieces(word), vec![word]);
-        }
-    }
-
-    #[test]
-    fn review_git_globs_protect_metadata_without_matching_plain_stars() {
+        let mut rows: Vec<Row> = Vec::new();
+        let words = |list: &[&str]| list.iter().map(|w| w.to_string()).collect::<Vec<_>>();
         for word in [
             ".g*/config",
             ".gi?/hooks/pre-commit",
@@ -1390,33 +1684,32 @@ mod tests {
             ".*",
             "/work/repo/.g*/x",
         ] {
-            let why = risk(&format!("python3 gen.py {word}"), None, "/work/repo").expect(word);
-            assert!(why.contains("frozen .git"), "{word}: {why}");
-            let words = vec!["pytest".into(), word.into()];
-            let why = super::runner_risk("pytest", &words, None, "/work/repo").expect(word);
-            assert!(why.contains("frozen .git"), "{word}: {why}");
-        }
-        for word in ["*", "s*", ".gitignore"] {
-            assert_eq!(
-                risk(&format!("python3 gen.py {word}"), None, "/work/repo"),
+            rows.push((
+                "git globs protect the metadata",
+                "pytest",
+                words(&["pytest", word]),
                 None,
-                "{word}"
-            );
+                ROOT,
+                yes("frozen .git"),
+            ));
         }
-        // Windows joins mix separators with this synthetic Unix root, so the disk scan fails closed.
-        let expected = if cfg!(windows) {
-            Some("contains a path `src/.g*/config` that is not known to be inside the worktree")
-        } else {
-            None
-        };
-        assert_eq!(
-            risk("python3 gen.py src/.g*/config", None, "/work/repo").as_deref(),
-            expected
-        );
-    }
-
-    #[test]
-    fn review_runner_parameter_expansions_allow_only_plain_positions() {
+        for word in [
+            ".git",
+            ".git/config",
+            ".GIT/config",
+            ".git./config",
+            "--basetemp=.git/adlc-next",
+            "/work/repo/.git/hooks/pre-commit",
+        ] {
+            rows.push((
+                "git directory words are frozen",
+                "pytest",
+                words(&["pytest", word]),
+                None,
+                ROOT,
+                yes(".git"),
+            ));
+        }
         for word in [
             "${1:-/tmp/o}",
             "${1:-../o}",
@@ -1425,58 +1718,98 @@ mod tests {
             "${#}",
             "${1:-.git/hooks/pre-commit}",
             "CARGO_TARGET_DIR=${1:-/tmp/o}",
+            // Named variables are not known paths.
+            "$TMPDIR",
+            "--target-dir=${TMPDIR:-/x}",
+            "CARGO_TARGET_DIR=$TMPDIR",
+            "prefix${OUT}suffix",
+            "$_OUT",
         ] {
-            let words = vec!["cargo".into(), "build".into(), word.into()];
-            let why = super::runner_risk("cargo", &words, None, "/work/repo").expect(word);
-            assert!(why.contains("variable"), "{word}: {why}");
-        }
-        for word in ["$1", "$?", "${1}", "${123}", "${?}"] {
-            let words = vec!["cargo".into(), "test".into(), word.into()];
-            assert_eq!(
-                super::runner_risk("cargo", &words, None, "/work/repo"),
+            rows.push((
+                "parameter expansions outside plain positions",
+                "cargo",
+                words(&["cargo", "build", word]),
                 None,
-                "{word}"
-            );
+                ROOT,
+                yes("variable"),
+            ));
         }
-    }
-
-    #[test]
-    fn review_cd_redirects_do_not_supply_a_folder() {
-        for command in [
-            "cd 2>/dev/null; echo hi > out.txt",
-            "cd > out.txt; echo hi > x",
-            "builtin cd; echo hi > out.txt",
-            "cd < in.txt >> log.txt; echo hi > x",
-        ] {
-            let why = risk(command, None, "/work/repo").expect(command);
-            assert!(why.contains("home folder"), "{command}: {why}");
+        for word in ["$1", "$?", "${1}", "${123}", "${?}", "RUST_LOG=debug"] {
+            rows.push((
+                "plain positional parameters",
+                "cargo",
+                words(&["cargo", "test", word]),
+                None,
+                ROOT,
+                Want::No,
+            ));
         }
-        for command in [
-            "cd -; echo hi > x",
-            "cd ''; echo hi > x",
-            "cd -P \"\"; echo hi > x",
-        ] {
-            assert_eq!(
-                risk(command, None, "/work/repo").as_deref(),
-                Some("contains a directory change to an unknown folder"),
-                "{command}"
-            );
-        }
-        for command in [
-            "cd src 2>/dev/null; echo hi > x",
-            "cd 2>/dev/null src; echo hi > x",
-            "cd > log.txt src; echo hi > x",
-        ] {
-            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
-        }
-    }
-
-    #[test]
-    fn review_runner_folders_check_git_before_words() {
-        let words = vec!["pytest".into()];
         for cwd in [".git", ".git/hooks", ".GIT", ".git.", "/work/repo/.git"] {
-            let why = super::runner_risk("pytest", &words, Some(cwd), "/work/repo").expect(cwd);
-            assert_eq!(why, format!("runs from the frozen .git directory `{cwd}`"));
+            rows.push((
+                "runner folders check git before words",
+                "pytest",
+                words(&["pytest"]),
+                Some(cwd),
+                ROOT,
+                yes(&format!("runs from the frozen .git directory `{cwd}`")),
+            ));
+        }
+        for word in ["C:tests", "D:x", "C:../x", r"C:..\x"] {
+            rows.push((
+                "Windows drive-relative words are denied",
+                "cargo",
+                words(&["cargo", "build", word]),
+                None,
+                WINDOWS_ROOT,
+                yes(""),
+            ));
+        }
+        rows.push((
+            "runner words share the expansion budget",
+            "cargo",
+            vec!["{a,b}".repeat(9); 3],
+            None,
+            ROOT,
+            yes("limit"),
+        ));
+
+        let mut failures = Vec::new();
+        for (group, program, words, cwd, root, want) in rows {
+            let got = super::runner_risk(program, &words, cwd, root);
+            check(
+                &mut failures,
+                format!("{group}: {words:?} in {cwd:?}"),
+                got,
+                &want,
+            );
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn parameter_defaults_and_replacements_are_path_pieces() {
+        for (word, values) in [
+            ("${1:-/tmp/x}", vec!["/tmp/x"]),
+            ("${X=/tmp/x}", vec!["/tmp/x"]),
+            ("${X:=/tmp/x}", vec!["/tmp/x"]),
+            ("${X:+/tmp/x}", vec!["/tmp/x"]),
+            ("${X?/tmp/x}", vec!["/tmp/x"]),
+            ("${X:-${Y:-/tmp/x}}", vec!["${Y:-/tmp/x}", "/tmp/x"]),
+            ("${X/a//tmp/x}", vec!["/tmp/x"]),
+            ("${X//a//tmp/x}", vec!["/tmp/x"]),
+            ("${X/#a//tmp/x}", vec!["/tmp/x"]),
+            ("${X/%a//tmp/x}", vec!["/tmp/x"]),
+            ("${!X:-/tmp/x}", vec!["/tmp/x"]),
+            ("${X[0]:-/tmp/x}", vec!["/tmp/x"]),
+            ("${!X[0]:+/tmp/x}", vec!["/tmp/x"]),
+        ] {
+            let pieces = super::path_pieces(word);
+            for value in values {
+                assert!(pieces.contains(&value), "{word}: {pieces:?}");
+            }
+        }
+        for word in ["${#x}", "${1}"] {
+            assert_eq!(super::path_pieces(word), vec![word]);
         }
     }
 
@@ -1517,107 +1850,6 @@ mod tests {
         let why = super::runner_risk("cargo", &words, None, r"C:\work\repo").unwrap();
         assert!(why.contains("drive-relative"), "{why}");
         assert!(!why.contains("absolute path"), "{why}");
-    }
-
-    #[test]
-    fn bare_cd_and_options_only_cd_go_home() {
-        for command in [
-            "cd",
-            "cd; echo hi > out.txt",
-            "cd && python3 gen.py out.txt",
-            "cd -P; echo hi > out.txt",
-            "cd -L -P",
-            "cd --",
-        ] {
-            let why = risk(command, None, "/work/repo").expect(command);
-            assert!(why.contains("home"), "{command}: {why}");
-        }
-        for command in [
-            "cd src && echo hi > out.txt",
-            "cd -P src && python3 gen.py out.txt",
-        ] {
-            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
-        }
-    }
-
-    #[test]
-    fn ditto_is_a_link_risk_only_in_command_position() {
-        for command in [
-            "ditto src/a/b top",
-            "ditto src/a/b top && echo hi > top/up",
-            "command ditto a b",
-            "bash -c 'ditto a b'",
-        ] {
-            let why = risk(command, None, "/work/repo").expect(command);
-            assert!(why.contains("link command"), "{why}");
-        }
-        assert_eq!(risk("make ditto", None, "/work/repo"), None);
-    }
-
-    #[test]
-    fn git_directory_words_are_frozen_in_scans_and_runners() {
-        for word in [
-            ".git",
-            ".git/config",
-            ".GIT/config",
-            ".git./config",
-            "--basetemp=.git/adlc-next",
-            "/work/repo/.git/hooks/pre-commit",
-        ] {
-            let why = risk(&format!("python3 gen.py {word}"), None, "/work/repo").expect(word);
-            assert!(why.contains(".git"), "{word}: {why}");
-            let words = vec!["pytest".into(), word.into()];
-            let why = super::runner_risk("pytest", &words, None, "/work/repo").expect(word);
-            assert!(why.contains(".git"), "{word}: {why}");
-        }
-        assert_eq!(
-            risk(
-                "python3 gen.py .gitignore src/.git/config",
-                None,
-                "/work/repo"
-            ),
-            None
-        );
-        assert!(risk("python3 gen.py config", Some(".git"), "/work/repo").is_some());
-    }
-
-    #[test]
-    fn runner_named_variables_are_not_known_paths() {
-        for word in [
-            "$TMPDIR",
-            "--target-dir=${TMPDIR:-/x}",
-            "CARGO_TARGET_DIR=$TMPDIR",
-            "prefix${OUT}suffix",
-            "$_OUT",
-        ] {
-            let words = vec!["cargo".into(), "build".into(), word.into()];
-            let why = super::runner_risk("cargo", &words, None, "/work/repo").expect(word);
-            assert!(why.contains("variable"), "{word}: {why}");
-        }
-        for word in ["$1", "$?", "RUST_LOG=debug"] {
-            let words = vec!["cargo".into(), "test".into(), word.into()];
-            assert_eq!(
-                super::runner_risk("cargo", &words, None, "/work/repo"),
-                None,
-                "{word}"
-            );
-        }
-    }
-
-    #[test]
-    fn windows_drive_relative_scan_and_runner_words_are_denied() {
-        for word in ["C:tests", "D:x", "C:../x", r"C:..\x"] {
-            assert!(
-                risk(&format!("python3 gen.py {word}"), None, r"C:\work\repo").is_some(),
-                "{word}"
-            );
-            let words = vec!["cargo".into(), "build".into(), word.into()];
-            assert!(
-                super::runner_risk("cargo", &words, None, r"C:\work\repo").is_some(),
-                "{word}"
-            );
-        }
-        assert_eq!(risk("python3 gen.py D:x", None, "/work/repo"), None);
     }
 
     #[cfg(unix)]
@@ -1737,14 +1969,6 @@ mod tests {
     }
 
     #[test]
-    fn runner_words_share_the_expansion_budget() {
-        let words = vec!["{a,b}".repeat(9); 3];
-        let why = super::runner_risk("cargo", &words, None, "/work/repo")
-            .expect("runner words must share the scan budget");
-        assert!(why.contains("limit"), "{why}");
-    }
-
-    #[test]
     fn go_package_wildcards_skip_only_the_exact_dots_segment_check() {
         let (scratch, root) = scratch_root();
         for root in [&*root, "/work/repo", "C:/work/repo"] {
@@ -1844,23 +2068,6 @@ mod tests {
     }
 
     #[test]
-    fn quoted_braces_and_adjacent_quotes_do_not_hide_paths() {
-        for command in [
-            "python3 -c \"print('{')\"; python3 gen.py ../x",
-            "python3 -c \"print('{')\"; python3 gen.py /outside/x",
-            "awk '{print > \"/outside/x\"}' a.txt",
-            "{ python3 gen.py /outside/x; }",
-            "python3 gen.py .''./x",
-            "python3 gen.py .\"\"./x",
-            "! link a b",
-            "if link a b; then :; fi",
-            "timeout 5 link a b",
-        ] {
-            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
-        }
-    }
-
-    #[test]
     fn urls_slash_operators_and_missing_recursive_globs_are_allowed() {
         let (scratch, root) = scratch_root();
         assert!(!scratch.path.join("src").exists());
@@ -1880,86 +2087,6 @@ mod tests {
             risk("npx prettier --write 'src/**/*.ts'", None, &root),
             None
         );
-    }
-
-    #[test]
-    fn brace_expansion_uses_a_bounded_candidate_budget() {
-        let command = format!("python3 gen.py {}", "{a,b}".repeat(12));
-        let why = risk(&command, None, "/work/repo").expect("brace expansion must be bounded");
-        assert!(why.contains("limit"), "{why}");
-    }
-
-    #[test]
-    fn option_values_and_brace_paths_are_checked() {
-        for command in [
-            "python3 gen.py -o../x",
-            "python3 gen.py -o/outside/x",
-            "python3 gen.py -o~/x",
-            "python3 gen.py -o$HOME/x",
-            "python3 gen.py --out:../x",
-            "python3 gen.py ${HOME:-/tmp}/x",
-            "python3 gen.py ${OUT:-x}/y",
-            "python3 gen.py {/outside,x}/y",
-            "python3 gen.py {.,.}./x",
-        ] {
-            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
-        }
-    }
-
-    #[test]
-    fn plain_link_words_copy_boundaries_and_operators_are_allowed() {
-        for command in [
-            "make link",
-            "python3 x.py --mode link",
-            "git commit -m \"Fix broken link in docs\"",
-            "cp .env.example .env && python3 -m pytest -sv",
-            "cp a b; make -s",
-            "cp a b && python3 manage.py runserver -l",
-            "python3 -c \"print(10 / 2)\"",
-            "python3 -c \"x = '/'\"",
-            "python3 -c \"print(~5)\"",
-        ] {
-            assert_eq!(risk(command, None, "/work/repo"), None, "{command}");
-        }
-    }
-
-    #[test]
-    fn visible_risks_are_found_even_inside_quotes() {
-        for command in [
-            "bash -c 'ln -s a b'",
-            "command link a b",
-            "bash -c 'mklink a b'",
-            "bash -c 'cp -sl a b'",
-            "bash -c 'cp --symbolic-link a b'",
-            "bash -c 'cp --link a b'",
-            "python3 -c \"os.symlink('a', 'b')\"",
-            "node -e \"fs.symlinkSync('a', 'b')\"",
-            "python3 gen.py ../x",
-            r"python3 gen.py ..\x",
-            r"python3 gen.py a\..\x",
-            r"bash -c 'l\n -s a b'",
-            "python3 gen.py /outside/x",
-            "python3 gen.py /work/repo2/x",
-            "python3 gen.py /work/repo[2]/x",
-            "python3 gen.py /work/repo*/x",
-            "python3 gen.py /tmp/x",
-            "python3 gen.py /dev/null/x",
-            "python3 gen.py C:/outside/x",
-            r"python3 gen.py C:\outside\x",
-            "python3 gen.py ~/x",
-            "python3 gen.py ~user/x",
-            "python3 gen.py $HOME/x",
-            "python3 gen.py $HOME",
-            "python3 gen.py ${HOME}",
-            "python3 gen.py ${HOME}/x",
-            "python3 gen.py $TMPDIR/x",
-            r"python3 gen.py $TMPDIR\x",
-            r"python3 gen.py ${OUT}\x",
-            "python3 gen.py --out=${OUT}/x",
-            "python3 gen.py --out=$_OUT/x",
-        ] {
-            assert!(risk(command, None, "/work/repo").is_some(), "{command}");
-        }
     }
 
     #[test]
@@ -1987,30 +2114,6 @@ mod tests {
         ] {
             let command = command.replace("/work/repo", &root);
             assert_eq!(risk(&command, None, &root), None, "{command}");
-        }
-    }
-
-    #[test]
-    fn workdirs_are_resolved_inside_the_worktree() {
-        for workdir in [
-            "/outside",
-            "/work/repo2",
-            "../outside",
-            "~/work",
-            "$HOME",
-            "${OUT}/x",
-        ] {
-            assert!(
-                risk("python3 -c 1", Some(workdir), "/work/repo").is_some(),
-                "{workdir}"
-            );
-        }
-        for workdir in ["", ".", "src", "/work/repo", "/work/repo/src"] {
-            assert_eq!(
-                risk("python3 -c 1", Some(workdir), "/work/repo"),
-                None,
-                "{workdir}"
-            );
         }
     }
 }

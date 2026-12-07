@@ -2458,16 +2458,15 @@ fn turn_ended_retries_a_nudge_after_a_log_failure() {
     assert_eq!(logged[1]["reply"]["nudge"], retry["nudge"]);
 }
 
+/// A pending notification of an ended turn is recovered, through the harness and on the
+/// desktop.
 #[cfg(unix)]
 #[test]
-fn turn_ended_recovers_pending_harness_notification() {
-    pending_turn_notification(true);
-}
-
-#[cfg(unix)]
-#[test]
-fn turn_ended_recovers_pending_desktop_notification() {
-    pending_turn_notification(false);
+fn turn_ended_recovers_pending_notifications() {
+    for (channel, harness) in [("harness", true), ("desktop", false)] {
+        eprintln!("notification channel: {channel}");
+        pending_turn_notification(harness);
+    }
 }
 
 #[cfg(unix)]
@@ -2998,14 +2997,13 @@ fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 3);
 }
 
+/// Progress spends no try: an edited working file, or a new head.
 #[test]
-fn an_edited_working_file_does_not_spend_a_try() {
-    turn_after_progress(false);
-}
-
-#[test]
-fn a_new_head_does_not_spend_a_try() {
-    turn_after_progress(true);
+fn progress_after_a_refusal_does_not_spend_a_try() {
+    for (progress, commit) in [("edited working file", false), ("new head", true)] {
+        eprintln!("progress: {progress}");
+        turn_after_progress(commit);
+    }
 }
 
 #[test]
@@ -3296,16 +3294,14 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
         json!({"ok":true,"nudge":null,"sessionTitle":"Synthetic change · questions"})
     );
 }
+/// A turn end is silent when the state or the whole folder of a discovered run disappears.
 #[cfg(unix)]
 #[test]
-fn turn_ended_is_silent_when_discovered_state_disappears() {
-    assert_silent_when_discovered_run_disappears(false);
-}
-
-#[cfg(unix)]
-#[test]
-fn turn_ended_is_silent_when_discovered_folder_disappears() {
-    assert_silent_when_discovered_run_disappears(true);
+fn turn_ended_is_silent_when_a_discovered_run_disappears() {
+    for (removed, remove_folder) in [("state", false), ("folder", true)] {
+        eprintln!("removed: {removed}");
+        assert_silent_when_discovered_run_disappears(remove_folder);
+    }
 }
 
 #[cfg(unix)]

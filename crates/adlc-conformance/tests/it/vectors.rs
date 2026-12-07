@@ -120,25 +120,6 @@ fn glob_vectors_agree_with_the_reference_matcher() {
 }
 
 #[test]
-fn tool_before_vectors_cover_issue_3() {
-    // The done-when list of issue #3 names four cases. Keep a vector for each.
-    let ids: Vec<String> = cases("path-rules/tool-before.jsonl")
-        .iter()
-        .map(|c| c.id().to_string())
-        .collect();
-    for needed in [
-        "tool-before.write-content-names-frozen-allowed",
-        "tool-before.edit-frozen-denied",
-        "tool-before.bash-redirect-into-frozen-denied",
-        "tool-before.harness-owned-in-build-allowed",
-        "tool-before.harness-owned-in-plan-allowed",
-        "tool-before.harness-owned-in-test-first-allowed",
-    ] {
-        assert!(ids.iter().any(|id| id == needed), "missing vector {needed}");
-    }
-}
-
-#[test]
 fn test_repo_vectors_name_real_files_and_lines() {
     let root = vectors::repo_root();
     let mut errors = Vec::new();

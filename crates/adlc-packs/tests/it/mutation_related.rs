@@ -121,7 +121,10 @@ fn related_jest_keeps_a_file_with_spaces_in_one_word() {
 
 #[cfg(unix)]
 fn scoped_mutation_run(empty_baseline: bool) {
-    if !support::needs_node("scoped_mutation_run", false) {
+    if !support::needs_node(
+        "scoped_related_runs_in_the_folder_and_falls_back_to_selected_without_tests",
+        false,
+    ) {
         return;
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -189,13 +192,8 @@ fn scoped_mutation_run(empty_baseline: bool) {
 
 #[cfg(unix)]
 #[test]
-fn scoped_related_baseline_and_mutant_run_in_folder_and_kill() {
+fn scoped_related_runs_in_the_folder_and_falls_back_to_selected_without_tests() {
     scoped_mutation_run(false);
-}
-
-#[cfg(unix)]
-#[test]
-fn scoped_related_without_tests_falls_back_to_selected() {
     scoped_mutation_run(true);
 }
 
@@ -310,23 +308,6 @@ fn cargo_mutation_with(top: &Path, command: &str, file: &str) -> serde_json::Val
 
 #[cfg(unix)]
 #[test]
-fn rust_related_runs_the_package_when_cargo_reports_the_same_features() {
-    let scratch = cargo_workspace("related-cargo-same", false);
-    add_solo(&scratch.path);
-    let result = cargo_mutation(&scratch.path);
-    // `app` depends on `base`, so its tests can kill a mutant of `base` and run too.
-    let related = "cargo test -p base -p app";
-    let baseline = &result["relatedBaselines"][related];
-    assert_eq!(baseline["sameBuild"], true, "{result}");
-    assert_eq!(baseline["passed"], true, "{result}");
-    for mutant in result["mutants"].as_array().unwrap() {
-        assert_eq!(mutant["command"], related, "{result}");
-        assert_eq!(mutant["tests"], "related", "{result}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
 fn rust_related_falls_back_when_the_workspace_turns_on_other_features() {
     let scratch = cargo_workspace("related-cargo-unified", true);
     let result = cargo_mutation(&scratch.path);
@@ -372,62 +353,64 @@ fn assert_every_mutant_runs(result: &serde_json::Value, command: &str, tests: &s
 
 #[cfg(unix)]
 #[test]
-fn rust_related_scoped_command_runs_only_the_mutated_crate() {
-    let scratch = cargo_workspace("related-cargo-scoped", false);
-    let top = &scratch.path;
-    add_solo(top);
-    // A mutant in `solo` never runs the tests of `base` or `app`, which do not use it.
-    let result = cargo_mutation_with(
-        top,
-        "cargo test --offline -p solo -p base --package app",
-        "solo/src/lib.rs",
-    );
-    let related = "cargo test -p solo --offline";
-    assert_eq!(
-        result["relatedBaselines"][related]["passed"], true,
-        "{result}"
-    );
-    assert_eq!(
-        result["relatedBaselines"].as_object().unwrap().len(),
-        1,
-        "{result}"
-    );
-    assert_every_mutant_runs(&result, related, "related");
-}
-
-#[cfg(unix)]
-#[test]
-fn rust_related_adds_only_the_tested_crates_that_depend_on_the_mutated_crate() {
+fn rust_related_runs_only_the_tested_crates_that_depend_on_the_mutated_crate() {
     let scratch = cargo_workspace("related-cargo-dependents", false);
     let top = &scratch.path;
     add_solo(top);
-    for (command, related) in [
-        // `app` uses `base`, so its tests run; `solo` does not, so its tests never run.
+    // `app` uses `base`, so its tests can kill a mutant of `base` and run too. `solo` uses
+    // neither, so a mutant in `solo` runs only its own tests, and a mutant in `base` never
+    // runs the tests of `solo`.
+    for (command, file, related) in [
+        ("cargo test", "base/src/lib.rs", "cargo test -p base -p app"),
+        (
+            "cargo test --offline -p solo -p base --package app",
+            "solo/src/lib.rs",
+            "cargo test -p solo --offline",
+        ),
         (
             "cargo test --workspace --offline",
+            "base/src/lib.rs",
             "cargo test -p base -p app --offline",
         ),
-        ("cargo test -p base -p solo", "cargo test -p base"),
+        (
+            "cargo test -p base -p solo",
+            "base/src/lib.rs",
+            "cargo test -p base",
+        ),
         (
             "cargo test -p app -p solo -p base",
+            "base/src/lib.rs",
             "cargo test -p base -p app",
         ),
     ] {
-        let result = cargo_mutation_with(top, command, "base/src/lib.rs");
-        assert_eq!(
-            result["relatedBaselines"][related]["passed"], true,
-            "{command}: {result}"
-        );
+        let result = cargo_mutation_with(top, command, file);
+        let baseline = &result["relatedBaselines"][related];
+        assert_eq!(baseline["passed"], true, "{command}: {result}");
+        if command == "cargo test" {
+            assert_eq!(baseline["sameBuild"], true, "{command}: {result}");
+        }
+        if file == "solo/src/lib.rs" {
+            assert_eq!(
+                result["relatedBaselines"].as_object().unwrap().len(),
+                1,
+                "{command}: {result}"
+            );
+        }
         assert_every_mutant_runs(&result, related, "related");
     }
 }
 
 #[cfg(unix)]
 #[test]
-fn rust_related_falls_back_on_a_word_the_options_do_not_name() {
+fn rust_related_falls_back_on_a_word_the_options_do_not_name_or_on_every_selected_package() {
     let scratch = cargo_workspace("related-cargo-unknown", false);
     let top = &scratch.path;
+    // `app` uses `base`, so a mutant of `base` needs both. The first two commands already
+    // run exactly those, and a related baseline would add nothing. The rest have a word
+    // that the options do not name.
     for command in [
+        "cargo test -p base -p app",
+        "cargo test --offline",
         "cargo test --offline --release",
         "cargo test -p base --features extra",
         "cargo test --offline -- --nocapture",
@@ -435,20 +418,9 @@ fn rust_related_falls_back_on_a_word_the_options_do_not_name() {
         let result = cargo_mutation_with(top, command, "base/src/lib.rs");
         assert_eq!(result["relatedBaselines"], json!({}), "{command}: {result}");
         assert_every_mutant_runs(&result, command, "selected");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn rust_related_is_not_used_when_it_runs_every_selected_package() {
-    let scratch = cargo_workspace("related-cargo-all", false);
-    let top = &scratch.path;
-    // `app` uses `base`, so a mutant of `base` needs both: the selected command already runs
-    // exactly those, and a related baseline would add nothing.
-    for command in ["cargo test --offline", "cargo test -p base -p app"] {
-        let result = cargo_mutation_with(top, command, "base/src/lib.rs");
-        assert_eq!(result["relatedBaselines"], json!({}), "{command}: {result}");
-        assert_every_mutant_runs(&result, command, "selected");
+        if command == "cargo test -p base -p app" {
+            assert_stage_times(&result);
+        }
     }
 }
 
@@ -457,13 +429,14 @@ fn rust_related_is_not_used_when_it_runs_every_selected_package() {
 fn rust_mutant_run_stops_at_the_first_failed_test() {
     let scratch = cargo_workspace("related-cargo-stop", false);
     let top = &scratch.path;
-    // A slow test beside the killing one. The kill must not wait for it.
+    // A test beside the killing one that is slow under a mutant of line 5. The kill must
+    // not wait for it. The baselines see no mutant, so they do not wait either.
     let source = fs::read_to_string(top.join("base/src/lib.rs")).unwrap();
     fs::write(
         top.join("base/src/lib.rs"),
         source.replace(
             "mod checks {\n",
-            "mod checks {\n    #[test]\n    fn slow() {\n        std::thread::sleep(std::time::Duration::from_secs(20));\n    }\n",
+            "mod checks {\n    #[test]\n    fn slow() {\n        if super::fee(30) != 4 {\n            std::thread::sleep(std::time::Duration::from_secs(20));\n        }\n    }\n",
         ),
     )
     .unwrap();
@@ -524,15 +497,9 @@ fn a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant() {
     }
 }
 
+/// The reply records the time of each stage.
 #[cfg(unix)]
-#[test]
-fn one_off_reply_records_the_time_of_each_stage() {
-    let scratch = cargo_workspace("related-cargo-stages", false);
-    let result = cargo_mutation_with(
-        &scratch.path,
-        "cargo test -p base -p app",
-        "base/src/lib.rs",
-    );
+fn assert_stage_times(result: &serde_json::Value) {
     let stages = &result["stages"];
     let ms = |name: &str| {
         stages[name]

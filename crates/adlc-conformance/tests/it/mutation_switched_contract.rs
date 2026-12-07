@@ -24,7 +24,6 @@ fn section(contract: &str) -> &str {
 #[test]
 fn switched_contract_matches_the_rust_pack() {
     let root = vectors::repo_root();
-    let contract = contract();
     let pack: Value =
         serde_json::from_slice(&fs::read(root.join("packs/rust/pack.json")).unwrap()).unwrap();
     let forms = pack["mutation"]["related"].as_array().unwrap();
@@ -100,27 +99,11 @@ fn switched_contract_matches_the_rust_pack() {
             assert!(template.contains(placeholder), "{template}");
         }
     }
-    // The pack form and the rule data are in the lists of pack data, with each field.
-    for field in [
-        "`mutation.related[].switch`, for a form with `package` or `files`",
-        "A form without `files` needs `env`, `list` and `units`.",
-        "`files` is optional. It holds the words that run the named test files in place of the form's `args`. It contains `{files}` once, as its own word.",
-        "`check` has `args` and `error`, and an optional `command`.",
-        "`rest` is optional.",
-        "`workers` is optional, for a form without `files`.",
-        "The rules file may hold `switch`, a set of named **switch templates**",
-        "its query then also captures `@wrap`",
-        "It holds `{id}`, and `{mutated}` and `{original}` once each.",
-    ] {
-        assert!(contract.contains(field), "contract must list {field}");
-    }
 }
 
 #[test]
 fn switched_contract_matches_the_typescript_pack() {
     let root = vectors::repo_root();
-    let contract = contract();
-    let section = section(&contract);
     let pack: Value =
         serde_json::from_slice(&fs::read(root.join("packs/typescript/pack.json")).unwrap())
             .unwrap();
@@ -178,108 +161,10 @@ fn switched_contract_matches_the_typescript_pack() {
         }
         assert!(!template.contains('\n'));
     }
-    for rule in [
-        "The Rust and TypeScript packs do.",
-        "The template of the TypeScript pack reads the same file, with the same values",
-        "Without `node:fs`, the switch throws an error, so the run fails.",
-        "The TypeScript forms of Vitest and Jest name their test files with `files`",
-        "The runner does not check the types, so the check runs before any test runs on the copy.",
-        "So a mutant that does not type-check behind its switch is dropped and runs the classic path.",
-        "Each test file in its whole, passing report is a unit.",
-        "The run is also the baseline of the whole command",
-        "Run alone, the report must name only that file.",
-        "When the run with the switch on was that file alone, it is also the run of that file alone with the switch on.",
-        "the file that reaches the fewest mutants runs alone first.",
-        "The mutant survives only when both runs pass.",
-        "For a form with `files`, when switches hold the reported column, only the innermost of them holds the error.",
-        "such as `node_modules`, are folders of links to the builder's folders",
-    ] {
-        assert!(section.contains(rule), "contract must state: {rule}");
-    }
 }
 
 #[test]
 fn switched_contract_states_each_verdict_rule() {
-    let contract = contract();
-    let section = section(&contract);
-    for rule in [
-        "The switched build never writes into the builder's tree.",
-        "Anything that the switched build cannot decide runs the classic path.",
-        "The path of that file is fixed in the switched source at build time.",
-        "The environment adds only this to the switch.",
-        "The core chooses it for each cache key, after the tests are frozen and after the new-test lint passed.",
-        "The always-on lint rule `test-names-mutation-switch` (§11.3) refuses the prefix in a test file.",
-        "So a `done` call that the step budget cuts in a stage does not start over",
-        "A build or a baseline that the budget cuts in more than 3 calls is not used.",
-        "The core drops every mutant whose switch holds a reported line",
-        "A dropped mutant is recorded in `dropped` and runs the classic path, so the full command decides it.",
-        "The core runs at most 4 syntax checks for one cache key.",
-        "Then every mutant runs the classic path.",
-        "The tests must pass on the copy with the switch off, before the switched build decides any mutant.",
-        "When every unit passed alone and the `rest` run passed, these runs are the baseline.",
-        "Otherwise the whole full command must pass on the copy with the switch off.",
-        "The copy is a Git repository of its own, so its tests run inside a clone, as on the builder's tree.",
-        "The repository has no template, no hook file, no remote and no commit.",
-        "so the copy never names the repository of the checkout.",
-        "In `.adlc/` it holds only the files that Git tracks, such as the repository settings, because tests can read them. The untracked run data stays out.",
-        "The reach map stops at the first unit that fails alone. Then no record is complete, so the other units cannot change a verdict.",
-        "When the baseline does not pass, the switched build is not used and every mutant runs the classic path.",
-        "The map replaces the coverage measurement for the mutants that have a switch in a ready build.",
-        "A test that passed in the switched baseline fails with the switch on. Then that test, run alone with the switch on, fails again with the same failed-test line. Then that test, run alone with the switch off, passes with its passed-test line.",
-        "The record is complete and every unit that reaches the mutant passed with the switch on.",
-        "so it is `survived` without a run.",
-        "The whole full command runs on the copy with the switch on, and decides by the same two rules.",
-        "**Anything else** runs the classic path.",
-        "the core takes no sample of the mutants.",
-        "Each attempted mutant of a file with a switch form records `path`, the path that decided it",
-        "The mutants of a switched build never run in worker copies. Workers of the switched build share its copy and its build instead",
-        "With the value `workers`, the process reads its worker's value in its place",
-        "So a program that a test starts with a cleared environment reads the value of its test.",
-        "A process that finds neither appends the mutant's number to the file `stray`, beside `active`, and runs the original.",
-        "Each thread that reaches it appends one line to a reach record, once: the mutant's number, the name of the thread and the path of the program, with a tab between them.",
-        "A line of a unit's record **names a test** when its thread name is the name of a test that passed in that unit's run.",
-        "The name `main` never names a test, because it is the name of the first thread of any program.",
-        "A mutant is in `tests`, with the names of its tests, when every line of every unit's record for it names a test.",
-        "The units of such a mutant still run, when its reach record is complete.",
-        "Then no mutant runs single tests.",
-        "When the test map names every test that reached the mutant, the command of its units runs only those tests.",
-        "so a test whose name starts another name runs alone.",
-        "This run proves a survivor only when it shows the passed-test line of each of those tests. Otherwise the classic path decides.",
-        "A test that a kill needs runs alone after the command of the units, as before.",
-        "Without that variable, the switch reads the number of a test unit from the file `unit` beside `active`, at the same first reach, and writes an empty thread name.",
-        "The reach map runs one unit at a time, never two at once.",
-        "Before a unit runs alone, the core writes the number of that unit to the file `unit`. When the run ends, the core empties the file. In the build, the `rest` run and the baseline, the file is empty.",
-        "Neither lets a mutant survive without a run of the tests that reached it.",
-        "It does not read the file `unit`, so without the variable its record is `none`.",
-        "A later call reuses the saved stages only when nothing that they read has changed. Otherwise every stage runs again.",
-        "The record holds `inputs`: the SHA-256 digest of the core's version, the selected test command, each full command with its kept words and its switch form, the switched text of each mutated file, and each file that the copy holds, with its bytes, its link target and its executable bit.",
-        "The test units are no input of their own. The build lists them from the copy and the full command, and both are in the digest.",
-        "A record that cannot be read, a record without `inputs` and a record with other `inputs` are not reused: the stages start again, with a new name.",
-        "Each file of the builder's tree and each switched text must still be in the copy with the same bytes, and the switch folder of the name must still be there. Otherwise the record is not reused.",
-        "A saved name that is no switch name is never used.",
-        "It keeps the folder after the reply, so a later one-off reply reuses the stages by the same rule. The folder is never in the repository.",
-        "When no related command applies, the full command is the selected command, and the reach map narrows it in the same way.",
-        "A one-off reply whose request does not name `switched` uses a saved build in that folder only when its record is `ready` and passes the checks above. Such a reply never runs or changes a stage.",
-        "When the folder cannot be worked out, such as for a repository at the root of the file system, there is no saved build.",
-        "With `\"switched\": false`, the reply uses no switched build.",
-    ] {
-        assert!(section.contains(rule), "contract must state: {rule}");
-    }
-    // The limits and the lint rule have their own places.
-    let limits = &contract[contract.find("#### Mutation: known limits").unwrap()..];
-    for limit in [
-        "**The switch and the tests.**",
-        "That can add a survivor, never a kill.",
-        "**Tests that cannot run alone.**",
-        "**Tests that need another test.**",
-        "**Thread names.**",
-        "**Files outside Git.**",
-        "**The toolchain and reuse.**",
-        "**Workers without `/proc`.**",
-    ] {
-        assert!(limits.contains(limit), "contract must state: {limit}");
-    }
-    assert!(contract.contains("#### The `test-names-mutation-switch` rule"));
     // The lint rule is in the common rules, for test files only, as an error.
     let rules: Value = serde_json::from_slice(
         &fs::read(vectors::repo_root().join("crates/adlc-lint/rules/common.json")).unwrap(),
