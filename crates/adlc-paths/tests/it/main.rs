@@ -31,6 +31,7 @@ mod planning_commit;
 mod premortem_commit;
 mod program_options;
 mod read_only_lines;
+mod relaxed_reads;
 mod removal_review;
 mod removed;
 mod rereview_scans;

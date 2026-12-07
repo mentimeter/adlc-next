@@ -73,10 +73,11 @@ pub(crate) fn proven(command: &str) -> bool {
     proof(command, false).is_some()
 }
 
-/// True when the proof holds and the line assigns no variable: no assignment
-/// and no `for` loop. The planning steps accept only such lines.
+/// True when the proof holds and the line has no plain assignment such as `x=1`. A `for`
+/// loop is fine: its variable is a plain lower-case name and its body passes the same
+/// proof. The planning steps accept only such lines.
 pub(crate) fn proven_without_assignments(command: &str) -> bool {
-    proof(command, false).is_some_and(|assigned| !assigned)
+    parse(command, false).is_some_and(|parser| !parser.plain_assignment)
 }
 
 /// [`proven`], with the build forms too: `which`, a bare `env`, `sleep`, `( LIST )`
@@ -116,6 +117,7 @@ fn parse(command: &str, build: bool) -> Option<Parser> {
         depth: 0,
         pending: None,
         assigned: false,
+        plain_assignment: false,
         build,
         and_only: true,
         and_separator: false,
@@ -197,6 +199,8 @@ struct Parser {
     pending: Option<Token>,
     /// The line assigned a variable or ran a `for` loop.
     assigned: bool,
+    /// The line holds a command made only of assignments, such as `x=1`.
+    plain_assignment: bool,
     /// The build forms are allowed.
     build: bool,
     /// Every separator between top-level commands so far is `&&`.
@@ -424,6 +428,7 @@ impl Parser {
             None if assignments == 0 => Err(()),
             None => {
                 self.assigned = true;
+                self.plain_assignment = true;
                 Ok(())
             }
             // Assignments before a program reach its environment.
@@ -883,6 +888,23 @@ fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
     if !(literal && glob_free && (READ_ONLY.contains(&name) || READ_ONLY_FORMS.contains(&name))) {
         return Err(());
     }
+    // `rg` names a program only through an option, so its words before a literal `--` must
+    // be literal and pass the read form. The words after `--` are files, and may expand.
+    if name == "rg" {
+        let end = args
+            .iter()
+            .position(|word| word.literal() && word.plain && word.text == "--")
+            .unwrap_or(args.len());
+        let texts: Option<Vec<&str>> = args[..end]
+            .iter()
+            .map(|word| word.literal().then_some(word.text.as_str()))
+            .collect();
+        return if texts.is_some_and(|texts| reads_only("rg", &texts)) {
+            Ok(())
+        } else {
+            Err(())
+        };
+    }
     // `date` and `sed` only read in some forms, which need literal arguments.
     if READ_ONLY_FORMS.contains(&name) {
         let texts: Option<Vec<&str>> = args
@@ -1051,15 +1073,16 @@ mod tests {
     #[test]
     fn notes_assignments_and_loops() {
         use super::proven_without_assignments;
-        for command in ["echo \"$(pwd)\"", "grep -n x $(ls src) | head"] {
+        // A `for` loop assigns only its own variable, so planning accepts it.
+        for command in [
+            "echo \"$(pwd)\"",
+            "grep -n x $(ls src) | head",
+            "for x in a b; do cat $x; done",
+            "for f in $(ls src); do rg -n foo -- $f; done",
+        ] {
             assert!(proven_without_assignments(command), "{command}");
         }
-        for command in [
-            "n=$(ls | wc -l); echo $n",
-            "for x in a b; do cat $x; done",
-            "echo $(x=1)",
-            "touch a",
-        ] {
+        for command in ["n=$(ls | wc -l); echo $n", "echo $(x=1)", "touch a"] {
             assert!(!proven_without_assignments(command), "{command}");
         }
     }

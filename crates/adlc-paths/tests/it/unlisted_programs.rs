@@ -4,7 +4,13 @@
 use adlc_paths::decide::{Decision, Listed, ListedWord, StepContext, decide, decide_with};
 use serde_json::json;
 
-const BUILD_STEPS: [&str; 4] = ["test-first", "build", "static-checks", "mutation"];
+const BUILD_STEPS: [&str; 5] = [
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "pull-request",
+];
 
 const BROAD_NEXT: [&str; 3] = [
     "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies.",
@@ -54,7 +60,7 @@ fn denial(ctx: &StepContext, command: &str) -> (String, String) {
 }
 
 #[test]
-fn plain_unlisted_programs_run_in_the_four_build_steps() {
+fn plain_unlisted_programs_run_in_the_build_steps() {
     for step in BUILD_STEPS {
         for ctx in [narrow(step), frozen(step)] {
             for command in [
@@ -81,14 +87,7 @@ fn plain_unlisted_programs_run_in_the_four_build_steps() {
 
 #[test]
 fn other_steps_keep_the_flat_denial() {
-    for step in [
-        "plan",
-        "base-proof",
-        "review",
-        "second-opinion",
-        "pull-request",
-        "custom",
-    ] {
+    for step in ["plan", "base-proof", "review", "second-opinion", "custom"] {
         for ctx in [narrow(step), frozen(step)] {
             let (reason, next) = denial(&ctx, "make test");
             assert!(
@@ -118,7 +117,7 @@ fn wrappers_inline_code_and_shell_words_stay_unknown() {
         "time make test",
         "bash -c 'make test'",
         "python3 -c 'print(1)'",
-        "node -e '1'",
+        "node -e 'require(\"child_process\")'",
         // A proven awk program is a read form; this one has a `>` inside its action.
         "awk '{print $1 > \"out\"}' x",
         "eval \"$SCRIPT\"",

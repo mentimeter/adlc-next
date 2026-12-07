@@ -856,6 +856,46 @@ fn a_closed_run_state_that_does_not_load_does_not_block_other_work() {
     assert!(started["run"].is_string(), "{started}");
 }
 
+/// OpenCode names no scratchpad, so the core names a folder for a session that a run
+/// governs. A session that no run governs gets none, and so makes no folder.
+#[cfg(unix)]
+#[test]
+fn the_core_names_a_scratch_folder_for_a_governed_session() {
+    let mut model = Model::new("tool-before-core-scratch");
+    let session = "s-core-scratch";
+    // The core makes the folder only for a governed session, so remove any earlier one.
+    let folder = adlc_core::core_scratch::folder(session).expect("a temp folder");
+    let _ = std::fs::remove_dir(&folder);
+    let reply = tool_before(&mut model, session, None, "/nonexistent-elsewhere/x.md");
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    assert!(!std::path::Path::new(&folder).exists());
+    model.one(Call::send_with(
+        "start",
+        json!({ "session": session, "request": "Add a note" }),
+    ));
+    let notes = format!("{folder}/notes.md");
+    let reply = tool_before(&mut model, session, None, &notes);
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    assert!(std::path::Path::new(&folder).is_dir());
+    // A link out of the folder, a `..` part and another place keep the denial.
+    let other = adlc_conformance::fixture::Scratch::temp("tool-before-core-scratch-out");
+    std::os::unix::fs::symlink(&*other, format!("{folder}/out")).unwrap();
+    for path in [
+        format!("{folder}/out/notes.md"),
+        format!("{folder}/../notes.md"),
+        other.join("notes.md").to_string_lossy().into_owned(),
+    ] {
+        let reply = tool_before(&mut model, session, None, &path);
+        assert_eq!(reply["decision"], "deny", "{path}: {reply}");
+    }
+    let reply = tool_before(&mut model, session, None, "/nonexistent-elsewhere/x.md");
+    assert!(
+        reply["next"].as_str().unwrap_or_default().contains(&folder),
+        "{reply}"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// The guard uses the scratchpad only where it checks real places on disk.
 #[cfg(unix)]
 #[test]

@@ -23,7 +23,9 @@ mod git;
 mod git_fetch;
 mod git_lone;
 mod home;
+mod inline;
 mod lexer;
+mod planning;
 mod reads;
 mod signing;
 mod transfer;
@@ -38,6 +40,7 @@ pub(crate) use git_lone::Lone;
 use git_lone::{literal_word, lone_args};
 pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;
+use planning::*;
 pub(crate) use reads::*;
 pub(crate) use signing::*;
 pub(crate) use transfer::*;
@@ -105,6 +108,9 @@ pub struct CommandWrites {
     pub(crate) bsd_subtrees: Vec<Target>,
     /// Folders and git pathspec places whose descendants may be removed.
     pub(crate) removed: Vec<Target>,
+    /// A plain `rm` or `rm -r` with literal operands and no redirect. The guard may allow
+    /// it when git proves every operand is ignored build output.
+    pub(crate) plain_removal: bool,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
@@ -2422,32 +2428,45 @@ fn gh_list_query(args: &[Word]) -> bool {
     true
 }
 
-/// Planning may inspect files, but not use assignments or a runner.
+/// Planning may inspect files and run the read forms of [`planning_command_reads`]. It may
+/// not use a runner or an assignment other than a locale or terminal variable.
 /// Git reads and redirects still pass the normal target checks.
 pub(crate) fn read_only_programs(command: &str) -> bool {
+    read_only_programs_with(command, None, None, false)
+}
+
+/// [`read_only_programs`] for a planning step: `tee` may write the folder `scratchpad`,
+/// and with `leading_cd` the line may start with `cd FOLDER &&`. FOLDER, like the folder of
+/// `git -C`, is a literal relative folder inside the repository `root`. With a `root`, it
+/// must also be a real folder on disk, and neither it nor a folder above it may hold a
+/// repository of its own (contract section 8, "Planning steps").
+pub(crate) fn read_only_programs_with(
+    command: &str,
+    scratchpad: Option<&str>,
+    root: Option<&str>,
+    leading_cd: bool,
+) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
         return false;
     };
-    commands.iter().all(|cmd| {
-        let words = &cmd.words;
-        if words.first().is_some_and(|w| w.assignment) {
-            return false;
-        }
-        let Some(first) = words.first() else {
-            return true;
-        };
-        let Ok(name) = program_name(first) else {
-            return false;
-        };
-        (READ_ONLY.contains(&name) && !(name == "printf" && printf_may_assign(&words[1..])))
-            || (READ_ONLY_FORMS.contains(&name)
-                && literal_texts(&words[1..]).is_some_and(|texts| reads_only(name, &texts)))
-            || (name == "git" && planning_git_read(words))
-            || (name == "adlc-next" && adlc_help_or_version(&words[1..]))
+    commands.iter().enumerate().all(|(index, cmd)| {
+        (leading_cd && index == 0 && cd_inside(cmd, root))
+            || planning_command_reads(&cmd.words, scratchpad, root)
     })
 }
 
-fn planning_git_read(words: &[Word]) -> bool {
+/// A `git -C` folder that stays in the repository: literal, relative, without a `..` part,
+/// a drive or a home path. With a `root`, the folder must also pass [`folder_in_repository`].
+fn inside_folder(word: &Word, root: Option<&str>) -> bool {
+    word.literal().is_ok()
+        && !word.ansi_escape
+        && !word.text.starts_with(['/', '\\', '~', '-'])
+        && !has_drive(&word.text)
+        && !word.text.split(['/', '\\']).any(|part| part == "..")
+        && root.is_none_or(|root| folder_in_repository(root, &word.text))
+}
+
+fn planning_git_read(words: &[Word], root: Option<&str>) -> bool {
     if words.iter().any(|word| word.literal().is_err()) {
         return false;
     }
@@ -2461,9 +2480,9 @@ fn planning_git_read(words: &[Word]) -> bool {
             {
                 i += 2;
             }
-            "-C" if words
-                .get(i + 1)
-                .is_some_and(|dir| matches!(dir.text.as_str(), "" | ".")) =>
+            "-C" if words.get(i + 1).is_some_and(|dir| {
+                matches!(dir.text.as_str(), "" | ".") || inside_folder(dir, root)
+            }) =>
             {
                 i += 2;
             }
@@ -2484,9 +2503,7 @@ fn planning_git_read(words: &[Word]) -> bool {
             && matches!(git_stash(&args[1..]), Ok(None));
     }
     if !(GIT_READ_ONLY.contains(&sub)
-        || (sub == "branch"
-            && args.len() == 2
-            && matches!(args[1].text.as_str(), "--show-current" | "--list"))
+        || git_listing(sub, &args[1..])
         || (sub == "worktree" && args.get(1).is_some_and(|word| word.text == "list")))
     {
         return false;
@@ -3556,6 +3573,7 @@ fn read_checked_inner(
                     });
                 }
                 removal = recursive_removal(words)?;
+                found.plain_removal = cmd.redirects.is_empty() && plain_rm(words);
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
                     && let Some(restore) = match sub.text.as_str() {
@@ -5715,6 +5733,36 @@ mod cd_tests {
     }
 }
 
+/// `rm` with only the options `-r`, `-R`, `-f`, `-v` and their long names (alone or in one
+/// cluster), at least one operand, and every operand literal.
+fn plain_rm(words: &[Word]) -> bool {
+    if program_name(&words[0]) != Ok("rm") {
+        return false;
+    }
+    let mut operands = 0;
+    let mut options_end = false;
+    for word in &words[1..] {
+        if word.literal().is_err() || word.ansi_escape {
+            return false;
+        }
+        let text = word.text.as_str();
+        if !options_end && text == "--" {
+            options_end = true;
+        } else if !options_end && text.starts_with('-') {
+            let known = match text.strip_prefix("--") {
+                Some(long) => matches!(long, "recursive" | "force" | "verbose"),
+                None => text.len() > 1 && text[1..].chars().all(|c| "rRfv".contains(c)),
+            };
+            if !known {
+                return false;
+            }
+        } else {
+            operands += 1;
+        }
+    }
+    operands > 0
+}
+
 fn assignment_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -6544,6 +6592,16 @@ mod gh_tests {
             "gh api repos/o/r/issues/7 --jq='.[].body'",
             "gh api -H 'Accept: application/vnd.github.raw+json' repos/o/r/issues/7",
             "gh api --header='accept: application/json' repos/o/r/pulls/7",
+            "gh api repos/o/r/issues",
+            "gh api repos/o/r",
+            "gh api repos/o/r/issues/7/labels",
+            "gh api repos/o/r/pulls/7/reviews",
+            "gh api repos/o/r/pulls/7/merge",
+            "gh api repos/o/r/issues/comments/9",
+            "gh api 'repos/o/r/issues/7?state=all'",
+            "gh api 'repos/o/r/actions/runs?per_page=5&status=completed'",
+            "gh api repos/o/r/commits/abc123/check-runs",
+            "gh api -X GET repos/o/r/branches",
         ] {
             assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
         }
@@ -6581,16 +6639,8 @@ mod gh_tests {
             "gh api --verbose repos/o/r/issues/7",
             "gh api -- repos/o/r/issues/7",
             "gh api repos/o/r/issues/7 repos/o/r/pulls/7",
-            "gh api repos/o/r/issues",
-            "gh api repos/o/r/issues/7/labels",
-            "gh api repos/o/r/issues/7/comments/9",
-            "gh api repos/o/r/issues/comments/9",
-            "gh api repos/o/r/pulls/7/merge",
-            "gh api repos/o/r/pulls/7/reviews",
-            "gh api repos/o/r/issues/x",
             "gh api repos/o/r/issues/",
             "gh api repos/o/r/issues/7/",
-            "gh api repos/o/r/issues/7?state=all",
             "gh api 'repos/o/r/issues/7#x'",
             "gh api repos/o/r/issues/7%2Fcomments",
             "gh api repos/o/r%2Fx/issues/7",
@@ -6601,7 +6651,6 @@ mod gh_tests {
             "gh api //repos/o/r/issues/7",
             "gh api https://api.github.com/repos/o/r/issues/7",
             "gh api user",
-            "gh api repos/o/r",
             "gh api 'repos/{owner}/{other}/issues/7'",
             "gh api repos/$OWNER/r/issues/7",
             "gh api repos/o/r/issues/$N",
@@ -6675,6 +6724,7 @@ fn listed_program(name: &str) -> bool {
             | "sort"
             | "uniq"
             | "rg"
+            | "tree"
             | "cargo"
             | "npm"
             | "pnpm"
@@ -6682,6 +6732,7 @@ fn listed_program(name: &str) -> bool {
             | "go"
             | "pytest"
             | "adlc-next"
+            | "xargs"
     ) || READ_ONLY.contains(&name)
 }
 
@@ -6839,14 +6890,14 @@ fn program_targets(
         },
         "pytest" => Ok(Vec::new()),
         // These forms exit before eval setup or any run action.
-        "adlc-next" if adlc_help_or_version(args) => Ok(Vec::new()),
+        "adlc-next" if adlc_next_reads(args) => Ok(Vec::new()),
+        "xargs" if xargs_inner(args).is_some() => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         "date" if literal_texts(args).is_some_and(|texts| date_reads(&texts)) => Ok(Vec::new()),
         "awk" if literal_texts(args).is_some_and(|texts| awk_reads(&texts)) => Ok(Vec::new()),
         "jq" if literal_texts(args).is_some_and(|texts| jq_reads(&texts)) => Ok(Vec::new()),
-        "python3" | "python"
-            if literal_texts(args)
-                .is_some_and(|texts| json_tool(&texts) == Some(JsonTool::Isolated)) =>
+        "python3" | "python" | "node" | "tree"
+            if literal_texts(args).is_some_and(|texts| reads_only(program, &texts)) =>
         {
             Ok(Vec::new())
         }
@@ -6877,6 +6928,19 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     if group.text == "issue" {
         return match command.text.as_str() {
             "view" | "list" | "status" => Ok(Vec::new()),
+            _ => Err(unknown()),
+        };
+    }
+    // CI runs and the repository's own page: reads only.
+    if group.text == "run" {
+        return match command.text.as_str() {
+            "view" | "list" | "watch" => Ok(Vec::new()),
+            _ => Err(unknown()),
+        };
+    }
+    if group.text == "repo" {
+        return match command.text.as_str() {
+            "view" => Ok(Vec::new()),
             _ => Err(unknown()),
         };
     }
@@ -7025,13 +7089,24 @@ fn accept_header(value: &str) -> bool {
     })
 }
 
-/// `repos/OWNER/REPO/issues/N` or `.../pulls/N`, alone or with one part that
-/// lists what belongs to it: `comments`, `events` or `timeline`, and for a pull
-/// request also `files` or `commits`. The owner and repository are
-/// plain names or the `{owner}` and `{repo}` placeholders. No query, fragment,
-/// escape or dot segment is accepted.
+/// A read of the repository: `repos/OWNER/REPO` with any number of plain name or number
+/// parts after it, and an optional query. The owner and repository are plain names or the
+/// `{owner}` and `{repo}` placeholders. No fragment, escape, dot segment or empty segment is
+/// accepted, and the query holds only plain characters. A `GET` of such a path changes
+/// nothing on the server.
 fn gh_api_read_endpoint(endpoint: &str) -> bool {
     let path = endpoint.strip_prefix('/').unwrap_or(endpoint);
+    let (path, query) = match path.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (path, None),
+    };
+    if query.is_some_and(|query| {
+        !query
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-=&,:%+".contains(&b))
+    }) {
+        return false;
+    }
     let name = |part: &str, placeholder: &str| {
         part == placeholder
             || (!part.is_empty()
@@ -7040,24 +7115,13 @@ fn gh_api_read_endpoint(endpoint: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
     };
-    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
     match path.split('/').collect::<Vec<_>>().as_slice() {
-        [
-            "repos",
-            owner,
-            repo,
-            kind @ ("issues" | "pulls"),
-            n,
-            tail @ ..,
-        ] => {
+        ["repos", owner, repo, tail @ ..] => {
             name(owner, "{owner}")
                 && name(repo, "{repo}")
-                && number(n)
-                && match tail {
-                    [] | ["comments" | "events" | "timeline"] => true,
-                    ["files" | "commits"] => *kind == "pulls",
-                    _ => false,
-                }
+                && tail.iter().all(|part| {
+                    !part.is_empty() && !part.bytes().all(|b| b == b'.') && name(part, "")
+                })
         }
         _ => false,
     }
@@ -7582,6 +7646,18 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                             return Err("an in-place edit with a backup in another place".into());
                         }
                         in_place = true;
+                        // BSD sed takes the backup suffix as the next word, and an empty
+                        // suffix `''` means no backup. GNU sed has no empty script worth
+                        // writing, so the empty word is the suffix there too.
+                        if editor == Editor::Sed
+                            && rest_is_empty
+                            && words
+                                .clone()
+                                .next()
+                                .is_some_and(|next| next.text.is_empty())
+                        {
+                            words.next();
+                        }
                         break;
                     }
                     'e' | 'f' if editor == Editor::Sed => {

@@ -45,14 +45,15 @@ fn contract_states_the_wait_loop_and_glob_forms_in_build_steps() {
 }
 
 #[test]
-fn contract_keeps_inline_python_refused() {
+fn contract_limits_inline_python_to_read_only_code() {
     let contract = contract();
     let heading = "Inline interpreter writes";
     assert_says(
         &section(&contract, heading),
         heading,
         &[
-            "So such a command has unknown writes, in every step and with every option, `-I` included.",
+            "So such a command has unknown writes, in every step and with every option, `-I` included, unless the code passes",
+            "\"Read-only inline code\". Where a step denies unknown writes",
             "For Python, it also names the fixed read forms `jq` and `python3 -I -m json.tool` (\"Read forms\").",
         ],
     );
@@ -111,6 +112,8 @@ fn vectors_pin_each_form_and_the_forms_that_stay_denied() {
         "tool-before.mutation-agent-verb-done-then-date-allowed",
         "tool-before.questions-agent-verb-done-and-date-allowed",
         "tool-before.mutation-agent-verb-then-pwd-allowed",
+        "tool-before.mutation-inline-python-isolated-read-allowed",
+        "tool-before.opencode-agent-verb-then-date-allowed",
     ] {
         assert_eq!(decision(id), "allow", "{id}");
     }
@@ -126,7 +129,6 @@ fn vectors_pin_each_form_and_the_forms_that_stay_denied() {
         "tool-before.mutation-jq-glob-in-place-in-run-folder-denied",
         "tool-before.mutation-jq-expanded-glob-in-run-folder-denied",
         "tool-before.mutation-jq-glob-redirect-in-run-folder-denied",
-        "tool-before.mutation-inline-python-isolated-read-denied",
         "tool-before.mutation-inline-python-class-pattern-module-denied",
         "tool-before.mutation-inline-python-class-pattern-raw-io-denied",
         "tool-before.mutation-inline-python-scratchpad-write-denied",
@@ -148,7 +150,6 @@ fn vectors_pin_each_form_and_the_forms_that_stay_denied() {
         "tool-before.mutation-agent-verb-then-verb-denied",
         "tool-before.mutation-agent-verb-then-expansion-denied",
         "tool-before.mutation-agent-verb-then-touch-denied",
-        "tool-before.opencode-agent-verb-then-date-denied",
     ] {
         assert_eq!(decision(id), "deny", "{id}");
     }
