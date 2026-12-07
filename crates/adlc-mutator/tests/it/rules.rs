@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_mutator::{Input, Mutator};
 use serde_json::json;
 #[test]

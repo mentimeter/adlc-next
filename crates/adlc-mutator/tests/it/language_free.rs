@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 // Only these literal build-protocol tokens are exempt, and only in build.rs.
 const BUILD_PROTOCOL_TOKENS: &[&str] = &[

@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 fn leb(mut n: usize) -> Vec<u8> {
     let mut out = Vec::new();
     loop {

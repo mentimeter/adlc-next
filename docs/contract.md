@@ -2701,7 +2701,7 @@ The pinning tests are:
 - `no_mutant_runs_past_the_hard_deadline_even_with_a_longer_full_limit`,
   `a_cut_first_mutant_stays_pending_and_the_next_call_finishes_it` and
   `a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call` in
-  [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs),
+  [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs),
 - `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` and
   `mutation_stall_after_mutants_leaves_the_step_pending_without_freezing` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
@@ -2768,7 +2768,7 @@ start on its tests while the other mutants run. stdout keeps only the JSON verdi
 - A call that the budget cuts has already printed the survivors that it found before the cut.
 
 The pinning tests are `each_survivor_is_reported_when_it_is_decided_before_the_pass_ends` and
-`a_cut_mutant_is_not_reported` in [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs), and
+`a_cut_mutant_is_not_reported` in [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs), and
 `survivors_are_printed_as_found_and_match_the_refusal` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
@@ -2826,7 +2826,7 @@ So a call whose switched build decides every mutant runs no classic baseline. Th
 `the_classic_baseline_is_owed_unless_the_switched_build_decides_every_mutant` in
 [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
 `a_classic_mutant_gets_the_limit_that_before_classic_sets` in
-[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
+[`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
 
 #### Mutation: saved baselines
 
@@ -2958,7 +2958,7 @@ as `invalid` ones, have no `syntaxCheck` field.
 A `fail` also holds `syntaxCheck.reason`. It is the first non-empty output line of the check without colour codes, cut to
 200 characters. A check that timed out has the reason `timed out`. Other statuses have no `reason`. A resumed `done` call
 keeps the saved value. `syntax_check_is_recorded_for_each_mutant_that_ran` in
-[`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs) and the
+[`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs) and the
 [`syntax-check-recorded-per-mutant` vector](../conformance/vectors/mutator/rust-test-repo.jsonl) pin this.
 
 The core counts `unviable` separately, not as a fault that tests caught. Only unexplained survivors block a completed
@@ -3598,9 +3598,9 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   mutation step.
 - `each_mutant_stands_behind_its_own_switch_and_nested_nodes_nest`, `a_switch_that_does_not_parse_is_left_out` and
   `a_template_needs_its_placeholders_and_a_wrap_capture` in
-  [`switched.rs`](../crates/adlc-mutator/tests/switched.rs).
+  [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs).
 - `a_switched_mutant_is_decided_without_a_write_to_the_source` in
-  [`run_loop.rs`](../crates/adlc-mutator/tests/run_loop.rs).
+  [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
 - `typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them`,
   `typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way` and
   `typescript_switched_and_classic_paths_give_the_same_verdicts` in
@@ -4098,7 +4098,7 @@ The pinning tests are:
 
 - `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
   `code_lines_leave_out_attributes_declarations_and_signatures` in
-  [`statements.rs`](../crates/adlc-mutator/tests/statements.rs),
+  [`statements.rs`](../crates/adlc-mutator/tests/it/statements.rs),
 - `mutation_with_changed_code_but_no_mutant_reports_not_run` and
   `mutation_with_only_a_changed_comment_passes_without_not_run` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),

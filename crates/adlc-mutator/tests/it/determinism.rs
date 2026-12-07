@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 #[test]
 fn lf_crlf_and_repeated_runs_have_the_same_records() {
     let mut engine = support::load();

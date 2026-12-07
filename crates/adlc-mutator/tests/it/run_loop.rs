@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_conformance::fixture::Scratch;
 use adlc_mutator::{MutatorError, RunResult, Runner, SyntaxCheck, TestFile};
 use std::{

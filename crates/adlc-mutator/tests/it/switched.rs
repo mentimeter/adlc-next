@@ -1,5 +1,5 @@
 //! One file with many mutants, each behind a switch (contract, "Mutation: switched build").
-mod support;
+use crate::support;
 use adlc_mutator::{Grammar, Input, Mutator, SwitchVars};
 use serde_json::json;
 

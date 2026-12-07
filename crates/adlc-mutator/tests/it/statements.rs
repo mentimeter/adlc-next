@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_mutator::Input;
 use std::collections::BTreeSet;
 

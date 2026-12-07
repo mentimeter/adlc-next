@@ -17,7 +17,7 @@ repository, [`adlc-packs`](../adlc-packs) is the caller.
 
 ## Facts for contributors
 
-- The crate holds no language-specific code. [`tests/language_free.rs`](tests/language_free.rs) enforces this.
+- The crate holds no language-specific code. [`tests/it/language_free.rs`](tests/it/language_free.rs) enforces this.
 - [`Cargo.toml`](Cargo.toml) pins tree-sitter to an exact version. Version 0.27.2 needs Wasmtime 48. Wasmtime 48
   needs a newer compiler than the toolchain in [`rust-toolchain.toml`](../../rust-toolchain.toml).
 
