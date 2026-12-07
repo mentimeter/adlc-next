@@ -5,7 +5,8 @@ lot of disk on Linux, and how the workspace keeps that in check.
 
 ## Why the tests are large
 
-- Each top-level file in `tests/` links a separate integration test binary. Shared helpers do not make it one binary.
+- Each integration test binary links the whole crate graph again. The core's tests build as one binary, `it`, from
+  [`tests/it/main.rs`](../it/main.rs).
 - Linux normally copies debug info into each executable. With many binaries, those copies take a lot of disk.
 - The disk goes to linked binaries, not to running tests. The Serve process and scratch folders add little.
 
@@ -27,7 +28,9 @@ Facts about the Linux flag:
 
 ## Rules for new tests
 
-- Add cases to an existing test binary when you can. A new file in `tests/` adds a new binary.
+- Put a new test file in `tests/it/` and add one `mod` line for it to [`main.rs`](../it/main.rs). Cargo does not find
+  test files on its own, because `autotests = false`.
+- Load a shared fixture once, in `main.rs`. A test module uses it as `crate::<name>`.
 - Do not remove Serve coverage to save disk.
 - [`Serve`](../../../adlc-conformance/src/core.rs) kills and waits for its child process when dropped.
 - Make every test folder with [`Scratch`](../../../adlc-conformance/src/fixture.rs). It removes the folder when the test

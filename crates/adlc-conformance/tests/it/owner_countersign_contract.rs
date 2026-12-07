@@ -124,7 +124,7 @@ fn contract_states_the_owner_countersignature() {
             "fn a_holding_countersignature_is_named_in_the_status_comment_contract()",
         ),
         (
-            "crates/adlc-core/tests/remote_decision.rs",
+            "crates/adlc-core/tests/it/remote_decision.rs",
             "fn the_owner_countersigns_the_closing_statement_and_the_run_does_not_act_on_it()",
         ),
     ] {

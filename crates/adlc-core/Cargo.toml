@@ -7,10 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# The integration tests build as one test binary, `it`. Each binary links the whole crate graph
+# again, so one binary saves link time and disk.
+autotests = false
 
 [[bin]]
 name = "adlc-next"
 path = "src/main.rs"
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [features]
 fixture-tables = []

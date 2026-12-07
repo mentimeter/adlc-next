@@ -62,7 +62,7 @@ fn contract_states_the_run_branch_push() {
         ],
     );
     for test in [
-        "crates/adlc-core/tests/run_branch_push.rs",
+        "crates/adlc-core/tests/it/run_branch_push.rs",
         "crates/adlc-evidence/tests/publication_probe.rs",
     ] {
         assert!(root.join(test).is_file(), "missing {test}");

@@ -653,7 +653,7 @@ fn adding_an_assertion_to_an_existing_test_file_does_not_raise_the_signal() {
 #[test]
 fn build_refuses_a_renamed_base_test_without_test_first() {
     if super::fixture::isolated(
-        "builder_session::build_refuses_a_renamed_base_test_without_test_first",
+        "full_lifecycle::builder_session::build_refuses_a_renamed_base_test_without_test_first",
     ) {
         return;
     }
@@ -684,7 +684,9 @@ fn continues(packet: &Value, step: &str) {
 
 #[test]
 fn builder_handback_does_not_spend_a_try() {
-    if super::fixture::isolated("builder_session::builder_handback_does_not_spend_a_try") {
+    if super::fixture::isolated(
+        "full_lifecycle::builder_session::builder_handback_does_not_spend_a_try",
+    ) {
         return;
     }
     let (mut f, _) = BuilderRun::new(false);
@@ -754,7 +756,9 @@ fn rust_fixture_one_builder_session_runs_from_test_first_to_mutation() {
 
 #[test]
 fn second_signal_keeps_two_builder_dispatches() {
-    if super::fixture::isolated("builder_session::second_signal_keeps_two_builder_dispatches") {
+    if super::fixture::isolated(
+        "full_lifecycle::builder_session::second_signal_keeps_two_builder_dispatches",
+    ) {
         return;
     }
     let (mut f, planned) = BuilderRun::new(true);

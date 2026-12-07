@@ -71,7 +71,7 @@ fn contract_states_the_external_pack_rules() {
             "fn prose_that_addresses_an_agent_stays_framed_team_guidance()",
         ),
         (
-            "crates/adlc-core/tests/certificate.rs",
+            "crates/adlc-core/tests/it/certificate.rs",
             "fn closing_statement_names_an_external_pack_from_the_base_with_its_digest()",
         ),
         (

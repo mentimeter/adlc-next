@@ -42,11 +42,11 @@ export const PROGRAM_ALLOWED: readonly { path: string; program: string; reason: 
     program: 'ifcfg!(windows){"cmd"}else{"true"}',
     reason: "a program that exits at once; the cmd branch runs no script",
   },
-  { path: "crates/adlc-core/tests/cli.rs", program: "&self.installed", reason: "the installed adlc-next binary" },
-  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "binary", reason: "the adlc-next binary" },
-  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "path", reason: "node, found on PATH" },
-  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "&node", reason: "node, found on PATH" },
-  { path: "crates/adlc-core/tests/opencode_lifecycle.rs", program: "script", reason: "a fake npm script" },
+  { path: "crates/adlc-core/tests/it/cli.rs", program: "&self.installed", reason: "the installed adlc-next binary" },
+  { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "binary", reason: "the adlc-next binary" },
+  { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "path", reason: "node, found on PATH" },
+  { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "&node", reason: "node, found on PATH" },
+  { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "script", reason: "a fake npm script" },
   { path: "crates/adlc-packs/tests/command.rs", program: "perl", reason: "perl, found by the program lookup" },
 ];
 
