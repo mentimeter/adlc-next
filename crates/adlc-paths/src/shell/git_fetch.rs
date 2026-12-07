@@ -87,7 +87,7 @@ pub(crate) fn fetch_refusal(root: &str, fetch: &Fetch) -> Result<(), String> {
         refspec_refusal(refspec, &checked)
             .map_err(|why| format!("the refspec `{refspec}` {why}"))?;
     }
-    for refspec in config_refspecs(Path::new(root))? {
+    for refspec in config_refspecs(Path::new(root), fetch.remote.as_deref())? {
         refspec_refusal(&refspec, &checked)
             .map_err(|why| format!("the repository config fetches `{refspec}`, which {why}"))?;
     }
@@ -115,7 +115,21 @@ fn refspec_refusal(refspec: &str, checked: &Checked) -> Result<(), String> {
     let branch = if full || rest.contains('/') {
         match first {
             "remotes" | "tags" => return Ok(()),
-            "heads" => &rest["heads/".len().min(rest.len())..],
+            "heads" => {
+                let branch = &rest["heads/".len().min(rest.len())..];
+                // The mirror of `refs/adlc/`: certificate and evidence refs are published
+                // below `refs/heads/adlc/` too.
+                if branch
+                    .split('/')
+                    .next()
+                    .is_some_and(|part| part.eq_ignore_ascii_case("adlc"))
+                {
+                    return Err(
+                        "writes below `refs/heads/adlc/`, the mirror of `refs/adlc/`".into(),
+                    );
+                }
+                branch
+            }
             _ => {
                 return Err(
                     "has a destination that is not below `refs/remotes/`, `refs/tags/` or `refs/heads/`; write it in full"
@@ -170,29 +184,46 @@ fn checked_out(root: &Path) -> Checked {
     }
 }
 
-/// The values of every `fetch =` line of the repository's config. A config that the guard
-/// cannot read is refused. A repository with no config has none.
-fn config_refspecs(root: &Path) -> Result<Vec<String>, String> {
-    let Some(git_dir) = git_folder(root) else {
+/// The refspecs that git itself reads for `remote`, or for every remote when `remote` is
+/// `None`: the values of `remote.<name>.fetch` from every config that git reads, such as the
+/// local, per-worktree, included, global and system config. The guard asks git, because a
+/// partial reading of the files would miss continued values and includes. When git cannot
+/// answer, the fetch is refused. A folder with no `.git` entry has no repository to ask.
+fn config_refspecs(root: &Path, remote: Option<&str>) -> Result<Vec<String>, String> {
+    if std::fs::symlink_metadata(root.join(".git")).is_err() {
         return Ok(Vec::new());
+    }
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(root).args(["config", "-z"]);
+    match remote {
+        Some(name) => command.args(["--get-all", &format!("remote.{name}.fetch")]),
+        None => command.args(["--get-regexp", r"^remote\..*\.fetch$"]),
     };
-    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
-        Ok(text) => git_dir.join(text.trim()),
-        Err(_) => git_dir,
+    let unreadable = |why: &dyn std::fmt::Display| {
+        format!("git cannot list the fetch refspecs of the repository config: {why}")
     };
-    let text = match std::fs::read_to_string(common.join("config")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("cannot read the repository config: {error}")),
-    };
+    let output = command.output().map_err(|error| unreadable(&error))?;
+    // Exit code 1 means that no `fetch` key is set.
+    match output.status.code() {
+        Some(0) => {}
+        Some(1) => return Ok(Vec::new()),
+        _ => {
+            return Err(unreadable(&format!(
+                "git config exited with {}",
+                output.status
+            )));
+        }
+    }
+    let text = String::from_utf8(output.stdout).map_err(|error| unreadable(&error))?;
     Ok(text
-        .lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            key.trim()
-                .eq_ignore_ascii_case("fetch")
-                .then(|| value.trim().trim_matches('"').to_string())
+        .split('\0')
+        .filter(|record| !record.is_empty())
+        .map(|record| match (remote, record.split_once('\n')) {
+            // `--get-regexp -z` prints `<key>\n<value>`; `--get-all -z` prints the value.
+            (None, Some((_, value))) => value,
+            _ => record,
         })
+        .map(str::to_string)
         .collect())
 }
 
@@ -259,6 +290,7 @@ mod tests {
             "+refs/heads/*:refs/remotes/origin/*",
             "refs/tags/*:refs/tags/*",
             "main:refs/heads/other",
+            "main:refs/heads/adlcx",
             "main:other",
             "refs/adlc/x",
         ] {
@@ -266,6 +298,10 @@ mod tests {
         }
         for bad in [
             "main:refs/adlc/x",
+            "+refs/heads/main:refs/heads/adlc/cert/x",
+            "main:refs/heads/ADLC/evidence/x",
+            "main:heads/adlc/cert/x",
+            "main:refs/heads/adlc",
             "+x:refs/ADLC/x",
             "+x:adlc/x",
             "refs/heads/*:refs/adlc/*",

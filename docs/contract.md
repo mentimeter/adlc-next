@@ -13828,14 +13828,16 @@ step, in a form that it reads in full.
   refused, such as `--force`, `--all` and `--upload-pack`.
 - The first operand is the name of a remote, such as `origin`. A URL, a folder and a name that starts with `.` are
   refused. Each later operand is a refspec: `<source>`, or `<source>:<destination>`, with an optional leading `+`.
-- A destination may not write below `refs/adlc/`, and may not write the branch that the worktree has checked out.
-  Letter case does not matter. The guard reads `HEAD` of the worktree for that branch. The destination must be below
-  `refs/remotes/`, `refs/tags/` or `refs/heads/`, or one plain branch name. So `refs/notes/x`, `refs/stash` and a
-  glob below `refs/heads/` are refused. When the guard cannot read `HEAD`, it refuses every destination that is a
-  local branch. A detached `HEAD` has no branch to protect.
-- The guard reads every `fetch =` line of the repository's config too, because a plain `git fetch` uses them. A line
-  that breaks the rule above refuses every fetch. A config that cannot be read refuses it too. The guard does not read
-  an `include` of the config.
+- A destination may not write below `refs/adlc/`, below `refs/heads/adlc/`, which mirrors it for certificate and
+  evidence refs, or the branch that the worktree has checked out. Letter case does not matter. The guard reads `HEAD`
+  of the worktree for that branch. The destination must be below `refs/remotes/`, `refs/tags/` or `refs/heads/`, or
+  one plain branch name. So `refs/notes/x`, `refs/stash` and a glob below `refs/heads/` are refused. When the guard
+  cannot read `HEAD`, it refuses every destination that is a local branch. A detached `HEAD` has no branch to protect.
+- The guard asks git for the fetch refspecs of the repository config, because a plain `git fetch` uses them: `git config
+  --get-all remote.<name>.fetch` for a named remote, and every `remote.<name>.fetch` for a fetch with no remote. Git
+  reads the local, per-worktree, included, global and system config, so the guard reads no config file itself. A
+  refspec that breaks the rule above refuses the fetch. When git cannot answer, the fetch is refused. A folder with
+  no `.git` entry has no repository to ask.
 - The working folder is the repository root or a folder below it that is not a nested repository. In `questions` and
   `plan-approval` it is the repository root.
 - A fetch into `refs/adlc/` also gets the signing denial.
