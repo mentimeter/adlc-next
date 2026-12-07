@@ -86,6 +86,10 @@ pub struct CommandWrites {
     pub(crate) restore_pathspecs: Vec<RestorePathspec>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
+    /// A checkout can change HEAD without restoring worktree files.
+    pub(crate) changes_branch: bool,
+    /// A Git read names an option that can run a helper or write its output.
+    pub(crate) unsafe_git_read: bool,
     /// A protected-file scan cannot identify a different git worktree's root.
     pub(crate) protected_worktree_unknown: bool,
     /// Operands that may carry a folder's links to another place.
@@ -2478,8 +2482,20 @@ fn planning_git_read(words: &[Word]) -> bool {
     {
         return false;
     }
+    !git_read_unsafe_options(args)
+}
+
+/// Options on a Git read that can run a helper or write output. Keep the
+/// same option reading for planning and for sessions outside an open run.
+fn git_read_unsafe_options(args: &[Word]) -> bool {
+    let Some(sub) = args.first().map(|word| word.text.as_str()) else {
+        return false;
+    };
     for (index, word) in args[1..].iter().enumerate() {
-        let text = word.text.as_str();
+        let text = match word.literal() {
+            Ok(text) if !word.ansi_escape => text,
+            _ => return true,
+        };
         // An earlier option might consume `--` as its value. Stop only when
         // every preceding option is known not to take a value.
         if text == "--"
@@ -2491,21 +2507,77 @@ fn planning_git_read(words: &[Word]) -> bool {
         {
             break;
         }
+        if (matches!(sub, "log" | "show" | "rev-list") && git_signature_format(text, false))
+            || (sub == "for-each-ref"
+                && (git_signature_format(text, true) || git_signature_sort(text)))
+        {
+            return true;
+        }
         if let Some(option) = text.strip_prefix("--") {
             let name = option.split('=').next().unwrap_or(option);
             if !name.is_empty()
-                && (["ext-diff", "textconv", "help", "output"]
+                && (["ext-diff", "textconv", "show-signature", "help", "output"]
                     .iter()
                     .any(|full| full.starts_with(name))
                     || (sub == "grep" && "open-files-in-pager".starts_with(name)))
             {
-                return false;
+                return true;
             }
         } else if sub == "grep" && text.starts_with('-') && text.contains('O') {
-            return false;
+            return true;
         }
     }
-    true
+    false
+}
+
+/// Signature fields in Git's pretty and ref formats can run a verifier.
+/// An escaped `%%` is literal and does not start a placeholder.
+fn git_signature_format(text: &str, ref_format: bool) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'%' {
+            at += 1;
+            continue;
+        }
+        if bytes.get(at + 1) == Some(&b'%') {
+            at += 2;
+            continue;
+        }
+        let mut next = at + 1;
+        if !ref_format && matches!(bytes.get(next), Some(b'+' | b'-' | b' ')) {
+            next += 1;
+        }
+        if !ref_format && bytes.get(next) == Some(&b'G') {
+            return true;
+        }
+        if ref_format && bytes.get(next) == Some(&b'(') && git_signature_field(&text[next + 1..]) {
+            return true;
+        }
+        // An unrecognized placeholder can overlap the next `%`.
+        at += 1;
+    }
+    false
+}
+
+/// A `for-each-ref` sort key also evaluates a field, without format parentheses.
+fn git_signature_sort(text: &str) -> bool {
+    let value = text
+        .strip_prefix("--")
+        .and_then(|option| option.split_once('='))
+        .filter(|(name, _)| !name.is_empty() && "sort".starts_with(name))
+        .map_or(text, |(_, value)| value);
+    let value = value.trim_start_matches('-');
+    let value = value
+        .strip_prefix("version:")
+        .or_else(|| value.strip_prefix("v:"))
+        .unwrap_or(value);
+    git_signature_field(value)
+}
+
+fn git_signature_field(text: &str) -> bool {
+    let text = text.strip_prefix('*').unwrap_or(text);
+    text == "signature" || text.starts_with("signature:") || text.starts_with("signature)")
 }
 
 /// A `git -c` setting whose key only changes how git shows its output.
@@ -3428,6 +3500,9 @@ fn read_checked_inner(
                     return Err("many `cd` commands".into());
                 }
             } else if !is_link_command(words)? {
+                if name == "git" {
+                    found.unsafe_git_read = git_read_unsafe_options(&words[1..]);
+                }
                 if name == "gh"
                     && (cmd.words.len() != words.len()
                         || commands[..index].iter().any(sets_shell_variable))
@@ -3486,6 +3561,7 @@ fn read_checked_inner(
                     restore_maybe_source = restore.maybe_source;
                     restored = restore.places;
                     found.restores_worktree = restore.worktree;
+                    found.changes_branch = restore.changes_branch;
                 }
                 if let Some(transfer) = transfer_operands(words, &paths)? {
                     sources.extend(transfer.sources.iter().cloned());

@@ -11430,9 +11430,16 @@ The rule covers the session's subagents too:
 - The guard judges the call as in a step where no path is writable and no step exception applies. It ignores
   harness-owned paths and listed commands. Reads pass. So do the `adlc_next` tool, questions and pages that pass the
   other guard checks.
-- Every write is denied, shell commands with unknown writes included. The reason names the run and its open step.
-  The next action is to resume the run in this session with `next`, to ask the owner to stop it with
-  `adlc-next stop`, or to use another worktree.
+- Every write is denied, shell commands with unknown writes included. A checkout that changes the branch is denied
+  even when it changes no worktree files: otherwise the session could leave the run's guard in the same worktree.
+  Git reads with explicit options that run a helper are denied. So are reads with arguments the core cannot read before
+  a proven `--`. Git can still run helpers from its configuration or environment (§8, [`git -C`](#git--c)). The reason
+  names the run and its open step. The next action is to resume the run in this session with `next`, to ask the owner
+  to stop it with `adlc-next stop`, or to use another worktree.
+- If the core cannot resolve or verify the open step of a known outside run, the same check applies. Reads and other
+  calls that pass the guard stay available. Writes stay denied. The reason names the run id and says that the step is
+  unknown. The next action offers a way to recover or stop the run, or to use another worktree for other work. It says
+  to use the same or a newer core than the one that saved the run.
 - After `next` adopts the session, or after a confirmed resume and `next`, the session is in the run's tree. The open
   step's normal rules then apply.
 - A run whose branch is checked out only in another worktree does not apply. With no open run in the worktree, the
@@ -11442,7 +11449,8 @@ The rule covers the session's subagents too:
 
 The `claude-code.other-session-write-denied` and `claude-code.detached-head-fails-closed`
 [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-write-denied`
-[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule.
+[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule. The `claude-code.outside-run-unknown-step`
+[vector](../conformance/vectors/adapter/claude-code.jsonl) pins the case where the open step cannot be resolved.
 
 #### When the core cannot start
 

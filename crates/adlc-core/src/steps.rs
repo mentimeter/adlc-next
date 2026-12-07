@@ -304,6 +304,41 @@ impl StepTable {
         )
     }
 
+    /// Verify an outside run's open step without carrying or writing its binding.
+    pub(crate) fn verifies_open_binding(&self, run_dir: &Path, open: usize) -> bool {
+        let Some(state) = crate::writer::saved_state(&run_dir.join("state.json")) else {
+            return false;
+        };
+        let run = run_dir
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        if state.get("open").and_then(Value::as_u64) != u64::try_from(open).ok()
+            || crate::writer::check(&state, &run, &crate::writer::Writer::current()).is_err()
+        {
+            return false;
+        }
+        let Some(saved) = adlc_paths::config::read_regular(&run_dir.join("step-table.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        else {
+            return false;
+        };
+        if saved == self.binding() || saved == self.legacy_binding() {
+            return true;
+        }
+        // Carry checks the order through the open step and the meaning of passed
+        // steps. Also require the resolved open step to be present in the saved table.
+        let Some(step) = crate::signals::step_at(run_dir, self, open) else {
+            return false;
+        };
+        saved["steps"]
+            .as_array()
+            .is_some_and(|steps| steps.iter().any(|id| id.as_str() == Some(step.id)))
+            && matches!(self.carry_forward(run_dir, &saved), Carry::Carried)
+            && read_open(run_dir) == Some(open)
+    }
+
     pub fn check_binding(&self, run_dir: &Path) -> Result<(), Refusal> {
         // An older core must not move a newer core's run to its own table (§13).
         if let Some(state) = crate::writer::saved_state(&run_dir.join("state.json")) {

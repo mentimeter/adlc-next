@@ -3470,7 +3470,8 @@ pub trait RunLookup {
 
     /// Open runs in the caller's worktree whose session tree does not hold the caller.
     /// The guard denies the caller every write while such a run is open (contract 8,
-    /// "Guarded sessions"). The default finds none.
+    /// "Guarded sessions"). An empty step name means the open step cannot be read;
+    /// it does not remove the run's write restriction. The default finds none.
     fn outside_runs_for_session(
         &self,
         _session: &str,
@@ -3642,8 +3643,16 @@ fn decide_outside(run: &str, guarded: &GuardedStep, tool: &str, args: &Value) ->
         TestConfigRepair::Inactive,
         false,
     ) {
-        Decision::Allow => None,
-        Decision::Deny { .. } => Some(deny(
+        Decision::Allow if !outside_unsafe_shell_action(&read_only, tool, args) => None,
+        _ if guarded.context.step.is_empty() => Some(deny(
+            format!(
+                "Run {run} is open in this worktree, but its open step cannot be read or verified. This session is outside its session tree, so it cannot write."
+            ),
+            format!(
+                "Restore the run state and its original step table, or ask the owner to stop it with `adlc-next stop --run {run}`. Use the same or a newer core than the one that saved the run. An eval run needs its original eval environment to stop. For other work, use another worktree."
+            ),
+        )),
+        _ => Some(deny(
             format!(
                 "Run {run} is open in this worktree at step `{}`, and this session is outside its session tree, so it cannot write.",
                 guarded.context.step
@@ -3651,6 +3660,20 @@ fn decide_outside(run: &str, guarded: &GuardedStep, tool: &str, args: &Value) ->
             "To work on that run, resume it in this session with the `next` action. To end it, ask the owner to stop it with `adlc-next stop`. For other work, use another worktree.".into(),
         )),
     }
+}
+
+/// A checkout can make the run disappear from the outside lookup, and a Git
+/// helper can write without the guard seeing its targets.
+fn outside_unsafe_shell_action(ctx: &StepContext, tool: &str, args: &Value) -> bool {
+    matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
+        && args["command"].as_str().is_some_and(|command| {
+            shell::read_checked_for_step(command, args["workdir"].as_str(), Some(&ctx.root), None)
+                .is_ok_and(|line| {
+                    line.commands
+                        .iter()
+                        .any(|command| command.changes_branch || command.unsafe_git_read)
+                })
+        })
 }
 
 const EVAL_VARIABLE_NEXT: &str =
