@@ -171,22 +171,6 @@ mod tests {
     const LIST: &str = r#"tools.openchamber({"action": "session.list", "parameters": {}})"#;
 
     #[test]
-    fn accepts_one_literal_call_with_optional_return_await_and_semicolon() {
-        for text in [
-            LIST.to_string(),
-            format!("return {LIST}"),
-            format!("await {LIST}"),
-            format!("return await {LIST}"),
-            format!("  \n return   await\t{LIST} ;  \n"),
-            format!("{LIST};"),
-            r#"tools.openchamber( {"action":"session.status"} )"#.into(),
-            r#"tools["openchamber"]({"action":"projects.list"})"#.into(),
-        ] {
-            assert_eq!(code(&text), Some(SessionCall::ReadOnly), "{text}");
-        }
-    }
-
-    #[test]
     fn reads_every_read_only_action_and_marks_others() {
         for action in READ_ONLY_ACTIONS {
             let args = json!({"action": action, "parameters": {"query": "x"}});
@@ -206,28 +190,32 @@ mod tests {
     }
 
     #[test]
-    fn discovers_only_the_openchamber_catalog() {
+    fn accepts_one_literal_call_or_catalog_search() {
+        let mut rows: Vec<(String, SessionCall)> = Vec::new();
+        // One literal call, with an optional return, await and semicolon.
+        for text in [
+            LIST.to_string(),
+            format!("return {LIST}"),
+            format!("await {LIST}"),
+            format!("return await {LIST}"),
+            format!("  \n return   await\t{LIST} ;  \n"),
+            format!("{LIST};"),
+            r#"tools.openchamber( {"action":"session.status"} )"#.into(),
+            r#"tools["openchamber"]({"action":"projects.list"})"#.into(),
+            r#"tools.openchamber({"action":"session.list","parameters":{"a":{"id":1},"b":{"id":2}}})"#.into(),
+        ] {
+            rows.push((text, SessionCall::ReadOnly));
+        }
+        // A search of the openchamber catalog.
         for text in [
             r#"search({"namespace":"openchamber"})"#,
             r#"return search({"namespace":"openchamber"});"#,
             r#"return await search({"namespace":"openchamber"})"#,
         ] {
-            assert_eq!(code(text), Some(SessionCall::Discovery), "{text}");
+            rows.push((text.into(), SessionCall::Discovery));
         }
-        for text in [
-            r#"search({})"#,
-            r#"search({"namespace":"other"})"#,
-            r#"search({"namespace":"openchamber","query":"session"})"#,
-            r#"search({"namespace":"openchamber","namespace":"other"})"#,
-            r#"search({namespace:"openchamber"})"#,
-            r#"search({"namespace":"openchamber"}, 1)"#,
-            r#"search({"namespace":"openchamber"}); fetch("/x")"#,
-            r#"search({"namespace":"openchamber"}); tools.openchamber({"action":"session.list"})"#,
-            r#"search({"namespace":"openchamber"}).items"#,
-            r#"search({"namespace":"openchamber"}) // note"#,
-            r#"search({"namespace":name})"#,
-        ] {
-            assert_eq!(code(text), None, "{text}");
+        for (text, want) in rows {
+            assert_eq!(code(&text), Some(want), "{text}");
         }
     }
 
@@ -257,24 +245,27 @@ mod tests {
             r#"tools.openchamber({"action":"session.list"}).then(fetch)"#,
             r#"fetch("/api"); tools.openchamber({"action":"session.list"})"#,
             r#"tools.openchamber({"action":"session.list"}"#,
-        ] {
-            assert_eq!(code(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn rejects_repeated_keys_at_any_depth() {
-        for text in [
+            // Repeated keys at any depth.
             r#"tools.openchamber({"action":"session.list","action":"session.create"})"#,
             r#"tools.openchamber({"action":"session.list","\u0061ction":"session.create"})"#,
             r#"tools.openchamber({"action":"session.list","parameters":{},"parameters":{}})"#,
             r#"tools.openchamber({"action":"session.list","parameters":{"id":"a","id":"b"}})"#,
             r#"tools.openchamber({"action":"session.list","parameters":{"x":[{"k":1,"k":2}]}})"#,
+            // Searches other than one of the openchamber catalog.
+            r#"search({})"#,
+            r#"search({"namespace":"other"})"#,
+            r#"search({"namespace":"openchamber","query":"session"})"#,
+            r#"search({"namespace":"openchamber","namespace":"other"})"#,
+            r#"search({namespace:"openchamber"})"#,
+            r#"search({"namespace":"openchamber"}, 1)"#,
+            r#"search({"namespace":"openchamber"}); fetch("/x")"#,
+            r#"search({"namespace":"openchamber"}); tools.openchamber({"action":"session.list"})"#,
+            r#"search({"namespace":"openchamber"}).items"#,
+            r#"search({"namespace":"openchamber"}) // note"#,
+            r#"search({"namespace":name})"#,
         ] {
             assert_eq!(code(text), None, "{text}");
         }
-        let distinct = r#"tools.openchamber({"action":"session.list","parameters":{"a":{"id":1},"b":{"id":2}}})"#;
-        assert_eq!(code(distinct), Some(SessionCall::ReadOnly));
     }
 
     #[test]

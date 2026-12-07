@@ -44,6 +44,7 @@ mod shell;
 mod shell_environment;
 mod start_up_variables;
 mod subagent;
+mod table;
 mod tools;
 mod unlisted_programs;
 mod vectors;

@@ -467,7 +467,8 @@ mod tests {
     }
 
     #[test]
-    fn literal_cd_and_pushd_add_folders() {
+    fn scans_find_every_folder_a_command_may_run_in() {
+        // Literal cd and pushd add folders.
         assert_eq!(
             scan("cd /outside && cat x; pushd sub; cd ../other"),
             Folders {
@@ -484,10 +485,15 @@ mod tests {
                 unknown: false,
             }
         );
-    }
-
-    #[test]
-    fn folder_options_add_folders() {
+        // Options and redirects are not targets.
+        assert_eq!(
+            scan("cd -P /outside 2>/dev/null && cat x"),
+            Folders {
+                folders: paths(&["/work/repo", "/outside"]),
+                unknown: false,
+            }
+        );
+        // Folder options add folders.
         for command in [
             "git -C /outside show x",
             "env --chdir=/outside cat x",
@@ -500,10 +506,7 @@ mod tests {
             );
             assert!(!found.unknown, "{command}");
         }
-    }
-
-    #[test]
-    fn unreadable_targets_make_the_folder_unknown() {
+        // Unreadable targets make the folder unknown.
         for command in [
             "cd \"$EVAL\"; cat key",
             "cd; cat key",
@@ -517,13 +520,6 @@ mod tests {
         ] {
             assert!(scan(command).unknown, "{command}");
         }
-    }
-
-    #[test]
-    fn options_and_redirects_are_not_targets() {
-        let found = scan("cd -P /outside 2>/dev/null && cat x");
-        assert_eq!(found.folders, paths(&["/work/repo", "/outside"]));
-        assert!(!found.unknown);
     }
 
     #[test]
@@ -551,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn recursive_readers_name_their_operands_and_the_working_folder() {
+    fn recursive_readers_name_their_operands_and_plain_reads_name_none() {
         assert_eq!(
             roots_of("grep -rn key /outside src"),
             Roots {
@@ -568,10 +564,7 @@ mod tests {
         assert_eq!(roots_of("rg key /out*").roots, vec![".", "key", "/"]);
         assert!(roots_of("grep -r key \"$DIR\"").unknown);
         assert!(roots_of("du ~/x").unknown);
-    }
-
-    #[test]
-    fn plain_reads_and_non_recursive_options_have_no_roots() {
+        // Plain reads and options that are not recursive have no roots.
         for command in [
             "cat /outside/notes.md",
             "ls -la /outside",

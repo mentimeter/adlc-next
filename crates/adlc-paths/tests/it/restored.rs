@@ -1,5 +1,6 @@
 //! Restores can bring back committed links that are not on disk yet.
 
+use crate::table::{Want, expect, reason, report};
 use adlc_conformance::fixture::Scratch;
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
@@ -45,106 +46,275 @@ fn restore_globs_also_select_literal_folder_descendants() {
     }
 }
 
-fn restored_denied(ctx: &StepContext, command: &str) {
-    let decision = decide(ctx, "bash", &json!({"command": command}));
-    let Decision::Deny { reason, next } = decision else {
-        panic!("{command}: {decision:?}");
+const BRINGS_BACK: Want = Want::Deny {
+    reason: &["may bring back as a link"],
+    next: &[
+        "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back.",
+    ],
+};
+
+const BRINGS_BACK_WORKTREE: Want = Want::Deny {
+    reason: &["may bring back as a link", "repository root"],
+    next: &["Run the commands separately"],
+};
+
+const FROZEN_NEXT: &str = "Check out or restore single paths outside the frozen files, such as `git checkout main -- src/a.rs`; switch branches in a step without frozen files.";
+
+const FROZEN: Want = Want::Deny {
+    reason: &["checkout or restore"],
+    next: &[FROZEN_NEXT],
+};
+
+const FROZEN_WORKTREE: Want = Want::Deny {
+    reason: &["checkout or restore", "repository root"],
+    next: &[FROZEN_NEXT],
+};
+
+const UNKNOWN: Want = reason(&["Cannot find"]);
+
+/// One row: group, mayWrite, frozen, command and the expected decision.
+type Row = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    String,
+    Want,
+);
+
+#[test]
+fn restores_and_checkouts_get_the_right_decision() {
+    // The steps: `src/**` with `tests/**` frozen is the default.
+    let src: &[&str] = &["src/**"];
+    let all: &[&str] = &["**"];
+    let tests: &[&str] = &["tests/**"];
+    let none: &[&str] = &[];
+    let fee: &[&str] = &["tests/unit/fee_test.rs"];
+    // (group, mayWrite, frozen, command, expected)
+    let mut rows: Vec<Row> = Vec::new();
+    let mut add = |group: &'static str, may_write, frozen, commands: &[String], want: Want| {
+        for command in commands {
+            rows.push((group, may_write, frozen, command.clone(), want));
+        }
     };
-    assert!(
-        reason.contains("may bring back as a link"),
-        "{command}: {reason}"
+    let texts = |commands: &[&str]| commands.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    add(
+        "a restored place blocks writes through it",
+        src,
+        tests,
+        &texts(&[
+            "git restore src/x. && echo > src/x/a",
+            "git restore src/t > src/t/log",
+            "cd src && git restore t && echo x > t/f.rs",
+            "git restore src/t && cd src && echo x > t/f.rs",
+        ]),
+        BRINGS_BACK,
     );
-    assert_eq!(
-        next,
-        "Run the commands separately: restore or check out in one command, then write in the next, so the core can follow any link it brings back."
+    add(
+        "a restore's own operands and other folders are exempt",
+        src,
+        tests,
+        &texts(&[
+            "git restore src/t src/t/a.rs",
+            "cd src && git restore t && echo x > other/f.rs",
+        ]),
+        Want::Allow,
     );
-}
-
-#[test]
-fn restored_trailing_dot_place_blocks_its_folded_spelling() {
-    let (_scratch, ctx) = context();
-    restored_denied(&ctx, "git restore src/x. && echo > src/x/a");
-}
-
-#[test]
-fn restore_own_operands_are_exempt_but_redirects_are_not() {
-    let (_scratch, ctx) = context();
-    assert_eq!(
-        decide(
-            &ctx,
-            "bash",
-            &json!({"command": "git restore src/t src/t/a.rs"})
-        ),
-        Decision::Allow
+    add(
+        "moving or copying a restored place's parent is denied",
+        src,
+        tests,
+        &["mv", "cp -r", "git mv"].map(|t| format!("git restore src/t && {t} src src/other")),
+        BRINGS_BACK,
     );
-    restored_denied(&ctx, "git restore src/t > src/t/log");
-}
-
-#[test]
-fn moving_or_copying_a_restored_places_parent_is_denied() {
-    let (_scratch, ctx) = context();
-    for transfer in ["mv", "cp -r", "git mv"] {
-        restored_denied(
-            &ctx,
-            &format!("git restore src/t && {transfer} src src/other"),
+    add(
+        "glob places start before the first glob segment",
+        src,
+        tests,
+        &["src/*", "src/t?/a.rs", "src/[ab]/a.rs"]
+            .map(|p| format!("git restore '{p}' && echo x > src/other/f.rs")),
+        BRINGS_BACK,
+    );
+    add(
+        "restores check all orders and separators",
+        src,
+        tests,
+        &["|", "&", ";", "&&", "||", "\n"]
+            .map(|s| format!("echo x > src/t/f.rs {s} git restore src/t")),
+        BRINGS_BACK,
+    );
+    add(
+        "other worktree-changing git commands stay unknown",
+        src,
+        tests,
+        &[
+            "switch",
+            "reset",
+            "stash",
+            "merge",
+            "pull",
+            "rebase",
+            "cherry-pick",
+            "revert",
+            "am",
+            "apply",
+        ]
+        .map(|c| format!("git {c} main")),
+        UNKNOWN,
+    );
+    add(
+        "branch switches and magic cover the whole worktree even after cd",
+        all,
+        tests,
+        &[
+            "git checkout main",
+            "git checkout -b x main",
+            "git checkout -B x main",
+            "git checkout --orphan x main",
+            "git checkout --detach R",
+            "git restore ':top:src/a.rs'",
+        ]
+        .map(|c| format!("cd src && {c} && echo x > ../other.rs")),
+        BRINGS_BACK,
+    );
+    add(
+        "a whole-worktree denial names the place",
+        all,
+        tests,
+        &texts(&["git checkout main && echo x > src/a.rs"]),
+        BRINGS_BACK_WORKTREE,
+    );
+    add(
+        "branch creation without a start point allows unrelated writes",
+        all,
+        tests,
+        &[
+            "git checkout -b feat",
+            "git checkout -B feat",
+            "git checkout --orphan feat",
+            "git checkout --detach",
+        ]
+        .map(|c| format!("{c} && echo x > src/a.rs")),
+        Want::Allow,
+    );
+    add(
+        "a pathless patch restore covers other commands in every order",
+        all,
+        tests,
+        &texts(&[
+            "echo x > src/l/a | git restore -p",
+            "git restore -p && cd src && echo x > l/a",
+            "cd src && git restore -p && echo x > ../a.rs",
+            "cd src && git checkout -fb feat && echo x > ../a.rs",
+            "git restore -p > src/log",
+            "git checkout -fb feat > src/log",
+        ]),
+        BRINGS_BACK,
+    );
+    for option in ["--made-up", "--p", "--pathspec-from=l"] {
+        add(
+            "unreadable git long options use the broad text scan",
+            all,
+            none,
+            &[format!("git restore {option} src/a.rs")],
+            Want::Allow,
+        );
+        add(
+            "unreadable git long options use the broad text scan",
+            all,
+            none,
+            &[format!("git restore {option} ../outside")],
+            Want::Deny {
+                reason: &["Cannot find"],
+                next: &["Run the commands separately, or without bash -c."],
+            },
         );
     }
-}
-
-#[test]
-fn restored_places_keep_their_working_folder() {
-    let (_scratch, ctx) = context();
-    restored_denied(&ctx, "cd src && git restore t && echo x > t/f.rs");
-    restored_denied(&ctx, "git restore src/t && cd src && echo x > t/f.rs");
-    assert_eq!(
-        decide(
-            &ctx,
-            "bash",
-            &json!({"command": "cd src && git restore t && echo x > other/f.rs"})
-        ),
-        Decision::Allow
-    );
-}
-
-#[test]
-fn branch_switches_and_magic_cover_the_whole_worktree_even_after_cd() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    for checkout in [
+    let whole = [
         "git checkout main",
-        "git checkout -b x main",
-        "git checkout -B x main",
-        "git checkout --orphan x main",
-        "git checkout --detach R",
-        "git restore ':top:src/a.rs'",
-    ] {
-        restored_denied(
-            &ctx,
-            &format!("cd src && {checkout} && echo x > ../other.rs"),
-        );
-    }
-}
+        "git checkout -b feature main",
+        "git checkout -B feature main",
+        "git checkout --orphan feature main",
+        "git checkout --detach main",
+        "git checkout -f",
+        "git checkout --force",
+        "git checkout -fb feature",
+        "git checkout main --",
+        "git checkout",
+        "git restore -p",
+        "git restore --patch",
+        "git restore ':/'",
+    ];
+    add(
+        "whole-worktree forms alone check frozen files",
+        all,
+        tests,
+        &texts(&whole),
+        FROZEN_WORKTREE,
+    );
+    add(
+        "whole-worktree forms alone check frozen files after cd",
+        all,
+        tests,
+        &whole.map(|c| format!("cd src && {c}")),
+        FROZEN_WORKTREE,
+    );
+    add(
+        "whole-worktree forms alone require a broad mayWrite",
+        src,
+        none,
+        &texts(&["git checkout -f", "git restore -p", "git checkout main"]),
+        FROZEN_WORKTREE,
+    );
+    add(
+        "restore places at or above frozen paths are denied",
+        all,
+        fee,
+        &texts(&[
+            "git checkout main -- tests",
+            "git checkout main -- .",
+            "git restore --source main .",
+            "cd src && git restore -s main ..",
+            "git restore 'tests/u*'",
+            "git restore --staged tests",
+        ]),
+        FROZEN,
+    );
+    add(
+        "branch creation alone stays allowed",
+        all,
+        tests,
+        &texts(&[
+            "git checkout -b feature",
+            "git checkout -B feature",
+            "git checkout --orphan feature",
+            "git checkout --detach",
+        ]),
+        Want::Allow,
+    );
+    add(
+        "exact restore paths stay allowed",
+        &["src/a.rs"],
+        tests,
+        &texts(&["git restore src/a.rs", "git checkout main -- src/a.rs"]),
+        Want::Allow,
+    );
 
-#[test]
-fn branch_creation_without_a_start_point_allows_unrelated_writes() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    for checkout in [
-        "git checkout -b feat",
-        "git checkout -B feat",
-        "git checkout --orphan feat",
-        "git checkout --detach",
-    ] {
-        assert_eq!(
-            decide(
-                &ctx,
-                "bash",
-                &json!({"command": format!("{checkout} && echo x > src/a.rs")})
-            ),
-            Decision::Allow,
-            "{checkout}"
-        );
+    let (_scratch, base) = context();
+    let mut failures = Vec::new();
+    for (group, may_write, frozen, command, want) in rows {
+        let mut ctx = base.clone();
+        ctx.may_write = may_write.iter().map(|p| p.to_string()).collect();
+        ctx.frozen = frozen.iter().map(|p| p.to_string()).collect();
+        let got = decide(&ctx, "bash", &json!({ "command": command }));
+        // A denial that names the repository root never shows an empty name.
+        if let Decision::Deny { reason, .. } = &got
+            && reason.contains("``")
+        {
+            failures.push(format!("{group}: {command}: empty name in {reason}"));
+        }
+        expect(&mut failures, format!("{group}: {command}"), got, want);
     }
+    report(failures);
 }
 
 #[test]
@@ -180,36 +350,6 @@ fn forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree() {
     }
     assert!(checked > 0);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn pathless_patch_restore_covers_other_commands_in_every_order() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    for command in [
-        "echo x > src/l/a | git restore -p",
-        "git restore -p && cd src && echo x > l/a",
-        "cd src && git restore -p && echo x > ../a.rs",
-        "cd src && git checkout -fb feat && echo x > ../a.rs",
-        "git restore -p > src/log",
-        "git checkout -fb feat > src/log",
-    ] {
-        restored_denied(&ctx, command);
-    }
-}
-
-#[test]
-fn whole_worktree_denial_names_the_place() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    let decision = decide(
-        &ctx,
-        "bash",
-        &json!({"command": "git checkout main && echo x > src/a.rs"}),
-    );
-    assert!(
-        matches!(decision, Decision::Deny { reason, .. } if reason.contains("repository root") && !reason.contains("``"))
-    );
 }
 
 #[test]
@@ -251,163 +391,4 @@ fn review_vectors_have_specific_denials_in_frozen_and_broad_steps() {
             .any(|case| case.id().starts_with("tool-before.git-review-"))
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn unreadable_git_long_options_use_the_existing_broad_text_scan() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    ctx.frozen.clear();
-    for option in ["--made-up", "--p", "--pathspec-from=l"] {
-        assert_eq!(
-            decide(
-                &ctx,
-                "bash",
-                &json!({"command": format!("git restore {option} src/a.rs")})
-            ),
-            Decision::Allow
-        );
-        assert!(
-            matches!(decide(&ctx, "bash", &json!({"command": format!("git restore {option} ../outside")})), Decision::Deny { reason, next } if reason.contains("Cannot find") && next == "Run the commands separately, or without bash -c.")
-        );
-    }
-}
-
-#[test]
-fn glob_places_start_before_the_first_glob_segment() {
-    let (_scratch, ctx) = context();
-    for pathspec in ["src/*", "src/t?/a.rs", "src/[ab]/a.rs"] {
-        restored_denied(
-            &ctx,
-            &format!("git restore '{pathspec}' && echo x > src/other/f.rs"),
-        );
-    }
-}
-
-#[test]
-fn restores_check_all_orders_and_separators() {
-    let (_scratch, ctx) = context();
-    for separator in ["|", "&", ";", "&&", "||", "\n"] {
-        restored_denied(
-            &ctx,
-            &format!("echo x > src/t/f.rs {separator} git restore src/t"),
-        );
-    }
-}
-
-#[test]
-fn other_worktree_changing_git_commands_stay_unknown() {
-    let (_scratch, ctx) = context();
-    for command in [
-        "switch",
-        "reset",
-        "stash",
-        "merge",
-        "pull",
-        "rebase",
-        "cherry-pick",
-        "revert",
-        "am",
-        "apply",
-    ] {
-        assert!(matches!(
-            decide(&ctx, "bash", &json!({"command": format!("git {command} main")})),
-            Decision::Deny { reason, .. } if reason.contains("Cannot find")
-        ));
-    }
-}
-
-fn frozen_restore_denied(ctx: &StepContext, command: &str, whole: bool) {
-    let decision = decide(ctx, "bash", &json!({"command": command}));
-    let Decision::Deny { reason, next } = decision else {
-        panic!("{command}: {decision:?}");
-    };
-    assert!(
-        reason.contains("checkout or restore"),
-        "{command}: {reason}"
-    );
-    if whole {
-        assert!(reason.contains("repository root"), "{command}: {reason}");
-        assert!(!reason.contains("``"), "{command}: {reason}");
-    }
-    assert_eq!(
-        next,
-        "Check out or restore single paths outside the frozen files, such as `git checkout main -- src/a.rs`; switch branches in a step without frozen files."
-    );
-}
-
-#[test]
-fn whole_worktree_forms_alone_check_frozen_files_even_after_cd() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    for command in [
-        "git checkout main",
-        "git checkout -b feature main",
-        "git checkout -B feature main",
-        "git checkout --orphan feature main",
-        "git checkout --detach main",
-        "git checkout -f",
-        "git checkout --force",
-        "git checkout -fb feature",
-        "git checkout main --",
-        "git checkout",
-        "git restore -p",
-        "git restore --patch",
-        "git restore ':/'",
-    ] {
-        frozen_restore_denied(&ctx, command, true);
-        frozen_restore_denied(&ctx, &format!("cd src && {command}"), true);
-    }
-}
-
-#[test]
-fn whole_worktree_forms_alone_require_broad_maywrite() {
-    let (_scratch, mut ctx) = context();
-    ctx.frozen.clear();
-    for command in ["git checkout -f", "git restore -p", "git checkout main"] {
-        frozen_restore_denied(&ctx, command, true);
-    }
-}
-
-#[test]
-fn restore_places_at_or_above_frozen_paths_are_denied() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    ctx.frozen = vec!["tests/unit/fee_test.rs".into()];
-    for command in [
-        "git checkout main -- tests",
-        "git checkout main -- .",
-        "git restore --source main .",
-        "cd src && git restore -s main ..",
-        "git restore 'tests/u*'",
-        "git restore --staged tests",
-    ] {
-        frozen_restore_denied(&ctx, command, false);
-    }
-}
-
-#[test]
-fn branch_creation_alone_and_exact_restore_paths_stay_allowed() {
-    let (_scratch, mut ctx) = context();
-    ctx.may_write = vec!["**".into()];
-    for command in [
-        "git checkout -b feature",
-        "git checkout -B feature",
-        "git checkout --orphan feature",
-        "git checkout --detach",
-    ] {
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command": command})),
-            Decision::Allow,
-            "{command}"
-        );
-    }
-    ctx.may_write = vec!["src/a.rs".into()];
-    for command in ["git restore src/a.rs", "git checkout main -- src/a.rs"] {
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command": command})),
-            Decision::Allow,
-            "{command}"
-        );
-    }
 }

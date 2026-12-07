@@ -1,8 +1,9 @@
 //! Transfer backups are writes, including when their names look like tests.
 #![cfg(unix)]
 
+use crate::table::{DENY, Want, expect, next, reason, report};
 use adlc_conformance::fixture::Scratch;
-use adlc_paths::decide::{Decision, StepContext, decide};
+use adlc_paths::decide::{StepContext, decide};
 use adlc_paths::shell::{ShellTargets, targets};
 use serde_json::json;
 use std::fs;
@@ -38,32 +39,26 @@ fn context(scratch: &Scratch) -> StepContext {
     }
 }
 
-fn denied(decision: Decision) -> (String, String) {
-    match decision {
-        Decision::Deny { reason, next } => {
-            assert!(!reason.is_empty() && !next.is_empty());
-            (reason, next)
-        }
-        Decision::Allow => panic!("the backup write must be denied"),
-    }
-}
+const FROZEN: Want = reason(&["frozen"]);
 
-fn frozen(ctx: &StepContext, command: &str) {
-    let (reason, _) = denied(decide(ctx, "bash", &json!({"command": command})));
-    assert!(reason.contains("frozen"), "{command}: {reason}");
-}
-
-fn unknown(command: &str) {
-    assert!(
-        matches!(targets(command, None), ShellTargets::Unknown { why } if !why.is_empty()),
-        "{command}"
-    );
-}
+/// One row: group, mayWrite, frozen, command and the expected decision.
+type Row = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    String,
+    Want,
+);
 
 #[test]
-fn explicit_suffix_cannot_write_a_frozen_backup() {
-    let scratch = repo();
-    let ctx = context(&scratch);
+fn backup_writes_get_the_right_decision() {
+    let fee: &[&str] = &["tests/unit/fee_test.rs"];
+    let tilde: &[&str] = &["src/b.rs~"];
+    let both: &[&str] = &["src/b.rs~", "src/b.rs.orig"];
+    let src_tests: &[&str] = &["src/**", "tests/**"];
+    let src: &[&str] = &["src/**"];
+    // (group, mayWrite, frozen, command, expected)
+    let mut rows: Vec<Row> = Vec::new();
     for program in ["cp", "mv", "install"] {
         for suffix in [
             "-S _test.rs",
@@ -71,16 +66,14 @@ fn explicit_suffix_cannot_write_a_frozen_backup() {
             "--suffix=_test.rs",
             "--suffix _test.rs",
         ] {
-            frozen(&ctx, &format!("{program} {suffix} src/a.rs tests/unit/fee"));
+            rows.push((
+                "an explicit suffix cannot write a frozen backup",
+                src_tests,
+                fee,
+                format!("{program} {suffix} src/a.rs tests/unit/fee"),
+                FROZEN,
+            ));
         }
-    }
-}
-
-#[test]
-fn backup_paths_follow_directory_and_ambiguous_destination_forms() {
-    let scratch = repo();
-    let ctx = context(&scratch);
-    for program in ["cp", "mv", "install"] {
         for args in [
             "-S .rs -t tests/unit src/a/fee_test",
             "-S .rs -ttests/unit src/a/fee_test",
@@ -88,8 +81,142 @@ fn backup_paths_follow_directory_and_ambiguous_destination_forms() {
             "-S .rs src/a/fee_test tests/unit/",
             "-S .rs src/a/fee_test tests/unit",
         ] {
-            frozen(&ctx, &format!("{program} {args}"));
+            rows.push((
+                "backup paths follow folder and ambiguous destination forms",
+                src_tests,
+                fee,
+                format!("{program} {args}"),
+                FROZEN,
+            ));
         }
+        for flag in ["-b", "--backup", "--backup=simple", "--backup=never"] {
+            rows.push((
+                "the default simple backup suffix is checked",
+                src_tests,
+                tilde,
+                format!("{program} {flag} src/a.rs src/b.rs"),
+                FROZEN,
+            ));
+        }
+        for control in ["numbered", "t", "existing", "nil"] {
+            rows.push((
+                "numbered and existing backup names are denied",
+                src_tests,
+                fee,
+                format!("{program} --backup={control} src/a.rs src/b.rs"),
+                DENY,
+            ));
+        }
+        for may_write in [src_tests, src] {
+            for suffix in ["-S .orig", "-S.orig", "--suffix=.orig", "--suffix .orig"] {
+                rows.push((
+                    "a safe known backup suffix stays allowed",
+                    may_write,
+                    fee,
+                    format!("{program} {suffix} src/a.rs src/b.rs"),
+                    Want::Allow,
+                ));
+            }
+        }
+        for flags in [
+            "--backup=none",
+            "--backup=off",
+            "--backup=none -S .orig",
+            "-S .orig --backup=off",
+        ] {
+            rows.push((
+                "disabled backup controls do not add backup writes",
+                src_tests,
+                both,
+                format!("{program} {flags} src/a.rs src/b.rs"),
+                Want::Allow,
+            ));
+        }
+    }
+    rows.push((
+        "a slash in the suffix uses the default backup name or is unknown",
+        src_tests,
+        tilde,
+        "cp -S nested/suffix src/a.rs src/b.rs".into(),
+        DENY,
+    ));
+    for command in [
+        "echo 'SIMPLE_BACKUP_SUFFIX=.rs' && cp src/a.rs src/b.rs",
+        "echo 'VERSION_CONTROL=numbered' && cp src/a.rs src/b.rs",
+        "cp -- src/-b src/b.rs",
+    ] {
+        rows.push((
+            "backup names in content and flags after the option end are not options",
+            src_tests,
+            tilde,
+            command.into(),
+            Want::Allow,
+        ));
+    }
+    for flag in ["-C", "-Cv", "-cC", "--compare", "--debug"] {
+        rows.push((
+            "a compare install does not move its destination parent",
+            src_tests,
+            fee,
+            format!("mkdir -p src/d && ln -s ../lib.rs src/d/l && install {flag} src/a.rs src/d/"),
+            Want::Allow,
+        ));
+    }
+    rows.push((
+        "a backup write cannot go through another new link",
+        src_tests,
+        fee,
+        "ln -s lib.rs src/b.rs.orig && cp -S .orig src/a.rs src/b.rs".into(),
+        next(&["separately"]),
+    ));
+    rows.push((
+        "backing up a folder cannot carry a new link",
+        src_tests,
+        fee,
+        "mkdir -p src/b && ln -s ../lib.rs src/b/l && mv -T -S .orig src/a src/b".into(),
+        next(&["Make the link after the move or copy"]),
+    ));
+
+    let scratch = repo();
+    let base = context(&scratch);
+    let mut failures = Vec::new();
+    for (group, may_write, frozen, command, want) in rows {
+        let mut ctx = base.clone();
+        ctx.may_write = may_write.iter().map(|p| p.to_string()).collect();
+        ctx.frozen = frozen.iter().map(|p| p.to_string()).collect();
+        let got = decide(&ctx, "bash", &json!({ "command": command }));
+        expect(&mut failures, format!("{group}: {command}"), got, want);
+    }
+    report(failures);
+}
+
+#[test]
+fn backup_names_the_reader_cannot_know_are_unknown() {
+    let mut commands = vec![
+        // Backup variables make the whole line unknown.
+        "SIMPLE_BACKUP_SUFFIX=.rs cp -b src/a.rs src/b.rs".to_string(),
+        "VERSION_CONTROL=numbered cp -b src/a.rs src/b.rs".into(),
+        "SIMPLE_BACKUP_SUFFIX=.rs; cp -b src/a.rs src/b.rs".into(),
+        "cp -b src/a.rs src/b.rs; VERSION_CONTROL=numbered".into(),
+        "export VERSION_CONTROL=numbered; cp -b src/a.rs src/b.rs".into(),
+        "SIMPLE_BACKUP_SUFFIX='.rs' cp -b src/a.rs src/b.rs".into(),
+        // Uncertain options.
+        "cp -y -S .orig src/a.rs src/b.rs".into(),
+        "mv --targ=src -b src/a.rs".into(),
+        "install -y --suffix=.orig src/a.rs src/b.rs".into(),
+        "cp --back=simple src/a.rs src/b.rs".into(),
+        "cp --suff=.orig src/a.rs src/b.rs".into(),
+    ];
+    for program in ["cp", "mv", "install"] {
+        for control in ["numbered", "t", "existing", "nil"] {
+            commands.push(format!("{program} --backup={control} src/a.rs src/b.rs"));
+        }
+    }
+    for command in &commands {
+        assert!(
+            matches!(targets(command, None), ShellTargets::Unknown { why } if !why.is_empty()),
+            "{command}"
+        );
     }
     match targets("cp -S .rs src/a/fee_test tests/unit", None) {
         ShellTargets::Known(paths) => {
@@ -101,173 +228,5 @@ fn backup_paths_follow_directory_and_ambiguous_destination_forms() {
             );
         }
         ShellTargets::Unknown { why } => panic!("the backup paths are known: {why}"),
-    }
-}
-
-#[test]
-fn default_simple_backup_suffix_is_checked() {
-    let scratch = repo();
-    let mut ctx = context(&scratch);
-    ctx.frozen = vec!["src/b.rs~".into()];
-    for program in ["cp", "mv", "install"] {
-        for flag in ["-b", "--backup", "--backup=simple", "--backup=never"] {
-            frozen(&ctx, &format!("{program} {flag} src/a.rs src/b.rs"));
-        }
-    }
-}
-
-#[test]
-fn numbered_and_existing_backup_names_are_unknown() {
-    let scratch = repo();
-    let ctx = context(&scratch);
-    for program in ["cp", "mv", "install"] {
-        for control in ["numbered", "t", "existing", "nil"] {
-            let command = format!("{program} --backup={control} src/a.rs src/b.rs");
-            unknown(&command);
-            denied(decide(&ctx, "bash", &json!({"command": command})));
-        }
-    }
-}
-
-#[test]
-fn backup_environment_assignments_make_the_whole_line_unknown() {
-    for command in [
-        "SIMPLE_BACKUP_SUFFIX=.rs cp -b src/a.rs src/b.rs",
-        "VERSION_CONTROL=numbered cp -b src/a.rs src/b.rs",
-        "SIMPLE_BACKUP_SUFFIX=.rs; cp -b src/a.rs src/b.rs",
-        "cp -b src/a.rs src/b.rs; VERSION_CONTROL=numbered",
-        "export VERSION_CONTROL=numbered; cp -b src/a.rs src/b.rs",
-        "SIMPLE_BACKUP_SUFFIX='.rs' cp -b src/a.rs src/b.rs",
-    ] {
-        unknown(command);
-    }
-}
-
-#[test]
-fn safe_known_backup_suffix_stays_allowed() {
-    let scratch = repo();
-    let mut ctx = context(&scratch);
-    for patterns in [
-        vec!["src/**".into(), "tests/**".into()],
-        vec!["src/**".into()],
-    ] {
-        ctx.may_write = patterns;
-        for program in ["cp", "mv", "install"] {
-            for suffix in ["-S .orig", "-S.orig", "--suffix=.orig", "--suffix .orig"] {
-                let command = format!("{program} {suffix} src/a.rs src/b.rs");
-                assert_eq!(
-                    decide(&ctx, "bash", &json!({"command": command})),
-                    Decision::Allow,
-                    "{command}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn slash_in_suffix_uses_the_default_backup_name_or_is_unknown() {
-    let scratch = repo();
-    let mut ctx = context(&scratch);
-    ctx.frozen = vec!["src/b.rs~".into()];
-    denied(decide(
-        &ctx,
-        "bash",
-        &json!({"command":"cp -S nested/suffix src/a.rs src/b.rs"}),
-    ));
-}
-
-#[test]
-fn backup_names_in_content_and_flags_after_option_end_are_not_options() {
-    let scratch = repo();
-    let mut ctx = context(&scratch);
-    ctx.frozen = vec!["src/b.rs~".into()];
-    for command in [
-        "echo 'SIMPLE_BACKUP_SUFFIX=.rs' && cp src/a.rs src/b.rs",
-        "echo 'VERSION_CONTROL=numbered' && cp src/a.rs src/b.rs",
-        "cp -- src/-b src/b.rs",
-    ] {
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command":command})),
-            Decision::Allow,
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn compare_install_does_not_move_its_destination_parent() {
-    let scratch = repo();
-    let ctx = context(&scratch);
-    for flag in ["-C", "-Cv", "-cC", "--compare", "--debug"] {
-        let command =
-            format!("mkdir -p src/d && ln -s ../lib.rs src/d/l && install {flag} src/a.rs src/d/");
-        assert_eq!(
-            decide(&ctx, "bash", &json!({"command":command})),
-            Decision::Allow,
-            "{flag}"
-        );
-    }
-}
-
-#[test]
-fn backup_write_cannot_go_through_another_new_link() {
-    let scratch = repo();
-    let ctx = context(&scratch);
-    let (_, next) = denied(decide(
-        &ctx,
-        "bash",
-        &json!({"command":"ln -s lib.rs src/b.rs.orig && cp -S .orig src/a.rs src/b.rs"}),
-    ));
-    assert!(next.contains("separately"), "{next}");
-}
-
-#[test]
-fn backing_up_a_folder_cannot_carry_a_new_link() {
-    let scratch = repo();
-    let ctx = context(&scratch);
-    let (_, next) = denied(decide(
-        &ctx,
-        "bash",
-        &json!({"command":"mkdir -p src/b && ln -s ../lib.rs src/b/l && mv -T -S .orig src/a src/b"}),
-    ));
-    assert!(
-        next.contains("Make the link after the move or copy"),
-        "{next}"
-    );
-}
-
-#[test]
-fn backups_with_uncertain_options_are_unknown() {
-    for command in [
-        "cp -y -S .orig src/a.rs src/b.rs",
-        "mv --targ=src -b src/a.rs",
-        "install -y --suffix=.orig src/a.rs src/b.rs",
-        "cp --back=simple src/a.rs src/b.rs",
-        "cp --suff=.orig src/a.rs src/b.rs",
-    ] {
-        unknown(command);
-    }
-}
-
-#[test]
-fn disabled_backup_controls_do_not_add_backup_writes() {
-    let scratch = repo();
-    let mut ctx = context(&scratch);
-    ctx.frozen = vec!["src/b.rs~".into(), "src/b.rs.orig".into()];
-    for program in ["cp", "mv", "install"] {
-        for flags in [
-            "--backup=none",
-            "--backup=off",
-            "--backup=none -S .orig",
-            "-S .orig --backup=off",
-        ] {
-            let command = format!("{program} {flags} src/a.rs src/b.rs");
-            assert_eq!(
-                decide(&ctx, "bash", &json!({"command":command})),
-                Decision::Allow,
-                "{command}"
-            );
-        }
     }
 }

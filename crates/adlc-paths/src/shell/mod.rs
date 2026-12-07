@@ -6441,88 +6441,210 @@ mod gh_tests {
         }
     }
 
-    #[test]
-    fn pull_request_commands_have_no_local_targets() {
-        for command in ["view", "list", "status", "diff", "checks"] {
-            let shell = format!("gh pr {command}");
-            assert_eq!(
-                targets(&shell, None),
-                ShellTargets::Known(vec![]),
-                "{shell}"
-            );
-        }
+    /// What `targets` gives a `gh` command line.
+    #[derive(Debug)]
+    enum Gh {
+        /// Known, with no local target.
+        Nothing,
+        /// Known, with at least one local target.
+        Local,
+        Unknown,
     }
 
     #[test]
-    fn other_gh_commands_have_unknown_writes() {
-        for shell in [
-            "gh",
-            "gh pr",
-            "gh pr merge 7",
-            "gh pr checkout 7",
-            "gh api -X PUT repos/x/y/merge",
-            "gh repo delete x",
-            "gh pr close 7",
-            "gh --repo x/y pr create",
-            "gh --hostname github.com pr view 7",
-            "gh pr --help create",
-            "gh prs create",
-            "gh pr $ACTION 7",
-            "gh $RESOURCE create",
-            "gh pr ready 7",
-            "gh pr comment 7 --body Description",
-            "gh pr create --title Title --body Description",
-            "gh pr edit 7 --body Description",
-            "gh pr reopen 7",
-            "COLOR=none gh pr status",
-            "PAGER=custom gh pr view 7",
-            "gh pr view 7 -e",
-            "gh pr view 7 --editor",
-            "gh pr view 7 -w",
-            "gh pr view 7 --web",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
+    fn gh_commands_write_nothing_only_in_their_read_forms() {
+        use Gh::*;
+        let groups: &[(&str, Gh, &[&str])] = &[
+            (
+                "pull request reads",
+                Nothing,
+                &[
+                    "gh pr view",
+                    "gh pr list",
+                    "gh pr status",
+                    "gh pr diff",
+                    "gh pr checks",
+                    "gh pr view 7; PAGER=custom; true",
+                ],
+            ),
+            (
+                "issue reads",
+                Nothing,
+                &[
+                    "gh issue view 7 --comments",
+                    "gh issue list --state open",
+                    "gh issue status",
+                ],
+            ),
+            (
+                "API reads of one issue or pull request",
+                Nothing,
+                &[
+                    "gh api repos/o/r/issues/7",
+                    "gh api repos/o/r/pulls/7",
+                    "gh api repos/o/r/issues/7/comments",
+                    "gh api repos/o/r/pulls/7/comments",
+                    "gh api /repos/o/r/issues/7",
+                    "gh api 'repos/{owner}/{repo}/issues/7'",
+                    "gh api repos/my-org/my.repo_2/pulls/12",
+                    "gh api -X GET repos/o/r/issues/7",
+                    "gh api --method GET repos/o/r/issues/7",
+                    "gh api --method=GET repos/o/r/issues/7",
+                    "gh api repos/o/r/issues/7/comments --paginate",
+                    "gh api repos/o/r/issues/7 --jq .title",
+                    "gh api repos/o/r/issues/7 -q '.title,.body'",
+                    "gh api repos/o/r/issues/7 --jq='.[].body'",
+                    "gh api -H 'Accept: application/vnd.github.raw+json' repos/o/r/issues/7",
+                    "gh api --header='accept: application/json' repos/o/r/pulls/7",
+                    "gh api repos/o/r/issues",
+                    "gh api repos/o/r",
+                    "gh api repos/o/r/issues/7/labels",
+                    "gh api repos/o/r/pulls/7/reviews",
+                    "gh api repos/o/r/pulls/7/merge",
+                    "gh api repos/o/r/issues/comments/9",
+                    "gh api 'repos/o/r/issues/7?state=all'",
+                    "gh api 'repos/o/r/actions/runs?per_page=5&status=completed'",
+                    "gh api repos/o/r/commits/abc123/check-runs",
+                    "gh api -X GET repos/o/r/branches",
+                ],
+            ),
+            (
+                "redirects still have local targets",
+                Local,
+                &[
+                    "gh pr view 7 > x.md",
+                    "gh issue view 7 > x.md",
+                    "gh api repos/o/r/issues/7 > x.json",
+                ],
+            ),
+            (
+                "other gh commands",
+                Unknown,
+                &[
+                    "gh",
+                    "gh pr",
+                    "gh pr merge 7",
+                    "gh pr checkout 7",
+                    "gh api -X PUT repos/x/y/merge",
+                    "gh repo delete x",
+                    "gh pr close 7",
+                    "gh --repo x/y pr create",
+                    "gh --hostname github.com pr view 7",
+                    "gh pr --help create",
+                    "gh prs create",
+                    "gh pr $ACTION 7",
+                    "gh $RESOURCE create",
+                    "gh pr ready 7",
+                    "gh pr comment 7 --body Description",
+                    "gh pr create --title Title --body Description",
+                    "gh pr edit 7 --body Description",
+                    "gh pr reopen 7",
+                    "COLOR=none gh pr status",
+                    "PAGER=custom gh pr view 7",
+                    "gh pr view 7 -e",
+                    "gh pr view 7 --editor",
+                    "gh pr view 7 -w",
+                    "gh pr view 7 --web",
+                    "gh pr view 7 && gh pr merge 7",
+                ],
+            ),
+            (
+                "issue writes and browser flags",
+                Unknown,
+                &[
+                    "gh issue",
+                    "gh issue create --title T",
+                    "gh issue comment 7 --body x",
+                    "gh issue close 7",
+                    "gh issue edit 7 --body x",
+                    "gh issue develop 7",
+                    "gh issue view 7 --web",
+                    "gh issue view 7 -w",
+                    "gh issue $ACTION 7",
+                    "PAGER=custom gh issue view 7",
+                    "gh --repo x/y issue view 7",
+                    "gh issues view 7",
+                ],
+            ),
+            (
+                "gh after an earlier assignment on the line",
+                Unknown,
+                &[
+                    "PAGER=custom; gh pr view 7",
+                    "PAGER=custom && gh pr view 7",
+                    "export PAGER=custom; gh pr view 7",
+                    "declare -x GH_REPO=other/repo; gh pr status",
+                    "read GH_PAGER < /dev/null; gh issue view 7",
+                ],
+            ),
+            (
+                "other gh api forms",
+                Unknown,
+                &[
+                    "gh api",
+                    "gh api -X POST repos/o/r/issues/7/comments",
+                    "gh api -X get repos/o/r/issues/7",
+                    "gh api --method PATCH repos/o/r/issues/7",
+                    "gh api --method=DELETE repos/o/r/issues/7",
+                    "gh api -XPOST repos/o/r/issues/7",
+                    "gh api -X",
+                    "gh api repos/o/r/issues/7 -f x=y",
+                    "gh api repos/o/r/issues/7 -F x=y",
+                    "gh api repos/o/r/issues/7 --field x=y",
+                    "gh api repos/o/r/issues/7 --raw-field x=y",
+                    "gh api repos/o/r/issues/7 --input body.json",
+                    "gh api repos/o/r/issues/7 --input=body.json",
+                    "gh api graphql -f query=q",
+                    "gh api graphql",
+                    "gh api --hostname example.com repos/o/r/issues/7",
+                    "gh --hostname example.com api repos/o/r/issues/7",
+                    "gh api -H 'X-HTTP-Method-Override: PATCH' repos/o/r/issues/7",
+                    "gh api -H 'Accept' repos/o/r/issues/7",
+                    "gh api --cache 1h repos/o/r/issues/7",
+                    "gh api -t '{{.title}}' repos/o/r/issues/7",
+                    "gh api -i repos/o/r/issues/7",
+                    "gh api -p squirrel-girl repos/o/r/issues/7",
+                    "gh api --verbose repos/o/r/issues/7",
+                    "gh api -- repos/o/r/issues/7",
+                    "gh api repos/o/r/issues/7 repos/o/r/pulls/7",
+                    "gh api repos/o/r/issues/",
+                    "gh api repos/o/r/issues/7/",
+                    "gh api 'repos/o/r/issues/7#x'",
+                    "gh api repos/o/r/issues/7%2Fcomments",
+                    "gh api repos/o/r%2Fx/issues/7",
+                    "gh api repos/../r/issues/7",
+                    "gh api repos/o/./issues/7",
+                    "gh api repos/o/r/issues/../pulls/7/merge",
+                    "gh api repos//r/issues/7",
+                    "gh api //repos/o/r/issues/7",
+                    "gh api https://api.github.com/repos/o/r/issues/7",
+                    "gh api user",
+                    "gh api 'repos/{owner}/{other}/issues/7'",
+                    "gh api repos/$OWNER/r/issues/7",
+                    "gh api repos/o/r/issues/$N",
+                    "gh api repos/o/r/issues/7 --jq $FILTER",
+                    "gh api repos/o/r/issues/7 --jq",
+                    "GH_HOST=example.com gh api repos/o/r/issues/7",
+                    "gh api repos/o/r/issues/7 --web",
+                ],
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (group, want, commands) in groups {
+            for shell in *commands {
+                let got = targets(shell, None);
+                let ok = match (want, &got) {
+                    (Nothing, ShellTargets::Known(paths)) => paths.is_empty(),
+                    (Local, ShellTargets::Known(paths)) => !paths.is_empty(),
+                    (Unknown, ShellTargets::Unknown { .. }) => true,
+                    _ => false,
+                };
+                if !ok {
+                    failures.push(format!("{group}: {shell}: {got:?}, want {want:?}"));
+                }
+            }
         }
-    }
-
-    #[test]
-    fn issue_reads_have_no_local_targets() {
-        for shell in [
-            "gh issue view 7 --comments",
-            "gh issue list --state open",
-            "gh issue status",
-        ] {
-            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
-        }
-        assert!(
-            matches!(targets("gh issue view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
-        );
-    }
-
-    #[test]
-    fn issue_writes_and_browser_flags_have_unknown_writes() {
-        for shell in [
-            "gh issue",
-            "gh issue create --title T",
-            "gh issue comment 7 --body x",
-            "gh issue close 7",
-            "gh issue edit 7 --body x",
-            "gh issue develop 7",
-            "gh issue view 7 --web",
-            "gh issue view 7 -w",
-            "gh issue $ACTION 7",
-            "PAGER=custom gh issue view 7",
-            "gh --repo x/y issue view 7",
-            "gh issues view 7",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     fn step_targets(shell: &str, number: Option<u64>) -> ShellTargets {
@@ -6572,22 +6694,6 @@ mod gh_tests {
             step_targets("gh pr reopen 8", Some(7)),
             ShellTargets::Unknown { .. }
         ));
-    }
-
-    #[test]
-    fn gh_after_an_earlier_assignment_on_the_line_is_unknown() {
-        for shell in [
-            "PAGER=custom; gh pr view 7",
-            "PAGER=custom && gh pr view 7",
-            "export PAGER=custom; gh pr view 7",
-            "declare -x GH_REPO=other/repo; gh pr status",
-            "read GH_PAGER < /dev/null; gh issue view 7",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
         assert!(matches!(
             step_targets(
                 "GH_REPO=other/repo; gh pr create --head change --body Description",
@@ -6595,114 +6701,6 @@ mod gh_tests {
             ),
             ShellTargets::Unknown { .. }
         ));
-        assert_eq!(
-            targets("gh pr view 7; PAGER=custom; true", None),
-            ShellTargets::Known(vec![])
-        );
-    }
-
-    #[test]
-    fn pull_request_redirects_still_have_local_targets() {
-        assert!(
-            matches!(targets("gh pr view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
-        );
-        assert!(matches!(
-            targets("gh pr view 7 && gh pr merge 7", None),
-            ShellTargets::Unknown { .. }
-        ));
-    }
-
-    #[test]
-    fn gh_api_reads_of_one_issue_or_pull_request_have_no_writes() {
-        for shell in [
-            "gh api repos/o/r/issues/7",
-            "gh api repos/o/r/pulls/7",
-            "gh api repos/o/r/issues/7/comments",
-            "gh api repos/o/r/pulls/7/comments",
-            "gh api /repos/o/r/issues/7",
-            "gh api 'repos/{owner}/{repo}/issues/7'",
-            "gh api repos/my-org/my.repo_2/pulls/12",
-            "gh api -X GET repos/o/r/issues/7",
-            "gh api --method GET repos/o/r/issues/7",
-            "gh api --method=GET repos/o/r/issues/7",
-            "gh api repos/o/r/issues/7/comments --paginate",
-            "gh api repos/o/r/issues/7 --jq .title",
-            "gh api repos/o/r/issues/7 -q '.title,.body'",
-            "gh api repos/o/r/issues/7 --jq='.[].body'",
-            "gh api -H 'Accept: application/vnd.github.raw+json' repos/o/r/issues/7",
-            "gh api --header='accept: application/json' repos/o/r/pulls/7",
-            "gh api repos/o/r/issues",
-            "gh api repos/o/r",
-            "gh api repos/o/r/issues/7/labels",
-            "gh api repos/o/r/pulls/7/reviews",
-            "gh api repos/o/r/pulls/7/merge",
-            "gh api repos/o/r/issues/comments/9",
-            "gh api 'repos/o/r/issues/7?state=all'",
-            "gh api 'repos/o/r/actions/runs?per_page=5&status=completed'",
-            "gh api repos/o/r/commits/abc123/check-runs",
-            "gh api -X GET repos/o/r/branches",
-        ] {
-            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
-        }
-        assert!(
-            matches!(targets("gh api repos/o/r/issues/7 > x.json", None), ShellTargets::Known(paths) if !paths.is_empty())
-        );
-    }
-
-    #[test]
-    fn other_gh_api_forms_have_unknown_writes() {
-        for shell in [
-            "gh api",
-            "gh api -X POST repos/o/r/issues/7/comments",
-            "gh api -X get repos/o/r/issues/7",
-            "gh api --method PATCH repos/o/r/issues/7",
-            "gh api --method=DELETE repos/o/r/issues/7",
-            "gh api -XPOST repos/o/r/issues/7",
-            "gh api -X",
-            "gh api repos/o/r/issues/7 -f x=y",
-            "gh api repos/o/r/issues/7 -F x=y",
-            "gh api repos/o/r/issues/7 --field x=y",
-            "gh api repos/o/r/issues/7 --raw-field x=y",
-            "gh api repos/o/r/issues/7 --input body.json",
-            "gh api repos/o/r/issues/7 --input=body.json",
-            "gh api graphql -f query=q",
-            "gh api graphql",
-            "gh api --hostname example.com repos/o/r/issues/7",
-            "gh --hostname example.com api repos/o/r/issues/7",
-            "gh api -H 'X-HTTP-Method-Override: PATCH' repos/o/r/issues/7",
-            "gh api -H 'Accept' repos/o/r/issues/7",
-            "gh api --cache 1h repos/o/r/issues/7",
-            "gh api -t '{{.title}}' repos/o/r/issues/7",
-            "gh api -i repos/o/r/issues/7",
-            "gh api -p squirrel-girl repos/o/r/issues/7",
-            "gh api --verbose repos/o/r/issues/7",
-            "gh api -- repos/o/r/issues/7",
-            "gh api repos/o/r/issues/7 repos/o/r/pulls/7",
-            "gh api repos/o/r/issues/",
-            "gh api repos/o/r/issues/7/",
-            "gh api 'repos/o/r/issues/7#x'",
-            "gh api repos/o/r/issues/7%2Fcomments",
-            "gh api repos/o/r%2Fx/issues/7",
-            "gh api repos/../r/issues/7",
-            "gh api repos/o/./issues/7",
-            "gh api repos/o/r/issues/../pulls/7/merge",
-            "gh api repos//r/issues/7",
-            "gh api //repos/o/r/issues/7",
-            "gh api https://api.github.com/repos/o/r/issues/7",
-            "gh api user",
-            "gh api 'repos/{owner}/{other}/issues/7'",
-            "gh api repos/$OWNER/r/issues/7",
-            "gh api repos/o/r/issues/$N",
-            "gh api repos/o/r/issues/7 --jq $FILTER",
-            "gh api repos/o/r/issues/7 --jq",
-            "GH_HOST=example.com gh api repos/o/r/issues/7",
-            "gh api repos/o/r/issues/7 --web",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
     }
 }
 
