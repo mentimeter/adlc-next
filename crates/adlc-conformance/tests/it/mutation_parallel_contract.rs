@@ -124,10 +124,10 @@ fn parallel_workers_contract_names_its_rules_and_pinning_tests() {
         );
     }
     let real =
-        fs::read_to_string(root.join("crates/adlc-packs/tests/mutation_switched.rs")).unwrap();
+        fs::read_to_string(root.join("crates/adlc-packs/tests/it/mutation_switched.rs")).unwrap();
     assert!(section.contains("rust_workers_decide_the_same_verdicts_as_one_worker"));
     assert!(real.contains("fn rust_workers_decide_the_same_verdicts_as_one_worker()"));
-    let settings = fs::read_to_string(root.join("crates/adlc-packs/tests/config.rs")).unwrap();
+    let settings = fs::read_to_string(root.join("crates/adlc-packs/tests/it/config.rs")).unwrap();
     assert!(section.contains("mutation_workers_can_follow_the_cores"));
     assert!(settings.contains("fn mutation_workers_can_follow_the_cores()"));
     let config = fs::read_to_string(root.join("docs/configuration.md")).unwrap();

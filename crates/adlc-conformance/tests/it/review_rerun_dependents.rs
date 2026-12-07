@@ -2,7 +2,7 @@
 //! rerun before re-review also runs those dependents. The behaviour checks are
 //! `review_rerun_also_runs_the_dependents_of_a_covering_scope` in
 //! `crates/adlc-core/tests/it/review.rs` and the dependents checks in
-//! `crates/adlc-packs/tests/config.rs`.
+//! `crates/adlc-packs/tests/it/config.rs`.
 
 use adlc_conformance::vectors;
 use std::fs;

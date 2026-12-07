@@ -80,7 +80,8 @@ fn contract_describes_static_checks_beside_build_tests() {
 #[test]
 fn the_pinning_tests_named_by_the_contract_exist() {
     let root = vectors::repo_root();
-    let packs = fs::read_to_string(root.join("crates/adlc-packs/tests/static_overlap.rs")).unwrap();
+    let packs =
+        fs::read_to_string(root.join("crates/adlc-packs/tests/it/static_overlap.rs")).unwrap();
     for name in [
         "fn build_runs_the_shipped_static_check_and_static_checks_reuses_its_pass",
         "fn the_static_check_runs_while_build_checks_run",
@@ -97,19 +98,19 @@ fn the_pinning_tests_named_by_the_contract_exist() {
     }
     for (file, name) in [
         (
-            "crates/adlc-packs/tests/manifest.rs",
+            "crates/adlc-packs/tests/it/manifest.rs",
             "fn only_checks_that_run_no_project_code_run_beside_tests",
         ),
         (
-            "crates/adlc-packs/tests/steps.rs",
+            "crates/adlc-packs/tests/it/steps.rs",
             "fn static_checks_retest_code_changed_by_a_static_command",
         ),
         (
-            "crates/adlc-packs/tests/steps.rs",
+            "crates/adlc-packs/tests/it/steps.rs",
             "fn build_keeps_a_static_pass_when_the_tree_did_not_change",
         ),
         (
-            "crates/adlc-packs/tests/steps.rs",
+            "crates/adlc-packs/tests/it/steps.rs",
             "fn build_keeps_no_static_pass_when_the_tree_changed_while_it_ran",
         ),
     ] {

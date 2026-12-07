@@ -114,7 +114,7 @@ fn contract_describes_the_proof_of_frozen_tests_without_a_results_file() {
     );
     assert_pinned(
         &proof,
-        "crates/adlc-packs/tests/command.rs",
+        "crates/adlc-packs/tests/it/command.rs",
         &["each_stream_reaches_the_log_and_the_tail_in_whole_lines"],
     );
     let results = section(&contract, "#### Per-test results at `build`");
