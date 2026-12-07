@@ -242,6 +242,7 @@ exec "$real" "$@"
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         return None;
     }
     std::env::var_os(MARKER).map(Into::into)
@@ -393,6 +394,7 @@ fn phased_named_issue_sends_issue_and_following_git_frames() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         return;
     }
     let repo = signal_start_repo();

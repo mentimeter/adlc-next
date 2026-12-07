@@ -156,6 +156,7 @@ fn eval_service_digest_tracks_endpoint_url_and_model_without_the_judge_key() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         String::from_utf8(output.stdout)
             .unwrap()
             .split("digest=")

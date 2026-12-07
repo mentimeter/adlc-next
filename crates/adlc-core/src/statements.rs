@@ -1502,6 +1502,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            adlc_conformance::test_env::assert_ran_one_test(&output);
             return;
         }
         let repo = flagged_repo("usage-scrub");
@@ -1895,6 +1896,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            adlc_conformance::test_env::assert_ran_one_test(&output);
         }
     }
 
@@ -2176,6 +2178,7 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
     }
 
     #[test]
@@ -2263,6 +2266,7 @@ mod tests {
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
+                adlc_conformance::test_env::assert_ran_one_test(&output);
             }
         }
     }
@@ -2325,6 +2329,7 @@ mod tests {
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
+                adlc_conformance::test_env::assert_ran_one_test(&output);
             }
         }
     }

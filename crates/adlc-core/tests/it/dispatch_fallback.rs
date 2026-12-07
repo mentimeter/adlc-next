@@ -275,6 +275,7 @@ fn reviewer_prefers_other_family_and_records_fallback_model() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert_eq!(stub.catalogue_requests().len(), 1);
 }
 
