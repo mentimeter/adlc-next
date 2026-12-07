@@ -1,6 +1,6 @@
-#[path = "../../adlc-signals/src/approval.rs"]
+#[path = "../../../adlc-signals/src/approval.rs"]
 mod approval;
-mod support;
+use crate::support;
 
 use adlc_models::{
     JudgeProvider, ProviderError, call_judge_once_with_ask,
@@ -67,7 +67,11 @@ fn run_with(
         format!("{}{suffix}", url.trim_end_matches("/v1"))
     };
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "approval_route_child", "--nocapture"])
+        .args([
+            "--exact",
+            "approval_route::approval_route_child",
+            "--nocapture",
+        ])
         .env("ADLC_TEST_APPROVAL_CHILD", "1")
         .env("ADLC_TEST_APPROVAL_BUDGET", budget_ms.to_string())
         .env("ADLC_TEST_APPROVAL_SPEND", &spend)

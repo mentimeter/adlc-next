@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_models::*;
 use serde_json::{Value, json};
 use std::sync::{Arc, Barrier};

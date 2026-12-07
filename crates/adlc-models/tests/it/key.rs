@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_models::ApiKey;
 
 #[test]

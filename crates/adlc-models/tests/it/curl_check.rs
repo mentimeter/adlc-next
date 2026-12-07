@@ -1,5 +1,5 @@
 #![cfg(unix)]
-mod support;
+use crate::support;
 use adlc_models::{ApiKey, check_curl};
 use std::time::{Duration, Instant};
 

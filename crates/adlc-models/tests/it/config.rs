@@ -1,4 +1,3 @@
-mod support;
 use adlc_models::*;
 
 #[test]
@@ -69,7 +68,7 @@ fn builtin_equals_default_models() {
 #[test]
 fn defaults_exist_in_saved_catalogue() {
     let catalogue: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/catalogue.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/catalogue.json")).unwrap();
     let ids: std::collections::BTreeSet<_> = catalogue["data"]
         .as_array()
         .unwrap()
