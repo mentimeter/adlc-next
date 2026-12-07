@@ -4,7 +4,7 @@
 //! mutant as before. So each test holds on both kinds of machine.
 use adlc_packs::mutation::mutate_reply;
 use serde_json::{Value, json};
-use std::{fs, path::Path, sync::OnceLock};
+use std::{fs, path::Path};
 
 const RELATED: &str = "cargo test -p base";
 
@@ -87,18 +87,19 @@ const IDLE: std::ops::RangeInclusive<u64> = 8..=10;
 const UNUSED: std::ops::RangeInclusive<u64> = 12..=17;
 const RATE: std::ops::RangeInclusive<u64> = 19..=24;
 
-/// One mutation run of every line of `base`, shared by the tests.
-fn result() -> &'static Value {
-    static RESULT: OnceLock<Value> = OnceLock::new();
-    RESULT.get_or_init(|| {
-        let scratch = workspace("coverage-cargo");
-        let result = mutate_reply(
-            &json!({"repo":scratch.path,"pack":"rust","testCommand":"cargo test","coverage":true,
-            "changed":[{"file":"base/src/lib.rs","lines":null}]}),
-        );
-        assert!(result["mutants"].is_array(), "{result}");
-        result
-    })
+/// One mutation run of every line of `base` takes minutes, and nextest runs each test in a
+/// process of its own. So one test makes the run once and gives it to each check below.
+#[test]
+fn rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant() {
+    let scratch = workspace("coverage-cargo");
+    let result = mutate_reply(
+        &json!({"repo":scratch.path,"pack":"rust","testCommand":"cargo test","coverage":true,
+        "changed":[{"file":"base/src/lib.rs","lines":null}]}),
+    );
+    assert!(result["mutants"].is_array(), "{result}");
+    rust_mutant_runs_only_the_test_targets_that_cover_its_line(&result);
+    rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command(&result);
+    rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command(&result);
 }
 
 /// True when the machine has the coverage programs and the run measured coverage. Without
@@ -130,9 +131,7 @@ fn on_lines(result: &Value, lines: std::ops::RangeInclusive<u64>) -> Vec<&Value>
     found
 }
 
-#[test]
-fn rust_mutant_runs_only_the_test_targets_that_cover_its_line() {
-    let result = result();
+fn rust_mutant_runs_only_the_test_targets_that_cover_its_line(result: &Value) {
     let covering = measured(result);
     // `fee` runs only in `tests/fees.rs`, and `idle` only in `tests/slow.rs`. The first
     // mutant that a test kills runs the full command, while the core proves that the test
@@ -170,9 +169,7 @@ fn rust_mutant_runs_only_the_test_targets_that_cover_its_line() {
     }
 }
 
-#[test]
-fn rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command() {
-    let result = result();
+fn rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command(result: &Value) {
     let covering = measured(result);
     // `tests/weak.rs` runs `rate` and checks nothing. Only the documentation test, which is
     // no unit, kills these mutants. The full related command decides the outcome.
@@ -192,9 +189,7 @@ fn rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command() {
     }
 }
 
-#[test]
-fn rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command() {
-    let result = result();
+fn rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command(result: &Value) {
     let covering = measured(result);
     for mutant in on_lines(result, UNUSED) {
         assert_eq!(mutant["outcome"], "survived", "{result}");

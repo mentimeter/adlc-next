@@ -3,7 +3,7 @@
 //! build"): one build of every mutant in a private copy, then one test run for each mutant.
 use adlc_packs::mutation::{mutate_reply, switch_verdict_reply};
 use serde_json::{Value, json};
-use std::{fs, path::Path, sync::OnceLock};
+use std::{fs, path::Path};
 
 const RELATED: &str = "cargo test -p base";
 
@@ -222,7 +222,7 @@ fn mutate_with(top: &Path, workers: Value) -> Value {
     result
 }
 
-/// The workspace of [`result`], with every test file.
+/// The workspace of the full run, with every test file.
 fn full_workspace(name: &str) -> Workspace {
     workspace(
         name,
@@ -239,15 +239,23 @@ fn full_workspace(name: &str) -> Workspace {
     )
 }
 
-/// One mutation run of every line of `base`, shared by the tests.
-fn result() -> &'static Value {
-    static RESULT: OnceLock<Value> = OnceLock::new();
-    RESULT.get_or_init(|| {
-        let scratch = full_workspace("switched-cargo");
-        let result = mutate(&scratch.path);
-        assert_eq!(result["switched"]["status"], "ready", "{result}");
-        result
-    })
+/// One mutation run of every line of `base` takes minutes, and nextest runs each test in a
+/// process of its own. So one test makes the run once and gives it to each check below.
+#[test]
+fn rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant() {
+    let scratch = full_workspace("switched-cargo");
+    let result = mutate(&scratch.path);
+    assert_eq!(result["switched"]["status"], "ready", "{result}");
+    rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them(&result);
+    rust_mutant_that_no_test_reaches_survives_without_a_run(&result);
+    rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way(&result);
+    rust_mutant_outside_code_has_no_switch(&result);
+    rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units(&result);
+    rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build(&result);
+    rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides(&result);
+    rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs(&result);
+    rust_test_that_panics_in_setup_keeps_its_reach(&result);
+    rust_test_whose_name_starts_another_name_runs_alone(&result);
 }
 
 /// The mutants of `result` on the given lines.
@@ -266,9 +274,7 @@ fn has_switch(result: &Value, mutant: &Value) -> bool {
     result["switched"]["numbers"][mutant["id"].as_str().unwrap()].is_u64()
 }
 
-#[test]
-fn rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them() {
-    let result = result();
+fn rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them(result: &Value) {
     let record = &result["switched"];
     let saved = &record["commands"][RELATED];
     // The copy was built once, and each test target is one unit.
@@ -316,9 +322,7 @@ fn rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them() {
     }
 }
 
-#[test]
-fn rust_mutant_that_no_test_reaches_survives_without_a_run() {
-    let result = result();
+fn rust_mutant_that_no_test_reaches_survives_without_a_run(result: &Value) {
     for mutant in on_lines(result, UNUSED) {
         assert_eq!(mutant["outcome"], "survived", "{mutant}");
         assert_eq!(mutant["path"], "switch", "{mutant}");
@@ -332,9 +336,7 @@ fn rust_mutant_that_no_test_reaches_survives_without_a_run() {
     }
 }
 
-#[test]
-fn rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way() {
-    let result = result();
+fn rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way(result: &Value) {
     let record = &result["switched"];
     // An array length is a constant, so a switch there does not compile. The syntax check
     // of the copy names the line, and the mutants of that line lose their switch.
@@ -363,9 +365,7 @@ fn rust_mutant_that_does_not_compile_behind_a_switch_runs_the_classic_way() {
     assert_eq!(record["dropped"].as_object().unwrap().len(), sized.len());
 }
 
-#[test]
-fn rust_mutant_outside_code_has_no_switch() {
-    let result = result();
+fn rust_mutant_outside_code_has_no_switch(result: &Value) {
     for mutant in on_lines(result, LIMIT) {
         assert!(!has_switch(result, mutant), "{mutant}");
         assert!(result["switched"]["dropped"][mutant["id"].as_str().unwrap()].is_null());
@@ -373,9 +373,7 @@ fn rust_mutant_outside_code_has_no_switch() {
     }
 }
 
-#[test]
-fn rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units() {
-    let result = result();
+fn rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units(result: &Value) {
     let reach = &result["switched"]["commands"][RELATED]["reach"];
     for mutant in on_lines(result, RATE) {
         // `tests/weak.rs` reaches the mutant, and so does a program that is no unit.
@@ -397,9 +395,7 @@ fn rust_mutant_that_a_documentation_test_reaches_is_not_decided_by_the_units() {
     }
 }
 
-#[test]
-fn rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build() {
-    let result = result();
+fn rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_build(result: &Value) {
     for mutant in on_lines(result, ORDERED) {
         // `needs_first` fails with the switch on, and again alone. But it also fails alone
         // with the switch off, so the switched build proves nothing.
@@ -417,9 +413,9 @@ fn rust_test_that_fails_alone_without_the_mutant_cannot_kill_on_the_switched_bui
     }
 }
 
-#[test]
-fn rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides() {
-    let result = result();
+fn rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides(
+    result: &Value,
+) {
     let reach = &result["switched"]["commands"][RELATED]["reach"];
     let map = &result["switched"]["commands"][RELATED]["testMap"];
     for mutant in on_lines(result, CLEARED) {
@@ -498,9 +494,7 @@ fn rust_workers_decide_the_same_verdicts_as_one_worker() {
     }
 }
 
-#[test]
-fn rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs() {
-    let result = result();
+fn rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs(result: &Value) {
     let map = &result["switched"]["commands"][RELATED]["testMap"];
     for mutant in on_lines(result, SPAWNED) {
         // The thread has no test's name, so no single test stands for its reach. The record
@@ -520,9 +514,7 @@ fn rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs() {
     }
 }
 
-#[test]
-fn rust_test_that_panics_in_setup_keeps_its_reach() {
-    let result = result();
+fn rust_test_that_panics_in_setup_keeps_its_reach(result: &Value) {
     let mutants = on_lines(result, GUARDED);
     for mutant in mutants.iter().filter(|mutant| has_switch(result, mutant)) {
         // The test panics on purpose, after it reached the switch. Its record names it.
@@ -542,9 +534,7 @@ fn rust_test_that_panics_in_setup_keeps_its_reach() {
     );
 }
 
-#[test]
-fn rust_test_whose_name_starts_another_name_runs_alone() {
-    let result = result();
+fn rust_test_whose_name_starts_another_name_runs_alone(result: &Value) {
     for mutant in on_lines(result, EXACT) {
         assert_eq!(
             mutant["reach"],
