@@ -192,6 +192,10 @@ fn planning_git_reads_keep_program_and_directory_guards() {
             "git diff --ext-diff",
             "git diff --out=src/output",
             "git log --textconv",
+            "git log --show-signature -1",
+            "git log -1 --format='%G?'",
+            "git for-each-ref --format='%(signature:grade)' refs/heads",
+            "git for-each-ref --sort=signature:grade refs/heads",
             "git grep $OPTIONS pattern",
         ] {
             assert!(
