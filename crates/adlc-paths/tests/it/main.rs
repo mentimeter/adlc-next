@@ -12,6 +12,7 @@ mod copy_contents;
 mod frozen_case;
 mod git_environment;
 mod git_global_options;
+mod git_relaxations;
 mod glob;
 mod guard_forms;
 mod held_frozen;

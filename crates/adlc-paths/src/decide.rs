@@ -165,10 +165,13 @@ macro_rules! run_branch_origin {
 /// and the turn-end nudge share this sentence.
 pub const RUN_BRANCH_ORIGIN: &str = run_branch_origin!();
 
-/// The next action of a `git fetch` denial (contract section 8, "`git fetch`"). A fetch can
-/// run repository hooks and remote helpers, and the configured refspecs can write local
-/// branches, so the guard does not prove any fetch safe.
-pub const GIT_FETCH_NEXT: &str = "Read the refs that are already here instead, such as `origin/main`, with `git log`, `git show` or `git diff`. When `start` can read origin, it refuses a run base that is behind origin, so the run base matches origin as of the run's start. If you need newer commits from origin, ask the owner to run git fetch in their terminal, then read the fetched refs.";
+/// The next action of a refused `git fetch` (contract section 8, "`git fetch`"). The guard
+/// reads a fetch only as one command with plain words. A refspec may not write below
+/// `refs/adlc/` or the branch that this worktree has checked out.
+pub const GIT_FETCH_NEXT: &str = "Run `git fetch` as one command, or joined by `&&` to commands that pass on their own, in the form `git fetch [--prune] [--tags] [--no-tags] [--dry-run] [-q] [<remote> [<refspec>...]]`. Write the remote as its name, such as `origin`, and every word literally. A refspec may not write below `refs/adlc/` or the branch that this worktree has checked out; write a destination in full, such as `refs/remotes/origin/main`.";
+
+/// The next action of a refused `git worktree add` (contract section 8, "A separate worktree").
+pub const WORKTREE_ADD_NEXT: &str = "Run it as one command in this form: `git worktree add [-b <new-branch>] [--detach] <folder> [<commit>]`, with literal words, no redirect and no other command on the line. Name a folder beside this worktree, such as `../<name>`, and base it on a ref such as `origin/main`. Run `git fetch origin` first when that ref may be old.";
 
 /// The next action when an agent tries to push while the run waits for the owner.
 pub const OWNER_WAIT_PUSH_NEXT: &str = concat!(
@@ -573,12 +576,17 @@ pub(crate) fn decide_guarded(
                 || crate::shell::cargo_fmt_check(part));
         let kind = crate::shell::planning_commit(part).is_some()
             || (writes_nothing
-                && (crate::shell::read_only_programs_with(
-                    part,
-                    ctx.scratchpad.as_deref(),
-                    Some(&ctx.root),
-                    false,
-                ) || crate::read_only::proven_without_assignments(part)
+                && (matches!(
+                    crate::shell::worktree_add(part),
+                    crate::shell::Lone::Form(_)
+                ) || matches!(crate::shell::git_fetch(part), crate::shell::Lone::Form(_))
+                    || crate::shell::read_only_programs_with(
+                        part,
+                        ctx.scratchpad.as_deref(),
+                        Some(&ctx.root),
+                        false,
+                    )
+                    || crate::read_only::proven_without_assignments(part)
                     || bare_json_tool_read(ctx, &part_args)
                     || build_read));
         kind && decide_line(
@@ -725,6 +733,110 @@ fn start_up_variable_denial(
     ))
 }
 
+/// The decision for a lone `git worktree add` into a folder outside this worktree (contract
+/// section 8, "A separate worktree"), or `None` when the line is another command or the
+/// broad step's own rules apply. A broad step keeps its old rules for what this check
+/// cannot prove, so it stays as free as before.
+fn decide_worktree_add(ctx: &StepContext, tool: &str, args: &Value) -> Option<Decision> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+        return None;
+    }
+    let command = args.get("command").and_then(Value::as_str)?;
+    let broad = !is_narrow(&ctx.may_write) && ctx.frozen.is_empty();
+    let form = match shell::worktree_add(command) {
+        shell::Lone::Other => return None,
+        shell::Lone::Refused(_) if broad => return None,
+        shell::Lone::Refused(why) => {
+            return Some(deny(
+                format!("Cannot read this `git worktree add`: {why}."),
+                WORKTREE_ADD_NEXT.into(),
+            ));
+        }
+        shell::Lone::Form(form) => form,
+    };
+    if form.forced && !ctx.may_write.iter().any(|pattern| pattern == "**") {
+        return Some(deny(
+            format!(
+                "Step `{}` may not force-create a branch, and `git worktree add -B` resets one.",
+                ctx.step
+            ),
+            "Create a new branch with `git worktree add -b <name> <folder>`.".into(),
+        ));
+    }
+    let workdir = match args.get("workdir") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(dir)) => Some(dir.as_str()),
+        Some(_) => return None,
+    };
+    let refuse = |why: String| {
+        (!broad).then(|| {
+            deny(
+                format!(
+                    "Step `{}` allows `git worktree add` only into a folder outside this worktree and its git folder: {why}.",
+                    ctx.step
+                ),
+                WORKTREE_ADD_NEXT.into(),
+            )
+        })
+    };
+    if matches!(ctx.step.as_str(), "questions" | "plan-approval") && !root_workdir(&ctx.root, args)
+    {
+        return refuse("this step runs shell commands only at the repository root".into());
+    }
+    match shell::separate_place(&ctx.root, workdir, &form.path) {
+        Ok(()) => Some(Decision::Allow),
+        Err(why) => refuse(why),
+    }
+}
+
+/// The decision for a lone `git fetch` (contract section 8, "`git fetch`"), or `None` when
+/// the line is another command, or a form that a broad step judges by its own rules.
+fn decide_fetch(ctx: &StepContext, tool: &str, args: &Value) -> Option<Decision> {
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+        return None;
+    }
+    let command = args.get("command").and_then(Value::as_str)?;
+    let broad = !is_narrow(&ctx.may_write) && ctx.frozen.is_empty();
+    let fetch = match shell::git_fetch(command) {
+        shell::Lone::Other => return None,
+        shell::Lone::Refused(_) if broad => return None,
+        shell::Lone::Refused(why) => {
+            return Some(deny(
+                format!("Cannot read this `git fetch`: {why}."),
+                GIT_FETCH_NEXT.into(),
+            ));
+        }
+        shell::Lone::Form(fetch) => fetch,
+    };
+    let workdir = match args.get("workdir") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(dir)) => Some(dir.as_str()),
+        Some(_) => return None,
+    };
+    let refuse = |why: String| {
+        deny(
+            format!(
+                "Step `{}` does not allow this `git fetch`: {why}.",
+                ctx.step
+            ),
+            GIT_FETCH_NEXT.into(),
+        )
+    };
+    if matches!(ctx.step.as_str(), "questions" | "plan-approval") && !root_workdir(&ctx.root, args)
+    {
+        return Some(refuse(
+            "this step runs shell commands only at the repository root".into(),
+        ));
+    }
+    if let Err(why) = shell::checked_workdir(&ctx.root, workdir) {
+        return Some(refuse(why));
+    }
+    Some(match shell::fetch_refusal(&ctx.root, &fetch) {
+        Ok(()) => Decision::Allow,
+        Err(why) => refuse(why),
+    })
+}
+
 fn decide_line_by_rules(
     ctx: &StepContext,
     listed: &[Listed],
@@ -838,6 +950,12 @@ fn decide_line_by_rules(
                 ),
             );
         }
+    }
+    if test_config_repair == TestConfigRepair::Inactive
+        && let Some(decision) =
+            decide_worktree_add(ctx, tool, args).or_else(|| decide_fetch(ctx, tool, args))
+    {
+        return decision;
     }
     // Build steps without a narrow scope or frozen files keep the broad rule.
     let needs_scoped_commit = is_narrow(&ctx.may_write)
@@ -2501,11 +2619,12 @@ fn decide_unknown(
     } else {
         "has frozen files".to_string()
     };
-    // `git fetch` changes no tracked file, but it writes refs and `FETCH_HEAD` under `.git`.
+    // The guard reads `git fetch` only as one command with plain words (contract section 8,
+    // "`git fetch`"). Another line that holds a fetch keeps this denial.
     if why == "git fetch" {
         return deny(
             format!(
-                "`git fetch` writes refs and `FETCH_HEAD` under `.git`, and step `{}` {limit}.",
+                "Cannot read this `git fetch`: it is not one command with plain words, and step `{}` {limit}.",
                 ctx.step
             ),
             GIT_FETCH_NEXT.into(),

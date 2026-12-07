@@ -20,6 +20,8 @@
 
 mod folder;
 mod git;
+mod git_fetch;
+mod git_lone;
 mod home;
 mod inline;
 mod lexer;
@@ -27,17 +29,22 @@ mod planning;
 mod reads;
 mod signing;
 mod transfer;
+mod worktree_add;
 
 use crate::quote::shell_quote;
 use crate::tools::Target;
 pub use folder::{code_parts, could_form, line_folders};
 use git::*;
+pub(crate) use git_fetch::{fetch_refusal, git_fetch};
+pub(crate) use git_lone::Lone;
+use git_lone::{literal_word, lone_args};
 pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;
 use planning::*;
 pub(crate) use reads::*;
 pub(crate) use signing::*;
 pub(crate) use transfer::*;
+pub(crate) use worktree_add::{checked_workdir, separate_place, worktree_add};
 
 /// What a command line writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2489,6 +2496,12 @@ fn planning_git_read(words: &[Word], root: Option<&str>) -> bool {
     let Some(sub) = args.first().map(|word| word.text.as_str()) else {
         return false;
     };
+    if sub == "stash" {
+        return args
+            .get(1)
+            .is_some_and(|word| matches!(word.text.as_str(), "list" | "show"))
+            && matches!(git_stash(&args[1..]), Ok(None));
+    }
     if !(GIT_READ_ONLY.contains(&sub)
         || git_listing(sub, &args[1..])
         || (sub == "worktree" && args.get(1).is_some_and(|word| word.text == "list")))
@@ -3433,9 +3446,9 @@ fn read_checked_inner(
             let uses_c = original_words[1..prefix_end]
                 .iter()
                 .any(|word| word.text == "-C");
-            git_writer = parsed.get(1).is_some_and(|word| {
-                matches!(word.text.as_str(), "rm" | "mv" | "restore" | "checkout")
-            });
+            git_writer = parsed
+                .get(1)
+                .is_some_and(|word| git_worktree_writer(&word.text));
             git_c_writers[index] = uses_c && git_writer;
             found.protected_worktree_unknown = keep_known && ambiguous_folder && git_writer;
             if uses_c
@@ -3563,9 +3576,13 @@ fn read_checked_inner(
                 found.plain_removal = cmd.redirects.is_empty() && plain_rm(words);
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
-                    && matches!(sub.text.as_str(), "restore" | "checkout")
+                    && let Some(restore) = match sub.text.as_str() {
+                        "restore" | "checkout" => Some(git_restore(&sub.text, &words[2..])?),
+                        "switch" => Some(git_switch(&words[2..])?),
+                        "stash" => git_stash(&words[2..])?,
+                        _ => None,
+                    }
                 {
-                    let restore = git_restore(&sub.text, &words[2..])?;
                     restore_pathspecs = restore.pathspecs;
                     restore_sources = restore.sources;
                     restore_maybe_source = restore.maybe_source;
@@ -4520,7 +4537,7 @@ fn literal_git_c_writer(words: &[Word]) -> bool {
         } else if text.starts_with('-') {
             at += 1;
         } else {
-            return directory && matches!(text, "rm" | "mv" | "restore" | "checkout");
+            return directory && git_worktree_writer(text);
         }
     }
     false
@@ -4540,7 +4557,7 @@ fn visible_git_c_writer(command: &str) -> bool {
             }) {
                 git |= word.rsplit('/').next() == Some("git");
                 directory |= word == "-C";
-                writer |= matches!(word, "rm" | "mv" | "restore" | "checkout");
+                writer |= git_worktree_writer(word);
             }
         }
         git && directory && writer
