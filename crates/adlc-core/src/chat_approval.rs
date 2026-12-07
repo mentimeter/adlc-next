@@ -68,13 +68,13 @@ pub(crate) fn doctor_line(top: &std::path::Path, cloud_relay: bool, claude_code:
     let adlc_evidence::DefaultBase::Found(reference) =
         adlc_evidence::default_base(top).unwrap_or(adlc_evidence::DefaultBase::Missing)
     else {
-        return "chat-approval: off (no default branch ref to read)".into();
+        return crate::doctor::unread_base_line("chat-approval", None);
     };
     let Ok(commit) = crate::git::git(
         top,
         &["rev-parse", "--verify", "--end-of-options", reference],
     ) else {
-        return format!("chat-approval: off ({reference} cannot be read)");
+        return crate::doctor::unread_base_line("chat-approval", Some(reference));
     };
     match adlc_gate::policy::BasePolicy::read(top, commit.trim(), None) {
         Ok(policy) => match base_setting(policy.human_gates.as_ref()) {
