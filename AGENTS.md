@@ -25,7 +25,9 @@ Everyone can read every file, commit message, issue and pull request, and the wh
 - **Protected areas** need the owner's approval: tests and rule vectors, CI workflows, certificate and gate code, release
   configuration, and `docs/contract.md`. Never weaken a test, a check or a vector to make a build pass. If a check is
   wrong, say so in the pull request and leave it failing.
-- A change to the contract comes with the matching change to the conformance tests, in the same pull request.
+- A change to the contract comes with the matching vector or behaviour test, in the same pull request.
+- Tests check behaviour, never the words of a doc or the name of another test. A new case is a vector line or a table
+  row, not a new `#[test]`. See [writing tests](CONTRIBUTING.md#writing-tests).
 
 ## A red main
 
