@@ -675,6 +675,18 @@ impl RunLock {
         file.sync_all()
     }
 
+    /// The text of the held lock file, read through the held handle. While the lock is held,
+    /// Windows refuses a read through any other handle.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        use std::io::Seek;
+        let mut file = self.file.file();
+        let mut text = String::new();
+        file.seek(io::SeekFrom::Start(0)).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
     fn refuse_archiving(&self, dir: &Path) -> Result<(), Refusal> {
         use std::io::Seek;
         let mut file = self.file.file();

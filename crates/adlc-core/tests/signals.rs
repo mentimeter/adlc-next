@@ -3151,8 +3151,11 @@ fn test_first_brief_names_the_core_copy_of_the_premortem_items() {
     let kept = adlc_core::state::run_dir(&repo.common_dir, &id).join("premortem.json");
     // The brief names the file that the core keeps, and says that it is the core's copy.
     assert!(kept.is_file(), "{}", kept.display());
+    // The brief shows the path in its text form (contract section 2): `/` below the repository.
+    assert_eq!(repo.common_dir.file_name().unwrap(), ".git");
+    let shown = support::run_file_text(repo.common_dir.parent().unwrap(), &id, "premortem.json");
     assert!(
-        brief.contains(&format!("If the core's copy `{}` exists", kept.display())),
+        brief.contains(&format!("If the core's copy `{shown}` exists")),
         "{brief}"
     );
 }

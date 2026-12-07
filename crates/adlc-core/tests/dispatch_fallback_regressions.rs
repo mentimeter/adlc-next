@@ -145,6 +145,10 @@ fn dispatch_timeout_does_not_poison_longer_discovery() {
             while !stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // On Windows an accepted socket inherits the listener's non-blocking
+                        // mode. A read before the request arrives then ends at once, and the
+                        // close with the request unread aborts the client's connection.
+                        stream.set_nonblocking(false).unwrap();
                         let mut reader = BufReader::new(stream.try_clone().unwrap());
                         loop {
                             let mut line = String::new();

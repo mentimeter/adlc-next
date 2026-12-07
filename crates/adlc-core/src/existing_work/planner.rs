@@ -234,9 +234,11 @@ mod tests {
                 if words > MAX_BRIEF_WORDS {
                     failures.push(format!("{case}: {words} words exceeds {MAX_BRIEF_WORDS}"));
                 }
-                for path in [state_dir.join("issue.md"), state_dir.join("request.txt")] {
-                    if !brief.contains(&format!("`{}`", path.display())) {
-                        failures.push(format!("{case}: missing {}", path.display()));
+                // Run files read with `/` below the repository (contract section 2).
+                for name in ["issue.md", "request.txt"] {
+                    let path = format!("{}/{name}", state_dir.display());
+                    if !brief.contains(&format!("`{path}`")) {
+                        failures.push(format!("{case}: missing {path}"));
                     }
                 }
                 if !brief.contains("## Outside states") {
