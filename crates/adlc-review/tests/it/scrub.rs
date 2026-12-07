@@ -82,6 +82,7 @@ fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment()
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 
@@ -378,6 +379,7 @@ fn every_credential_value_in_the_environment_is_scrubbed() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
 }
 

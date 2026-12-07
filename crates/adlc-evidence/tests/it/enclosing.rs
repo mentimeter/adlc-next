@@ -147,6 +147,7 @@ fn check(name: &str, top: &Path, cwd: &Path, bin: &Path, root: &Path, only: bool
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(!bin.join("planted-used").exists());
 }
 

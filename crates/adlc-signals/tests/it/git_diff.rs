@@ -108,6 +108,7 @@ fn flagged_crlf_checkout_matches_person_autocrlf() {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            adlc_conformance::test_env::assert_ran_one_test(&output);
         }
     }
 }
@@ -1083,6 +1084,7 @@ fn builtin_attributes_cannot_hide_raw_worktree_bytes() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         return;
     }
     for attributes in [".git/info/attributes", ".gitattributes"] {

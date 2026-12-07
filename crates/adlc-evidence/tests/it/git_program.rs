@@ -90,6 +90,7 @@ fn git_resolution_skips_checkout_and_relative_path_entries() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
 }
 
 #[test]
@@ -123,6 +124,7 @@ fn missing_git_names_install_or_path_action() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
 }
 
 #[test]
@@ -179,6 +181,7 @@ fn clone_reads_pass_canonical_safe_directory() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
 }
 
 #[cfg(unix)]
@@ -216,6 +219,7 @@ fn reexec(name: &str, top: &std::path::Path, cwd: &std::path::Path, path: &std::
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
 }
 
 fn child_repo(name: &str) -> Option<std::path::PathBuf> {

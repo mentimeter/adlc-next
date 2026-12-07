@@ -1215,6 +1215,7 @@ fn verify_reads_each_statement_object_once() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
 }
 
@@ -2984,6 +2985,7 @@ fn failed_verbatim_patch_id_names_git_upgrade() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
 }
 
@@ -3046,6 +3048,7 @@ fn other_verbatim_patch_id_failure_names_generic_next_action() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
 }
 
@@ -3339,6 +3342,7 @@ fn frozen_history_uses_one_diff_tree_call() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
     assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed;"));
     let events: Vec<serde_json::Value> = std::fs::read_to_string(trace)
         .unwrap()

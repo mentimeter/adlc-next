@@ -156,6 +156,7 @@ fn token_is_absent_from_stdout_stderr_and_log() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     for bytes in [
         output.stdout,
         output.stderr,
@@ -205,6 +206,7 @@ fn token_is_not_in_curl_argv() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
 }
 #[test]
 fn github_rejects_unsafe_transport_and_repository() {

@@ -89,6 +89,7 @@ fn run_with(
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
     let stdout = String::from_utf8(out.stdout).unwrap();
     let result = stdout
         .lines()

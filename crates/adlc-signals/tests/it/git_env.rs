@@ -59,6 +59,7 @@ fn diff_from_linked_worktree_skips_git_in_main_worktree() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(!bin.join("planted-used").exists());
 }
 
@@ -176,7 +177,7 @@ fn inherited_git_environment_does_not_redirect_diff() {
             }
         }
         let output = child.output().unwrap();
-        if !output.status.success() {
+        if !adlc_conformance::test_env::ran_one_test(&output) {
             failures.push(format!(
                 "{kind}: {}\n{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -253,6 +254,7 @@ fn system_autocrlf_checkout_is_clean() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
 }
 
 #[cfg(unix)]
@@ -333,6 +335,7 @@ fn filter_configuration_is_scanned_once_per_diff() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert_eq!(std::fs::read(scans).unwrap().len(), 1);
     assert_eq!(std::fs::read(hashes).unwrap().len(), 1);
 }

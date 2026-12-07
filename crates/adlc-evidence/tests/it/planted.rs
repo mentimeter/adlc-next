@@ -28,6 +28,7 @@ fn reexec(name: &str, repo: &Path, cwd: &Path, path: &std::ffi::OsStr) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&out);
 }
 
 #[test]

@@ -39,6 +39,7 @@ fn unicode_escaped_known_secret_is_not_stored() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         return;
     }
     let escaped: String = secret
@@ -128,6 +129,7 @@ fn escaped_known_secret_is_not_stored_by_close() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
         return;
     }
     let repo = Repo::new();

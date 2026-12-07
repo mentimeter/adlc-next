@@ -180,7 +180,7 @@ fn push_is_atomic() {
 #[cfg(unix)]
 #[test]
 fn not_run_pushes_once() {
-    if trace_publication("not_run_pushes_once") {
+    if trace_publication("clean_publication::not_run_pushes_once") {
         return;
     }
     let repo = Repo::new();

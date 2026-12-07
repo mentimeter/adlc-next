@@ -316,6 +316,7 @@ fn publication_path_omits_group_writable_folders() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(!marker.exists());
 }
 
@@ -550,6 +551,7 @@ fn publication_ignores_planted_git_and_ssh_on_path() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(!repo.0.join("planted-program-ran").exists());
 }
 
@@ -590,6 +592,7 @@ fn publish_refuses_remote_helper_vcs() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(!marker.exists());
 }
 
@@ -752,6 +755,7 @@ fn publish_allows_global_program_keys() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     assert!(!marker.exists());
 }
 
