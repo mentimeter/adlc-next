@@ -704,7 +704,14 @@ fn worktrees_share_one_repo_and_open_the_recorded_root() {
         .unwrap();
     assert!(top.status.success(), "{top:?}");
     let top = String::from_utf8(top.stdout).unwrap();
-    assert_eq!(folder.as_os_str(), top.trim_end_matches(['\r', '\n']));
+    let top = top.trim_end_matches(['\r', '\n']);
+    // Git for Windows prints `/`; the dashboard shows the folder in the native spelling.
+    let top = if cfg!(windows) {
+        top.replace('/', "\\")
+    } else {
+        top.to_owned()
+    };
+    assert_eq!(folder.as_os_str(), top.as_str());
     assert_eq!(folder.canonicalize().unwrap(), worktree);
     let open = row.open.as_ref().unwrap();
     assert_eq!(open.command, ["opencode", "--session", "root"]);

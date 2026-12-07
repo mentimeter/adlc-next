@@ -264,7 +264,10 @@ fn request_intent_asks_no_question() {
     assert!(intent.contains("> Request (the person's own words):\n> Remove a synthetic check"));
     assert!(!brief.contains("please"), "{brief}");
     assert!(
-        brief.contains(&format!("`{}`", f.dir(&run).join("request.txt").display())),
+        brief.contains(&format!(
+            "`{}`",
+            support::run_file_text(&f.repo, &run, "request.txt")
+        )),
         "{brief}"
     );
     assert!(!brief.contains("Remove a synthetic check"), "{brief}");
@@ -505,7 +508,10 @@ fn long_request_brief_names_request_file_not_author_context() {
         "{brief}"
     );
     assert!(
-        brief.contains(&format!("`{}`", f.dir(&run).join("request.txt").display())),
+        brief.contains(&format!(
+            "`{}`",
+            support::run_file_text(&f.repo, &run, "request.txt")
+        )),
         "{brief}"
     );
     assert!(!brief.contains("Also remove"), "{brief}");

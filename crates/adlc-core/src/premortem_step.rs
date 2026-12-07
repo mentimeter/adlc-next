@@ -576,7 +576,7 @@ pub fn require_cover(
     let path = cover_path(run);
     let next = format!(
         "Write {path} with one entry for each item of `{}`, in order: {{\"schema\":\"{COVER_SCHEMA}\",\"items\":[{{\"item\":1,\"status\":\"covered\",\"by\":\"<the test or spec change that covers it>\"}},{{\"item\":2,\"status\":\"dismissed\",\"reason\":\"<why it needs none>\"}}]}}. Commit it with `git add -- {path}` and then `git commit -m \"Premortem cover\" -- {path}`, each run from the repository root, then call done.",
-        state_dir.join(ITEMS_FILE).display()
+        crate::path_text::run_path(&state_dir.join(ITEMS_FILE)).display()
     );
     let record = match read_cover(&top.join(&path)) {
         Ok(Some(record)) => record,

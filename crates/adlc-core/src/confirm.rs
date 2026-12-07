@@ -2633,8 +2633,17 @@ mod archive_move_tests {
         (common, source, target, destination)
     }
 
+    /// The text of the lock file of `dir` when no lock is held. Windows refuses this read while a
+    /// lock is held; use [`held_text`] then.
     fn lock_text(dir: &Path) -> String {
         std::fs::read_to_string(dir.join("state.lock")).unwrap()
+    }
+
+    /// The text of the held lock file, which must be the lock file of `dir`.
+    fn held_text(lock: &state::RunLock, dir: &Path) -> String {
+        lock.verify_archive(dir)
+            .expect("the held lock is the lock file of the folder");
+        lock.text()
     }
 
     #[test]
@@ -2646,13 +2655,25 @@ mod archive_move_tests {
     fn a_held_move_keeps_the_lock_and_leaves_no_mark() {
         let (_scratch, source, _, destination) = run_folder("archive-move-held");
         let lock = state::archive_lock(&source).unwrap();
-        let lock = move_run_folder(lock, &source, &destination, false).unwrap_or_else(|_| {
-            panic!("the move must succeed");
-        });
-        assert!(!source.exists());
-        assert!(destination.join("state.json").exists());
-        assert_eq!(lock_text(&destination), "");
-        drop(lock);
+        match move_run_folder(lock, &source, &destination, false) {
+            Ok(lock) if !cfg!(windows) => {
+                assert!(!source.exists());
+                assert!(destination.join("state.json").exists());
+                assert_eq!(held_text(&lock, &destination), "");
+                drop(lock);
+            }
+            // Windows refuses to move a folder while its lock file is open, so a held move
+            // fails closed: the folder stays where it is, and nothing marks it.
+            Err(FolderMove::NotMoved(refusal)) if cfg!(windows) => {
+                assert_eq!(refusal.code, "confirmation-io");
+                assert!(source.join("state.json").exists());
+                assert!(!destination.exists());
+                assert_eq!(lock_text(&source), "");
+                drop(state::lock(&source).unwrap());
+            }
+            Ok(_) => panic!("Windows must refuse a held move"),
+            Err(_) => panic!("the move must succeed"),
+        }
     }
 
     #[test]
@@ -2664,7 +2685,7 @@ mod archive_move_tests {
         });
         assert!(!source.exists());
         assert!(destination.join("state.json").exists());
-        assert_eq!(lock_text(&destination), "");
+        assert_eq!(held_text(&lock, &destination), "");
         let busy = state::try_lock(&destination)
             .err()
             .expect("the archive holds the lock");
@@ -2736,7 +2757,7 @@ mod archive_move_tests {
             panic!("the released move must succeed on Windows");
         });
         assert!(!source.exists());
-        assert_eq!(lock_text(&destination), "");
+        assert_eq!(held_text(&lock, &destination), "");
         drop(lock);
     }
 }

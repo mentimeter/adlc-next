@@ -13,6 +13,13 @@ pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this ste
 use std::path::PathBuf;
 use std::process::Command;
 
+/// The text that agent text shows for `file` in the run folder of `run`, when the Git common
+/// folder is `<repo>/.git` (contract section 2, paths in text): `repo` in platform form, then
+/// `/.git/adlc-next/runs/<run>/<file>`. On platforms whose separator is `/`, this is the path.
+pub fn run_file_text(repo: &std::path::Path, run: &str, file: &str) -> String {
+    format!("{}/.git/adlc-next/runs/{run}/{file}", repo.display())
+}
+
 /// Tools the core finds through its trusted lookup. That lookup skips every PATH folder
 /// inside a checkout, including Cargo's target folder, so a fake one there never runs.
 pub const TRUSTED_TOOLS: [&str; 4] = ["git", "gh", "curl", "ssh-keygen"];
