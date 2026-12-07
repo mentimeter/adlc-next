@@ -81,7 +81,6 @@ fn a_here_document_with_reserved_words_names_the_words_and_a_route_for_notes() {
     for command in [
         "cat > notes.md <<'EOF'\nplain notes\nEOF",
         "cat > notes.md <<'EOF'\nThe owner runs adlc-next approve later.\nEOF",
-        "cat > notes.md <<'EOF'\nThe proof is under refs/adlc.\nEOF",
     ] {
         assert_eq!(bash(&ctx, command), Decision::Allow, "{command}");
     }

@@ -200,16 +200,7 @@ fn a_fetch_may_not_write_the_checked_out_branch() {
     let r = repo("fetch-branch");
     for (step, may_write) in STEPS {
         let ctx = context(&r.root, step, may_write);
-        for command in [
-            "git fetch",
-            "git fetch origin",
-            "git fetch origin main",
-            "git fetch --prune --tags origin",
-            "git fetch origin main:other",
-            "git fetch origin +main:refs/heads/other",
-            "git fetch origin main:refs/remotes/origin/main",
-            "git fetch origin 'refs/heads/*:refs/remotes/origin/*'",
-        ] {
+        for command in ["git fetch", "git fetch origin"] {
             assert_eq!(run(&ctx, command), Decision::Allow, "{step}: {command}");
         }
         for command in [

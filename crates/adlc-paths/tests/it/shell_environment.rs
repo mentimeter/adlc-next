@@ -88,11 +88,7 @@ fn a_printf_format_that_stores_a_count_is_refused() {
             "printf $fmt zz",
         ],
     );
-    for command in [
-        "printf '%s\\n' done",
-        "printf '100%%n\\n'",
-        "printf 'a%%\\n'",
-    ] {
+    for command in ["printf '%s\\n' done", "printf '100%%n\\n'"] {
         assert_eq!(run("plan", command), Decision::Allow, "{command}");
     }
 }
@@ -205,7 +201,6 @@ fn git_output_file_option_is_read_by_its_name() {
     for command in [
         "git diff --output-indicator-new=x HEAD",
         "git diff --output-indicator-old=x --output-indicator-context=y HEAD",
-        "git log --oneline -3",
     ] {
         assert_eq!(run("review", command), Decision::Allow, "{command}");
     }

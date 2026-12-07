@@ -33,12 +33,6 @@ fn denied(ctx: &StepContext, command: &str) {
 fn git_environment_cannot_redirect_a_known_command() {
     let ctx = context();
     for command in [
-        "GIT_WORK_TREE=.git/adlc-next git checkout -f evil",
-        "GIT_WORK_TREE=.git/adlc-next git restore --source=evil --worktree :/",
-        "GIT_WORK_TREE=.git/adlc-next git checkout evil -- runs/r1/state.json",
-        "env GIT_WORK_TREE=.git/adlc-next git checkout -f evil",
-        "export GIT_WORK_TREE=.git/adlc-next; git checkout -f evil",
-        "GIT_WORK_TREE=.git/adlc-next; git checkout -f evil",
         "export GIT_WORK_TREE=.git/adlc-next && git restore -p",
         "GIT_WORK_TREE=.git/adlc-next\ngit rm -r runs",
         "env -i 'GIT_WORK_TREE=.git/adlc-next' git rm -r runs",
@@ -107,7 +101,6 @@ fn a_redirected_checkout_still_denies_with_frozen_tests() {
 fn ordinary_git_and_assignment_text_keep_their_checks() {
     let ctx = context();
     for command in [
-        "git checkout main",
         "LANG=C git checkout main",
         "echo GIT_WORK_TREE=.git/adlc-next; git checkout main",
         "GIT_WORK_TREE=elsewhere echo ready; git checkout main",

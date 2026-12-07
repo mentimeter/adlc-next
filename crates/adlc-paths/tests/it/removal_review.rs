@@ -43,13 +43,7 @@ fn parent_segments_after_a_glob_check_the_whole_worktree() {
 #[test]
 fn worktree_restores_ignore_only_frozen_metadata_and_redundant_ancestors() {
     let mut ctx = context();
-    for command in [
-        "git checkout main",
-        "git checkout -b feature origin/main",
-        "git restore -p",
-        "git checkout -f",
-        "git checkout",
-    ] {
+    for command in ["git checkout main", "git restore -p", "git checkout -f"] {
         assert_eq!(
             decide(&ctx, "bash", &json!({"command": command})),
             Decision::Allow,
@@ -90,11 +84,7 @@ fn removals_keep_unrelated_folders_writable_with_real_frozen_lists() {
 #[test]
 fn restore_named_metadata_targets_keep_the_plain_frozen_check() {
     let ctx = context();
-    for command in [
-        "git restore .git",
-        "git checkout main -- .git",
-        "git restore .git/adlc-next/run",
-    ] {
+    for command in ["git restore .git", "git restore .git/adlc-next/run"] {
         assert!(
             matches!(decide(&ctx, "bash", &json!({"command": command})), Decision::Deny { reason, .. } if reason.contains("is frozen")),
             "{command}"

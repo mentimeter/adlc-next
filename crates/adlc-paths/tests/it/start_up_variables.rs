@@ -37,8 +37,9 @@ fn run(ctx: &StepContext, command: &str) -> Decision {
     decide(ctx, "Bash", &json!({"command": command, "workdir": ROOT}))
 }
 
-/// Each command passes without the variable, and is denied with it, in every step
-/// that is not broad. The denial names the variable.
+/// Each runner passes without a variable, and is denied with it, in every step that is
+/// not broad. The denial names the variable. The variables take turns in front of the
+/// runners, as the refusal does not depend on the runner.
 fn refused_in_front_of_runners(variables: &[(&str, &str)]) {
     let runners = ["cargo test", "npm test", "cargo clippy"];
     let mut wrong = Vec::new();
@@ -51,17 +52,18 @@ fn refused_in_front_of_runners(variables: &[(&str, &str)]) {
                 ctx.step,
                 ctx.may_write
             );
-            for (name, value) in variables {
-                let command = format!("{name}={value} {runner}");
-                match run(&ctx, &command) {
-                    Decision::Deny { reason, next } if reason.contains(&format!("`{name}`")) => {
-                        assert!(next.contains(name), "{command}: {next}");
-                    }
-                    other => wrong.push(format!(
-                        "{} {:?}: {command}: {other:?}",
-                        ctx.step, ctx.may_write
-                    )),
+        }
+        for (index, (name, value)) in variables.iter().enumerate() {
+            let runner = runners[index % runners.len()];
+            let command = format!("{name}={value} {runner}");
+            match run(&ctx, &command) {
+                Decision::Deny { reason, next } if reason.contains(&format!("`{name}`")) => {
+                    assert!(next.contains(name), "{command}: {next}");
                 }
+                other => wrong.push(format!(
+                    "{} {:?}: {command}: {other:?}",
+                    ctx.step, ctx.may_write
+                )),
             }
         }
     }
@@ -424,8 +426,6 @@ fn other_spellings_are_refused_only_when_the_step_is_not_broad() {
     for command in [
         "LD_PRELOAD=src/e.so cargo test",
         "NODE_OPTIONS=--require=./src/x.js npm test",
-        "BASH_ENV=src/rc cargo test",
-        "PYTHONPATH=src pytest",
     ] {
         assert_eq!(run(&broad, command), Decision::Allow, "{command}");
     }

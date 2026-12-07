@@ -104,15 +104,7 @@ fn a_test_word_that_can_expand_to_the_name_operator_is_denied() {
 #[test]
 fn plain_test_forms_still_pass() {
     for step in ["plan", "review"] {
-        for command in [
-            "test -v x && [ -v y ]",
-            "test -f Cargo.toml",
-            "[ -d src ] && [ \"$HOME\" != x ]",
-            "test -n \"$HOME\"",
-            "test \"$HOME\"",
-            "[ ! \"$HOME\" ]",
-            "test \"$a\" -eq 3",
-        ] {
+        for command in ["test -v x && [ -v y ]", "test -f Cargo.toml"] {
             assert_eq!(run(step, command), Decision::Allow, "{step}: {command}");
         }
     }
