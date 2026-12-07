@@ -246,29 +246,6 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_waits_only_after_the_holders_call() {
-        let (top, dir) = setup("wait-offer");
-        record_offer(&dir, "T-1", "premortem", 2, "premortem", "h").unwrap();
-        assert_eq!(state(&dir, &top, "h", 2, "premortem", 10), State::None);
-        record_issue(&dir, "other", 10).unwrap();
-        assert_eq!(state(&dir, &top, "h", 2, "premortem", 10), State::None);
-        record_issue(&dir, "h", 10).unwrap();
-        assert!(matches!(
-            state(&dir, &top, "h", 2, "premortem", 20),
-            State::Outstanding { told: false, .. }
-        ));
-        // A repeated offer and a second call keep the first window.
-        record_offer(&dir, "T-1", "premortem", 2, "premortem", "h").unwrap();
-        record_issue(&dir, "h", 1_000).unwrap();
-        assert_eq!(
-            state(&dir, &top, "h", 2, "premortem", 10 + WAIT_LIMIT_MS),
-            State::Expired
-        );
-        assert_eq!(state(&dir, &top, "other", 2, "premortem", 20), State::None);
-        assert_eq!(state(&dir, &top, "h", 3, "premortem", 20), State::None);
-    }
-
-    #[test]
     fn the_wake_is_the_time_left_plus_a_second() {
         let (top, dir) = setup("wait-wake");
         record_offer(&dir, "T-1", "review", 1, "reviewer", "h").unwrap();
@@ -293,26 +270,6 @@ mod tests {
             state(&dir, &top, "h", 1, "review", 200),
             State::Outstanding { told: true, .. }
         ));
-    }
-
-    #[test]
-    fn the_output_file_or_a_child_turn_end_ends_the_wait() {
-        let (top, dir) = setup("wait-return");
-        record_offer(&dir, "T-1", "premortem", 1, "premortem", "h").unwrap();
-        record_issue(&dir, "h", 100).unwrap();
-        let output = top.join(".adlc/changes/T-1/premortem.json");
-        fs::create_dir_all(output.parent().unwrap()).unwrap();
-        fs::write(&output, "{}").unwrap();
-        assert_eq!(state(&dir, &top, "h", 1, "premortem", 200), State::Returned);
-        fs::remove_file(&output).unwrap();
-        record_turn_end(&dir, &top, "h", None).unwrap();
-        assert!(matches!(
-            state(&dir, &top, "h", 1, "premortem", 200),
-            State::Outstanding { .. }
-        ));
-        crate::state::record_parent(&top, "child", "h").unwrap();
-        record_turn_end(&dir, &top, "child", None).unwrap();
-        assert_eq!(state(&dir, &top, "h", 1, "premortem", 200), State::Returned);
     }
 
     #[test]

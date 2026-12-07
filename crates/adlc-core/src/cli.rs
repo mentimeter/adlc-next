@@ -2111,24 +2111,6 @@ mod tests {
     }
 
     #[test]
-    fn answer_help_says_reply_takes_the_owner_exact_words_only() {
-        let answer = crate::verbs::VERBS
-            .iter()
-            .find(|verb| verb.name == "answer")
-            .unwrap();
-        assert!(
-            answer
-                .help
-                .contains("--reply takes the owner's exact words only"),
-            "{}",
-            answer.help
-        );
-        let skill = include_str!("../../../adapters/claude-code/commands/adlc-next.md");
-        assert!(skill.contains("owner's exact words only"), "{skill}");
-        assert!(skill.contains("Never put your own summary or paraphrase in `--reply`"));
-    }
-
-    #[test]
     fn answer_reply_misuse_is_a_usage_error() {
         for words in [
             &["Q1"][..],

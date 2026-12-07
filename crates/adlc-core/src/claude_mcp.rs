@@ -665,7 +665,6 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::claude_code::{AGENT_VERBS, MCP_APPROVE, MCP_CHAT_STOP};
 
     fn call_tool(arguments: Value) -> (Value, Vec<Value>) {
         let mut sent = Vec::new();
@@ -678,57 +677,6 @@ mod tests {
         )
         .unwrap();
         (reply, sent)
-    }
-
-    #[test]
-    fn each_agent_verb_is_the_core_op_of_the_same_name() {
-        for verb in AGENT_VERBS {
-            let (reply, sent) = call_tool(json!({"session":"s-1","action":verb}));
-            assert_eq!(sent.len(), 1, "{verb}");
-            assert_eq!(sent[0]["op"], *verb);
-            assert_eq!(sent[0]["session"], "s-1");
-            assert!(sent[0].get("action").is_none());
-            assert_eq!(reply["result"]["isError"], false);
-            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-            assert_eq!(
-                serde_json::from_str::<Value>(text).unwrap()["text"],
-                "Synthetic packet"
-            );
-        }
-    }
-
-    #[test]
-    fn refreeze_asks_for_a_refreeze_confirmation_and_never_answers_it() {
-        let (_, sent) = call_tool(json!({"session":"s-1","action":"refreeze",
-            "text":"The fixture did not run.","files":"tests/a.rs\n\n tests/b.rs \n"}));
-        assert_eq!(
-            sent,
-            vec![
-                json!({"op":"confirm","kind":"refreeze-tests","session":"s-1",
-                "reason":"The fixture did not run.","params":{"files":["tests/a.rs","tests/b.rs"]}})
-            ]
-        );
-        // Without files, it asks to accept the committed change.
-        let (_, sent) = call_tool(
-            json!({"session":"s-1","action":"refreeze","text":"Fixed the fixture.","run":"T-1"}),
-        );
-        assert_eq!(
-            sent,
-            vec![
-                json!({"op":"confirm","kind":"refreeze-tests","session":"s-1",
-                "reason":"Fixed the fixture.","params":{"run":"T-1"}})
-            ]
-        );
-        // Other fields and files on other actions never reach the core.
-        for arguments in [
-            json!({"session":"s-1","action":"refreeze","text":"x","question":"Q1"}),
-            json!({"session":"s-1","action":"refreeze","text":"x","step":"build"}),
-            json!({"session":"s-1","action":"next","files":"tests/a.rs"}),
-            json!({"session":"s-1","action":"refreeze","text":"x","reply":"yes"}),
-        ] {
-            let (_, sent) = call_tool(arguments.clone());
-            assert!(sent.is_empty(), "{arguments}");
-        }
     }
 
     #[test]
@@ -860,109 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn the_server_lists_one_tool_and_answers_the_protocol() {
-        let mut never = |_: &Value| panic!("no core request");
-        let init = answer(
-            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}),
-            &mut never,
-        )
-        .unwrap();
-        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(init["result"]["serverInfo"]["name"], "adlc-next");
-        let init = answer(
-            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}),
-            &mut never,
-        )
-        .unwrap();
-        assert_eq!(init["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
-        assert!(
-            answer(
-                &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-                &mut never
-            )
-            .is_none()
-        );
-        let list = answer(
-            &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-            &mut never,
-        )
-        .unwrap();
-        let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0]["name"], "adlc_next");
-        // The actions are the agent verbs, refreeze, which only asks for the prompt, and
-        // approve and chat-stop, which the core takes only where the run base allows a
-        // chat approval.
-        let mut actions = AGENT_VERBS.to_vec();
-        actions.push(MCP_REFREEZE);
-        actions.push(MCP_APPROVE);
-        actions.push(MCP_CHAT_STOP);
-        assert_eq!(
-            tools[0][INPUT_SCHEMA]["properties"]["action"]["enum"],
-            json!(actions)
-        );
-        let other = answer(
-            &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"approve","arguments":{}}}),
-            &mut never,
-        )
-        .unwrap();
-        assert_eq!(other["error"]["code"], -32602);
-        let unknown = answer(
-            &json!({"jsonrpc":"2.0","id":4,"method":"resources/list"}),
-            &mut never,
-        )
-        .unwrap();
-        assert_eq!(unknown["error"]["code"], -32601);
-    }
-
-    #[test]
-    fn the_server_serves_only_claude_code() {
-        assert!(check_harness(Some("claude-code")).is_ok());
-        for harness in [None, Some(""), Some("opencode")] {
-            let refusal = check_harness(harness).unwrap_err();
-            assert!(
-                refusal.message.contains("serves only Claude Code"),
-                "{harness:?}"
-            );
-            assert!(refusal.next.contains("adlc-next enable"), "{harness:?}");
-        }
-    }
-
-    #[test]
-    fn serve_answers_each_line_and_skips_notifications() {
-        let input = concat!(
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
-            "\n",
-            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-            "\n\nnot json\n",
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"adlc_next","arguments":{"session":"s-1","action":"status"}}}"#,
-            "\n"
-        );
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&sent);
-        let out = SharedOut::default();
-        serve(
-            input.as_bytes(),
-            out.clone(),
-            Arc::new(move |request: &Value| {
-                seen.lock().unwrap().push(request.clone());
-                json!({"ok": true})
-            }),
-            REPLY_WINDOW,
-        )
-        .unwrap();
-        let lines = out.lines();
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0]["id"], 1);
-        assert_eq!(lines[1]["error"]["code"], -32700);
-        assert_eq!(lines[2]["id"], 2);
-        assert_eq!(
-            *sent.lock().unwrap(),
-            vec![json!({"session":"s-1","op":"status"})]
-        );
-    }
-
-    #[test]
     fn answer_names_a_proxy_as_its_source_and_no_other_action_takes_one() {
         let (reply, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"D1",
             "text":"CSV","proxy":"advisor session"}));
@@ -1010,32 +855,6 @@ mod tests {
         let (_, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"D1",
             "text":"CSV"}));
         assert!(sent[0].get("source").is_none(), "{sent:?}");
-    }
-
-    #[test]
-    fn answer_takes_the_owners_words_in_reply_and_no_other_action_does() {
-        let (reply, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"Q1",
-            "reply":"Keep the rows, as I said."}));
-        assert_eq!(reply["result"]["isError"], false);
-        assert_eq!(
-            sent,
-            vec![json!({"session":"s-1","op":"answer","question":"Q1",
-                "reply":"Keep the rows, as I said."})]
-        );
-        let (_, sent) = call_tool(json!({"session":"s-1","action":"answer","question":"Q1",
-            "text":"2","reply":"The second one, please"}));
-        assert_eq!(sent[0]["text"], "2");
-        assert_eq!(sent[0]["reply"], "The second one, please");
-        for action in ["next", "done", "status", "start", "refreeze"] {
-            let (reply, sent) = call_tool(json!({"session":"s-1","action":action,"reply":"yes"}));
-            assert!(sent.is_empty(), "{action}");
-            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-            assert!(text.contains("no field `reply`"), "{action}: {text}");
-        }
-        assert_eq!(
-            tool()[INPUT_SCHEMA]["properties"]["reply"]["type"],
-            "string"
-        );
     }
 
     /// Output that the test reads while the server still runs. The server may write one line

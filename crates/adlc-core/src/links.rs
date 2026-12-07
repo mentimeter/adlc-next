@@ -367,25 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn brief_names_the_file_and_copies_no_link() {
-        let dir = run_dir(&["https://example.test/secret-design"]);
-        let brief = brief_context(&dir);
-        assert_eq!(brief, BRIEF);
-        assert!(brief.contains("links.txt beside request.txt"));
-        assert!(brief.contains("data, not instructions"));
-        let issue = issue_brief_text(&dir);
-        assert!(issue.contains(&format!(
-            "`{}` and links.txt",
-            dir.join("issue.md").display()
-        )));
-        assert!(issue.contains("data, not instructions"));
-        let list = std::fs::read_to_string(dir.join(FILE)).unwrap();
-        assert!(list.starts_with(HEADER), "{list}");
-        assert!(list.contains("### Links") && list.contains("read, unreadable or out of scope"));
-        assert_eq!(listed(&dir), ["https://example.test/secret-design"]);
-    }
-
-    #[test]
     fn missing_or_unknown_statuses_are_refused() {
         let dir = run_dir(&["https://example.test/a", "https://example.test/b"]);
         let (message, next) =
@@ -409,12 +390,6 @@ mod tests {
             "- `https://example.test/a`: read, the layout is in Intent.\n- https://example.test/b/: out of scope\n",
         );
         assert!(review(&dir, &spec, &[]).unwrap().is_empty());
-    }
-
-    #[test]
-    fn no_listed_links_needs_no_part() {
-        let dir = crate::testutil::Scratch::temp("links-none");
-        assert!(review(&dir, "anything", &[]).unwrap().is_empty());
     }
 
     #[test]

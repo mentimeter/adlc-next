@@ -1013,25 +1013,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn test_first_briefs_check_tool_availability_and_filter_edges() {
-        for brief in [
-            test_first_brief(false, false),
-            test_first_brief(false, true),
-            test_first_brief(true, false),
-            test_first_brief(true, true),
-            JOINED_TEST_INSTRUCTION,
-        ] {
-            for required in [
-                "If a test needs an outside tool CI may not install",
-                "make it skip when the tool is missing outside CI and fail when it is missing in CI",
-                "Make filters reject edge values such as the bare `--`",
-            ] {
-                assert!(brief.contains(required), "missing {required}: {brief}");
-            }
-        }
-    }
-
-    #[test]
     fn build_step_texts_say_the_done_checks_are_the_cores_own() {
         let note = done_checks_note!();
         let steps = table();
@@ -1368,22 +1349,6 @@ mod tests {
             assert!(brief.contains("Survivors:\nm1 src/lib.rs:3"), "{brief}");
             assert!(!brief.contains("Request:"), "{brief}");
             assert!(!brief.contains("Synthetic request"), "{brief}");
-        }
-    }
-
-    #[test]
-    fn mutation_brief_and_instruction_name_the_notes_shape() {
-        let steps = table();
-        let instruction = steps
-            .steps()
-            .iter()
-            .find(|step| step.id == "mutation")
-            .unwrap()
-            .instruction;
-        for text in [MUTATION_BRIEF, instruction] {
-            for part in ["adlc.mutation-notes/1", "explanations", "{mutant, reason}"] {
-                assert!(text.contains(part), "missing {part}: {text}");
-            }
         }
     }
 

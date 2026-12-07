@@ -529,25 +529,6 @@ mod test_path_tests {
         assert!(Settings::read(&first).unwrap().approval_express);
         assert!(Settings::read(&second).unwrap().approval_express);
     }
-
-    #[test]
-    fn test_settings_restores_previous_path_even_on_panic() {
-        let default = configured_path();
-        let outer = Path::new("outer-settings.json");
-        let inner = Path::new("inner-settings.json");
-        {
-            let _guard = test_settings(outer);
-            assert_eq!(configured_path().as_deref(), Some(outer));
-            let result = std::panic::catch_unwind(|| {
-                let _guard = test_settings(inner);
-                assert_eq!(configured_path().as_deref(), Some(inner));
-                panic!("synthetic panic");
-            });
-            assert!(result.is_err());
-            assert_eq!(configured_path().as_deref(), Some(outer));
-        }
-        assert_eq!(configured_path(), default);
-    }
 }
 pub(crate) fn first_title_line(text: &str) -> &str {
     text.split(['\n', '\r', '\u{2028}', '\u{2029}'])

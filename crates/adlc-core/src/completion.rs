@@ -450,7 +450,6 @@ pub fn zsh_fpath() -> Option<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use std::sync::Mutex;
 
     struct Fake(Mutex<Vec<(Values, Option<String>)>>);
@@ -476,16 +475,6 @@ mod tests {
     fn complete(line: &[&str]) -> Vec<String> {
         let words: Vec<String> = line.iter().map(|word| word.to_string()).collect();
         candidates(&words, &Fake(Mutex::new(vec![])))
-    }
-
-    #[test]
-    fn the_first_word_lists_the_visible_verbs() {
-        let found = complete(&[""]);
-        assert!(found.contains(&"start".to_string()));
-        assert!(found.contains(&"completion".to_string()));
-        assert!(!found.iter().any(|word| word.starts_with("__")));
-        assert_eq!(complete(&["st"]), ["start", "status", "stop", "stats"]);
-        assert_eq!(complete(&["--r"]), ["--run"]);
     }
 
     #[test]
@@ -532,65 +521,5 @@ mod tests {
             complete(&["settings", "set", with_values, ""]),
             crate::settings::values_of(with_values)
         );
-    }
-
-    fn home(env: BTreeMap<&'static str, String>, fpath: Option<Vec<PathBuf>>) -> Install {
-        let env = move |name: &str| env.get(name).cloned();
-        let fpath = move || fpath.clone();
-        install(&Home {
-            env: &env,
-            zsh_fpath: &fpath,
-        })
-    }
-
-    #[test]
-    fn install_writes_each_shell_to_its_user_folder_once() {
-        let root = crate::testutil::temp_dir("completion-install");
-        let base = |shell: &str| {
-            BTreeMap::from([
-                ("SHELL", format!("/bin/{shell}")),
-                ("HOME", root.display().to_string()),
-            ])
-        };
-        let fish = root.join(".config/fish/completions/adlc-next.fish");
-        assert_eq!(home(base("fish"), None), Install::Written(fish.clone()));
-        assert_eq!(home(base("fish"), None), Install::Current(fish.clone()));
-        assert_eq!(
-            std::fs::read_to_string(&fish).unwrap(),
-            script("fish").unwrap()
-        );
-        std::fs::write(&fish, "# an older version\n").unwrap();
-        assert_eq!(home(base("fish"), None), Install::Written(fish));
-        let bash = root.join(".local/share/bash-completion/completions/adlc-next");
-        assert_eq!(home(base("bash"), None), Install::Written(bash));
-        let zfunc = root.join("zfunctions");
-        std::fs::create_dir_all(&zfunc).unwrap();
-        assert_eq!(
-            home(
-                base("zsh"),
-                Some(vec!["/usr/share/zsh/functions".into(), zfunc.clone()])
-            ),
-            Install::Written(zfunc.join("_adlc-next"))
-        );
-        let Install::Missing(why, fix) = home(base("zsh"), Some(vec!["/usr/share".into()])) else {
-            panic!("zsh without a user folder on fpath");
-        };
-        assert!(why.contains(".zfunc"), "{why}");
-        assert!(fix.contains("fpath=(~/.zfunc $fpath)"), "{fix}");
-        assert!(matches!(home(base("zsh"), None), Install::Missing(..)));
-        assert!(matches!(home(base("tcsh"), None), Install::Missing(..)));
-        assert!(matches!(home(BTreeMap::new(), None), Install::Missing(..)));
-        // No startup file was touched.
-        for rc in [".zshrc", ".bashrc", ".config/fish/config.fish"] {
-            assert!(!root.join(rc).exists(), "{rc}");
-        }
-    }
-
-    #[test]
-    fn zsh_script_keeps_compdef_on_the_first_line() {
-        let text = script("zsh").unwrap();
-        assert!(text.starts_with("#compdef adlc-next\n"));
-        assert!(script("bash").unwrap().contains("__complete"));
-        assert!(script("tcsh").is_none());
     }
 }

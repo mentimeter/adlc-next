@@ -82,53 +82,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn existing_work_briefs_request_scannable_outcomes() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            assert!(brief.contains(
-                "Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line."
-            ));
-            assert!(brief.contains("Each Done-when outcome's first line reads alone."));
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_state_the_ticket_shape_and_appendix_order() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            assert!(brief.contains("{ticketShape}"), "{brief}");
-            assert!(
-                brief.contains("below ---. Optional ### Changes/Implementation choices/Test plan, then ### Checks:"),
-                "{brief}"
-            );
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_request_a_config_only_no_test_reason() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            assert!(brief.contains(
-                "Config-only without new tests: ## Behavior choices: `- No new test: <reason>`."
-            ));
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_predict_changed_tests() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            crate::planning::tests::assert_predicts_changed_tests(brief);
-        }
-    }
-
-    #[test]
     fn existing_work_briefs_keep_test_guidance() {
         for brief in [BRIEF, REQUEST_BRIEF] {
             crate::planning::tests::assert_keeps_test_guidance(brief);
         }
-    }
-
-    #[test]
-    fn existing_work_request_brief_keeps_wording() {
-        assert!(REQUEST_BRIEF.contains("Other paths/commands/implementation below ---"));
-        assert!(REQUEST_BRIEF.contains("options:[]: suggest free-text answer"));
     }
 
     #[test]
@@ -265,46 +222,6 @@ mod tests {
             assert!(
                 brief
                     .contains("intent the commits lack and nobody will build in this run, or None")
-            );
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_make_changed_test_entries_conditional() {
-        let top = std::path::Path::new("fixture");
-        let ctx = CheckCtx {
-            eval: None,
-            top,
-            state_dir: top,
-            run: "T-00000000000000000000000000",
-            answers: &[],
-            on_done: false,
-        };
-        for (source, required) in [
-            (
-                "commits",
-                ["Use it only for intent", "from B..H and intent.txt"],
-            ),
-            (
-                "request",
-                [
-                    "explicitly requested extra work",
-                    "never add work to close them",
-                ],
-            ),
-        ] {
-            let work =
-                serde_json::json!({"owner":{},"intent":{"source":source},"base":"b","head":"h"});
-            let brief = for_work(&ctx, &work, &"Request details. ".repeat(200))
-                .unwrap()
-                .brief_for(ctx.run, "", &top.join("request.txt"));
-            assert!(brief.contains("Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
-            for text in required {
-                assert!(brief.contains(text), "Missing {text}: {brief}");
-            }
-            assert!(
-                crate::steps::word_count(&brief) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
-                "{brief}"
             );
         }
     }

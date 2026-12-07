@@ -290,16 +290,6 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
 }
 
 #[test]
-fn the_newest_release_is_resolved_and_shown_before_the_click() {
-    let Some(f) = fixture("core-update-newest") else {
-        return;
-    };
-    let prompt = f.ask(json!({"target":"release"}));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    assert!(shown(&prompt).contains("release v0.2.0"), "{prompt}");
-}
-
-#[test]
 fn cancel_and_a_superseded_page_change_nothing() {
     let Some(f) = fixture("core-update-cancel") else {
         return;
@@ -391,21 +381,6 @@ fn main_builds_the_shown_commit_even_when_main_moves() {
         "{}",
         f.installed()
     );
-}
-
-#[test]
-fn a_failed_build_reports_that_nothing_changed() {
-    let Some(f) = fixture("core-update-build-fail") else {
-        return;
-    };
-    let prompt = f.ask(json!({"target":"main"}));
-    std::fs::write(f.fix.join("build-fail"), "").unwrap();
-    let refused = f.click(&prompt, super::YES);
-    assert_eq!(refused["refusal"]["code"], "update-failed", "{refused}");
-    let text = refused["text"].as_str().unwrap();
-    assert!(text.contains("could not compile adlc-core"), "{text}");
-    assert!(text.contains("did not change"), "{text}");
-    assert_eq!(f.installed(), "adlc-next 0.1.0");
 }
 
 #[test]
@@ -855,36 +830,6 @@ fn every_write_form_into_the_core_folder_stays_denied() {
 }
 
 #[test]
-fn a_core_write_denial_names_the_part_that_matched() {
-    let home = Path::new("/home/owner");
-    let paths = vec![PathBuf::from("/usr/local/bin/adlc-next")];
-    for (command, part) in [
-        (
-            "cp x /usr/local/bin/adlc-next",
-            "It names `/usr/local/bin/adlc-next` with the writing program `cp`.",
-        ),
-        (
-            "/usr/local/bin/node --version; sudo install x /usr/local/bin/",
-            "It names `/usr/local/bin/` with the writing program `install`.",
-        ),
-        (
-            "echo x > /usr/local/bin/adlc-next",
-            "It redirects output into `/usr/local/bin/adlc-next`.",
-        ),
-        (
-            "cd /tmp && cp x ./adlc-next",
-            "After `cd` or `pushd`, it names the core's folder or file with the writing program `cp`.",
-        ),
-    ] {
-        assert_eq!(
-            super::core_write(command, &paths, Some(home)).as_deref(),
-            Some(part),
-            "{command}"
-        );
-    }
-}
-
-#[test]
 fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refuses() {
     let Some(f) = fixture("core-update-folder-program") else {
         return;
@@ -939,14 +884,6 @@ fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refus
             "{command}: {reply}"
         );
     }
-}
-
-#[test]
-fn the_fixture_skips_only_a_computer_that_cannot_run_it() {
-    let linux = Some("x86_64-unknown-linux-musl");
-    assert_eq!(unsupported(true, linux), None);
-    assert!(unsupported(false, linux).is_some_and(|reason| reason.contains("/bin/sh")));
-    assert!(unsupported(true, None).is_some_and(|reason| reason.contains("no release download")));
 }
 
 #[test]

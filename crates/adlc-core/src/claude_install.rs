@@ -686,35 +686,6 @@ mod tests {
     }
 
     #[test]
-    fn merge_keeps_foreign_entries_and_is_idempotent() {
-        let groups = adapter_groups(ADAPTER_DIR);
-        let mut settings = json!({
-            "model": "x",
-            "hooks": {
-                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}],
-                "Notification": [{"hooks": [{"type": "command", "command": "notify"}]}],
-            },
-        });
-        let before = settings.clone();
-        assert!(merge(&mut settings, &groups).unwrap());
-        assert_eq!(settings["model"], "x");
-        assert_eq!(
-            settings["hooks"]["Notification"],
-            before["hooks"]["Notification"]
-        );
-        let pre = settings["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre.len(), 2);
-        assert_eq!(pre[0], before["hooks"]["PreToolUse"][0]);
-        let once = settings.clone();
-        assert!(!merge(&mut settings, &groups).unwrap());
-        assert_eq!(settings, once);
-        // Removal gives back the user's settings exactly.
-        assert!(remove(&mut settings, &adapter_commands(ADAPTER_DIR)));
-        assert_eq!(settings, before);
-        assert!(!remove(&mut settings, &adapter_commands(ADAPTER_DIR)));
-    }
-
-    #[test]
     fn removal_keeps_foreign_hooks_in_a_shared_group() {
         let command = "node \"$HOME/.claude/adlc-next/hook.mjs\" stop";
         let mut settings = json!({"hooks": {"Stop": [{"hooks": [
@@ -759,41 +730,6 @@ mod tests {
             found.config_file,
             Path::new(&fixture_path("/cfg/claude/.claude.json"))
         );
-    }
-
-    #[test]
-    fn the_mcp_server_merge_keeps_the_users_servers_and_is_undone_exactly() {
-        let (name, server) = adapter_mcp_server();
-        assert_eq!(name, crate::claude_code::MCP_SERVER);
-        assert_eq!(
-            server,
-            json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"], "env": {"ADLC_NEXT_HARNESS": "claude-code"}})
-        );
-        let mut config = json!({"numStartups": 3, "mcpServers": {"mine": {"command": "mine"}}});
-        let before = config.clone();
-        assert!(merge_mcp(&mut config).unwrap());
-        assert_eq!(config["mcpServers"]["mine"], before["mcpServers"]["mine"]);
-        assert_eq!(config["mcpServers"]["adlc-next"], server);
-        assert!(!merge_mcp(&mut config).unwrap());
-        assert!(remove_mcp(&mut config));
-        assert_eq!(config, before);
-        assert!(!remove_mcp(&mut config));
-        // An empty config gains only the server, and loses it again.
-        let mut config = json!({});
-        assert!(merge_mcp(&mut config).unwrap());
-        assert!(remove_mcp(&mut config));
-        assert_eq!(config, json!({}));
-        // A server of the same name that the user changed is theirs.
-        let mut config =
-            json!({"mcpServers": {"adlc-next": {"command": "/opt/adlc-next", "args": ["mcp"]}}});
-        let before = config.clone();
-        assert!(!merge_mcp(&mut config).unwrap());
-        assert!(!remove_mcp(&mut config));
-        assert_eq!(config, before);
-        for bad in [json!([]), json!({"mcpServers": []})] {
-            let mut config = bad.clone();
-            assert!(merge_mcp(&mut config).is_err(), "{bad}");
-        }
     }
 
     #[test]

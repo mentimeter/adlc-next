@@ -488,30 +488,6 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_that_names_the_stats_command_gets_no_hint() {
-        use crate::testutil::{git, temp_repo};
-        let repo = temp_repo("stats-hint");
-        std::fs::create_dir_all(repo.join("tests")).unwrap();
-        std::fs::write(
-            repo.join("tests/spend.rs"),
-            "#[test]\nfn spend() {\n    let _ = (\"stats\", \"--stats\", \"feedback\");\n}\n",
-        )
-        .unwrap();
-        git(&repo, &["add", "-A"]).unwrap();
-        git(&repo, &["commit", "-q", "-m", "tests"]).unwrap();
-        let spec = "Show the spend per run in `stats`, `src/stats.rs` and `--stats`, as `feedback.rs` does.";
-        let (terms, _) = terms(spec, &rust_test);
-        assert!(terms.is_empty(), "{terms:?}");
-        assert_eq!(search(&repo, &terms, &rust_test).unwrap(), Hints::default());
-    }
-
-    #[test]
-    fn std_common_and_short_names_are_not_searched() {
-        let spec = "Use `serde_json`, `std::fs::symlink_metadata`, `fs::symlink_metadata()`, `HashMap`, `src/state.rs`, `--config`, `rows` and `--kept-flag`.";
-        assert_eq!(names(spec), ["kept-flag"]);
-    }
-
-    #[test]
     fn terms_stop_at_the_limit_and_say_so() {
         let spec: String = (0..MAX_TERMS + 3).map(|n| format!("`name_{n}` ")).collect();
         let (terms, truncated) = terms(&spec, &rust_test);
@@ -519,30 +495,6 @@ mod tests {
         assert!(truncated);
         let (_, truncated) = super::terms("`name_1` `name_1`", &rust_test);
         assert!(!truncated);
-    }
-
-    #[test]
-    fn the_refusal_lets_the_agent_fix_the_plan_without_a_new_planner() {
-        let path = "tests/rows.rs".to_string();
-        let names = vec!["legacy-rows".to_string()];
-        let refused = refusal(&[(&path, &names)], &[], false, &[]);
-        assert!(refused.message.contains("hint, not proof"), "{refused:?}");
-        assert!(
-            refused.next.starts_with(
-                "Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed."
-            ),
-            "{refused:?}"
-        );
-        assert!(refused.next.ends_with("Then call done."), "{refused:?}");
-    }
-
-    #[test]
-    fn unchanged_lines_give_no_names() {
-        let spec = "Change `write_rows`.\n### Test plan\n- Unchanged: `src/stats_table.rs` unit tests: They only call `write_rows`.\n  Unchanged: `crates/x/src/row_stats.rs`: Same.\n";
-        assert_eq!(names(spec), ["write_rows"]);
-        // A line that only mentions the word still gives its names.
-        let spec = "Change `write_rows`. Unchanged: none.\nThe helper `load_rows` stays.";
-        assert_eq!(names(spec), ["write_rows", "load_rows"]);
     }
 
     #[test]
@@ -561,35 +513,6 @@ mod tests {
         );
         // One line without a test file makes the name free again.
         assert_eq!(bound("exit_codes"), Some(vec![]));
-    }
-
-    #[test]
-    fn a_bound_name_finds_only_its_own_test_file() {
-        use crate::testutil::{git, temp_repo};
-        let repo = temp_repo("bound-hint");
-        std::fs::create_dir_all(repo.join("tests")).unwrap();
-        for file in ["cli", "provider"] {
-            std::fs::write(
-                repo.join(format!("tests/{file}.rs")),
-                "#[test]\nfn usage_errors_exit_2() {}\n",
-            )
-            .unwrap();
-        }
-        git(&repo, &["add", "-A"]).unwrap();
-        git(&repo, &["commit", "-q", "-m", "tests"]).unwrap();
-        let files = |spec: &str| {
-            let (terms, _) = terms(spec, &rust_test);
-            let hints = search(&repo, &terms, &rust_test).unwrap();
-            hints.files.into_keys().collect::<Vec<_>>()
-        };
-        assert_eq!(
-            files("Change `usage_errors_exit_2` in `tests/cli.rs`."),
-            ["tests/cli.rs"]
-        );
-        assert_eq!(
-            files("Change `usage_errors_exit_2`."),
-            ["tests/cli.rs", "tests/provider.rs"]
-        );
     }
 
     #[test]

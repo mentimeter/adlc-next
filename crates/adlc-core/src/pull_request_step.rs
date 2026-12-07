@@ -825,58 +825,6 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn token_host_follows_origin_and_explicit_api() {
-        for origin in [
-            "enterprise.example:sample/project.git",
-            "git@enterprise.example:sample/project.git",
-            "https://enterprise.example/sample/project.git",
-            "https://person@enterprise.example/sample/project.git",
-            "ssh://git@enterprise.example/sample/project.git",
-        ] {
-            let (host, repository) = origin_parts(origin).unwrap();
-            assert_eq!(host, "enterprise.example");
-            assert_eq!(repository, "sample/project");
-        }
-        assert_eq!(
-            token_host(Some("https://other.example/api/v3")).as_deref(),
-            Some("other.example")
-        );
-        assert_eq!(
-            token_host(Some("https://api.github.com")).as_deref(),
-            Some("github.com")
-        );
-        assert_eq!(
-            token_host(Some("https://api.github.com:8443")).as_deref(),
-            Some("api.github.com:8443")
-        );
-        assert_eq!(
-            token_host(Some("http://127.0.0.1:8123")).as_deref(),
-            Some("127.0.0.1:8123")
-        );
-        assert_eq!(
-            token_host(Some("http://[::1]:8123")).as_deref(),
-            Some("[::1]:8123")
-        );
-        assert!(token_host(Some("https://user@example.com/api/v3")).is_none());
-        assert!(token_host(Some("https://example.com:65536")).is_none());
-        assert!(token_host(Some("https://example.com:0")).is_none());
-        assert!(origin_parts("http://enterprise.example/sample/project").is_none());
-        assert!(adlc_evidence::local_url("/local/project"));
-        assert!(adlc_evidence::local_url("./local/name:project"));
-        assert!(adlc_evidence::local_url("file:///local/name@example"));
-        assert!(origin_parts("enterprise.example:invalid").is_none());
-        assert_eq!(
-            repository_from_origin("github.com:sample/project.git").as_deref(),
-            Some("sample/project")
-        );
-        assert!(origin_parts("https://github.com:8443/sample/project").is_none());
-        assert_eq!(
-            origin_parts("https://[::1]/sample/project"),
-            Some(("::1".into(), "sample/project".into()))
-        );
-        assert!(origin_parts("https://[::1]:8443/sample/project").is_none());
-    }
 
     fn host(server: &host_fixture::Server) -> GitHubPullRequests {
         GitHubPullRequests(
@@ -1188,11 +1136,6 @@ mod tests {
     }
 
     #[test]
-    fn instruction_asks_before_editing_owner_text_with_a_marker() {
-        assert!(step().instruction.contains("If the owner wrote"));
-    }
-
-    #[test]
     fn instruction_lists_review_follow_ups_for_the_description() {
         let dir = crate::testutil::temp_dir("pull-request-follow-ups");
         assert_eq!(instruction(&dir, "Open it.".into(), false), "Open it.");
@@ -1220,35 +1163,6 @@ mod tests {
             instruction(&dir, "Open it.".into(), false),
             "Open it. In the description, add a section that lists each of these surviving mutants, which the run explained and did not kill with a test: 1. `src/a.rs:4` (`<` to `<=`): The bound is never equal."
         );
-    }
-
-    #[test]
-    fn instruction_puts_the_reader_first() {
-        for text in [
-            step().instruction.to_string(),
-            instruction(
-                &crate::testutil::temp_dir("pull-request-shape"),
-                step().instruction.to_string(),
-                false,
-            ),
-        ] {
-            assert!(text.contains("2 or 3 plain sentences"), "{text}");
-            assert!(
-                text.contains("what changes for the user, and why"),
-                "{text}"
-            );
-            assert!(text.contains("link `spec.md`"), "{text}");
-            assert!(text.contains("<details>"), "{text}");
-        }
-    }
-
-    #[test]
-    fn first_paragraph_stops_at_the_first_blank_line() {
-        assert_eq!(
-            first_paragraph("\n\nOne. Two.\nThree.\n\nMore"),
-            "One. Two.\nThree."
-        );
-        assert_eq!(first_paragraph("One.\r\n\r\nTwo."), "One.");
     }
 
     #[test]

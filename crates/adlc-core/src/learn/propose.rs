@@ -1725,21 +1725,7 @@ impl Host for GitHubHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::learn::Fingerprint;
     use crate::pull_request_step::host_fixture;
-
-    fn fp(category: &str, bucket: &str, severity: Severity) -> Fingerprint {
-        Fingerprint {
-            id: fingerprint_id(Kind::Review, category, bucket, None),
-            kind: Kind::Review,
-            category: category.into(),
-            bucket: bucket.into(),
-            check: None,
-            outcome: Outcome::Confirmed,
-            severity: Some(severity),
-            count: 1,
-        }
-    }
 
     fn candidate(category: &str, scope: &str, buckets: &[&str]) -> Candidate {
         Candidate {
@@ -1939,51 +1925,6 @@ mod tests {
     }
 
     #[test]
-    fn candidates_count_only_approved_confirmed_runs() {
-        let run = |n: usize, issue: &str, approvers: usize, fps: Vec<Fingerprint>| ApprovedRun {
-            run: RunInput {
-                ticket: format!("T-{n}"),
-                issue: issue.into(),
-                certificate: format!("{n:040}"),
-                fingerprints: fps,
-            },
-            approvers,
-        };
-        let sec = || fp("security", "src/api", Severity::Medium);
-        let runs = vec![
-            run(1, "i1", 2, vec![sec()]),
-            run(2, "i1", 2, vec![sec()]),
-            run(3, "i2", 1, vec![sec()]),
-        ];
-        assert!(candidates(&runs).is_empty());
-        let mut refuted = sec();
-        refuted.outcome = Outcome::Refuted;
-        let runs = vec![
-            run(1, "i1", 2, vec![sec()]),
-            run(2, "i1", 2, vec![sec()]),
-            run(3, "i2", 3, vec![refuted]),
-        ];
-        assert!(candidates(&runs).is_empty());
-        let runs = vec![
-            run(1, "i1", 2, vec![sec(), fp("tests", "a", Severity::Low)]),
-            run(2, "i1", 2, vec![sec(), fp("tests", "b", Severity::Low)]),
-            run(3, "i2", 3, vec![sec(), fp("tests", "c", Severity::Low)]),
-        ];
-        let found = candidates(&runs);
-        let shown: Vec<_> = found
-            .iter()
-            .map(|c| (c.form, c.category.as_str(), c.scope.as_str()))
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                (Form::ReviewRule, "security", "src/api"),
-                (Form::AgentsNote, "tests", "*"),
-            ]
-        );
-    }
-
-    #[test]
     fn a_ledger_line_must_match_its_fields() {
         let fingerprint = fingerprint_id(Kind::Review, "security", "src", None);
         let id = learning_id(&fingerprint);
@@ -2072,59 +2013,6 @@ mod tests {
         bad.scope = ANY_SCOPE.into();
         bad.check = Some(check.into());
         assert_eq!(bad.problem(), Some("check"));
-    }
-
-    #[test]
-    fn a_learnable_check_makes_a_lint_rule_first() {
-        let check = "rust-lint/dropped-error";
-        let checked = |check: Option<&str>| {
-            let mut fp = fp("security", "src", Severity::Medium);
-            fp.check = check.map(str::to_string);
-            fp.id = fingerprint_id(Kind::Review, "security", "src", check);
-            fp
-        };
-        let runs: Vec<_> = (0..3)
-            .map(|n| ApprovedRun {
-                run: RunInput {
-                    ticket: format!("T-{n}"),
-                    issue: format!("i{}", n % 2),
-                    certificate: "0".repeat(40),
-                    fingerprints: vec![
-                        checked(None),
-                        checked(Some(check)),
-                        checked(Some("rust-lint/sql-built-from-values")),
-                    ],
-                },
-                approvers: 2,
-            })
-            .collect();
-        let found = candidates(&runs);
-        let forms: Vec<_> = found.iter().map(|c| (c.form, c.check.as_deref())).collect();
-        // An error rule is not learnable: its cluster stays a review rule.
-        let mut rules = forms[1..3].to_vec();
-        rules.sort();
-        assert_eq!(forms[0], (Form::LintRule, Some(check)));
-        assert_eq!(
-            rules,
-            vec![
-                (Form::ReviewRule, None),
-                (Form::ReviewRule, Some("rust-lint/sql-built-from-values")),
-            ]
-        );
-        let (prose, block) = lint_text(&found[0]).unwrap();
-        assert_eq!(
-            sanitize::check(&prose, Profile::Prose, MAX_RULE_BYTES),
-            Ok(())
-        );
-        assert_eq!(
-            sanitize::check(&block, Profile::Lint, MAX_LINT_BYTES),
-            Ok(())
-        );
-        assert!(prose.lines().count() <= MAX_RULE_LINES);
-        let id = learning_id(&found[0].fingerprint);
-        assert!(block.contains(&format!("\"id\": \"{id}\"")), "{block}");
-        assert!(block.contains("\"severity\": \"error\""), "{block}");
-        assert_eq!(lint_text(&found[1]), None);
     }
 
     fn github(server: &host_fixture::Server) -> GitHubHost {

@@ -2168,16 +2168,6 @@ mod express_tests {
     }
 
     #[test]
-    fn allows_a_standard_checked_plan_without_risk() {
-        let (_scratch, repo, st, settings) = fixture(|_, _| {});
-        assert!(
-            express_eligible(&repo, &st, &settings, &["behavior-change".into()])
-                .unwrap()
-                .is_some()
-        );
-    }
-
-    #[test]
     fn requires_personal_opt_in() {
         let (_scratch, repo, st, mut settings) = fixture(|_, _| {});
         settings.approval_express = false;

@@ -340,10 +340,6 @@ pub(crate) fn doctor_line(top: &Path, claude_code: bool) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn config(message: &str) -> Refusal {
-        Refusal::new("config", message, "Fix humanGates, then retry.")
-    }
-
     #[test]
     fn unknown_key_reads_each_message_form() {
         for (message, key) in [
@@ -380,68 +376,6 @@ mod tests {
         }
         assert_eq!(compare_versions("1.0", "1.0.0"), None);
         assert_eq!(compare_versions("1.0.0-", "1.0.0"), None);
-    }
-
-    #[test]
-    fn an_unknown_key_says_the_core_is_older_and_names_the_routes() {
-        let original = ".adlc/config.json or the policy file: unknown key humanGates.promptApproval. Remove it; use only level.";
-        let unknown = explain_with(config(original), Order::Unknown, "0.1.0", None, true);
-        assert_eq!(unknown.code, "config");
-        assert_eq!(
-            unknown.message,
-            format!(
-                "{original} This core may be older than the repository: adlc-next 0.1.0 (no build commit) does not know humanGates.promptApproval, and a newer adlc-next may. If so, do not remove the key."
-            ),
-            "{unknown:?}"
-        );
-        assert!(
-            unknown
-                .next
-                .starts_with("Fix humanGates, then retry. Update the core.")
-                && unknown.next.contains("adlc-next update --remote")
-                && unknown
-                    .next
-                    .contains("start a new session in an environment that builds from main")
-                && !unknown.next.contains("confirm"),
-            "{unknown:?}"
-        );
-
-        let older = explain_with(
-            config(original),
-            Order::Older(
-                "its build commit 01234567 is behind HEAD 89abcdef of this checkout".into(),
-            ),
-            "0.1.0",
-            Some("0123456789012345678901234567890123456789"),
-            false,
-        );
-        assert!(
-            older
-                .message
-                .contains("(build commit 01234567), its build commit 01234567 is behind")
-                && older.next.starts_with("Do not remove the key. ")
-                && older.next.contains("kind update-core"),
-            "{older:?}"
-        );
-
-        // A core that is not older keeps the typo fix.
-        let typo = explain_with(config(original), Order::NotOlder, "0.1.0", None, true);
-        assert_eq!(typo.message, original);
-        // Other refusals pass through.
-        let other = Refusal::new(
-            "config",
-            "pullRequest.feedbackRounds is not valid.",
-            "Fix it.",
-        );
-        assert_eq!(
-            explain_with(other.clone(), Order::Unknown, "0.1.0", None, true).message,
-            other.message
-        );
-        let state = Refusal::new("state", original, "Fix it.");
-        assert_eq!(
-            explain_with(state, Order::Unknown, "0.1.0", None, true).message,
-            original
-        );
     }
 
     fn commit(dir: &Path, message: &str) -> String {

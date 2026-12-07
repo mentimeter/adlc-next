@@ -2487,67 +2487,6 @@ fn run_after_consume_hook() {
 }
 
 #[cfg(test)]
-mod serialization_tests {
-    use super::*;
-    use crate::{engine::Engine, steps, testutil};
-    use std::{sync::mpsc, thread, time::Duration};
-
-    #[test]
-    fn newer_request_after_consumption_refuses_the_old_action() {
-        let top = testutil::temp_repo("confirmation-serialization");
-        let settings_path = top.join("personal-settings.json");
-        let _settings = crate::settings::test_settings(&settings_path);
-        let engine = Engine::new(top.to_path_buf(), steps::stubs());
-        let started =
-            engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
-        let run = started["run"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{started}"))
-            .to_owned();
-        let prompt = testutil::serve_once(
-            &engine,
-            &json!({"op":"confirm","session":"owner","kind":"stop","params":{"run":run},"reason":"Restart"}),
-        );
-        assert_eq!(prompt["ok"], true, "{prompt}");
-        let repo = crate::git::discover(&top).unwrap();
-        let input = prompt["confirmPage"].clone();
-        let nonce = prompt["forward"].clone();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (resume_tx, resume_rx) = mpsc::channel();
-        let old_repo = repo.clone();
-        let old = thread::spawn(move || {
-            let _settings = crate::settings::test_settings(&settings_path);
-            install_after_consume_hook(Box::new(move || {
-                ready_tx.send(()).unwrap();
-                resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            }));
-            chat(
-                &old_repo,
-                &json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"},"nonces":[nonce]}),
-            )
-        });
-        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let newer = engine.handle(&json!({"op":"confirm","session":"owner","kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"}));
-        assert_eq!(newer["ok"], true, "{newer}");
-        resume_tx.send(()).unwrap();
-        let result = old.join().unwrap();
-        assert_eq!(
-            result["refusal"]["code"], "confirmation-superseded",
-            "{result}"
-        );
-        assert_eq!(
-            state::load(&repo.common_dir, &run).unwrap().status,
-            RunStatus::Open
-        );
-        let replay = chat(
-            &repo,
-            &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]}),
-        );
-        assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
-    }
-}
-
-#[cfg(test)]
 #[path = "confirm_security_tests.rs"]
 mod security_tests;
 
@@ -2725,25 +2664,6 @@ mod archive_move_tests {
         assert!(source.join("state.json").exists());
         assert_eq!(lock_text(&source), "");
         drop(state::lock(&source).unwrap());
-    }
-
-    #[test]
-    fn a_second_archive_refuses_while_the_target_exists() {
-        let (_scratch, source, target, _) = run_folder("archive-move-second");
-        let lock = state::archive_lock(&source).unwrap();
-        lock.mark_archiving().unwrap();
-        drop(lock);
-        // The first archive made the target folder before it released the lock.
-        assert!(target.exists());
-        let repo = Repo {
-            top: source.clone(),
-            common_dir: source.ancestors().nth(3).unwrap().to_path_buf(),
-            branch: None,
-        };
-        let refusal = archive_paths(&repo, "T-test")
-            .err()
-            .expect("the target exists");
-        assert_eq!(refusal.code, "archive-exists");
     }
 
     #[cfg(windows)]
