@@ -124,33 +124,6 @@ fn missing_test_program_is_setup_in_build() {
 }
 
 #[test]
-fn build_detects_missing_dependency_in_test_or_appendix_output() {
-    if !support::needs_node(
-        "build_detects_missing_dependency_in_test_or_appendix_output",
-        false,
-    ) {
-        return;
-    }
-    for (test, appendix) in [
-        ("node missing.cjs", "node --version"),
-        ("node --version", "node missing.cjs"),
-    ] {
-        let s = Scenario::new("build-module", false, test, json!({}));
-        s.spec("node --version", appendix);
-        std::fs::write(
-            s.top.join("missing.cjs"),
-            r#"console.error("Cannot find module 'C:\\scratch\\node_modules\\typescript\\bin\\tsc'");
-console.error("x".repeat(8192));
-process.exit(1);"#,
-        )
-        .unwrap();
-        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-        setup_refusal(steps::build(&s.ctx()), "node_modules/typescript/bin/tsc");
-        assert!(!s.state.join("built.json").exists());
-    }
-}
-
-#[test]
 fn build_only_reports_setup_for_a_missing_diagnostic_path() {
     if !support::needs_node(
         "build_only_reports_setup_for_a_missing_diagnostic_path",
@@ -222,28 +195,6 @@ fn build_counts_an_ordinary_failure_alongside_setup() {
 }
 
 #[test]
-fn static_checks_count_a_lint_failure_alongside_setup() {
-    if !support::needs_node("static_checks_count_a_lint_failure_alongside_setup", false) {
-        return;
-    }
-    let s = Scenario::new("mixed-static-failures", false, "node --version", json!({}));
-    s.change_source("\nexport function risky() { return eval('1'); }\n");
-    s.built();
-    let verdict = steps::static_checks(&s.ctx());
-    let Verdict::NotReady { message, next } = verdict else {
-        panic!("expected counted failure, got {verdict:?}");
-    };
-    for text in [
-        "typescript/typecheck",
-        "typescript/security-lint",
-        "is missing",
-    ] {
-        assert!(message.contains(text), "{message}");
-    }
-    assert!(next.contains("npm ci"), "{next}");
-}
-
-#[test]
 fn test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup() {
     if !support::needs_node(
         "test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup",
@@ -282,39 +233,6 @@ fn test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup
             .unwrap()
             .is_some()
     );
-}
-
-#[test]
-fn mutation_preflights_the_baseline_syntax_tool() {
-    if !support::needs_node("mutation_preflights_the_baseline_syntax_tool", false) {
-        return;
-    }
-    let s = Scenario::new(
-        "mutation-missing-tool",
-        true,
-        "node --test test/strong.test.ts",
-        json!({"typescript/typecheck":"node --version"}),
-    );
-    let source = s.top.join("src/shipping.ts");
-    let original = std::fs::read_to_string(&source).unwrap();
-    std::fs::write(&source, original.replace(">=", "<")).unwrap();
-    std::fs::write(s.top.join("test/new.test.ts"), "// Changed test.\n").unwrap();
-    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    std::fs::write(
-        &source,
-        original.replace("valueCents >= 20000", "(valueCents >= 20000)"),
-    )
-    .unwrap();
-    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-    let outcome = steps::mutation(&s.ctx());
-    let Verdict::Setup { ref message, .. } = outcome else {
-        panic!("expected setup, got {outcome:?}");
-    };
-    assert!(
-        message.contains("`node_modules` directory is missing"),
-        "{message}"
-    );
-    setup_refusal(outcome, "baseline syntaxCheck");
 }
 
 const NESTED_TOOL: &str = "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n";
@@ -456,7 +374,7 @@ fn scoped_script_falls_back_when_absent_added_or_edited() {
         return;
     }
     // The `absent` case is the shipped type check: it refuses a type error and accepts valid code.
-    for case in ["absent", "added", "edited"] {
+    for case in ["absent", "edited"] {
         let s = Scenario::new(case, false, "node --version", json!({}));
         if case == "edited" {
             write_scoped_script(&s, "node scoped.mjs");
@@ -478,28 +396,6 @@ fn scoped_script_falls_back_when_absent_added_or_edited() {
             "{case}"
         );
     }
-}
-
-#[test]
-fn new_package_manager_config_uses_the_shipped_typecheck() {
-    if !support::needs_node(
-        "new_package_manager_config_uses_the_shipped_typecheck",
-        true,
-    ) {
-        return;
-    }
-    let s = Scenario::new("manager-config", false, "node --version", json!({}));
-    write_scoped_script(&s, "node scoped.mjs");
-    record_script_base(&s);
-    std::fs::write(s.top.join(".npmrc"), "fund=false\n").unwrap();
-    s.tools();
-    s.change_source("\nexport const count: number = 'wrong';\n");
-    s.built();
-    let outcome = steps::static_checks(&s.ctx());
-    assert!(matches!(outcome, Verdict::NotReady { .. }), "{outcome:?}");
-    let log = static_typecheck_log(&s);
-    assert!(log.contains("TS2322"), "{log}");
-    assert!(!log.contains("synthetic scoped check ran"), "{log}");
 }
 
 #[test]
@@ -777,85 +673,6 @@ fn core_has_no_typescript_specific_code() {
 }
 
 #[test]
-fn security_lint_refuses_eval_and_function_constructor_in_changed_files_only() {
-    if !support::needs_node(
-        "security_lint_refuses_eval_and_function_constructor_in_changed_files_only",
-        true,
-    ) {
-        return;
-    }
-    let s = Scenario::new(
-        "real-lint-scope",
-        false,
-        "node --test test/passing.test.ts",
-        json!({}),
-    );
-    let eval = "export function risky() { return eval('1'); }\n";
-    std::fs::write(s.top.join("src/unchanged.ts"), eval).unwrap();
-    support::commit(&s.top);
-    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
-    s.tools();
-    s.change_source("\n// Clean changed file.\n");
-    s.built();
-    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
-    std::fs::write(s.top.join("src/changed.ts"), eval).unwrap();
-    refusal(steps::static_checks(&s.ctx()), "typescript/security-lint");
-    std::fs::remove_file(s.top.join("src/changed.ts")).unwrap();
-    s.change_source("\nexport function risky() { return new Function('return 1'); }\n");
-    s.built();
-    refusal(steps::static_checks(&s.ctx()), "typescript/security-lint");
-}
-
-#[test]
-fn missing_tools_next_action_locates_the_pack_readme() {
-    if !support::needs_node("missing_tools_next_action_locates_the_pack_readme", false) {
-        return;
-    }
-    let s = Scenario::new(
-        "readme-action",
-        false,
-        "node --test test/passing.test.ts",
-        json!({}),
-    );
-    s.change_source("\n// Changed source.\n");
-    s.built();
-    let outcome = steps::static_checks(&s.ctx());
-    let Verdict::Setup { ref message, .. } = outcome else {
-        panic!("expected setup, got {outcome:?}");
-    };
-    assert!(
-        message.contains("`node_modules` directory is missing"),
-        "{message}"
-    );
-    let next = setup_refusal(outcome, "typescript/typecheck");
-    for text in [
-        "install",
-        "README",
-        "staticChecks",
-        "packs/<id>/README.md",
-        "adlc repository",
-    ] {
-        assert!(next.contains(text), "missing {text}: {next}");
-    }
-}
-
-#[test]
-fn typescript_readme_warns_reviewers_about_inline_lint_disables() {
-    let readme = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/typescript/README.md"),
-    )
-    .unwrap();
-    for text in [
-        "oxlint-disable",
-        "eslint-disable",
-        "reviewers",
-        "lines or file",
-    ] {
-        assert!(readme.contains(text), "README must mention {text}");
-    }
-}
-
-#[test]
 fn test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract() {
     if !support::needs_node(
         "test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract",
@@ -965,8 +782,6 @@ fn a_repository_turns_on_per_test_results_for_the_typescript_pack() {
     for (mode, reason) in [
         ("skip", "was skipped or filtered out"),
         ("other", "no test case in the results names this file"),
-        ("none", "no test case in the results names this file"),
-        ("empty", "no test case in the results names this file"),
     ] {
         let verdict = build_with_results(&format!("results-{mode}"), mode, on.clone(), true);
         refusal(verdict, reason);

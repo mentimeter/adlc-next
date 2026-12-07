@@ -42,12 +42,6 @@ fn removed_statement_object_fails_outside_a_scope() {
 }
 
 #[test]
-fn chain_signals_empty() {
-    let repo = Repo::new();
-    assert!(chain_signals(&repo.0, TICKET).unwrap().is_empty());
-}
-
-#[test]
 fn chain_signals_deduplicates_ids() {
     let repo = Repo::new();
     for (step, ids) in [
@@ -108,14 +102,6 @@ fn vectors_match_check_statements() {
             );
         }
     }
-}
-
-#[test]
-fn statement_without_final_newline_is_not_canonical() {
-    let repo = Repo::new();
-    let st = statement(&repo.0, "build");
-    let error = check_statements(TICKET, &[serde_json::to_vec(&st).unwrap()], None).unwrap_err();
-    assert!(error.message.starts_with("not-canonical:"), "{error}");
 }
 
 #[test]

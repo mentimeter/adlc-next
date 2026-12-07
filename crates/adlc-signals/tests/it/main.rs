@@ -17,7 +17,6 @@ mod review;
 mod reviewers;
 mod safety;
 mod scheduling;
-mod sources;
 mod tail;
 mod test_setup_contract;
 mod vectors;

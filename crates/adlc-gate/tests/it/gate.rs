@@ -1294,38 +1294,51 @@ fn verify_refuses_non_https_certificate_remote() {
 }
 
 #[test]
-fn missing_review_fails_enforce() {
-    let f = Fixture::standard();
-    f.chain(Some("review"), None, true);
-    let r = f.report(Mode::Enforce);
-    assert_eq!(r.exit_code(), 1);
-    assert!(r.text.contains("review"));
-}
-#[test]
-fn missing_review_warns() {
-    let f = Fixture::standard();
-    f.chain(Some("review"), None, true);
-    let r = f.report(Mode::Warn);
-    assert_eq!(r.verdict, Verdict::Warn);
-    assert_eq!(r.exit_code(), 0);
-    assert!(r.text.contains("review"));
-    assert_eq!(f.comments.calls.borrow().len(), 1);
-}
-#[test]
-fn subject_from_another_commit_fails() {
-    let f = Fixture::standard();
-    f.chain(None, Some("subject"), true);
-    let r = f.report(Mode::Enforce);
-    assert_eq!(r.exit_code(), 1);
-    assert!(r.text.contains("subject"), "{}", r.text);
-}
-#[test]
-fn wrong_patch_id_fails() {
-    let f = Fixture::standard();
-    f.chain(None, Some("patch"), true);
-    let r = f.report(Mode::Enforce);
-    assert_eq!(r.exit_code(), 1);
-    assert!(r.text.contains("patch"));
+fn a_missing_review_or_a_wrong_subject_fails_enforce_and_warns_in_warn() {
+    for (name, missing, broken, mode, exit, word) in [
+        (
+            "missing review, enforce",
+            Some("review"),
+            None,
+            Mode::Enforce,
+            1,
+            "review",
+        ),
+        (
+            "missing review, warn",
+            Some("review"),
+            None,
+            Mode::Warn,
+            0,
+            "review",
+        ),
+        (
+            "subject of another commit",
+            None,
+            Some("subject"),
+            Mode::Enforce,
+            1,
+            "subject",
+        ),
+        (
+            "wrong patch id",
+            None,
+            Some("patch"),
+            Mode::Enforce,
+            1,
+            "patch",
+        ),
+    ] {
+        let f = Fixture::standard();
+        f.chain(missing, broken, true);
+        let r = f.report(mode);
+        assert_eq!(r.exit_code(), exit, "{name}: {}", r.text);
+        assert!(r.text.contains(word), "{name}: {}", r.text);
+        if mode == Mode::Warn {
+            assert_eq!(r.verdict, Verdict::Warn, "{name}");
+            assert_eq!(f.comments.calls.borrow().len(), 1, "{name}");
+        }
+    }
 }
 #[test]
 fn frozen_test_edit_after_test_first_fails() {

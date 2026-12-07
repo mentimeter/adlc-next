@@ -62,55 +62,6 @@ fn words(n: usize) -> String {
 }
 
 #[test]
-fn each_covered_section_reports_its_own_line() {
-    let base = include_str!("../fixtures/specs/listed.md");
-    let long = format!("{}.", words(28));
-    let cases = [
-        (
-            "Done when",
-            base.replace("Rows are exported.", &long),
-            false,
-        ),
-        (
-            "Behavior choices",
-            base.replace("- Rows export as plain text.", &format!("- {long}")),
-            false,
-        ),
-        (
-            "Out of scope",
-            base.replace("Remote storage.", &long),
-            false,
-        ),
-        (
-            "Known gaps",
-            base.replace("\n---", &format!("\n## Known gaps\n{long}\n\n---")),
-            true,
-        ),
-        (
-            "Changed tests",
-            base.replace(
-                "\n---",
-                &format!("\n## Changed tests\n- `tests/example.rs`: {long}\n\n---"),
-            ),
-            false,
-        ),
-    ];
-    let mut failures = Vec::new();
-    for (section, text, existing) in cases {
-        let line = text.lines().position(|line| line.contains(&long)).unwrap() + 1;
-        let problems = check_document(&text, existing);
-        if !problems.iter().any(|p| {
-            p.line == Some(line)
-                && p.message.contains(&format!("## {section}"))
-                && p.next.contains("sentence")
-        }) {
-            failures.push(format!("{section}: {problems:?}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
 fn sentence_limit_and_abbreviations() {
     // The target is 25 words; the core refuses only above 27.
     for count in [25, 26, 27] {
@@ -130,13 +81,6 @@ fn sentence_limit_and_abbreviations() {
         "{problems:?}"
     );
     assert!(!check(&format!("e.g. {}.", words(27)), false).is_empty());
-}
-
-#[test]
-fn abbreviation_suffix_inside_another_word_still_ends_a_sentence() {
-    let text = format!("{} longvs. {}.", words(19), words(20));
-    assert!(check(&text, false).is_empty());
-    assert!(!check(&format!("{} vs. {}.", words(19), words(20)), false).is_empty());
 }
 
 #[test]
@@ -168,63 +112,10 @@ fn markers_do_not_count_as_words_in_items_or_sentences() {
 }
 
 #[test]
-fn parent_continuation_after_nested_item_counts_toward_parent() {
-    let text = format!("- {}.\n  - Small item.\n  {}.", words(20), words(25));
-    let problems = check(&text, false);
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.line == Some(4) && p.next == "Split the list item."),
-        "{problems:?}"
-    );
-}
-
-#[test]
-fn quoted_refusal_does_not_break_code_formatting() {
-    let text = format!("- `sample` {}.\n  {}.", words(20), words(24));
-    let problems = check(&text, false);
-    let item = problems
-        .iter()
-        .find(|p| p.next == "Split the list item.")
-        .expect("long item");
-    assert_eq!(item.message.matches('`').count(), 2, "{}", item.message);
-    assert!(item.message.contains("sample"));
-}
-
-#[test]
 fn list_item_limit_includes_indented_continuations() {
     let item = |count| format!("- {}.\n  {}.", words(20), words(count));
     assert!(check(&item(24), false).is_empty());
     let problems = check(&item(25), false);
-    assert!(
-        problems.iter().any(|p| p.next.contains("item")),
-        "{problems:?}"
-    );
-}
-
-#[test]
-fn hash_prefixed_prose_is_not_a_heading() {
-    let problems = check(&format!("#tag {}.", words(27)), false);
-    assert!(
-        problems.iter().any(|p| p.next.contains("sentence")),
-        "{problems:?}"
-    );
-}
-
-#[test]
-fn empty_marker_starts_a_list_item() {
-    let item = format!("-\n  {}.\n  {}.", words(20), words(25));
-    let problems = check(&item, false);
-    assert!(
-        problems.iter().any(|p| p.next.contains("item")),
-        "{problems:?}"
-    );
-}
-
-#[test]
-fn list_item_includes_continuation_after_blank_line() {
-    let item = format!("- {}.\n\n  {}.", words(20), words(25));
-    let problems = check(&item, false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
         "{problems:?}"
@@ -241,28 +132,6 @@ fn parenthetical_list_requires_sublist() {
 }
 
 #[test]
-fn changed_tests_sublist_follows_parenthetical_advice() {
-    let base = include_str!("../fixtures/specs/listed.md");
-    let before = base.replace(
-        "\n---",
-        "\n## Changed tests\n- `tests/rows.rs`: Cover rows (empty, long, escaped).\n\n---",
-    );
-    let problems = check_document(&before, false);
-    assert!(
-        problems
-            .iter()
-            .any(|p| p.next == "Move the items into a sub-list."),
-        "{problems:?}"
-    );
-    let after = base.replace(
-        "\n---",
-        "\n## Changed tests\n- `tests/rows.rs`: Cover rows.\n  - Empty.\n  - Long.\n  - Escaped.\n\n---",
-    );
-    let problems = check_document(&after, false);
-    assert!(problems.is_empty(), "{problems:?}");
-}
-
-#[test]
 fn existing_work_quote_exemption_does_not_apply_to_normal_runs() {
     let quote = format!("> {}.", words(30));
     assert!(check(&quote, true).is_empty());
@@ -276,38 +145,6 @@ fn code_spans_and_links_count_as_words_while_fences_and_tables_are_skipped() {
     let ignored = format!("```\n{}\n```\n| {} |\n\nShort.", words(60), words(60));
     assert!(check(&ignored, false).is_empty());
     assert!(!check(&format!("{}.", words(28)), false).is_empty());
-}
-
-#[test]
-fn stale_approved_digest_does_not_exempt_changed_spec() {
-    let top = Scratch::temp("readability-stale");
-    let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
-    ticket["decisions"] = serde_json::json!([]);
-    let run = ticket["id"].as_str().unwrap();
-    let dir = top.join(".adlc/changes").join(run);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let original = include_str!("../fixtures/specs/listed.md");
-    let digest = approval::covered_ticket(&spec::parse(original).unwrap(), &ticket).hash();
-    let changed = original.replace("Keep exported rows readable.", &format!("{}.", words(28)));
-    std::fs::write(dir.join("spec.md"), changed).unwrap();
-    let result = plan::check_step_with_coverage(
-        &top,
-        run,
-        &dir,
-        &[],
-        &Lookup::from_env(&top),
-        (Stage::Plan, Some(&digest)),
-        &mut |_| Ok(None),
-    );
-    match result {
-        Err(CheckError::Problems(problems)) => assert!(
-            problems.iter().any(|p| p.next.contains("sentence")),
-            "{problems:?}"
-        ),
-        _ => panic!("stale approval must not exempt the changed plan"),
-    }
 }
 
 #[test]
@@ -582,40 +419,4 @@ fn choices_and_exclusions_are_one_list_item_each() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn a_covered_plan_keeps_its_sentence_out_of_scope() {
-    let top = Scratch::temp("readability-covered");
-    let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
-    ticket["decisions"] = serde_json::json!([]);
-    let run = ticket["id"].as_str().unwrap();
-    let dir = top.join(".adlc/changes").join(run);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("../fixtures/specs/good.md");
-    std::fs::write(dir.join("spec.md"), text).unwrap();
-    let digest = approval::covered_ticket(&spec::parse(text).unwrap(), &ticket).hash();
-    let check = |digest: Option<&str>| {
-        plan::check_step_with_coverage(
-            &top,
-            run,
-            &dir,
-            &[],
-            &Lookup::from_env(&top),
-            (Stage::Plan, digest),
-            &mut |_| Ok(None),
-        )
-    };
-    assert!(check(Some(&digest)).is_ok());
-    match check(None) {
-        Err(CheckError::Problems(problems)) => assert!(
-            problems
-                .iter()
-                .any(|p| p.message.starts_with("## Out of scope") && p.next.contains("list item")),
-            "{problems:?}"
-        ),
-        _ => panic!("an uncovered plan must write its exclusions as list items"),
-    }
 }

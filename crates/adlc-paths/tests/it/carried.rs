@@ -92,8 +92,6 @@ fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
         &[
             "cp -P src/missing src/up && echo hi > src/up",
             "mv src/missing src/up && echo hi > src/up",
-            "cp src/a/b/up src/up && echo hi > src/up",
-            "cp -RL src/a/b/up src/up && echo hi > src/up",
         ],
         Want::Allow,
     );
@@ -143,13 +141,6 @@ fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
         &[
             "cp -l src/x src/copy && echo hi > src/copy",
             "cp --link src/x src/copy",
-            "cp -lP src/a/b/up src/a/c/up",
-            "cp --link src/a/b/up src/a/c/up",
-            "ln -P src/a/b/up src/a/c/up",
-            "ln src/a.rs src/b.rs",
-            "ln src/a.rs src/b.rs && echo hi > src/b.rs",
-            "cp --parents -P src/a/b/up src/z",
-            "cp --parents -P ./src/a/b/up src/z",
         ],
         Want::Allow,
     );

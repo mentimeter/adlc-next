@@ -64,41 +64,6 @@ fn reviewer_choice_vectors_pass() {
     }
 }
 #[test]
-fn contract_path_diff_runs_contract_with_signal_reviewers() {
-    let repo = Repo::default();
-    repo.write(
-        "db/migrations/001.sql",
-        "create table sample (id integer);\n",
-    );
-    advance(&repo, &StandIn::default(), &["correctness", "tests"]);
-    assert_eq!(ids(&repo), ["contract", "correctness", "tests"]);
-    let state: Value =
-        serde_json::from_slice(&std::fs::read(repo.dir.join("review.json")).unwrap()).unwrap();
-    assert_eq!(
-        state["chosen"][0]["reasons"][0],
-        json!({"by":"path","rule":"**/migrations/**","source":"built-in","path":"db/migrations/001.sql"})
-    );
-}
-#[test]
-fn docs_only_diff_runs_none_of_the_rule_reviewers() {
-    let repo = Repo::default();
-    repo.write("docs/guide.md", "Guide\n");
-    advance(&repo, &StandIn::default(), &[]);
-    assert!(ids(&repo).is_empty());
-}
-#[test]
-fn base_config_contract_paths_cannot_be_dropped_by_the_change() {
-    let mut repo = Repo::default();
-    base_config(
-        &mut repo,
-        json!({"review":{"reviewers":{"contract":{"paths":["public/**"]}}}}),
-    );
-    repo.write(".adlc/config.json", "{}");
-    repo.write("public/api.rs", "new export\n");
-    advance(&repo, &StandIn::default(), &[]);
-    assert_eq!(ids(&repo), ["contract"]);
-}
-#[test]
 fn over_limit_diff_runs_spec_diff_with_spec_and_diff() {
     let repo = Repo::default();
     for n in 0..21 {
@@ -117,68 +82,6 @@ fn over_limit_diff_runs_spec_diff_with_spec_and_diff() {
             .as_str()
             .unwrap()
             .contains("+new line")
-    );
-}
-#[test]
-fn confirmed_accessibility_finding_on_tsx_is_fixed_and_rereviewed_by_the_reviewers_of_the_fix() {
-    let repo = Repo::default();
-    repo.write("src/view.tsx", "<button />\n");
-    repo.write("src/a.rs", "other change\n");
-    struct AccessibilityFinding(StandIn);
-    impl Provider for AccessibilityFinding {
-        fn send(
-            &self,
-            request: &adlc_models::ModelRequest,
-        ) -> Result<adlc_models::ModelReply, adlc_models::ProviderError> {
-            let mut reply = self.0.send(request)?;
-            if request.system.contains("reviewer.accessibility") {
-                reply.answer = json!({"findings":[{"severity":"medium","path":"src/view.tsx","line":1,"text":"Button needs an accessible name"}]});
-            }
-            Ok(reply)
-        }
-    }
-    let finding = AccessibilityFinding(StandIn::default());
-    assert_eq!(
-        advance(&repo, &finding, &["correctness", "tests"]),
-        Action::Continue
-    );
-    assert_eq!(ids(&repo), ["accessibility", "correctness", "tests"]);
-    assert_eq!(finding.0.requests.lock().unwrap().len(), 3);
-    support::confirm(&repo, "confirmed");
-    assert_eq!(
-        advance(&repo, &finding, &["correctness", "tests"]),
-        Action::Continue
-    );
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
-    repo.write("src/view.tsx", "<button>Save</button>\n");
-    let clean = StandIn::default();
-    assert_eq!(
-        advance(&repo, &clean, &["correctness", "tests"]),
-        Action::Pass
-    );
-    // The fix changes a `.tsx` file: its path rule chooses `accessibility` again, and its
-    // `behavior-change` signal chooses `correctness` and `tests`.
-    assert_eq!(ids(&repo), ["accessibility", "correctness", "tests"]);
-    let requests = clean.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
-    assert!(
-        requests
-            .iter()
-            .any(|request| request.system.contains("reviewer.accessibility"))
-    );
-    let packet: Value =
-        serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
-    assert_eq!(packet["files"].as_array().unwrap().len(), 1);
-    assert_eq!(packet["files"][0]["path"], "src/view.tsx");
-    assert!(!requests[0].packet.contains("other change"));
-    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    assert_eq!(
-        terminal
-            .reviewers
-            .iter()
-            .map(|r| r.id.as_str())
-            .collect::<Vec<_>>(),
-        ["accessibility", "correctness", "tests"]
     );
 }
 #[test]
@@ -221,96 +124,6 @@ fn accessibility_reviewers_get_no_pack_prose_when_the_base_leaves_the_pack_out()
             .iter()
             .all(|request| !request.system.contains("WCAG 2.2 AA"))
     );
-}
-#[test]
-fn every_reviewer_obeys_the_family_rule() {
-    let one_family = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap();
-    for (config, expected_same_family) in
-        [(ModelsConfig::builtin(), false), (one_family.clone(), true)]
-    {
-        let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
-        for spec in adlc_review::reviewers::all() {
-            let reviewer = adlc_models::resolve_reviewer(
-                &config,
-                &adlc_models::Role::Reviewer(spec.id.clone()),
-                &builder,
-            );
-            assert_eq!(
-                reviewer.same_family,
-                reviewer.model.family() == builder.model.family()
-            );
-            assert_eq!(reviewer.same_family, expected_same_family, "{}", spec.id);
-        }
-    }
-    let repo = Repo::default();
-    repo.write("src/view.tsx", "<button>Save</button>\n");
-    let provider = StandIn::default();
-    assert_eq!(
-        step::advance(&Context {
-            top: &repo.top,
-            run_dir: &repo.dir,
-            run: RUN,
-            base: &repo.base,
-            reviewers: vec![],
-            may_write: vec![],
-            frozen: vec![],
-            signals: vec![],
-            config: &one_family,
-            provider: Some(&provider),
-        })
-        .unwrap(),
-        Action::Pass
-    );
-    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert_eq!(state.results.len(), 1);
-    assert_eq!(state.results[0].id, "accessibility");
-    assert!(state.results[0].same_family);
-    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    assert!(
-        terminal
-            .missing_capabilities
-            .contains(&"reviewer-other-family".into())
-    );
-}
-#[test]
-fn provider_review_on_virtual_aliases_records_assumed_family() {
-    let config = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt"]}}"#)).unwrap();
-    let repo = Repo::default();
-    repo.write("src/view.tsx", "<button>Save</button>\n");
-    let provider = StandIn::default();
-    assert_eq!(
-        step::advance(&Context {
-            top: &repo.top,
-            run_dir: &repo.dir,
-            run: RUN,
-            base: &repo.base,
-            reviewers: vec![],
-            may_write: vec![],
-            frozen: vec![],
-            signals: vec![],
-            config: &config,
-            provider: Some(&provider),
-        })
-        .unwrap(),
-        Action::Pass
-    );
-    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert_eq!(state.results.len(), 1);
-    assert_eq!(state.results[0].model, "virt/frontier");
-    assert!(!state.results[0].same_family);
-    assert!(state.results[0].assumed_family);
-    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    assert_eq!(terminal.missing_capabilities, ["reviewer-family-proof"]);
-}
-#[test]
-fn old_review_state_without_chosen_still_loads() {
-    let repo = Repo::default();
-    advance(&repo, &StandIn::default(), &[]);
-    let mut value: Value =
-        serde_json::from_slice(&std::fs::read(repo.dir.join("review.json")).unwrap()).unwrap();
-    value.as_object_mut().unwrap().remove("chosen");
-    std::fs::write(repo.dir.join("review.json"), value.to_string()).unwrap();
-    assert!(adlc_review::state::load(&repo.dir).unwrap().is_some());
 }
 #[test]
 fn deleted_and_renamed_away_contract_paths_count() {

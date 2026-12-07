@@ -1,5 +1,5 @@
 use super::rule_cases::Text;
-use adlc_lint::{Doc, Grammar, Input, Limits, Linter};
+use adlc_lint::{Doc, Grammar, Input, Limits, Linter, Report};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,9 +74,33 @@ fn document() -> Doc {
     }
 }
 
+fn lint_one(linter: &mut Linter, path: &str, bytes: &[u8]) -> Report {
+    let input = Input {
+        renamed_from: None,
+        path: path.into(),
+        bytes: bytes.to_vec(),
+        changed: None,
+        test: false,
+    };
+    linter.lint(&[input], &BTreeSet::new(), &Limits::default())
+}
+
+/// What one linted file must give: an ignore that hides every finding, or one
+/// finding and no ignore.
+enum Outcome {
+    Ignored {
+        target: Option<usize>,
+        reason: &'static str,
+    },
+    NotIgnored(&'static str),
+}
+
+/// The cases of the vector file, then the rule table and the comment ignores. Loading
+/// both TypeScript grammars is the slow part, so the test loads them once.
 #[test]
 fn typescript_cases_match_exactly_on_both_grammars() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
+    let mut linter =
+        Linter::load(vec![document()]).expect("all queries compile on both selected grammars");
     let mut failures = Vec::new();
     for case in cases() {
         assert_eq!(case.section, "11.3");
@@ -118,17 +142,11 @@ fn typescript_cases_match_exactly_on_both_grammars() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn typescript_rule_ids_severities_grammar_selection_and_coverage() {
-    let doc = document();
-    let data: Value = serde_json::from_str(&doc.text).unwrap();
+    let data: Value = serde_json::from_str(&document().text).unwrap();
     let schema =
         adlc_ticket::schema::Schema::parse(include_str!("../../schema/adlc.lint-1.schema.json"))
             .unwrap();
     assert!(schema.validate(&data).is_empty());
-    let linter = Linter::load(vec![doc]).expect("all queries compile on both selected grammars");
     let ids: BTreeSet<_> = IDS.iter().map(|id| id.to_string()).collect();
     assert_eq!(linter.ids(), ids);
     let advice = [
@@ -176,20 +194,18 @@ fn typescript_rule_ids_severities_grammar_selection_and_coverage() {
         let count = counts.get(*id).expect("cases for every rule");
         assert!(count.0 >= 2 && count.1 >= 2, "{id}: {count:?}");
     }
-}
-
-/// What one linted file must give: an ignore that hides every finding, or one
-/// finding and no ignore.
-enum Outcome {
-    Ignored {
-        target: Option<usize>,
-        reason: &'static str,
-    },
-    NotIgnored(&'static str),
-}
-
-#[test]
-fn comment_ignores_follow_the_comment_syntax() {
+    // A repeated capture gives one finding; findings at distinct columns stay distinct.
+    let report = lint_one(
+        &mut linter,
+        "src/db.ts",
+        b"db.run(`SELECT id FROM entries WHERE first = ${first} AND second = ${second}`);",
+    );
+    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
+    assert_eq!(report.findings[0].rule, "sql-built-from-values");
+    let report = lint_one(&mut linter, "src/run.ts", b"eval(first); eval(second);");
+    assert_eq!(report.findings.len(), 2);
+    assert_ne!(report.findings[0].column, report.findings[1].column);
+    // Comment ignores follow the comment syntax of each grammar.
     use Outcome::{Ignored, NotIgnored};
     const MARKUP: &str = "This fixture checks trusted server markup";
     const GENERATED: &str = "This fixture exercises trusted generated code";
@@ -263,19 +279,8 @@ fn comment_ignores_follow_the_comment_syntax() {
             reason: "Files under src/**/generated contain trusted generated code",
         },
     ));
-    let mut linter = Linter::load(vec![document()]).unwrap();
     for (row, path, text, outcome) in rows {
-        let report = linter.lint(
-            &[Input {
-                renamed_from: None,
-                path: path.into(),
-                bytes: text.into_bytes(),
-                changed: None,
-                test: false,
-            }],
-            &BTreeSet::new(),
-            &Limits::default(),
-        );
+        let report = lint_one(&mut linter, path, text.as_bytes());
         match outcome {
             Ignored { target, reason } => {
                 assert!(report.findings.is_empty(), "{row}: {:?}", report.findings);
@@ -294,37 +299,4 @@ fn comment_ignores_follow_the_comment_syntax() {
             }
         }
     }
-}
-
-#[test]
-fn repeated_captures_report_one_finding_but_distinct_columns_stay_distinct() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    let report = linter.lint(
-        &[Input {
-            renamed_from: None,
-            path: "src/db.ts".into(),
-            bytes:
-                b"db.run(`SELECT id FROM entries WHERE first = ${first} AND second = ${second}`);"
-                    .to_vec(),
-            changed: None,
-            test: false,
-        }],
-        &BTreeSet::new(),
-        &Limits::default(),
-    );
-    assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-    assert_eq!(report.findings[0].rule, "sql-built-from-values");
-    let report = linter.lint(
-        &[Input {
-            renamed_from: None,
-            path: "src/run.ts".into(),
-            bytes: b"eval(first); eval(second);".to_vec(),
-            changed: None,
-            test: false,
-        }],
-        &BTreeSet::new(),
-        &Limits::default(),
-    );
-    assert_eq!(report.findings.len(), 2);
-    assert_ne!(report.findings[0].column, report.findings[1].column);
 }

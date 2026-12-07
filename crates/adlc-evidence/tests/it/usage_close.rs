@@ -65,31 +65,12 @@ fn unicode_escaped_known_secret_is_not_stored() {
 }
 
 #[test]
-fn duplicate_usage_keys_are_not_stored() {
-    let bytes = br#"{"schema":"wrong","schema":"adlc.usage/1","usage":"synthetic"}"#;
-    let repo = Repo::new();
-    let req = CloseRun {
-        repo: &repo.0,
-        ticket: TICKET,
-        branch: None,
-        signals: &[],
-        signer: &Signer::Unsigned,
-        namespace: adlc_evidence::Namespace::Adlc,
-    };
-    let result = close_run_with_usage(&req, &[], Some(bytes));
-    assert_eq!(result.event, "certificate");
-    let chain = read_chain(&repo.0, TICKET).unwrap();
-    let st: Statement = serde_json::from_slice(&chain.last().unwrap().1).unwrap();
-    assert!(st.predicate.evidence.is_empty());
-    assert!(git(&repo.0, &["for-each-ref", "refs/adlc/evidence/"]).is_empty());
-}
-
-#[test]
 fn invalid_usage_schema_is_not_stored() {
     for bytes in [
         br#"{"usage":"synthetic"}"#.as_slice(),
         br#"{"schema":"adlc.usage/2"}"#.as_slice(),
         b"not json".as_slice(),
+        br#"{"schema":"wrong","schema":"adlc.usage/1","usage":"synthetic"}"#.as_slice(),
     ] {
         let repo = Repo::new();
         let req = CloseRun {

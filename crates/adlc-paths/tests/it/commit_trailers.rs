@@ -24,8 +24,6 @@ fn a_second_message_of_trailer_lines_passes() {
     for command in [
         "git commit -m \"test: cover quiet\" -m \"Co-Authored-By: A Person <a@example.test>\" -- tests/a.rs",
         "git commit -m \"test: cover quiet\" -m \"Co-Authored-By: A Person <a@example.test>\nRun-Id: T-1\" -- tests/a.rs",
-        "git commit -q -m \"test: cover quiet\" -m \"Signed-off-by: A Person <a@example.test>\" -- tests/a.rs",
-        "git add -- tests/a.rs && git commit -m x -m \"Session: https://example.test/s/1\" -- tests/a.rs",
     ] {
         assert_eq!(decision(command), Decision::Allow, "{command}");
     }

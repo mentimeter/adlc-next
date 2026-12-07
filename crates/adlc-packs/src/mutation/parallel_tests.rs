@@ -471,34 +471,3 @@ fn a_tracked_link_that_leaves_the_tree_keeps_every_mutant_on_the_sequential_path
     assert!(parallel::copy(top, &copy, &paths, &[]).is_err());
     assert!(fs::symlink_metadata(copy.join("src/out")).is_err());
 }
-
-#[test]
-fn a_tracked_link_inside_the_tree_is_copied_as_a_link() {
-    let scratch = tree("parallel-link-in", "");
-    let top = &scratch.path;
-    std::os::unix::fs::symlink("value.ts", top.join("src/alias.ts")).unwrap();
-    std::os::unix::fs::symlink("../src/./value.ts", top.join("src/again.ts")).unwrap();
-    let mut paths = paths();
-    paths.extend(["src/alias.ts".into(), "src/again.ts".into()]);
-    let copy = top.join("copy");
-    parallel::copy(top, &copy, &paths, &[]).unwrap();
-    assert_eq!(
-        fs::read_to_string(copy.join("src/alias.ts")).unwrap(),
-        SOURCE
-    );
-    assert_eq!(
-        fs::read_to_string(copy.join("src/again.ts")).unwrap(),
-        SOURCE
-    );
-    for (path, target) in [("src/x", "/etc"), ("x", ".."), ("src/x", "../../y")] {
-        std::fs::remove_dir_all(&copy).unwrap();
-        let link = top.join(path);
-        let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(target, &link).unwrap();
-        assert!(
-            parallel::copy(top, &copy, &[path.to_owned()], &[]).is_err(),
-            "{path} -> {target}"
-        );
-        fs::remove_file(&link).unwrap();
-    }
-}

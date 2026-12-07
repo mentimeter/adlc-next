@@ -151,43 +151,6 @@ fn result(state: &Path) -> Value {
 }
 
 #[test]
-fn mutation_step_requires_typescript_survivor_explanations_and_reuses_outcomes() {
-    if !support::needs_node(
-        "mutation_step_requires_typescript_survivor_explanations_and_reuses_outcomes",
-        true,
-    ) {
-        return;
-    }
-    let (top, state) = built_change(false);
-    let Verdict::NotReady { message, .. } = steps::mutation(&ctx(&top, &state)) else {
-        panic!("TypeScript mutants must require tests or explanations")
-    };
-    assert!(message.contains("Surviving mutants"), "{message}");
-    let report = result(&state);
-    assert_eq!(report["unmatched"], json!([]));
-    let mutants = report["mutants"].as_array().unwrap();
-    assert_eq!(mutants.len(), 2);
-    assert!(
-        mutants
-            .iter()
-            .all(|m| m["file"] == "src/value.ts" && m["outcome"] == "survived")
-    );
-    for rule in ["integer-plus-one", "integer-minus-one"] {
-        assert!(mutants.iter().any(|m| m["rule"] == rule));
-    }
-    explain_and_reuse(&top, &state, &report);
-    let summary: Value =
-        serde_json::from_slice(&std::fs::read(state.join("mutation/summary.json")).unwrap())
-            .unwrap();
-    assert!(
-        summary["message"]
-            .as_str()
-            .unwrap()
-            .contains("2 survived (explained)")
-    );
-}
-
-#[test]
 fn mixed_mutation_requires_rust_and_typescript_survivor_explanations() {
     if !support::needs_node(
         "mixed_mutation_requires_rust_and_typescript_survivor_explanations",

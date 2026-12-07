@@ -50,46 +50,36 @@ mod tests {
     use super::{MACOS_ADMIN_GID, owner_trusted, writers_trusted};
 
     #[test]
-    fn writers_trusted_accepts_owner_only_write() {
-        assert!(writers_trusted(0o755, 20));
-        assert!(writers_trusted(0o755, MACOS_ADMIN_GID));
+    fn writers_trusted_allows_only_owner_write_or_the_macos_admin_group() {
+        let admin_ok = cfg!(target_os = "macos");
+        for (mode, gid, trusted) in [
+            (0o755, 20, true),
+            (0o755, MACOS_ADMIN_GID, true),
+            (0o775, MACOS_ADMIN_GID, admin_ok),
+            (0o775, 20, false),
+            (0o775, 0, false),
+            (0o757, 20, false),
+            (0o777, MACOS_ADMIN_GID, false),
+            (0o757, MACOS_ADMIN_GID, false),
+        ] {
+            assert_eq!(writers_trusted(mode, gid), trusted, "{mode:o} gid {gid}");
+        }
     }
 
     #[test]
-    fn writers_trusted_accepts_admin_group_write_only_on_macos() {
-        assert_eq!(
-            writers_trusted(0o775, MACOS_ADMIN_GID),
-            cfg!(target_os = "macos")
-        );
-    }
-
-    #[test]
-    fn writers_trusted_rejects_other_group_write() {
-        assert!(!writers_trusted(0o775, 20));
-        assert!(!writers_trusted(0o775, 0));
-    }
-
-    #[test]
-    fn writers_trusted_rejects_other_write() {
-        assert!(!writers_trusted(0o757, 20));
-        assert!(!writers_trusted(0o777, MACOS_ADMIN_GID));
-        assert!(!writers_trusted(0o757, MACOS_ADMIN_GID));
-    }
-
-    #[test]
-    fn owner_trusted_accepts_current_user() {
-        assert!(owner_trusted(501, 501));
-    }
-
-    #[test]
-    fn owner_trusted_accepts_root() {
-        assert!(owner_trusted(0, 501));
-    }
-
-    #[test]
-    fn owner_trusted_rejects_other_users() {
-        assert!(!owner_trusted(502, 501));
-        assert!(!owner_trusted(501, 0));
+    fn owner_trusted_allows_only_the_current_user_or_root() {
+        for (owner, user, trusted) in [
+            (501, 501, true),
+            (0, 501, true),
+            (502, 501, false),
+            (501, 0, false),
+        ] {
+            assert_eq!(
+                owner_trusted(owner, user),
+                trusted,
+                "owner {owner} user {user}"
+            );
+        }
     }
 }
 

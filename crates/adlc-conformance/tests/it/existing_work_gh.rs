@@ -124,16 +124,6 @@ fn assert_not_in_files(dir: &Path, secrets: &[&str]) {
     }
 }
 
-struct Case {
-    origin: &'static str,
-    gh_token: Option<&'static str>,
-    github_token: Option<&'static str>,
-    gh_mode: &'static str,
-    api_status: u16,
-    expected: &'static str,
-    gh_called: bool,
-}
-
 #[test]
 fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
     let Some(bin) =
@@ -141,97 +131,35 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
     else {
         return;
     };
+    const GH: &str = "https://github.com/example/project.git";
+    // (origin, GH_TOKEN, GITHUB_TOKEN, gh mode, API status, expected, gh called)
     let cases = [
-        Case {
-            origin: "git@github.com:example/project.git",
-            gh_token: None,
-            github_token: None,
-            gh_mode: "ok",
-            api_status: 200,
-            expected: "fallback",
-            gh_called: true,
-        },
-        Case {
-            origin: "enterprise.example:example/project.git",
-            gh_token: None,
-            github_token: None,
-            gh_mode: "ok",
-            api_status: 200,
-            expected: "fallback",
-            gh_called: true,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: None,
-            github_token: None,
-            gh_mode: "ok",
-            api_status: 200,
-            expected: "fallback",
-            gh_called: true,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: Some(""),
-            github_token: Some(""),
-            gh_mode: "ok",
-            api_status: 200,
-            expected: "fallback",
-            gh_called: true,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: Some("first"),
-            github_token: Some("second"),
-            gh_mode: "ok",
-            api_status: 200,
-            expected: "first",
-            gh_called: false,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: Some(""),
-            github_token: Some("second"),
-            gh_mode: "ok",
-            api_status: 200,
-            expected: "second",
-            gh_called: false,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: None,
-            github_token: None,
-            gh_mode: "fail",
-            api_status: 200,
-            expected: "no-token",
-            gh_called: true,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: None,
-            github_token: None,
-            gh_mode: "empty",
-            api_status: 200,
-            expected: "no-token",
-            gh_called: true,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: None,
-            github_token: None,
-            gh_mode: "slow",
-            api_status: 200,
-            expected: "no-token",
-            gh_called: true,
-        },
-        Case {
-            origin: "https://github.com/example/project.git",
-            gh_token: Some("first"),
-            github_token: None,
-            gh_mode: "ok",
-            api_status: 401,
-            expected: "host-error",
-            gh_called: false,
-        },
+        (
+            "git@github.com:example/project.git",
+            None,
+            None,
+            "ok",
+            200,
+            "fallback",
+            true,
+        ),
+        (
+            "enterprise.example:example/project.git",
+            None,
+            None,
+            "ok",
+            200,
+            "fallback",
+            true,
+        ),
+        (GH, None, None, "ok", 200, "fallback", true),
+        (GH, Some(""), Some(""), "ok", 200, "fallback", true),
+        (GH, Some("first"), Some("second"), "ok", 200, "first", false),
+        (GH, Some(""), Some("second"), "ok", 200, "second", false),
+        (GH, None, None, "fail", 200, "no-token", true),
+        (GH, None, None, "empty", 200, "no-token", true),
+        (GH, None, None, "slow", 200, "no-token", true),
+        (GH, Some("first"), None, "ok", 401, "host-error", false),
     ];
     // Assemble synthetic values at runtime; none are real credentials.
     let first = ["synthetic", "first", "credential"].join("-");
@@ -240,14 +168,14 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
     let enterprise = ["synthetic", "enterprise", "value"].join("-");
     let enterprise_alias = ["synthetic", "enterprise", "alias"].join("-");
     let gh_error = ["synthetic", "gh", "diagnostic"].join("-");
-    for case in cases {
+    for (origin, gh_token, github_token, gh_mode, api_status, expected, gh_called) in cases {
         let repo = fixture::Repo::new();
         fs::create_dir_all(repo.0.join(".adlc")).unwrap();
         let base = repo.commit(
             ".adlc/config.json",
             r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
         );
-        fixture::git(&repo.0, &["remote", "add", "origin", case.origin]);
+        fixture::git(&repo.0, &["remote", "add", "origin", origin]);
         fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
         fixture::git(
             &repo.0,
@@ -268,7 +196,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             "#!/bin/sh\nprintf called > \"$FAKE_SSH_MARKER\"\nexit 1\n",
             0o700,
         );
-        let host = Host::new(&head, case.api_status);
+        let host = Host::new(&head, api_status);
         let home = repo.0.join(".git/home");
         fs::create_dir(&home).unwrap();
         let mut command = core::isolated_command(&bin);
@@ -290,20 +218,13 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             .env("GIT_SSH_COMMAND", &ssh)
             .env("FAKE_SSH_MARKER", &ssh_marker)
             .env("FAKE_GH_LOG", &log)
-            .env("FAKE_GH_MODE", case.gh_mode)
+            .env("FAKE_GH_MODE", gh_mode)
             .env(
                 "FAKE_GH_VALUE",
-                if case.gh_mode == "empty" {
-                    ""
-                } else {
-                    &fallback
-                },
+                if gh_mode == "empty" { "" } else { &fallback },
             )
             .env("FAKE_GH_ERROR", &gh_error);
-        for (name, value) in [
-            ("GH_TOKEN", case.gh_token),
-            ("GITHUB_TOKEN", case.github_token),
-        ] {
+        for (name, value) in [("GH_TOKEN", gh_token), ("GITHUB_TOKEN", github_token)] {
             if let Some(value) = value {
                 command.env(
                     name,
@@ -323,7 +244,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
         let started = Instant::now();
         let output =
             fixture::run_command(&mut command, input.as_bytes(), Duration::from_secs(45)).unwrap();
-        if case.gh_mode == "slow" {
+        if gh_mode == "slow" {
             assert!(
                 started.elapsed() < Duration::from_secs(40),
                 "gh lookup did not time out"
@@ -365,7 +286,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
         let owner = &state["existingWork"]["owner"];
         let requests = host.requests.lock().unwrap();
-        match case.expected {
+        match expected {
             "no-token" => {
                 assert_eq!(owner["kind"], "runner");
                 assert_eq!(owner["reason"], "no-token");
@@ -396,7 +317,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
                 );
             }
         }
-        if case.gh_called {
+        if gh_called {
             let args = fs::read_to_string(&log).unwrap();
             let args: Vec<_> = args.lines().collect();
             assert_eq!(

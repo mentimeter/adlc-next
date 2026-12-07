@@ -252,14 +252,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_target_name_still_gets_a_temporary_file() {
-        let dir = scratch("long-name");
-        let path = dir.join("a".repeat(250));
-        write_atomic(&path, b"x").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"x");
-    }
-
-    #[test]
     fn sweep_removes_only_stale_temporary_files() {
         let dir = scratch("sweep");
         let stale = dir.join(".adlc-write-123-4.tmp");

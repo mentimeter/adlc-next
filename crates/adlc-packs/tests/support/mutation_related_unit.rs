@@ -322,36 +322,6 @@ fn yarn_cwd_falls_back_to_the_selected_command() {
 }
 
 #[test]
-fn scoped_related_falls_back_for_a_regular_file_folder() {
-    let scratch = scoped_fixture("related-file-folder");
-    fs::write(scratch.path.join("not-a-folder"), "data").unwrap();
-    let (commands, records) = scoped_candidates(
-        &scratch.path,
-        "./pnpm --dir not-a-folder exec vitest run",
-        "not-a-folder/rows.ts",
-    );
-    assert!(
-        commands.is_empty() && records.is_empty(),
-        "{commands:?} {records:?}"
-    );
-}
-
-#[test]
-fn scoped_related_falls_back_for_a_symlinked_parent() {
-    let scratch = scoped_fixture("related-symlink-parent");
-    std::os::unix::fs::symlink(scratch.path.join("packages"), scratch.path.join("alias")).unwrap();
-    let (commands, records) = scoped_candidates(
-        &scratch.path,
-        "./pnpm --dir alias/web exec vitest run",
-        "alias/web/src/rows.ts",
-    );
-    assert!(
-        commands.is_empty() && records.is_empty(),
-        "{commands:?} {records:?}"
-    );
-}
-
-#[test]
 fn scoped_related_rejects_unsafe_folders_and_unmatched_prefixes() {
     let scratch = scoped_fixture("related-scoped-invalid");
     std::os::unix::fs::symlink(

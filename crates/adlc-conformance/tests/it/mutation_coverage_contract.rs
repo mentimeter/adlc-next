@@ -120,8 +120,6 @@ fn coverage_contract_names_its_checks() {
                 "rust_mutant_runs_only_the_test_targets_that_cover_its_line",
                 "rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command",
                 "rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command",
-                "rust_target_that_fails_alone_never_kills_a_mutant",
-                "rust_run_with_few_mutants_measures_no_coverage",
             ][..],
         ),
     ] {

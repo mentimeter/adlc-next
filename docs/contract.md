@@ -2338,7 +2338,7 @@ The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fi
 `a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded`,
 `a_failed_unit_test_that_the_run_froze_or_changed_is_never_rerun` and
 `a_failed_test_outside_the_change_is_named_and_recorded`,
-`a_changed_shared_test_module_names_no_test_outside_the_change` and
+`a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` and
 `a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `decision-record.handover-retry-with-a-reason-keeps-its-entry`
 vector pins the record entry.
@@ -2439,8 +2439,8 @@ Only the test commands of `build` get a rerun. The same build checks that `stati
 too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never rerun.
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
-`a_test_that_fails_on_its_rerun_too_is_a_real_failure`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
-`a_failed_frozen_test_is_never_rerun`, `a_fail_fast_cargo_run_gets_no_rerun`,
+`a_failed_test_outside_the_change_is_named_and_recorded`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
+`a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record`, `a_fail_fast_cargo_run_gets_no_rerun`,
 `a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files`,
 `a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
 `a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
@@ -2619,22 +2619,17 @@ as [Mutation: deadline](#mutation-deadline) describes.
 The conformance checks are in [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs):
 
 - `mutation_new_test_lint_error_refuses_without_freezing`
-- `mutation_new_test_pack_lint_error_refuses_without_freezing`
 - `mutation_new_test_reasoned_lint_ignore_passes_and_freezes`
 - `mutation_lint_cut_records_clean_files_and_resumes`
 - `mutation_lint_rechecks_an_edited_recorded_file`
 - `mutation_lint_reserve_cuts_after_first_file_and_resumes`
-- `mutation_lint_reserve_cuts_after_last_file_before_handoff`
 - `mutation_lint_all_cached_does_not_require_handoff_reserve`
 - `mutation_oversized_new_test_is_refused_without_freezing`
 - `mutation_lint_cut_without_progress_after_full_budget_is_counted`
 - `mutation_lint_rejects_growth_before_post_lint_read`
-- `mutation_lint_rejects_oversized_before_lint_read`
 - `mutation_lint_worker_passes_and_records_clean_files`
 - `mutation_lint_worker_reports_findings_without_freezing`
-- `mutation_lint_worker_stuck_in_preparation_is_killed_at_the_deadline`
-- `mutation_lint_worker_stuck_in_a_rule_is_killed_at_the_deadline`
-- `mutation_lint_worker_stuck_in_a_read_is_killed_at_the_deadline`
+- `mutation_lint_worker_stuck_in_preparation_a_rule_or_a_read_is_killed_at_the_deadline`
 - `mutation_lint_worker_kill_keeps_earlier_clean_records`
 
 #### Mutation: static checks on changed files
@@ -2740,7 +2735,7 @@ Each cache key allows at most N−1 progress calls for N mutants. The real-check
 When a mutant started but none finished, the refusal names the pending mutant, its full limit and the time it received.
 Its next action says to call done to continue. If the mutant is cut again, it may hang longer than one call allows. Then
 the agent reduces the load or asks the owner to stop the run.
-`call_that_finishes_no_mutant_names_it_and_the_next_action` in
+`slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
 
 When no mutant received time, the refusal says no time was left after the baseline and `syntaxCheck`. Its next action
@@ -2859,8 +2854,7 @@ runs the selected test command, and a related baseline runs a related command.
   reuses it, and saves no selected record. A selected baseline that runs in the mutant loop is saved there, while the
   source holds its original bytes, and its time is no part of `mutantsMs`.
 
-The pinning tests are `a_second_reply_on_an_unchanged_tree_reuses_both_baselines`,
-`any_change_to_a_source_a_test_or_the_command_runs_the_baselines_again`,
+The pinning tests are `any_change_to_a_source_a_test_or_the_command_runs_the_baselines_again`,
 `a_failing_baseline_is_never_saved_or_reused` and
 `a_saved_record_that_cannot_be_read_or_checked_runs_the_baselines_again` in
 [`mutation_saved_baselines.rs`](../crates/adlc-packs/tests/it/mutation_saved_baselines.rs).
@@ -2990,8 +2984,7 @@ The text between the prefix and the suffix is the test's name. These rules keep 
 The checks are `a_run_stops_at_the_first_failed_line_of_a_test_that_passed_in_the_baseline`,
 `a_failed_line_of_an_unknown_test_or_off_standard_output_runs_to_the_end` and
 `a_collecting_run_keeps_passed_names_and_notes_a_failed_line` in [`command.rs`](../crates/adlc-packs/src/command.rs),
-and `rust_mutant_run_stops_at_the_first_failed_test` and
-`a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant` in
+and `a_test_that_prints_a_fake_failed_line_cannot_kill_a_mutant` in
 [`mutation_related.rs`](../crates/adlc-packs/tests/it/mutation_related.rs).
 
 #### Mutation: explained survivors
@@ -3279,9 +3272,7 @@ The cases of the planning reasons are in
 `related_unavailable_vectors_hold` in
 [`mutation_script_unit.rs`](../crates/adlc-packs/tests/support/mutation_script_unit.rs).
 
-The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/it/mutation_related.rs), with
-`rust_related_runs_only_the_tested_crates_that_depend_on_the_mutated_crate` and
-`rust_related_falls_back_on_a_word_the_options_do_not_name_or_on_every_selected_package`, and in
+The Rust checks are in [`mutation_related.rs`](../crates/adlc-packs/tests/it/mutation_related.rs) and in
 [`mutation_related_unit.rs`](../crates/adlc-packs/tests/support/mutation_related_unit.rs).
 
 #### Mutation: switched build
@@ -3557,9 +3548,7 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   `rust_child_with_a_cleared_environment_keeps_the_reach_of_its_unit_and_the_unit_decides`,
   `rust_tests_that_need_a_git_clone_pass_on_the_copy`,
   `rust_thread_that_a_test_starts_keeps_its_reach_and_the_unit_runs`, `rust_test_that_panics_in_setup_keeps_its_reach`,
-  `rust_test_whose_name_starts_another_name_runs_alone`, `rust_switched_path_never_writes_the_source`,
-  `rust_a_later_one_off_reply_reuses_the_switched_build_and_keeps_every_verdict` and
-  `rust_selected_command_without_a_related_command_runs_only_the_reaching_tests` in
+  `rust_test_whose_name_starts_another_name_runs_alone` and `rust_switched_path_never_writes_the_source` in
   [`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs). They use the real toolchain. One
   mutation run of the full workspace takes minutes, so the test
   `rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant` makes it once and gives it to the ten checks
@@ -3568,25 +3557,17 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
 - `the_stages_copy_build_measure_and_save_each_part`, `a_call_cut_in_the_build_goes_on_from_the_saved_stage`,
   `a_build_that_is_cut_too_often_runs_the_classic_way`, `mutants_on_the_lines_of_a_build_error_lose_their_switch`,
   `a_copy_that_still_does_not_build_runs_the_classic_way`, `a_baseline_that_fails_on_the_copy_runs_the_classic_way`,
-  `a_unit_that_fails_alone_makes_the_whole_command_decide`, `the_reach_map_stops_at_the_first_unit_that_fails_alone`,
-  `the_copy_is_a_repository_of_its_own`, `the_copy_holds_the_tracked_settings_and_no_run_data`,
+  `the_reach_map_stops_at_the_first_unit_that_fails_alone`, `the_copy_holds_the_tracked_settings_and_no_run_data`,
   `a_report_without_a_test_unit_makes_the_whole_command_decide`, `a_reach_file_with_a_broken_line_is_not_complete`,
   `only_a_baseline_test_that_fails_alone_with_the_switch_on_and_passes_alone_with_it_off_is_a_kill`,
-  `a_mutant_that_no_unit_reaches_survives_without_a_run`, `a_run_that_proves_nothing_goes_the_classic_way`,
+  `a_run_that_proves_nothing_goes_the_classic_way`,
   `the_switch_name_is_new_for_each_build_and_absent_from_mutant_runs`,
   `a_saved_outcome_of_the_switched_build_needs_that_build`,
   `each_test_that_reaches_a_mutant_is_recorded_and_only_those_tests_run`,
-  `a_test_whose_name_starts_another_name_runs_alone_by_its_exact_name`,
-  `a_test_that_starts_a_child_or_a_thread_keeps_its_reach_and_its_units_run`,
-  `a_test_that_panics_in_setup_keeps_its_reach`, `an_incomplete_record_runs_the_whole_command_and_no_single_test`,
-  `a_run_of_single_tests_without_their_result_lines_proves_nothing`, `the_test_map_is_a_stage_of_its_own`,
-  `a_program_with_a_cleared_environment_writes_to_the_unit_that_runs_alone`,
   `a_program_that_a_unit_left_running_adds_reach_only_to_a_later_unit`,
-  `a_program_that_writes_after_the_units_ran_makes_the_record_incomplete`,
   `the_reach_map_runs_one_unit_at_a_time_and_names_only_that_unit`,
   `a_later_call_with_the_same_inputs_reuses_the_reach_map`,
-  `verdicts_are_the_same_with_and_without_the_saved_reach_map`,
-  `any_change_to_an_input_of_the_reach_map_builds_it_again` and
+  `any_change_to_an_input_of_the_reach_map_builds_it_again`,
   `a_saved_record_that_cannot_be_read_or_checked_is_built_again`,
   `a_selected_command_without_a_related_command_runs_only_the_units_that_reach_a_mutant`,
   `a_call_that_only_reuses_uses_a_ready_record_of_the_same_inputs_and_builds_nothing` and
@@ -3600,9 +3581,8 @@ The verdict cases are in [`switch-verdict.jsonl`](../conformance/vectors/mutator
   [`switched.rs`](../crates/adlc-mutator/tests/it/switched.rs).
 - `a_switched_mutant_is_decided_without_a_write_to_the_source` in
   [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
-- `typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them`,
-  `typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way` and
-  `typescript_switched_and_classic_paths_give_the_same_verdicts` in
+- `typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them` and
+  `typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way` in
   [`mutation_switched_typescript.rs`](../crates/adlc-packs/tests/it/mutation_switched_typescript.rs). A stand-in for the
   runner runs each test file in its own Node process, so the switches run as real TypeScript.
 - `a_builtin_form_with_files_reads_its_words_and_its_check_command`,
@@ -3741,9 +3721,8 @@ The checks are:
   [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs),
 - `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant`,
   `rust_mutant_runs_only_the_test_targets_that_cover_its_line`,
-  `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command`,
-  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command`,
-  `rust_target_that_fails_alone_never_kills_a_mutant` and `rust_run_with_few_mutants_measures_no_coverage` in
+  `rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command` and
+  `rust_mutant_on_a_line_that_no_unit_covers_survives_only_after_the_full_command` in
   [`mutation_coverage.rs`](../crates/adlc-packs/tests/it/mutation_coverage.rs). They use the real toolchain. On a machine
   without the coverage programs, they check the note and that every mutant runs the full command. The test
   `rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant` makes one mutation run and gives it to the first three
@@ -4021,9 +4000,7 @@ of the switched build are pinned by `switched_workers_decide_the_same_verdicts_a
 `a_process_without_its_workers_value_makes_each_mutant_run_alone`,
 `a_test_that_writes_into_the_shared_copy_discards_the_workers_verdicts` and
 `workers_share_the_cores_and_need_two_mutants` in
-[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and by
-`rust_workers_decide_the_same_verdicts_as_one_worker` in
-[`mutation_switched.rs`](../crates/adlc-packs/tests/it/mutation_switched.rs), with the real toolchain.
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 
 #### Mutation: files that are not mutated
 
@@ -4451,8 +4428,7 @@ statement before it. The list keeps only paths in `testNeighbors`, in path order
   test plan does not list it. It still judges its tests and its name.
 - The field is absent when no mutation added a test file, or when the core cannot read the run's statements.
 
-The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation`,
-`tests_reviewer_packet_lists_a_run_owned_test_extended_at_mutation` and
+The checks are `tests_reviewer_packet_lists_the_files_added_at_mutation` and
 `tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass` in
 [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
@@ -4470,8 +4446,7 @@ record, and nothing else. So the packet hash rebuilds from evidence.
   The finding cites the entry's `path` and `line`.
 - The field is absent when no entry stays, or when the core cannot read the run's statements or the record.
 
-The checks are `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` and
-`a_mutation_pass_without_explanations_adds_no_reviewer_and_no_field` in
+The check is `tests_reviewer_runs_on_explained_survivors_and_gets_each_reason` in
 [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: `flakyTests`
@@ -4544,8 +4519,7 @@ Every reviewer's packet lists in `visualChanges` each shot of the run's `visual-
   [`VISUAL_CHANGES_RULE`](../crates/adlc-review/src/reviewers.rs). The reviewer reports an entry that the spec does not
   explain.
 
-The checks are `the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes` and
-`a_packet_without_a_visual_check_has_no_visual_changes` in [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
+The check is `the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes` in [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### Review: routes for reviewers
 
@@ -17962,9 +17936,7 @@ the change of a run cannot do either.
 The [runner results vectors](../conformance/vectors/packs/runner-results.jsonl) pin the reader and the proof. The
 pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jest`,
 `build_asks_the_runner_through_the_package_script`,
-`build_asks_a_runner_that_follows_a_package_manager_with_no_script_of_its_name`,
 `build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out`,
-`build_refuses_when_no_entry_file_loads_the_frozen_test`,
 `build_refuses_a_frozen_test_that_the_runner_reports_as_skipped`,
 `build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker`,
 `build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow`,
@@ -17972,7 +17944,6 @@ pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jes
 `build_refuses_a_marked_frozen_file_in_which_no_test_passed`,
 `a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing`,
 `build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter`,
-`build_refuses_a_missing_results_file_of_the_runner`, `build_refuses_a_results_file_older_than_the_command`,
 `build_refuses_runner_results_that_name_a_file_outside_the_repository`,
 `build_refuses_runner_results_that_the_core_cannot_read`, `a_failed_runner_command_fails_as_before` and
 `only_the_scope_command_that_covers_the_frozen_test_is_asked` in
@@ -18135,7 +18106,7 @@ The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
 `build_refuses_a_frozen_cargo_test_without_a_result_line`,
 `build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored`,
-`build_refuses_when_the_change_turns_the_frozen_test_target_off`, `build_refuses_quiet_output_that_the_change_sets`,
+`build_refuses_quiet_output_that_the_change_sets`,
 `build_refuses_a_target_runner_that_the_change_sets`,
 `build_refuses_when_the_change_leaves_the_crate_without_a_test_that_prints`,
 `build_reads_the_workspace_and_the_package_at_the_run_base`, `build_refuses_a_frozen_test_without_a_line_in_a_cut_log`,
@@ -18186,8 +18157,7 @@ on the `static-checks` statement.
 The Rust pack names no runner form. So a Rust frozen test that the result lines of `cargo test` do not cover gets no
 record.
 
-The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove`,
-`build_notes_a_frozen_test_behind_a_script_that_is_not_a_plain_runner_command` and
+The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove` and
 `a_new_build_removes_the_record_of_unproven_tests` in
 [`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs),
 `build_statement_records_frozen_tests_that_the_core_did_not_prove` in
@@ -18288,13 +18258,8 @@ fail at HEAD.
 
 The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests, the
 `test-first` change rule and what keeps or changes a frozen digest. The pinning tests are
-`test_first_freezes_only_the_inline_test_module`, `a_frozen_module_file_that_cannot_be_parsed_is_frozen_whole`,
-`test_first_refuses_code_changes_outside_inline_test_modules`,
-`test_first_refuses_an_inline_module_file_that_cannot_be_parsed`,
-`a_new_item_around_a_frozen_inline_test_module_is_refused`,
-`a_new_assertion_macro_beside_a_frozen_inline_test_module_is_refused`,
-`a_new_macro_import_beside_a_frozen_inline_test_module_is_refused` and
-`a_new_inner_macro_import_in_a_declared_module_file_is_refused` in
+`test_first_freezes_only_the_inline_test_module`, `a_code_change_beside_an_inline_test_module_is_sent_to_build`
+and `test_first_refuses_an_inline_module_file_that_cannot_be_parsed` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The gate test
 `a_macro_import_in_a_declared_module_file_counts` is in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
@@ -18529,10 +18494,9 @@ The limit of the last rule: the core cannot see a process that wrote and closed 
 other rules still hold for what it wrote. A program that leaves a background process behind gets no rerun, also when
 that process is harmless.
 
-The pinning tests are `a_flaky_pass_reads_the_failed_targets_from_the_whole_output`,
-`a_second_failed_target_list_gets_no_rerun`, `a_frozen_target_named_anywhere_in_the_output_gets_no_rerun`,
-`a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun` and
-`a_frozen_target_named_in_the_output_gets_no_rerun_by_name` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
+The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
+`a_second_failed_target_list_gets_no_rerun`, `a_frozen_target_named_anywhere_in_the_output_gets_no_rerun` and
+`a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `cargo_named_failures_reads_every_line` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs), and
 `a_process_that_holds_the_output_past_the_settle_time_is_late_output` and
 `a_command_that_closes_its_output_at_exit_has_no_late_output` in
@@ -18700,9 +18664,7 @@ A symbolic link or a folder at a declared path is not a check output. This holds
 test command and static checks at `test-first`, for `build` checks, for `static-checks` and for `mutation`. Any other
 new or changed path still refuses the check, as before. A declared path that existed before the check also refuses.
 The conformance checks are `test_first_removes_a_declared_output_that_a_check_creates`,
-`test_first_refuses_an_undeclared_file_that_a_check_creates`,
-`test_first_refuses_a_check_that_changes_an_existing_declared_output`,
-`test_first_refuses_a_link_or_folder_at_a_declared_output_path` and
+`test_first_refuses_a_check_that_writes_anything_but_a_new_declared_output` and
 `build_removes_a_lock_file_that_the_test_command_creates` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### Static checks in `test-first`

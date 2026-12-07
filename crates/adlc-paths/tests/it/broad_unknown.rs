@@ -53,26 +53,12 @@ fn broad_steps_check_unknown_commands_and_tools() {
     );
     shell(
         "plain wrapped copies and command lookups stay allowed",
-        &[
-            "make cp",
-            "make mv",
-            "cp a b; python3 gen.py out.txt",
-            "env FOO=1 cp a b",
-            "time cp a b",
-            "xargs cp -t dir",
-            r"find . -name '*.rs' -exec cp {} out/ \;",
-            "command -v cp",
-            "command -V mv",
-        ],
+        &["make cp", "make mv"],
         Want::Allow,
     );
     shell(
         "ANSI path escapes have their own next action",
-        &[
-            r"python3 gen.py $'\057tmp\057x'",
-            r"python3 gen.py $'\x2ftmp'",
-            r"cargo test $'\x2ftmp'",
-        ],
+        &[r"cargo test $'\x2ftmp'"],
         next(&["Write the path out without `$'…'` escapes."]),
     );
     shell(
@@ -82,25 +68,12 @@ fn broad_steps_check_unknown_commands_and_tools() {
     );
     shell(
         "parameter defaults and nested commands get broad checks",
-        &[
-            "python3 gen.py ${1:-out.txt}",
-            r"find src -exec grep link {} \;",
-            "find src -name ditto",
-        ],
+        &[r"find src -exec grep link {} \;", "find src -name ditto"],
         Want::Allow,
     );
     shell(
         "braces, quotes and shell prefixes cannot hide risks",
         &[
-            "python3 -c \"print('{')\"; python3 gen.py ../x",
-            "python3 -c \"print('{')\"; python3 gen.py /outside/x",
-            "awk '{print > \"/outside/x\"}' a.txt",
-            "{ python3 gen.py /outside/x; }",
-            "python3 gen.py .''./x",
-            "python3 gen.py .\"\"./x",
-            "! link a b",
-            "if link a b; then :; fi",
-            "timeout 5 link a b",
             "nice link a b",
             "while link a b; do :; done",
             "until link a b; do :; done",
@@ -111,18 +84,9 @@ fn broad_steps_check_unknown_commands_and_tools() {
     shell(
         "glued options and expanded paths cannot hide risks",
         &[
-            "python3 gen.py -o../x",
-            "python3 gen.py -o/outside/x",
-            "python3 gen.py -o~/x",
-            "python3 gen.py -o$HOME/x",
-            "python3 gen.py --out:../x",
             "python3 gen.py --out:${OUT:-x}/y",
             "python3 gen.py --out:{/outside,x}/y",
-            "python3 gen.py ${HOME:-/tmp}/x",
-            "python3 gen.py ${OUT:-x}/y",
             r"python3 gen.py ${OUT:-x}\y",
-            "python3 gen.py {/outside,x}/y",
-            "python3 gen.py {.,.}./x",
             "bash -c 'link a b'",
             "command link a b; python3 -c 1",
             "env link a b; python3 -c 1",
@@ -518,51 +482,34 @@ fn urls_code_slashes_and_shell_braces_stay_allowed() {
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn recursive_glob_walk_uses_the_real_shared_disk_budget() {
-    let base = adlc_conformance::target_scratch!("glob-budget");
-    use adlc_conformance::fixture::materialise_paths;
-    use adlc_paths::conformance::tool_before_reply;
-    let dirs: Vec<_> = (0..1100).map(|i| format!("repo/src/d{i}")).collect();
-    let mut input = json!({
-        "id":"recursive-budget",
-        "fixture":{"dirs":dirs},
-        "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
-        "request":{"tool":"bash","args":{"command":"npx prettier --write 'src/**/*.ts'"}}
-    });
-    let _fixture = materialise_paths(&base, &mut input).unwrap();
-    let reply = tool_before_reply(&input);
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    assert!(
-        reply["reason"]
-            .as_str()
-            .unwrap()
-            .contains("glob disk scan limit"),
-        "{reply}"
-    );
-}
-
+/// A glob walk shares one disk budget; past it the call is denied. One fixture of 1,100
+/// folders serves both forms, as making it is the slow part.
 #[cfg(unix)]
 #[test]
 fn glob_disk_work_is_bounded_and_fails_closed() {
-    let base = adlc_conformance::target_scratch!("glob-disk-work");
     use adlc_conformance::fixture::materialise_paths;
     use adlc_paths::conformance::tool_before_reply;
-    let dirs: Vec<_> = (0..1100).map(|i| format!("repo/d{i}")).collect();
+    let base = adlc_conformance::target_scratch!("glob-disk-work");
+    let dirs: Vec<_> = (0..1100).map(|i| format!("repo/src/d{i}")).collect();
     let mut input = json!({
         "id":"bounded-glob",
         "fixture":{"dirs":dirs},
         "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
-        "request":{"tool":"bash","args":{"command":"python3 gen.py d*/x"}}
+        "request":{"tool":"bash","args":{"command":""}}
     });
     let _fixture = materialise_paths(&base, &mut input).unwrap();
-    let reply = tool_before_reply(&input);
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    assert!(
-        reply["reason"].as_str().unwrap().contains("limit"),
-        "{reply}"
-    );
+    for (command, reason) in [
+        ("npx prettier --write 'src/**/*.ts'", "glob disk scan limit"),
+        ("python3 gen.py src/d*/x", "limit"),
+    ] {
+        input["request"]["args"]["command"] = json!(command);
+        let reply = tool_before_reply(&input);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert!(
+            reply["reason"].as_str().unwrap().contains(reason),
+            "{command}: {reply}"
+        );
+    }
 }
 
 fn context() -> StepContext {

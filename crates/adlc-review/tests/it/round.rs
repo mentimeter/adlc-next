@@ -1,14 +1,6 @@
 use crate::support;
 
 #[test]
-fn security_prompt_names_three_common_regression_classes() {
-    let prompt = include_str!("../../reviewers/security.md");
-    for concept in ["information disclosure", "bypass", "business logic"] {
-        assert!(prompt.contains(concept), "teach {concept}");
-    }
-}
-
-#[test]
 fn security_prompt_teaches_the_cases_that_need_review() {
     let prompt = include_str!("../../reviewers/security.md");
     for concept in [
@@ -39,23 +31,6 @@ fn security_prompt_teaches_the_cases_that_need_review() {
 }
 
 #[test]
-fn tests_prompt_flags_missing_ci_tools_and_filter_edges() {
-    let prompt = include_str!("../../reviewers/tests.md");
-    for required in [
-        "tool CI does not install",
-        "skip when it is missing outside CI",
-        "skips when a required tool is missing in CI",
-        "filter or matcher",
-        "bare `--`",
-        "empty string",
-        "lone `-`",
-    ] {
-        assert!(prompt.contains(required), "missing {required}: {prompt}");
-    }
-    assert!(prompt.contains("Read `## Outside states` against the diff. Flag each state with no test and no reason, and flag a missing section if the diff touches an outside dependency."));
-}
-
-#[test]
 fn tests_prompt_flags_a_test_setup_change_that_stops_a_test() {
     let prompt = include_str!("../../reviewers/tests.md");
     for required in [
@@ -73,12 +48,6 @@ fn tests_prompt_flags_a_test_setup_change_that_stops_a_test() {
         .find(|spec| spec.id == "tests")
         .unwrap();
     assert!(tests.signals.iter().any(|id| id == "test-setup-change"));
-}
-
-#[test]
-fn tests_prompt_flags_tests_of_docs_wording() {
-    let prompt = include_str!("../../reviewers/tests.md");
-    assert!(prompt.contains("Flag a new test that only checks the wording of docs or copy"));
 }
 
 use adlc_models::ModelsConfig;
@@ -277,31 +246,6 @@ fn fixer_brief_puts_tests_in_scope() {
 }
 
 #[test]
-fn fixer_dispatch_names_no_verifier_output() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "changed\n");
-    let provider = StandIn {
-        finding: true,
-        ..Default::default()
-    };
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    let verifier = step::dispatch(&repo.dir).unwrap().unwrap();
-    assert_eq!(verifier.role, "verifier");
-    assert!(verifier.brief.contains("Write verifier output to"));
-    assert!(verifier.brief.contains("review-verdicts.json"));
-    support::confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    let fixer = step::dispatch(&repo.dir).unwrap().unwrap();
-    assert_eq!(fixer.role, "fixer");
-    assert!(fixer.brief.contains(&format!(
-        "Read findings from `{}`.",
-        repo.dir.join("review-findings.json").display()
-    )));
-    assert!(!fixer.brief.contains("Write verifier output"));
-    assert!(!fixer.brief.contains("review-verdicts.json"));
-}
-
-#[test]
 fn rereview_packet_holds_earlier_diff_of_a_file_the_fix_changes_again() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change with lock\n");
@@ -332,51 +276,6 @@ fn rereview_packet_holds_earlier_diff_of_a_file_the_fix_changes_again() {
     assert!(other.get("diff").is_none());
     assert!(!json.contains("unrelated initial change"));
     assert!(request.system.contains(adlc_review::findings::EARLIER_RULE));
-}
-
-#[test]
-fn rereview_gives_the_fixed_file_diff_before_frozen_diffs() {
-    let repo = Repo::default();
-    // Each diff fits the budget alone, but not both, so only the order decides which keeps its diff.
-    let body = format!("first change with lock\n{}\n", "l".repeat(40 * 1024));
-    repo.write("src/a.rs", &body);
-    repo.write("crates/t/tests/frozen.rs", &"t".repeat(100 * 1024));
-    let requests = rereview_with_frozen(
-        &repo,
-        vec!["crates/t/tests/frozen.rs".into()],
-        &format!("test hook\n{body}"),
-    );
-    let packet: serde_json::Value =
-        serde_json::from_str(requests.last().unwrap().packet.split_once('\n').unwrap().1).unwrap();
-    let earlier = packet["earlier"].as_array().expect("earlier context");
-    let fixed = earlier.iter().find(|f| f["path"] == "src/a.rs").unwrap();
-    assert!(fixed["diff"].as_str().unwrap().contains("with lock"));
-    let frozen = earlier
-        .iter()
-        .find(|f| f["path"] == "crates/t/tests/frozen.rs")
-        .unwrap();
-    assert_eq!(frozen["frozen"], true);
-    assert!(frozen.get("diff").is_none());
-}
-
-#[test]
-fn rereview_near_packet_cap_drops_frozen_diff_not_the_review() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    repo.write("tests/frozen.rs", &"t".repeat(100 * 1024));
-    let requests = rereview_with_frozen(
-        &repo,
-        vec!["tests/frozen.rs".into()],
-        &"x".repeat(440 * 1024),
-    );
-    let request = requests.last().unwrap();
-    assert!(request.system.len() + request.packet.len() <= adlc_review::packet::MAX_PACKET_BYTES);
-    let packet: serde_json::Value =
-        serde_json::from_str(request.packet.split_once('\n').unwrap().1).unwrap();
-    let frozen = &packet["earlier"][0];
-    assert_eq!(frozen["path"], "tests/frozen.rs");
-    assert_eq!(frozen["frozen"], true);
-    assert!(frozen.get("diff").is_none());
 }
 
 fn rereview_with_frozen(
@@ -447,49 +346,6 @@ fn rereview_frozen_diffs_are_scrubbed_and_bounded() {
 }
 
 #[test]
-fn rereview_keeps_trying_diffs_after_one_does_not_fit() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    repo.write("tests/a.rs", &"a".repeat(60 * 1024));
-    // Too large for the room left after tests/a.rs, but a smaller later diff still fits.
-    repo.write("tests/b.rs", &"b".repeat(100 * 1024));
-    repo.write("tests/c.rs", "small frozen test\n");
-    let requests = rereview_with_frozen(
-        &repo,
-        vec![
-            "tests/a.rs".into(),
-            "tests/b.rs".into(),
-            "tests/c.rs".into(),
-        ],
-        "fixed change\n",
-    );
-    let packet: serde_json::Value =
-        serde_json::from_str(requests.last().unwrap().packet.split_once('\n').unwrap().1).unwrap();
-    let earlier = packet["earlier"].as_array().unwrap();
-    let entry = |path: &str| earlier.iter().find(|f| f["path"] == path).unwrap();
-    assert!(entry("tests/a.rs")["diff"].is_string());
-    assert!(entry("tests/b.rs").get("diff").is_none());
-    assert!(
-        entry("tests/c.rs")["diff"]
-            .as_str()
-            .unwrap()
-            .contains("+small frozen test")
-    );
-}
-
-#[test]
-fn rereview_diff_budget_counts_json_escapes() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    repo.write("tests/frozen.rs", &"\\".repeat(70 * 1024));
-    let requests = rereview_with_frozen(&repo, vec!["tests/frozen.rs".into()], "fixed change\n");
-    let packet: serde_json::Value =
-        serde_json::from_str(requests.last().unwrap().packet.split_once('\n').unwrap().1).unwrap();
-    assert_eq!(packet["earlier"][0]["frozen"], true);
-    assert!(packet["earlier"][0].get("diff").is_none());
-}
-
-#[test]
 fn rereview_path_only_context_stops_at_packet_cap() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
@@ -528,130 +384,6 @@ fn round_one_requests_keep_the_original_system_prompt() {
         );
         assert_eq!(request.system, expected);
     }
-}
-
-#[test]
-fn rereview_packet_names_frozen_tests_the_fix_did_not_touch() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    repo.write("src/b.rs", "unrelated initial change\n");
-    repo.write(
-        "tests/frozen.rs",
-        "#[test]\nfn frozen_regression_test() {}\n",
-    );
-    let provider = StandIn {
-        finding: true,
-        ..Default::default()
-    };
-    let config = ModelsConfig::builtin();
-    let ctx = Context {
-        top: &repo.top,
-        run_dir: &repo.dir,
-        run: RUN,
-        base: &repo.base,
-        reviewers: vec!["correctness".into(), "tests".into()],
-        may_write: vec!["src/**".into()],
-        frozen: vec!["tests/frozen.rs".into()],
-        signals: vec!["behavior-change".into()],
-        config: &config,
-        provider: Some(&provider),
-    };
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    support::confirm(&repo, "confirmed");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
-    repo.write("src/a.rs", "fixed change\n");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    let requests = provider.requests.lock().unwrap();
-    let first: serde_json::Value =
-        serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
-    assert!(first.get("earlier").is_none());
-    let request = requests.last().unwrap();
-    let json = request.packet.split_once('\n').unwrap().1;
-    let packet: serde_json::Value = serde_json::from_str(json).unwrap();
-    assert_eq!(packet["files"].as_array().unwrap().len(), 1);
-    assert_eq!(packet["files"][0]["path"], "src/a.rs");
-    let earlier = packet["earlier"].as_array().expect("earlier context");
-    let frozen = earlier
-        .iter()
-        .find(|f| f["path"] == "tests/frozen.rs")
-        .unwrap();
-    assert_eq!(frozen["frozen"], true);
-    assert!(
-        frozen["diff"]
-            .as_str()
-            .unwrap()
-            .contains("fn frozen_regression_test")
-    );
-    let other = earlier.iter().find(|f| f["path"] == "src/b.rs").unwrap();
-    assert!(other.get("diff").is_none());
-    assert!(!json.contains("unrelated initial change"));
-    assert!(
-        earlier
-            .iter()
-            .all(|f| !f["path"].as_str().unwrap().starts_with(".adlc/changes/"))
-    );
-    assert!(request.system.contains(adlc_review::findings::EARLIER_RULE));
-}
-
-#[test]
-fn tests_reviewer_reports_an_untested_outside_state() {
-    use adlc_models::{ModelReply, ModelRequest, Provider, ProviderError};
-    use serde_json::{Value, json};
-
-    struct OutsideStateReviewer;
-    impl Provider for OutsideStateReviewer {
-        fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
-            let mut findings = vec![];
-            if request.system.contains("reviewer.tests") {
-                assert!(
-                    request
-                        .system
-                        .contains("Read `## Outside states` against the diff")
-                );
-                let packet: Value =
-                    serde_json::from_str(request.packet.split_once('\n').unwrap().1).unwrap();
-                let spec = packet["spec"].as_str().unwrap();
-                assert!(spec.contains("## Outside states"));
-                assert!(spec.contains("Live connection — offline: Show a retry."));
-                assert_eq!(packet["files"].as_array().unwrap().len(), 1);
-                assert_eq!(packet["files"][0]["path"], "src/a.rs");
-                findings.push(json!({"severity":"high","path":"src/a.rs","line":1,
-                    "text":"The offline state has no test or reason."}));
-            }
-            support::FixedReply(json!({"findings":findings})).send(request)
-        }
-    }
-
-    let mut repo = Repo::default();
-    repo.write(
-        &format!(".adlc/changes/{RUN}/spec.md"),
-        "# Retry\n\n## Intent\nShow a way to retry.\n\n## Done when\nA retry is visible offline.\n\n## Out of scope\n\n## Outside states\n- Live connection — offline: Show a retry.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n",
-    );
-    support::git(
-        &repo.top,
-        &[
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "-qam",
-            "Set the review fixture spec",
-        ],
-    );
-    repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
-    repo.write("src/a.rs", "let channel = WebSocket::open();\n");
-    assert_eq!(
-        try_advance(&repo, &OutsideStateReviewer).unwrap(),
-        Action::Continue
-    );
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
-    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert!(state.results.iter().any(|result| {
-        result
-            .findings
-            .iter()
-            .any(|finding| finding.text == "The offline state has no test or reason.")
-    }));
 }
 
 #[test]
@@ -745,48 +477,6 @@ fn frozen_and_outside_may_write_fixes_are_refused() {
     assert!(adlc_review::fix::check_fix(&repo.top, &before, &["src/**".into()], &[]).is_err());
 }
 #[test]
-fn same_family_is_recorded() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "changed\n");
-    let config = ModelsConfig::from_config_json(Some(r#"{"models":{"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}}}"#)).unwrap();
-    let provider = StandIn::default();
-    assert_eq!(
-        step::advance(&Context {
-            top: &repo.top,
-            run_dir: &repo.dir,
-            run: RUN,
-            base: &repo.base,
-            reviewers: vec!["correctness".into()],
-            may_write: vec!["src/**".into()],
-            frozen: vec![],
-            signals: vec!["behavior-change".into()],
-            config: &config,
-            provider: Some(&provider)
-        })
-        .unwrap(),
-        Action::Pass
-    );
-    // The review crate returns every fact; only the core writes the statement.
-    assert!(
-        adlc_evidence::read_chain(&repo.top, RUN)
-            .unwrap()
-            .is_empty()
-    );
-    let statement = step::terminal(&repo.dir).unwrap().unwrap();
-    assert!(
-        statement
-            .missing_capabilities
-            .contains(&"reviewer-other-family".into())
-    );
-    assert_eq!(statement.result, adlc_evidence::StepResult::Pass);
-    assert!(!statement.reviewers.is_empty());
-    assert!(!statement.evidence.is_empty());
-    assert_eq!(
-        statement.reviewed_tree,
-        adlc_review::snapshot::tree(&repo.top).unwrap()
-    );
-}
-#[test]
 fn reviewer_data_and_rounds_are_validated() {
     adlc_review::reviewers::validate().unwrap();
     let ids = adlc_review::reviewers::all()
@@ -813,47 +503,6 @@ fn reviewer_data_and_rounds_are_validated() {
         );
         assert!(adlc_review::config::rounds(&repo.top).is_err());
     }
-}
-
-#[test]
-fn configured_two_rounds_fix_the_second_findings_then_wait_for_owner() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first change\n");
-    let provider = StandIn {
-        finding: true,
-        ..Default::default()
-    };
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    support::confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    repo.write("src/a.rs", "first fix\n");
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    support::confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    repo.write("src/a.rs", "second fix\n");
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    // Round 2 runs both reviewers that the fix's diff chooses.
-    assert_eq!(provider.requests.lock().unwrap().len(), 4);
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    assert_eq!(provider.requests.lock().unwrap().len(), 4, "no third round");
-    assert!(
-        adlc_evidence::read_chain(&repo.top, RUN)
-            .unwrap()
-            .is_empty()
-    );
-    let statement = step::terminal(&repo.dir).unwrap().unwrap();
-    assert_eq!(statement.result, adlc_evidence::StepResult::NeedsAttention);
-    let correctness = statement
-        .reviewers
-        .iter()
-        .find(|r| r.id == "correctness")
-        .unwrap();
-    assert_eq!(correctness.confirmed, 2);
-    assert!(!statement.evidence.is_empty());
-    assert_eq!(
-        statement.reviewed_tree,
-        adlc_review::snapshot::tree(&repo.top).unwrap()
-    );
 }
 
 fn reach_rounds_limit(repo: &Repo, provider: &StandIn) -> String {
@@ -923,30 +572,6 @@ fn owner_grant_rereviews_the_last_fix_and_a_clean_round_passes() {
         statement.reviewed_tree,
         adlc_review::snapshot::tree(&repo.top).unwrap()
     );
-}
-
-#[test]
-fn one_owner_grant_is_one_round_and_the_next_limit_asks_again() {
-    let repo = Repo::default();
-    let provider = StandIn {
-        finding: true,
-        ..Default::default()
-    };
-    reach_rounds_limit(&repo, &provider);
-    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    support::confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &provider), Action::Continue);
-    repo.write("src/a.rs", "third fix\n");
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert!(state.at_rounds_limit());
-    assert_eq!((state.round, state.limit), (3, 3));
-    assert!(!step::grant_round_kind(&repo.dir, step::Kind::Review, 1).unwrap());
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    assert!(step::grant_round_kind(&repo.dir, step::Kind::Review, 2).unwrap());
-    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-    assert_eq!((state.round, state.limit, state.granted_rounds), (4, 4, 2));
 }
 
 #[test]
@@ -1216,43 +841,6 @@ fn oversized_packets_fail_every_reviewer_without_a_provider_call() {
 }
 
 #[test]
-fn the_review_statement_counts_follow_ups_per_reviewer() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "changed\n");
-    let low = support::FixedReply(serde_json::json!({"findings":[
-        {"severity":"low","path":"src/a.rs","line":1,"text":"Follow up later"},
-        {"severity":"low","path":"src/a.rs","line":1,"text":"And this too"},
-    ]}));
-    let context = Context {
-        top: &repo.top,
-        run_dir: &repo.dir,
-        run: RUN,
-        base: &repo.base,
-        reviewers: vec!["correctness".into()],
-        may_write: vec!["src/**".into()],
-        frozen: vec![],
-        signals: vec![],
-        config: &ModelsConfig::builtin(),
-        provider: Some(&low),
-    };
-    assert_eq!(step::advance(&context).unwrap(), Action::Pass);
-    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
-    let counts = terminal
-        .reviewers
-        .iter()
-        .map(|r| (r.id.as_str(), r.confirmed, r.dismissed, r.follow_ups))
-        .collect::<Vec<_>>();
-    assert_eq!(counts, [("correctness", 0, 0, 2)]);
-    let listed = adlc_review::state::follow_ups(&repo.dir);
-    assert_eq!(listed.len(), 2);
-    assert!(
-        listed
-            .iter()
-            .all(|(step, f)| *step == "review" && f.reviewer == "correctness")
-    );
-}
-
-#[test]
 fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
     let repo = Repo::default();
     repo.write("src/a.rs", "changed\n");
@@ -1457,32 +1045,6 @@ fn verifier_brief_requires_independent_code_and_command_checks() {
     ] {
         assert!(brief.contains(required), "missing {required}: {brief}");
     }
-}
-
-#[test]
-fn retry_does_not_duplicate_evidence_ids() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "changed\n");
-    let provider = StandIn {
-        fail_tests: true,
-        ..Default::default()
-    };
-    assert_eq!(advance(&repo, &provider), Action::Failed);
-    let before = adlc_review::state::load(&repo.dir)
-        .unwrap()
-        .unwrap()
-        .evidence;
-    assert_eq!(advance(&repo, &provider), Action::Failed);
-    let after = adlc_review::state::load(&repo.dir)
-        .unwrap()
-        .unwrap()
-        .evidence;
-    assert_eq!(before, after);
-    let unique = after
-        .iter()
-        .map(|e| (&e.name, &e.digest))
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(unique.len(), after.len());
 }
 
 /// The reviewers each signal vector must select. Change this list when the

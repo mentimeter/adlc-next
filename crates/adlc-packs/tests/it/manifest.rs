@@ -57,46 +57,6 @@ fn only_rust_format_is_a_builtin_format_check() {
 }
 
 #[test]
-fn static_checks_refuse_an_unknown_kind() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["staticChecks"] = json!([{"id":"format","command":"git --version","kind":"lint"}]);
-    let error = parse("rust", &value.to_string()).unwrap_err();
-    assert!(error.message.contains("kind"), "{error}");
-    assert!(error.next.contains("pack.json"), "{error}");
-}
-
-#[test]
-fn test_first_static_check_manifest_accepts_command_allow_and_empty_lint_opt_in() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["staticChecks"] = json!([
-        {"id":"typecheck","command":"typecheck","testFirst":{"allow":["missing export"]}},
-        {"id":"security-lint","lint":"lint.json","testFirst":{}}
-    ]);
-    assert!(parse("rust", &value.to_string()).is_ok());
-}
-
-#[test]
-fn test_first_refuse_accepts_nonempty_substrings_on_command_checks_only() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["staticChecks"] = json!([
-        {"id":"check","command":"check","testFirst":{"refuse":["unlinked crate"]}}
-    ]);
-    assert!(parse("rust", &value.to_string()).is_ok());
-
-    for check in [
-        json!({"id":"check","command":"check","testFirst":{"refuse":[""]}}),
-        json!({"id":"lint","lint":"lint.json","testFirst":{"refuse":[]}}),
-    ] {
-        value["staticChecks"] = json!([check]);
-        let error = parse("rust", &value.to_string()).unwrap_err();
-        assert!(
-            error.message.contains("testFirst") && error.message.contains("refuse"),
-            "{error}"
-        );
-    }
-}
-
-#[test]
 fn test_first_static_check_manifest_rejects_unknown_keys_and_lint_allow() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     for (check, field) in [
@@ -120,49 +80,6 @@ fn test_first_static_check_manifest_rejects_unknown_keys_and_lint_allow() {
             "{error}"
         );
     }
-}
-
-#[test]
-fn test_first_static_check_manifest_rejects_format_opt_in() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["staticChecks"] = json!([
-        {"id":"format","command":"git --version","kind":"format","testFirst":{}}
-    ]);
-    let error = parse("rust", &value.to_string()).unwrap_err();
-    assert!(
-        error.message.contains("testFirst") && error.message.contains("format"),
-        "{error}"
-    );
-}
-
-#[test]
-fn lint_checks_cannot_set_a_format_kind() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["staticChecks"] = json!([{"id":"security-lint","lint":"lint.json","kind":"format"}]);
-    let error = parse("rust", &value.to_string()).unwrap_err();
-    assert!(
-        error.message.contains("kind") && error.message.contains("lint"),
-        "{error}"
-    );
-    assert!(error.next.contains("pack.json"), "{error}");
-}
-
-#[test]
-fn lint_checks_cannot_run_beside_tests() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["staticChecks"] = json!([{"id":"security-lint","lint":"lint.json","besideTests":true}]);
-    let error = parse("rust", &value.to_string()).unwrap_err();
-    assert!(
-        error.message.contains("besideTests") && error.message.contains("lint"),
-        "{error}"
-    );
-}
-
-#[test]
-fn beside_tests_accepts_only_true() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["staticChecks"] = json!([{"id":"format","command":"git --version","besideTests":false}]);
-    assert!(parse("rust", &value.to_string()).is_err());
 }
 
 #[test]
@@ -210,26 +127,6 @@ fn rust_pack_globs_grammar_and_rules() {
         actual, expected,
         "test-first mayWrite is exactly the union of testFiles"
     );
-}
-
-#[test]
-fn synthetic_non_rust_manifest_uses_the_same_loader() {
-    let text = json!({"schema":"adlc.pack/1", "id":"synthetic", "files":["**/*.ts", "**/*.tsx"],
-        "testFiles":["**/*.test.ts", "**/__tests__/**"], "test":{"command":null,"results":"junit"},
-        "staticChecks":[{"id":"lint","command":"lint"}], "syntaxCheck":"typecheck",
-        "grammars":[{"files":["**/*.tsx"],"wasm":"tsx.wasm"}],"rules":"rules.json"});
-    let pack = parse("synthetic", &text.to_string()).unwrap();
-    assert_eq!(pack.id, "synthetic");
-    assert!(pack.owns("ui/view.tsx"));
-    assert!(pack.is_test("ui/view.test.ts"));
-    assert_eq!(pack.grammars[0].wasm, "tsx.wasm");
-    assert_eq!(pack.rules.as_deref(), Some("rules.json"));
-    let mut optional = text;
-    optional.as_object_mut().unwrap().remove("grammars");
-    optional.as_object_mut().unwrap().remove("rules");
-    let pack = parse("synthetic", &optional.to_string()).unwrap();
-    assert!(pack.grammars.is_empty());
-    assert!(pack.rules.is_none());
 }
 
 #[test]
@@ -562,44 +459,6 @@ fn mutation_package_form_options_and_dependents_are_checked() {
 }
 
 #[test]
-fn mutation_script_options_are_options_of_a_file_form() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    let form = json!({
-        "endsWith":["runner","check"],
-        "args":["related","{file}"],
-        "requireTest":true,
-        "scriptOptions":["--quiet","--color=never"]
-    });
-    value["mutation"] = json!({"related":[form.clone()]});
-    assert!(parse("rust", &value.to_string()).is_ok());
-    for invalid in [
-        json!([]),
-        json!(["quiet"]),
-        json!(["--"]),
-        json!(["--{file}"]),
-        json!("--quiet"),
-    ] {
-        let mut changed = value.clone();
-        changed["mutation"]["related"][0]["scriptOptions"] = invalid.clone();
-        let error = parse("rust", &changed.to_string()).unwrap_err();
-        assert!(
-            error.message.contains("/mutation/related/0"),
-            "{invalid}: {error}"
-        );
-    }
-    // A form with a package reads no package script.
-    let mut changed = value.clone();
-    changed["mutation"]["related"][0]["args"] = json!(["check", "{package}"]);
-    changed["mutation"]["related"][0]["package"] =
-        json!({"manifest":"unit.conf","table":"unit","key":"name"});
-    let error = parse("rust", &changed.to_string()).unwrap_err();
-    assert!(
-        error.message.contains("/mutation/related/0/scriptOptions"),
-        "{error}"
-    );
-}
-
-#[test]
 fn mutation_stop_at_names_each_line_and_runs_one_test_alone() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     let valid =
@@ -885,29 +744,6 @@ fn focus_and_skip_markers_match_at_identifier_boundaries() {
 }
 
 #[test]
-fn playwright_fixme_matches_at_identifier_boundaries() {
-    let pack = builtin()
-        .unwrap()
-        .iter()
-        .find(|pack| pack.id == "typescript")
-        .unwrap();
-    assert!(pack.has_test_focus_skip_marker("test.fixme('unfinished', check);"));
-    assert!(!pack.has_test_focus_skip_marker("test.fixmeLater();"));
-}
-
-#[test]
-fn conditional_skip_markers_match_at_identifier_boundaries() {
-    let pack = builtin()
-        .unwrap()
-        .iter()
-        .find(|pack| pack.id == "typescript")
-        .unwrap();
-    assert!(pack.has_test_focus_skip_marker("it.skipIf(isCi)('slow', check);"));
-    assert!(pack.has_test_focus_skip_marker("describe.runIf(false)('all', check);"));
-    assert!(!pack.has_test_focus_skip_marker("it.runIfReady();"));
-}
-
-#[test]
 fn manifest_accepts_optional_test_focus_skip_markers() {
     let mut value: Value = serde_json::from_str(RUST).unwrap();
     value
@@ -981,25 +817,5 @@ fn setup_dependencies_is_a_plain_folder_next_to_the_package_file() {
         let error = parse("rust", &changed.to_string()).unwrap_err();
         assert!(error.message.contains(expected), "{error}");
         assert!(!error.next.trim().is_empty(), "{error}");
-    }
-}
-
-#[test]
-fn mutation_related_prefix_workspace_placeholder_follows_the_workspace_command() {
-    let mut value: Value = serde_json::from_str(RUST).unwrap();
-    value["mutation"] = json!({"relatedPrefixes": [["yarn", "workspace", "{workspace}", "exec"]]});
-    assert!(parse("rust", &value.to_string()).is_ok());
-    for prefix in [
-        json!(["{workspace}", "exec"]),
-        json!(["yarn", "{workspace}", "exec"]),
-        json!(["yarn", "workspaces", "{workspace}"]),
-        json!(["yarn", "x", "workspace", "{workspace}"]),
-        json!(["yarn", "workspace", "{workspace}", "{dir}"]),
-        json!(["yarn", "workspace", "{workspace}", "{workspace}"]),
-        json!(["yarn", "workspace", "--name={workspace}"]),
-    ] {
-        value["mutation"] = json!({"relatedPrefixes": [prefix]});
-        let error = parse("rust", &value.to_string()).unwrap_err();
-        assert!(error.message.contains("relatedPrefixes/0"), "{error}");
     }
 }

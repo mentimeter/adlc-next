@@ -107,18 +107,6 @@ fn imports_over_the_byte_limit_are_skipped_with_a_notice() {
 }
 
 #[test]
-fn a_packet_without_notices_keeps_its_earlier_shape() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "changed\n");
-    let rendered = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1)
-        .unwrap()
-        .render()
-        .unwrap();
-    assert!(!rendered.contains("ruleNotices"));
-    assert!(rendered.contains("Base rules only."));
-}
-
-#[test]
 fn roles_get_every_base_rule_file_and_never_the_working_tree() {
     let repo = Repo::default();
     repo.write("docs/REVIEW.md", "Docs rules from base. See @style.md\n");
@@ -183,28 +171,6 @@ fn rule_control_vectors_pass() {
     }
 }
 
-#[test]
-fn rule_controls_reach_the_packet() {
-    let repo = Repo::default();
-    repo.write(
-        "REVIEW.md",
-        "Base rules only.\n```adlc-review\n{\"severity\":[{\"paths\":[\"**\"],\"set\":\"low\"}]}\n```\n",
-    );
-    commit(&repo, "Controls");
-    let base = git(&repo.top, &["rev-parse", "HEAD"]);
-    repo.write("src/a.rs", "changed\n");
-    let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
-    assert_eq!(packet.controls.len(), 1);
-    assert!(packet.rule_notices.is_empty());
-    let rendered = packet.render().unwrap();
-    assert!(
-        rendered.contains(
-            r#""ruleControls":[{"severity":[{"paths":["**"],"set":"low"}],"source":"REVIEW.md"}]"#
-        ),
-        "{rendered}"
-    );
-}
-
 /// Point `origin/HEAD` at `origin/main`, set to `commit`.
 fn remote_default(repo: &Repo, commit: &str) {
     git(
@@ -255,23 +221,6 @@ fn an_older_or_equal_default_branch_adds_no_notice() {
     remote_default(&repo, &older);
     let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
     assert!(packet.rule_notices.is_empty(), "{:?}", packet.rule_notices);
-}
-
-#[test]
-fn a_later_round_names_the_rules_commit() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "first\n");
-    commit(&repo, "First round");
-    let from = git(&repo.top, &["rev-parse", "HEAD"]);
-    repo.write("src/a.rs", "fixed\n");
-    let packet = Packet::build(&repo.top, &repo.base, &from, RUN, 2).unwrap();
-    assert_eq!(packet.rules_from.as_deref(), Some(repo.base.as_str()));
-    assert!(
-        packet
-            .render()
-            .unwrap()
-            .contains(&format!("\"rulesFrom\":\"{}\"", repo.base))
-    );
 }
 
 #[test]

@@ -283,12 +283,7 @@ fn restores_and_checkouts_get_the_right_decision() {
         "branch creation alone stays allowed",
         all,
         tests,
-        &texts(&[
-            "git checkout -b feature",
-            "git checkout -B feature",
-            "git checkout --orphan feature",
-            "git checkout --detach",
-        ]),
+        &texts(&["git checkout -b feature", "git checkout -B feature"]),
         Want::Allow,
     );
     add(

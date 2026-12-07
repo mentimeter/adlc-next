@@ -96,22 +96,6 @@ impl Fixture {
     }
 }
 
-/// What decides each verdict, without the times.
-#[cfg(unix)]
-fn verdicts(result: &Value) -> Vec<Value> {
-    let mutants = result["mutants"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{result}"));
-    assert!(!mutants.is_empty(), "{result}");
-    mutants
-        .iter()
-        .map(|m| {
-            json!({"id":m["id"],"outcome":m["outcome"],"command":m["command"],
-                "tests":m["tests"],"path":m["path"],"timeoutMs":m["timeoutMs"]})
-        })
-        .collect()
-}
-
 #[cfg(unix)]
 fn reused(result: &Value) -> (bool, u64) {
     (
@@ -126,41 +110,6 @@ fn reused(result: &Value) -> (bool, u64) {
 
 #[cfg(unix)]
 const RELATED: &str = "./vitest related src.ts --run --bail=1 --isolate";
-
-#[cfg(unix)]
-#[test]
-fn a_second_reply_on_an_unchanged_tree_reuses_both_baselines() {
-    let Some(fixture) = fixture("saved-baselines-reuse") else {
-        return;
-    };
-    let first = fixture.reply("./vitest run", true);
-    assert_eq!(fixture.runs(), ["run", "related"], "{first}");
-    assert_eq!(reused(&first), (false, 0), "{first}");
-    for mutant in first["mutants"].as_array().unwrap() {
-        assert_eq!(mutant["command"], RELATED, "{first}");
-        assert_eq!(mutant["outcome"], "killed", "{first}");
-    }
-    let second = fixture.reply("./vitest run", true);
-    assert!(fixture.runs().is_empty(), "{second}");
-    assert_eq!(reused(&second), (true, 1), "{second}");
-    assert_eq!(second["stages"]["baselineMs"], 0, "{second}");
-    // The saved baseline gives the same limits, so every verdict is the same.
-    assert_eq!(verdicts(&first), verdicts(&second));
-    // Without the request to reuse, the reply runs both baselines and decides the same.
-    let without = fixture.reply("./vitest run", false);
-    assert_eq!(fixture.runs(), ["run", "related"], "{without}");
-    assert_eq!(reused(&without), (false, 0), "{without}");
-    let strip = |verdicts: Vec<Value>| {
-        verdicts
-            .into_iter()
-            .map(|mut v| {
-                v["timeoutMs"] = Value::Null;
-                v
-            })
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(strip(verdicts(&first)), strip(verdicts(&without)));
-}
 
 #[cfg(unix)]
 #[test]

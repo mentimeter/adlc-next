@@ -209,90 +209,74 @@ fn shell_at(root: &str, command: &str) -> Value {
     json!({"command": command, "workdir": root})
 }
 
+/// One repository with history serves every restore: building it is the slow part.
 #[test]
-fn a_restore_that_changes_a_cargo_config_file_is_refused() {
+fn restores_that_change_a_cargo_config_file_are_refused_outside_broad_steps() {
     let (_scratch, root) = history();
-    let contexts = [
-        in_repo(&root, "build", &["**"], &["tests/**"]),
-        in_repo(&root, "build", &["src/**"], &["tests/**"]),
-        in_repo(&root, "test-first", &["src/**", "tests/**"], &[]),
-    ];
-    let mut wrong = Vec::new();
-    for ctx in &contexts {
-        for command in [
-            "git checkout HEAD~1 -- 'src/.carg*'",
-            "git checkout HEAD~1 -- 'src/[.]cargo/config.toml'",
-            "git checkout HEAD~1 -- 'src/*'",
-            "git restore --source=HEAD~1 -- 'src/*.toml'",
-            "git restore -s HEAD~1 -- 'src/?cargo'",
-            "git checkout HEAD~1 -- src/sub/../.cargo",
-            "git restore --source=nothing-here -- src/a.rs",
-        ] {
-            let decision = decide(ctx, "bash", &shell_at(&root, command));
-            if !matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file"))
-            {
-                wrong.push(format!(
-                    "{} {:?}: {command}: {decision:?}",
-                    ctx.step, ctx.may_write
-                ));
-            }
-        }
-    }
-    // A parent folder: only a step that may write the folder itself reaches this check.
-    let ctx = &contexts[0];
-    for command in [
-        "git checkout HEAD~1 -- src",
-        "git restore --source=HEAD~1 -- src/",
-        "git checkout HEAD~1 src",
-    ] {
-        let decision = decide(ctx, "bash", &shell_at(&root, command));
-        if !matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file"))
-        {
-            wrong.push(format!(
-                "{} {:?}: {command}: {decision:?}",
-                ctx.step, ctx.may_write
-            ));
-        }
-    }
-    // A branch switch writes the whole worktree.
-    let ctx = in_repo(
+    let frozen_tests = in_repo(&root, "build", &["**"], &["tests/**"]);
+    let src = in_repo(&root, "build", &["src/**"], &["tests/**"]);
+    let test_first = in_repo(&root, "test-first", &["src/**", "tests/**"], &[]);
+    let frozen_git = in_repo(
         &root,
         "build",
         &["**"],
         &["", ".git", ".git/adlc-next", ".git/adlc-next/**"],
     );
-    for command in ["git checkout HEAD~1", "git checkout -b other HEAD~1"] {
-        let decision = decide(&ctx, "bash", &shell_at(&root, command));
-        if !matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file"))
-        {
-            wrong.push(format!("switch: {command}: {decision:?}"));
-        }
-    }
-    assert_eq!(
-        decide(&ctx, "bash", &shell_at(&root, "git checkout HEAD")),
-        Decision::Allow
-    );
-    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
-}
-
-#[test]
-fn a_restore_that_keeps_cargo_config_files_or_runs_in_a_broad_step_passes() {
-    let (_scratch, root) = history();
+    let broad = in_repo(&root, "build", &["**"], &[]);
+    let changing: &[&str] = &[
+        "git checkout HEAD~1 -- 'src/.carg*'",
+        "git checkout HEAD~1 -- 'src/[.]cargo/config.toml'",
+        "git checkout HEAD~1 -- 'src/*'",
+        "git restore --source=HEAD~1 -- 'src/*.toml'",
+        "git restore -s HEAD~1 -- 'src/?cargo'",
+        "git checkout HEAD~1 -- src/sub/../.cargo",
+        "git restore --source=nothing-here -- src/a.rs",
+    ];
+    let keeping: &[&str] = &[
+        "git checkout HEAD~1 -- src/a.rs",
+        "git restore --source=HEAD~1 -- src/sub",
+        "git restore src/a.rs",
+        "git checkout -- src/a.rs",
+        "git checkout HEAD~1 -- src/keep",
+        "git restore --source=HEAD~1 -- 'src/sub/*.rs'",
+    ];
+    // (step, commands, refused)
+    let rows: &[(&StepContext, &[&str], bool)] = &[
+        (&frozen_tests, changing, true),
+        (&src, changing, true),
+        (&test_first, changing, true),
+        // A parent folder: only a step that may write the folder itself reaches this check.
+        (
+            &frozen_tests,
+            &[
+                "git checkout HEAD~1 -- src",
+                "git restore --source=HEAD~1 -- src/",
+                "git checkout HEAD~1 src",
+            ],
+            true,
+        ),
+        // A branch switch writes the whole worktree.
+        (
+            &frozen_git,
+            &["git checkout HEAD~1", "git checkout -b other HEAD~1"],
+            true,
+        ),
+        (&frozen_git, &["git checkout HEAD"], false),
+        (&frozen_tests, keeping, false),
+        (&src, keeping, false),
+        // A broad step may restore a Cargo config file.
+        (&broad, &["git checkout HEAD~1 -- src"], false),
+    ];
     let mut wrong = Vec::new();
-    for ctx in [
-        in_repo(&root, "build", &["**"], &["tests/**"]),
-        in_repo(&root, "build", &["src/**"], &["tests/**"]),
-    ] {
-        for command in [
-            "git checkout HEAD~1 -- src/a.rs",
-            "git restore --source=HEAD~1 -- src/sub",
-            "git restore src/a.rs",
-            "git checkout -- src/a.rs",
-            "git checkout HEAD~1 -- src/keep",
-            "git restore --source=HEAD~1 -- 'src/sub/*.rs'",
-        ] {
-            let decision = decide(&ctx, "bash", &shell_at(&root, command));
-            if decision != Decision::Allow {
+    for (ctx, commands, refused) in rows {
+        for command in *commands {
+            let decision = decide(ctx, "bash", &shell_at(&root, command));
+            let ok = if *refused {
+                matches!(&decision, Decision::Deny { reason, .. } if reason.contains("Cargo config file"))
+            } else {
+                decision == Decision::Allow
+            };
+            if !ok {
                 wrong.push(format!(
                     "{} {:?}: {command}: {decision:?}",
                     ctx.step, ctx.may_write
@@ -300,13 +284,37 @@ fn a_restore_that_keeps_cargo_config_files_or_runs_in_a_broad_step_passes() {
             }
         }
     }
-    // A broad step may restore a Cargo config file.
-    let ctx = in_repo(&root, "build", &["**"], &[]);
-    let decision = decide(&ctx, "bash", &shell_at(&root, "git checkout HEAD~1 -- src"));
-    if decision != Decision::Allow {
-        wrong.push(format!("broad: {decision:?}"));
+    // A restore inside a nested repository reads that repository's history.
+    let nested = std::path::Path::new(&root).join("src/vendor");
+    std::fs::create_dir_all(nested.join(".cargo")).unwrap();
+    std::fs::write(nested.join(".cargo/config.toml"), "[build]\n").unwrap();
+    std::fs::write(nested.join("lib.rs"), "x\n").unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &["commit", "-qm", "base"],
+        &["rm", "-rq", ".cargo"],
+        &["commit", "-qm", "remove"],
+    ] {
+        if let Err(error) = adlc_conformance::test_env::git_in(&nested, args) {
+            panic!("git {args:?}: {error}");
+        }
     }
-    assert!(wrong.is_empty(), "not allowed:\n{}", wrong.join("\n"));
+    for ctx in [&frozen_tests, &src] {
+        for command in [
+            "cd src/vendor && git checkout HEAD~1 -- lib.rs",
+            "cd src/vendor && git restore --source=HEAD~1 -- 'lib*'",
+            "cd src && cd vendor && git checkout HEAD~1 -- lib.rs",
+        ] {
+            wrong.extend(refused_for_cargo(ctx, &root, command));
+        }
+        // The same restore in the outer repository still passes.
+        let outer = shell_at(&root, "cd src && git checkout HEAD~1 -- a.rs");
+        if decide(ctx, "bash", &outer) != Decision::Allow {
+            wrong.push(format!("outer {} {:?}", ctx.step, ctx.may_write));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
 }
 
 fn refused_for_cargo(ctx: &StepContext, root: &str, command: &str) -> Option<String> {
@@ -341,49 +349,4 @@ fn a_linked_git_folder_still_gets_the_restore_check() {
         ),
         Decision::Allow
     );
-}
-
-#[test]
-fn a_restore_inside_a_nested_repository_is_refused() {
-    let (_scratch, root) = history();
-    let nested = std::path::Path::new(&root).join("src/vendor");
-    std::fs::create_dir_all(nested.join(".cargo")).unwrap();
-    std::fs::write(nested.join(".cargo/config.toml"), "[build]\n").unwrap();
-    std::fs::write(nested.join("lib.rs"), "x\n").unwrap();
-    let git = |args: &[&str]| {
-        if let Err(error) = adlc_conformance::test_env::git_in(&nested, args) {
-            panic!("git {args:?}: {error}");
-        }
-    };
-    git(&["init", "-q"]);
-    git(&["add", "-A"]);
-    git(&["commit", "-qm", "base"]);
-    git(&["rm", "-rq", ".cargo"]);
-    git(&["commit", "-qm", "remove"]);
-    let mut wrong = Vec::new();
-    for ctx in [
-        in_repo(&root, "build", &["**"], &["tests/**"]),
-        in_repo(&root, "build", &["src/**"], &["tests/**"]),
-    ] {
-        for command in [
-            "cd src/vendor && git checkout HEAD~1 -- lib.rs",
-            "cd src/vendor && git restore --source=HEAD~1 -- 'lib*'",
-            "cd src && cd vendor && git checkout HEAD~1 -- lib.rs",
-        ] {
-            wrong.extend(refused_for_cargo(&ctx, &root, command));
-        }
-        // The same restore in the outer repository still passes.
-        assert_eq!(
-            decide(
-                &ctx,
-                "bash",
-                &shell_at(&root, "cd src && git checkout HEAD~1 -- a.rs")
-            ),
-            Decision::Allow,
-            "{} {:?}",
-            ctx.step,
-            ctx.may_write
-        );
-    }
-    assert!(wrong.is_empty(), "not refused:\n{}", wrong.join("\n"));
 }

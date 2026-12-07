@@ -54,12 +54,17 @@ pub fn run(rules: Vec<Value>, text: &str, grammar: bool) -> Report {
 
 pub fn lint(docs: Vec<Doc>, input: Input, limits: &Limits) -> Report {
     let mut linter = Linter::load(docs).unwrap();
-    let known: BTreeSet<_> = linter
+    let known = known(&linter);
+    linter.lint(&[input], &known, limits)
+}
+
+/// The rule IDs of `linter` and of the engine.
+pub fn known(linter: &Linter) -> BTreeSet<String> {
+    linter
         .ids()
         .into_iter()
         .chain(adlc_lint::ENGINE_IDS.iter().map(|s| s.to_string()))
-        .collect();
-    linter.lint(&[input], &known, limits)
+        .collect()
 }
 
 pub fn lines(report: &Report) -> Vec<usize> {

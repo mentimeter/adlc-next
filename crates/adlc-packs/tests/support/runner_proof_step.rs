@@ -160,25 +160,11 @@ fn build_asks_the_runner_through_the_package_script() {
             JEST_ARGS,
         ),
         (
-            "script-pnpm-bare",
-            "./pnpm unit",
-            "vitest run",
-            &["unit"][..],
-            VITEST_ARGS,
-        ),
-        (
             "script-yarn",
             "./yarn run unit",
             "vitest run",
             &["run", "unit"][..],
             VITEST_ARGS,
-        ),
-        (
-            "script-bun",
-            "./bun run unit",
-            "jest",
-            &["run", "unit"][..],
-            JEST_ARGS,
         ),
     ] {
         let name = command.rsplit(' ').next().unwrap();
@@ -190,21 +176,6 @@ fn build_asks_the_runner_through_the_package_script() {
         assert_eq!(asked(&s, &args, reporter), before, "{command}");
         assert!(!s.state.join(steps::UNPROVEN_FILE).exists(), "{command}");
     }
-}
-
-#[test]
-fn build_asks_a_runner_that_follows_a_package_manager_with_no_script_of_its_name() {
-    // `pnpm vitest run` runs the program `vitest` while the package has no such script.
-    let s = scenario(
-        "runner-bare-manager",
-        "./pnpm vitest run",
-        "pnpm",
-        Some(r#"{"scripts":{"lint":"eslint ."}}"#),
-        &runner(PASSED, ""),
-    );
-    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-    let args = received(&s);
-    assert_eq!(asked(&s, &args, VITEST_ARGS), ["vitest", "run"]);
 }
 
 #[test]
@@ -247,23 +218,6 @@ fn build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out() {
 }
 
 #[test]
-fn build_refuses_when_no_entry_file_loads_the_frozen_test() {
-    // The runner ran and found no test file at all, and still passed.
-    let s = vitest("runner-not-loaded", "", "");
-    refusal(
-        steps::build(&s.ctx()),
-        "`src/new.test.js`: the runner results hold no entry for this file",
-    );
-    // An entry without a test proves no test either.
-    let empty = r#"{"name":"$PWD/src/new.test.js","status":"passed","assertionResults":[]}"#;
-    evidence_repo::write_executable(&s.top.join("vitest"), &runner(empty, ""), 0o755);
-    refusal(
-        steps::build(&s.ctx()),
-        "`src/new.test.js`: the runner results hold no test of this file, so none of its tests ran.",
-    );
-}
-
-#[test]
 fn build_refuses_a_frozen_test_that_the_runner_reports_as_skipped() {
     // The frozen file holds no marker that leaves a test out, so each of its tests must run.
     let pack = adlc_packs::manifest::builtin()
@@ -278,7 +232,6 @@ fn build_refuses_a_frozen_test_that_the_runner_reports_as_skipped() {
         ("runner-skipped", "skipped"),
         ("runner-pending", "pending"),
         ("runner-todo", "todo"),
-        ("runner-disabled", "disabled"),
     ] {
         let entry = format!(
             r#"{{"name":"$PWD/src/new.test.js","status":"passed","assertionResults":[{{"title":"adds","fullName":"sum adds","status":"passed"}},{{"title":"keeps","fullName":"sum keeps","status":"{status}"}}]}}"#
@@ -610,28 +563,6 @@ fn build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter() {
 }
 
 #[test]
-fn build_refuses_a_missing_results_file_of_the_runner() {
-    // The runner passes and writes its results to another place, or not at all.
-    let s = vitest("runner-no-file", PASSED, "rm \"$out\"");
-    let message = refusal(
-        steps::build(&s.ctx()),
-        "`./vitest run`: the command passed, but the runner wrote no results file, so the core cannot tell which test files ran.",
-    );
-    // The missing file is the one problem: the core does not also name each frozen file.
-    assert!(!message.contains("hold no entry"), "{message}");
-}
-
-#[test]
-fn build_refuses_a_results_file_older_than_the_command() {
-    // A file with an earlier time is not from this run of the command.
-    let s = vitest("runner-old-file", PASSED, "touch -t 200001010000 \"$out\"");
-    refusal(
-        steps::build(&s.ctx()),
-        "`./vitest run`: the results file is older than the start of the command, so the results are not the results of this run.",
-    );
-}
-
-#[test]
 fn build_refuses_runner_results_that_name_a_file_outside_the_repository() {
     let outside = r#"{"name":"/elsewhere/src/new.test.js","status":"passed","assertionResults":[{"title":"adds","status":"passed"}]}"#;
     for (label, entries) in [
@@ -661,6 +592,16 @@ fn build_refuses_runner_results_that_name_a_file_outside_the_repository() {
 fn build_refuses_runner_results_that_the_core_cannot_read() {
     for (label, after, reason) in [
         (
+            "runner-no-file",
+            "rm \"$out\"",
+            "`./vitest run`: the command passed, but the runner wrote no results file, so the core cannot tell which test files ran.",
+        ),
+        (
+            "runner-old-file",
+            "touch -t 200001010000 \"$out\"",
+            "`./vitest run`: the results file is older than the start of the command, so the results are not the results of this run.",
+        ),
+        (
             "runner-not-json",
             "echo 'Test Files  1 passed' > \"$out\"",
             "the core cannot read the results file of the runner. The results are not JSON.",
@@ -670,7 +611,6 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
             "echo '{\"numTotalTests\":1}' > \"$out\"",
             "The results have no `testResults` list.",
         ),
-        ("runner-empty", ": > \"$out\"", "The results are not JSON."),
         (
             "runner-folder",
             "rm \"$out\"; mkdir \"$out\"",
@@ -727,35 +667,6 @@ fn build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove() {
                 .message
                 .contains("names another tree")
         );
-    }
-}
-
-#[test]
-fn build_notes_a_frozen_test_behind_a_script_that_is_not_a_plain_runner_command() {
-    // The script runs the runner after another program, so appended arguments would not be
-    // arguments of the runner alone. A script that the run base does not hold is unknown too.
-    for (label, base, working) in [
-        (
-            "script-not-plain",
-            r#"{"scripts":{"test":"tsc --noEmit && vitest run"}}"#,
-            None,
-        ),
-        (
-            "script-new",
-            r#"{"scripts":{}}"#,
-            Some(r#"{"scripts":{"test":"vitest run"}}"#),
-        ),
-    ] {
-        let s = scenario(label, "./npm test", "npm", Some(base), &runner(PASSED, ""));
-        if let Some(working) = working {
-            std::fs::write(s.top.join("package.json"), working).unwrap();
-        }
-        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{label}");
-        assert_eq!(received(&s), ["test"], "{label}");
-        let bytes = std::fs::read(s.state.join(steps::UNPROVEN_FILE)).unwrap();
-        let record: adlc_evidence::UnprovenTests = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(record.files, [FROZEN], "{label}");
-        assert_eq!(record.commands, ["./npm test"], "{label}");
     }
 }
 

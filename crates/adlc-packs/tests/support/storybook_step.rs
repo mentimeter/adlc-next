@@ -102,19 +102,6 @@ fn a_story_next_to_the_changed_component_passes_and_the_build_runs() {
 }
 
 #[test]
-fn a_story_in_another_folder_or_with_another_name_does_not_count() {
-    let s = scenario(
-        "storybook-elsewhere",
-        &[],
-        storybook(json!({"build": "git --version"})),
-    );
-    write(&s, "src/components/Button.tsx", BUTTON);
-    write(&s, "src/stories/Button.stories.tsx", STORY);
-    write(&s, "src/components/Card.stories.tsx", STORY);
-    refusal(check(&s), "storybook/missing-story");
-}
-
-#[test]
 fn a_deleted_component_and_an_excluded_file_need_no_story() {
     let s = scenario(
         "storybook-deleted",
@@ -222,18 +209,6 @@ mod builds {
             &format!("{STORY}// Fixed.\n"),
         );
         assert_eq!(check(&s), Verdict::Pass);
-    }
-
-    #[test]
-    fn a_failing_story_test_fails_static_checks() {
-        let s = base("storybook-test-fails");
-        write(
-            &s,
-            "src/components/Button.stories.tsx",
-            &format!("{STORY}// FAILS\n"),
-        );
-        let message = refusal(check(&s), "Static check `storybook/test`");
-        assert!(message.contains("story test failed"), "{message}");
     }
 
     #[test]

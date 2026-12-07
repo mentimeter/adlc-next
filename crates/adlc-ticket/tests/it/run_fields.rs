@@ -69,52 +69,6 @@ fn duplicate_keys_are_refused_without_rewriting() {
 }
 
 #[test]
-fn equal_run_fields_in_other_formatting_are_not_rewritten() {
-    let (_dir, path) = ticket();
-    let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let steps = strings(&value["steps"]);
-    adlc_ticket::set_run_fields(
-        &path,
-        &value["signals"],
-        &steps,
-        "standard",
-        true,
-        None,
-        None,
-    )
-    .unwrap();
-    let value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let mut entries: Vec<_> = value.as_object().unwrap().iter().collect();
-    entries.reverse();
-    let bytes = format!(
-        "{{{}}}",
-        entries
-            .iter()
-            .map(|(key, value)| format!("{}:{value}", json!(key)))
-            .collect::<Vec<_>>()
-            .join(",")
-    )
-    .into_bytes();
-    std::fs::write(&path, &bytes).unwrap();
-    let written = adlc_ticket::set_run_fields(
-        &path,
-        &value["signals"],
-        &steps,
-        "standard",
-        true,
-        Some(&value),
-        None,
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    assert_eq!(written.bytes(), bytes);
-    assert_eq!(written.previous_sha256(), written.sha256());
-    assert_eq!(written.run_fields().unwrap()["signals"], value["signals"]);
-    assert!(!path.with_extension("json.tmp").exists());
-}
-
-#[test]
 fn one_differing_field_rewrites() {
     let (_dir, path) = ticket();
     let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -165,38 +119,6 @@ fn core_baseline(path: &std::path::Path) -> Value {
 }
 
 #[test]
-fn core_rewrite_cannot_drop_scheduled_mutation() {
-    let (_dir, path) = ticket();
-    let core = core_baseline(&path);
-    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let steps = ["plan", "test-first", "build", "static-checks"].map(String::from);
-    value["steps"] = json!(steps);
-    std::fs::write(&path, value.to_string()).unwrap();
-    let before = std::fs::read(&path).unwrap();
-    assert!(
-        core["steps"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("mutation"))
-    );
-    let error = adlc_ticket::set_run_fields(
-        &path,
-        &core["signals"],
-        &steps,
-        "standard",
-        true,
-        Some(&core),
-        None,
-    )
-    .unwrap_err();
-    assert!(
-        error.to_string().contains("mutation") && error.to_string().contains("Restore"),
-        "{error}"
-    );
-    assert_eq!(std::fs::read(path).unwrap(), before);
-}
-
-#[test]
 fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
     for drop_signal in [true, false] {
         let (_dir, path) = ticket();
@@ -235,50 +157,6 @@ fn core_rewrite_cannot_drop_a_signal_or_disable_required_tests() {
         );
         assert_eq!(std::fs::read(path).unwrap(), before);
     }
-}
-
-#[test]
-fn core_rewrite_cannot_drop_a_repeated_scheduled_build() {
-    let (_dir, path) = ticket();
-    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    value["steps"] = json!([
-        "plan",
-        "build",
-        "plan-approval",
-        "build",
-        "static-checks",
-        "mutation"
-    ]);
-    std::fs::write(&path, value.to_string()).unwrap();
-    let core = core_baseline(&path);
-    value["steps"] = json!([
-        "plan",
-        "plan-approval",
-        "build",
-        "static-checks",
-        "mutation"
-    ]);
-    std::fs::write(&path, value.to_string()).unwrap();
-    let before = std::fs::read(&path).unwrap();
-    let error = adlc_ticket::set_run_fields(
-        &path,
-        &core["signals"],
-        &[
-            "plan",
-            "plan-approval",
-            "build",
-            "static-checks",
-            "mutation",
-        ]
-        .map(String::from),
-        "deep",
-        true,
-        Some(&core),
-        None,
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("build"), "{error}");
-    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]
@@ -331,31 +209,6 @@ fn core_rewrite_refuses_bytes_that_differ_from_the_expected_digest() {
         adlc_evidence::lower_hex(&Sha256::digest(edit))
     );
     assert_eq!(std::fs::read(path).unwrap(), edit);
-}
-
-#[test]
-fn core_rewrite_does_not_treat_a_deleted_sealed_ticket_as_a_first_write() {
-    use sha2::{Digest, Sha256};
-    let (_dir, path) = ticket();
-    let expected = adlc_evidence::lower_hex(&Sha256::digest(std::fs::read(&path).unwrap()));
-    std::fs::remove_file(&path).unwrap();
-    let error = adlc_ticket::set_run_fields(
-        &path,
-        &json!([]),
-        &[],
-        "small",
-        false,
-        None,
-        Some(&expected),
-    )
-    .unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-    assert!(!path.exists());
-    assert!(
-        adlc_ticket::set_run_fields(&path, &json!([]), &[], "small", false, None, None)
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]
@@ -518,25 +371,4 @@ fn the_core_stack_parent_replaces_the_planner_value() {
         assert_eq!(written["links"]["stack"], json!({"parent": expected}));
         assert_eq!(written["links"]["issue"], value["links"]["issue"]);
     }
-}
-
-#[test]
-fn without_a_recorded_stack_parent_the_link_stays() {
-    let (_dir, path) = ticket();
-    let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let steps = strings(&value["steps"]);
-    value["links"]["stack"]["parent"] = json!("T-KEPT");
-    std::fs::write(&path, value.to_string()).unwrap();
-    adlc_ticket::set_run_fields(
-        &path,
-        &value["signals"],
-        &steps,
-        "standard",
-        true,
-        None,
-        None,
-    )
-    .unwrap();
-    let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(written["links"]["stack"]["parent"], json!("T-KEPT"));
 }

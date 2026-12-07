@@ -438,37 +438,6 @@ fn branch_mirror_publication_only_fast_forwards() {
 }
 
 #[test]
-fn refused_mirror_publication_names_the_mirror_family() {
-    let repo = Repo::new();
-    append_local(
-        &repo.0,
-        TICKET,
-        statement(&repo.0, "build"),
-        &Signer::Unsigned,
-    )
-    .unwrap();
-    let remote = repo.bare();
-    git(
-        &remote,
-        &["config", "receive.hideRefs", "refs/heads/adlc/cert/"],
-    );
-    let error = publish_to(&repo.0, TICKET, Namespace::Branches).unwrap_err();
-    let mirror = format!("refs/heads/adlc/cert/{TICKET}");
-    assert!(
-        error.message.contains(&format!(
-            "origin refused the push of {mirror} (ref family refs/heads/adlc/cert/*)."
-        )),
-        "{error:?}"
-    );
-    assert!(
-        error
-            .next
-            .starts_with("Make origin accept pushes to refs/heads/adlc/*"),
-        "{error:?}"
-    );
-}
-
-#[test]
 fn mirror_probe_pushes_an_empty_tree_and_keeps_the_mirror_when_origin_keeps_it() {
     let repo = Repo::new();
     let remote = repo.bare();

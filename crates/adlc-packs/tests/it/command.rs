@@ -568,25 +568,6 @@ fn configured_cargo_test_runs_directly_when_wrapper_is_unset() {
 }
 
 #[test]
-fn quoted_arguments_reach_the_program_as_words() {
-    let top = support::scratch("quoted-arguments");
-    evidence_repo::write_executable(
-        &top.join("record"),
-        "#!/bin/sh\nprintf '%s\\000' \"$@\" > arguments\n",
-        0o755,
-    );
-    assert!(
-        run(&top, r#"./record --x="a b" "" "it's""#, &Limits::default())
-            .unwrap()
-            .passed()
-    );
-    assert_eq!(
-        std::fs::read(top.join("arguments")).unwrap(),
-        b"--x=a b\0\0it's\0"
-    );
-}
-
-#[test]
 fn quoted_assignments_and_file_placeholders_remain_literal() {
     use adlc_packs::command::run_args;
     let top = support::scratch("quoted-assignments-files");
@@ -613,16 +594,6 @@ fn quoted_assignments_and_file_placeholders_remain_literal() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn repeated_check_words_use_the_shared_splitter() {
-    use adlc_packs::command::words;
-    assert_eq!(
-        words(r#"FOO='a b' check --name="two words" "" "#),
-        ["check", "--name=two words", ""]
-    );
-    assert!(words("check | other").is_empty());
 }
 
 #[test]

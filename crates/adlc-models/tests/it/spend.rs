@@ -3,33 +3,49 @@ use adlc_models::*;
 use serde_json::json;
 
 #[test]
-fn truncated_success_counts_with_unknown_cost() {
-    let stub = stub::Stub::start(vec![stub::Response::raw(
-        "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nabc".into(),
-    )]);
-    let provider =
-        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-    let (_dir, path) = support::spend_path();
-    let error = call_role(
-        &provider,
-        &resolve(&support::config(), &Role::Judge),
-        "review",
-        "packet",
-        json!({}),
-        Some(&path),
-    )
-    .unwrap_err();
-    assert!(
-        matches!(error, ProviderError::BadReply { usage: None, .. }),
-        "{error}"
-    );
-    let totals = summary(&path).unwrap();
-    assert_eq!(totals.run.calls, 1);
-    assert_eq!(totals.run.tokens_in, 0);
-    assert_eq!(totals.run.tokens_out, 0);
-    assert!(!totals.run.cost_complete);
-    assert!(!totals.by_step["review"].cost_complete);
-    assert_eq!(stub.requests().len(), 1);
+fn an_unusable_success_counts_one_call_with_unknown_cost() {
+    for (name, response) in [
+        (
+            "truncated",
+            stub::Response::raw(
+                "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nabc".into(),
+            ),
+        ),
+        (
+            "oversized",
+            stub::Response::text(200, "x".repeat(2 * 1024 * 1024 + 1)),
+        ),
+        ("not JSON", stub::Response::text(200, "not JSON".into())),
+    ] {
+        let stub = stub::Stub::start(vec![response]);
+        let provider =
+            GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
+        let (_dir, path) = support::spend_path();
+        let judge = resolve(&support::config(), &Role::Judge);
+        let error = call_role(
+            &provider,
+            &judge,
+            "review",
+            "packet",
+            json!({}),
+            Some(&path),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ProviderError::BadReply { usage: None, .. }),
+            "{name}: {error}"
+        );
+        let totals = summary(&path).unwrap();
+        assert_eq!(totals.run.calls, 1, "{name}");
+        assert_eq!(
+            (totals.run.tokens_in, totals.run.tokens_out),
+            (0, 0),
+            "{name}"
+        );
+        assert!(!totals.run.cost_complete, "{name}");
+        assert!(!totals.by_step["review"].cost_complete, "{name}");
+        assert_eq!(stub.requests().len(), 1, "{name}");
+    }
 }
 
 #[test]
@@ -149,59 +165,6 @@ fn billed_reply_with_unusable_content_still_counts() {
     assert_eq!(totals.run.tokens_out, 4);
     assert_eq!(totals.run.cost_usd, 0.02);
     assert_eq!(totals.by_step["review"].calls, 1);
-}
-
-#[test]
-fn oversized_success_counts_with_unknown_cost() {
-    let stub = stub::Stub::start(vec![stub::Response::text(
-        200,
-        "x".repeat(2 * 1024 * 1024 + 1),
-    )]);
-    let provider =
-        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-    let (_dir, path) = support::spend_path();
-    let error = call_role(
-        &provider,
-        &resolve(&support::config(), &Role::Judge),
-        "review",
-        "packet",
-        json!({}),
-        Some(&path),
-    )
-    .unwrap_err();
-    let totals = summary(&path).unwrap();
-    assert_eq!(totals.run.calls, 1);
-    assert_eq!(totals.run.tokens_in, 0);
-    assert_eq!(totals.run.tokens_out, 0);
-    assert!(!totals.run.cost_complete);
-    assert!(!totals.by_step["review"].cost_complete);
-    assert!(matches!(error, ProviderError::BadReply { usage: None, .. }));
-    assert_eq!(stub.requests().len(), 1);
-}
-
-#[test]
-fn non_json_success_counts_with_unknown_cost() {
-    let stub = stub::Stub::start(vec![stub::Response::text(200, "not JSON".into())]);
-    let provider =
-        GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url()).unwrap();
-    let (_dir, path) = support::spend_path();
-    assert!(
-        call_role(
-            &provider,
-            &resolve(&support::config(), &Role::Judge),
-            "review",
-            "packet",
-            json!({}),
-            Some(&path)
-        )
-        .is_err()
-    );
-    let totals = summary(&path).unwrap();
-    assert_eq!(totals.run.calls, 1);
-    assert_eq!(totals.run.tokens_in, 0);
-    assert_eq!(totals.run.tokens_out, 0);
-    assert!(!totals.run.cost_complete);
-    assert!(!totals.by_step["review"].cost_complete);
 }
 
 #[test]

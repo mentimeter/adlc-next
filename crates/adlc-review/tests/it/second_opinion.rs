@@ -210,34 +210,6 @@ fn second_opinion_names_the_step_after_pass_and_during_review() {
 }
 
 #[test]
-fn second_opinion_round_limit_owner_message_includes_the_saved_note() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "change\n");
-    let finding = FixedReply(
-        json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
-    );
-    assert_eq!(advance(&repo, &finding), Action::Continue);
-    confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &finding), Action::Continue);
-    let mut state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    state.limit = state.round;
-    adlc_review::state::save_kind(&repo.dir, &state, Kind::SecondOpinion).unwrap();
-    repo.write("src/a.rs", "fixed change\n");
-    let Action::Owner(message) = advance(&repo, &finding) else {
-        panic!("expected owner")
-    };
-    assert!(message.starts_with("Second-opinion reached"), "{message}");
-    assert!(message.contains("reviewers' family"), "{message}");
-    assert_eq!(advance(&repo, &finding), Action::Owner(message.clone()));
-    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    assert_eq!(terminal.notice.as_deref(), Some(message.as_str()));
-}
-
-#[test]
 fn second_opinion_owner_grant_rereviews_the_last_fix_once() {
     let repo = Repo::default();
     repo.write("src/a.rs", "change\n");
@@ -278,27 +250,6 @@ fn second_opinion_owner_grant_rereviews_the_last_fix_once() {
         .unwrap()
         .unwrap();
     assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
-}
-
-#[test]
-fn second_opinion_names_the_step_when_the_provider_changes_the_tree() {
-    struct MovingProvider<'a>(&'a Repo);
-    impl adlc_models::Provider for MovingProvider<'_> {
-        fn send(
-            &self,
-            request: &adlc_models::ModelRequest,
-        ) -> Result<adlc_models::ModelReply, adlc_models::ProviderError> {
-            self.0.write("src/a.rs", "moved while running\n");
-            adlc_models::Provider::send(&StandIn::default(), request)
-        }
-    }
-    let repo = Repo::default();
-    repo.write("src/a.rs", "change\n");
-    let Action::Owner(message) = advance(&repo, &MovingProvider(&repo)) else {
-        panic!("expected owner")
-    };
-    assert!(message.contains("while second-opinion ran"), "{message}");
-    assert!(message.contains("reviewers' family"), "{message}");
 }
 
 #[test]

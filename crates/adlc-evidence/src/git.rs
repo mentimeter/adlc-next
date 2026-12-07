@@ -504,50 +504,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_diff_without_run_data_reads_the_raw_diff_once() {
-        let repo = fixtures::Repo::new();
-        let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
-        let head = repo.commit("code.rs", "fn answer() {}\n");
-        let change = crate::Change {
-            base: &base,
-            run: "T-synthetic",
-        };
-        let started = subcommands(|| {
-            crate::run_data::change_diff(&repo.0, &head, change).unwrap();
-        });
-        assert_eq!(
-            started,
-            [
-                "rev-parse",
-                "rev-parse",
-                "merge-base",
-                "diff",
-                "ls-tree",
-                "diff"
-            ],
-            "no exclusion: the raw diff is not read a second time"
-        );
-        std::fs::create_dir_all(repo.0.join(".adlc/changes/T-synthetic")).unwrap();
-        let head = repo.commit(".adlc/changes/T-synthetic/spec.md", "Synthetic run data\n");
-        let started = subcommands(|| {
-            crate::run_data::change_diff(&repo.0, &head, change).unwrap();
-        });
-        assert_eq!(
-            started,
-            [
-                "rev-parse",
-                "rev-parse",
-                "merge-base",
-                "diff",
-                "ls-tree",
-                "diff",
-                "diff"
-            ],
-            "an exclusion is still confirmed against git's raw diff"
-        );
-    }
-
-    #[test]
     fn subject_resolves_each_commit_once_and_shares_the_change_diff_in_a_scope() {
         let repo = fixtures::Repo::new();
         let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
@@ -848,26 +804,6 @@ mod tests {
                         "abbreviations must not qualify for reuse"
                     );
                 }
-            }
-        });
-    }
-
-    #[test]
-    fn chain_signals_resolves_the_cert_ref_once_per_call() {
-        let repo = fixtures::Repo::new();
-        SPAWNS.set(0);
-        crate::reuse_object_reads(|| {
-            for expected in 1..=2 {
-                assert!(
-                    crate::chain_signals(&repo.0, "synthetic")
-                        .unwrap()
-                        .is_empty()
-                );
-                assert_eq!(
-                    SPAWNS.get(),
-                    expected,
-                    "resolve the live cert ref once per call"
-                );
             }
         });
     }

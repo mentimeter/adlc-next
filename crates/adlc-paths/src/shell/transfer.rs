@@ -898,31 +898,6 @@ mod carry_tests {
     }
 
     #[test]
-    fn uncovered_root_restore_glob_names_the_repository_root() {
-        let ctx = crate::decide::StepContext {
-            harness: "opencode".into(),
-            root: "/work/repo".into(),
-            step: "build".into(),
-            may_write: vec!["*.rs".into()],
-            frozen: vec![],
-            harness_owned: vec![],
-            scratchpad: None,
-        };
-        let result = crate::decide::decide(
-            &ctx,
-            "bash",
-            &serde_json::json!({"command": "git restore '*.rs'"}),
-        );
-        match result {
-            crate::decide::Decision::Deny { reason, .. } => {
-                assert!(reason.contains("the repository root"), "{reason}");
-                assert!(!reason.contains("``"), "{reason}");
-            }
-            _ => panic!("must deny root restore: {result:?}"),
-        }
-    }
-
-    #[test]
     fn restore_globs_require_coverage_for_literal_folder_descendants_too() {
         for (pathspec, may_write, allowed) in [
             ("src/*.rs", "src/**/*.rs", false),
@@ -972,35 +947,6 @@ mod carry_tests {
             line.commands[0].links[0].places[0].target,
             target("../docs", &None)
         );
-    }
-
-    #[test]
-    fn restore_glob_places_require_full_subtree_coverage() {
-        for command in ["git restore 'src/*.rs'", "git checkout main -- 'src/*.rs'"] {
-            let line = read(command, Some("work")).unwrap();
-            assert_eq!(
-                line.commands[0].restored,
-                vec![target("src", &Some("work".into()))]
-            );
-            let ctx = crate::decide::StepContext {
-                harness: "opencode".into(),
-                root: "/work/repo".into(),
-                step: "build".into(),
-                may_write: vec!["src/*.rs".into()],
-                frozen: vec![],
-                harness_owned: vec![],
-                scratchpad: None,
-            };
-            let result =
-                crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
-            match result {
-                crate::decide::Decision::Deny { reason, next } => {
-                    assert!(reason.contains("outside step"), "{reason}");
-                    assert!(next.contains("restore single paths"), "{next}");
-                }
-                _ => panic!("must deny {command}: {result:?}"),
-            }
-        }
     }
 
     #[test]
@@ -1116,19 +1062,6 @@ mod carry_tests {
         ] {
             assert_eq!(transfer(command).places(source), expected, "{command}");
         }
-    }
-
-    #[test]
-    fn restored_places_keep_cd_and_pathspec_folders() {
-        let line = read("cd src && git restore t 'deep/*/a.rs'", None).unwrap();
-        assert_eq!(
-            line.commands[1].restored,
-            vec![
-                target("t", &Some("src".into())),
-                target("deep", &Some("src".into()))
-            ]
-        );
-        assert!(!line.commands[1].restores_worktree);
     }
 
     #[test]

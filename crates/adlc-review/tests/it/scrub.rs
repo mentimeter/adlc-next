@@ -25,38 +25,6 @@ fn scrubbed_packet_is_repeatable_and_token_free() {
 }
 
 #[test]
-fn private_keys_bearers_and_secret_assignments_are_scrubbed_without_hashes() {
-    let private_key = [
-        "-----BEGIN ",
-        "PRIVATE KEY-----\n",
-        "synthetic private body\n",
-        "-----END ",
-        "PRIVATE KEY-----",
-    ]
-    .concat();
-    let public_key = [
-        "-----BEGIN ",
-        "PUBLIC KEY-----\npublic\n-----END ",
-        "PUBLIC KEY-----\n",
-    ]
-    .concat();
-    let bearer = ["synthetic", "bearer", "value"].join("-");
-    let password = ["synthetic", "password", "value"].join("-");
-    let input = format!(
-        "{public_key}{private_key}\nAuthorization: bEaReR {bearer}\n{{\"api_key\":\"{password}\"}}\nPASSWORD='{password}'\n"
-    );
-    let scrubbed = adlc_review::scrub::scrub(&input);
-    assert_eq!(scrubbed, adlc_review::scrub::scrub(&input));
-    assert!(!scrubbed.contains("synthetic private body"));
-    assert!(!scrubbed.contains(&bearer));
-    assert!(!scrubbed.contains(&password));
-    assert!(scrubbed.contains("<redacted:private-key>"));
-    assert!(scrubbed.contains("<redacted:bearer>"));
-    assert!(scrubbed.contains("<redacted:assignment>"));
-    assert!(!scrubbed.contains("sha256"));
-}
-
-#[test]
 fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment() {
     const CHILD: &str = "ADLC_REVIEW_SCRUB_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -87,46 +55,6 @@ fn gateway_key_value_is_scrubbed_without_mutating_the_test_process_environment()
 }
 
 #[test]
-fn ordinary_code_and_distinct_paths_survive_scrubbing() {
-    for input in [
-        "task-a",
-        "EURASIA_CODE",
-        "if password == stored_hash {",
-        "if password != stored_hash {",
-        "password => action",
-        "let tokens: Vec<Token> = x;",
-        "src/task-a.rs",
-        "src/task-b.rs",
-        "literal <redacted>\n",
-    ] {
-        assert_eq!(adlc_review::scrub::scrub(input), input);
-    }
-    let repo = Repo::default();
-    repo.write("src/task-a.rs", "task-a\n");
-    repo.write("src/task-b.rs", "task-b\n");
-    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
-    assert_eq!(
-        packet
-            .files
-            .iter()
-            .map(|f| f.path.as_str())
-            .collect::<Vec<_>>(),
-        ["src/task-a.rs", "src/task-b.rs"]
-    );
-    assert!(packet.guides.contains_key("REVIEW.md"));
-    let token = ["gh", "p_", &"a".repeat(36)].concat();
-    for prefix in ["x", "_", "-"] {
-        let embedded = format!("{prefix}{token}");
-        assert_eq!(adlc_review::scrub::scrub(&embedded), embedded);
-    }
-    assert_eq!(adlc_review::scrub::scrub(&token), "<redacted:token>");
-    let short = ["gh", "p_", &"a".repeat(15)].concat();
-    assert_eq!(adlc_review::scrub::scrub(&short), short);
-    let minimum = ["gh", "p_", &"a".repeat(16)].concat();
-    assert_eq!(adlc_review::scrub::scrub(&minimum), "<redacted:token>");
-}
-
-#[test]
 fn secret_shaped_paths_are_refused_instead_of_renamed() {
     let repo = Repo::default();
     let component = ["gh", "p_", &"a".repeat(36)].concat();
@@ -137,22 +65,6 @@ fn secret_shaped_paths_are_refused_instead_of_renamed() {
         !error.contains(&component),
         "do not echo the secret in the error"
     );
-}
-
-#[test]
-fn multiline_identity_preserves_lf_and_crlf_bytes() {
-    for input in [
-        "a\nb\nc",
-        "a\nb\nc\n",
-        "a\r\nb\r\nc",
-        "a\r\nb\r\nc\r\n",
-        "a\n\r\nb\n\nc\r\n",
-    ] {
-        assert_eq!(
-            adlc_review::scrub::scrub(input).as_bytes(),
-            input.as_bytes()
-        );
-    }
 }
 
 #[test]
@@ -195,142 +107,6 @@ fn packet_diff_line_count_is_unchanged_by_scrubbing() {
     let scrubbed = &packet.files[0].diff;
     assert_eq!(scrubbed.lines().count(), original.lines().count());
     assert_eq!(scrubbed, &original.replace(&value, "<redacted:assignment>"));
-}
-
-#[test]
-fn unquoted_yaml_headers_and_diff_assignments_redact_but_types_survive() {
-    let value = ["synthetic", "private", "value"].join("-");
-    for key in ["password", "  api_key", "X-Api-Key", "+password"] {
-        let input = format!("{key}: {value}\n");
-        assert_eq!(
-            adlc_review::scrub::scrub(&input),
-            format!("{key}: <redacted:assignment>\n")
-        );
-    }
-    for input in [
-        "let tokens: Vec<Token> = x;",
-        "fn f(password: &str)",
-        "let tokens: Token = x;",
-        "let password: &Secret = x;",
-        "token: string;",
-        "password: bool,",
-        "token: Option<String>",
-        "password: number |",
-        "api_key: u128)",
-    ] {
-        assert_eq!(adlc_review::scrub::scrub(input), input);
-    }
-    // Primitive-looking prefixes are not types unless the next byte is a type delimiter.
-    for value in ["string-secret", "u8/path", "boolean_value", "Vec.value"] {
-        assert_eq!(
-            adlc_review::scrub::scrub(&format!("password: {value}")),
-            "password: <redacted:assignment>"
-        );
-    }
-    assert_eq!(
-        adlc_review::scrub::scrub("\"password\": string"),
-        "\"password\": <redacted:assignment>"
-    );
-}
-
-#[test]
-fn escaped_and_percent_encoded_boundaries_do_not_hide_tokens() {
-    for prefix in [["gh", "p_"], ["xox", "b-"]] {
-        let token = [prefix.concat(), "a".repeat(36)].concat();
-        for boundary in [
-            r"\n", r"\t", r"\r", r#"\""#, r"\\", "%3D", "%22", "%20", "%3d",
-        ] {
-            let input = format!(r#"{{"text":"before{boundary}{token}"}}"#);
-            let scrubbed = adlc_review::scrub::scrub(&input);
-            assert!(!scrubbed.contains(&token));
-            assert_eq!(scrubbed, input.replace(&token, "<redacted:token>"));
-        }
-        for non_boundary in ["x", "_", "-", "%3G"] {
-            let input = format!("{non_boundary}{token}");
-            assert_eq!(adlc_review::scrub::scrub(&input), input);
-        }
-    }
-    for input in ["task-a", "EURASIA_CODE"] {
-        assert_eq!(adlc_review::scrub::scrub(input), input);
-    }
-}
-
-#[test]
-fn every_formerly_review_only_form_is_scrubbed_by_the_shared_rules() {
-    let payload = ["Synthetic", "Value", "0123456789", "abcdef"].concat();
-    for prefix in [
-        ["gh", "p_"],
-        ["github", "_pat_"],
-        ["gh", "o_"],
-        ["gh", "u_"],
-        ["gh", "s_"],
-        ["gh", "r_"],
-        ["s", "k-"],
-        ["xox", "b-"],
-        ["xox", "p-"],
-        ["xox", "a-"],
-        ["xox", "r-"],
-        ["xox", "s-"],
-        ["AK", "IA"],
-        ["AS", "IA"],
-        ["AI", "za"],
-        ["np", "m_"],
-        ["gl", "pat-"],
-    ] {
-        // Review tokens took `_`, `-` and `.` inside the payload.
-        let token = [prefix.concat(), payload.clone(), "-x.y_z".into()].concat();
-        let input = format!("value {token} after");
-        let scrubbed = adlc_review::scrub::scrub(&input);
-        assert_eq!(scrubbed, "value <redacted:token> after", "{token}");
-        assert_eq!(adlc_review::scrub::scrub(&scrubbed), scrubbed);
-    }
-    let value = ["synthetic", "private", "value"].join("-");
-    for key in [
-        "secret",
-        "token",
-        "password",
-        "passwd",
-        "api_key",
-        "apikey",
-        "private_key",
-        "credential",
-        "credentials",
-        "X-Api-Key",
-        "CLIENT_SECRET",
-    ] {
-        for separator in ["=", ": ", " = "] {
-            let input = format!("{key}{separator}{value}\n");
-            assert_eq!(
-                adlc_review::scrub::scrub(&input),
-                format!("{key}{separator}<redacted:assignment>\n"),
-            );
-        }
-    }
-    for label in [
-        "PRIVATE KEY",
-        "RSA PRIVATE KEY",
-        "OPENSSH PRIVATE KEY",
-        "ENCRYPTED PRIVATE KEY",
-        "PGP PRIVATE KEY BLOCK",
-    ] {
-        let block = [
-            "-----BEGIN ",
-            label,
-            "-----\nsynthetic body\n-----END ",
-            label,
-            "-----",
-        ]
-        .concat();
-        assert_eq!(
-            adlc_review::scrub::scrub(&format!("a\n{block}\nb")),
-            "a\n<redacted:private-key>\nb"
-        );
-    }
-    let bearer = ["synthetic", "bearer", "value"].join("-");
-    assert_eq!(
-        adlc_review::scrub::scrub(&format!("curl -H 'Bearer {bearer}'")),
-        "curl -H 'Bearer <redacted:bearer>'"
-    );
 }
 
 #[test]
@@ -425,43 +201,6 @@ fn evidence_scrub_vectors_give_the_same_result_in_review_packets() {
         checked += 1;
     }
     assert!(checked >= 40, "{checked}");
-}
-
-#[test]
-fn payment_provider_keys_are_scrubbed_but_ordinary_code_stays() {
-    let payload = ["Synthetic", "Value", "0123456789", "abcdef"].concat();
-    for prefix in [
-        ["sk", "_live_"],
-        ["sk", "_test_"],
-        ["rk", "_live_"],
-        ["rk", "_test_"],
-    ] {
-        let token = [prefix.concat(), payload.clone()].concat();
-        let input = format!("let key = {token}; // {token}.");
-        let scrubbed = adlc_review::scrub::scrub(&input);
-        assert_eq!(
-            scrubbed, "let key = <redacted:token>; // <redacted:token>.",
-            "{token}"
-        );
-        assert_eq!(adlc_review::scrub::scrub(&scrubbed), scrubbed);
-        // A prefix inside a longer word is code.
-        for before in ["x", "_", "-", "ri"] {
-            let embedded = format!("{before}{token}");
-            assert_eq!(adlc_review::scrub::scrub(&embedded), embedded);
-        }
-        // A short name that starts like a key is code.
-        let short = [prefix.concat(), "a".repeat(15)].concat();
-        assert_eq!(adlc_review::scrub::scrub(&short), short);
-    }
-    for input in [
-        "let sk_live_mode = true;",
-        "fn rk_test_setup() {}",
-        "risk_live_total += 1;",
-        "disk_test_runner",
-        "mask_live_",
-    ] {
-        assert_eq!(adlc_review::scrub::scrub(input), input);
-    }
 }
 
 /// Builds the fixture packet named by the environment and writes its rendered

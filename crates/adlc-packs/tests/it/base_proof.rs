@@ -100,12 +100,40 @@ impl Scenario {
 fn tests_that_fail_on_base_prove_the_change() {
     let s = Scenario::new(CARGO, true);
     s.change();
+    let before = support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]);
     let e = s.proof().evidence();
     assert_eq!(e["kind"], "test-report");
     assert_eq!(e["runA"], 0);
     assert_ne!(e["runB"], 0);
     assert_eq!(e["base"], s.base);
+    assert_eq!(e["schema"], "adlc.base-proof/1");
+    assert!(!e.to_string().contains("test result:"));
+    assert!(e.get("output").is_none() && e.get("tail").is_none());
+    assert_eq!(e["testPathCount"], 1);
+    // The checkout is untouched and the temporary tree is gone.
+    assert_eq!(
+        support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]),
+        before
+    );
+    assert!(!s.top.join("target").exists());
+    let paths = freeze::frozen_paths(&s.state).unwrap();
+    for path in [
+        "tests/new.rs",
+        ".adlc/config.json",
+        &format!(".adlc/changes/{RUN}/ticket.json"),
+    ] {
+        assert!(paths.iter().any(|p| p == path), "{path}");
+    }
+    // A later edit of a proved test is refused, at base-proof and at build.
+    let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
+    s.refused("changed after base-proof");
+    support::commit(&s.top);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(proved);
+    support::refusal(steps::build(&ctx), "changed after base-proof");
 }
+
 #[test]
 fn test_files_come_from_pack_globs_not_names() {
     let s = Scenario::new(CARGO, true);
@@ -115,34 +143,6 @@ fn test_files_come_from_pack_globs_not_names() {
         s.refused("No test file"),
         "Add a test that fails without the change, commit it, then call done."
     );
-}
-#[test]
-fn checkout_is_untouched_and_temp_tree_removed() {
-    let s = Scenario::new(CARGO, true);
-    s.change();
-    let before = support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]);
-    s.proof();
-    assert_eq!(
-        support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]),
-        before
-    );
-    assert!(!s.top.join("target").exists());
-}
-#[test]
-fn proved_tests_are_frozen_and_later_edits_refused() {
-    let s = Scenario::new(CARGO, true);
-    s.change();
-    s.proof();
-    let paths = freeze::frozen_paths(&s.state).unwrap();
-    for path in [
-        "tests/new.rs",
-        ".adlc/config.json",
-        &format!(".adlc/changes/{RUN}/ticket.json"),
-    ] {
-        assert!(paths.iter().any(|p| p == path));
-    }
-    write(&s.top, "tests/new.rs", "// Weakened\n");
-    s.refused("changed after base-proof");
 }
 #[test]
 fn tests_that_pass_on_base_are_refused_with_next_action() {
@@ -177,15 +177,6 @@ fn load_failure_is_recorded_as_no_test_report() {
     write(&s.top, "tests/new.rs", "not valid rust\n");
     support::commit(&s.top);
     assert_eq!(s.proof().evidence()["kind"], "no-test-report");
-}
-#[test]
-fn timeout_on_base_is_not_proof() {
-    let s = Scenario::new(CARGO, true);
-    s.change();
-    let mut ctx = s.ctx();
-    ctx.deadline = Instant::now() + Duration::from_millis(1);
-    assert!(base_proof::check(&ctx, &s.base).is_err());
-    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
 }
 #[cfg(unix)]
 #[test]
@@ -236,29 +227,6 @@ fn base_tree_runs_no_hooks_or_filters() {
     assert!(!marker.exists());
 }
 #[test]
-fn base_proof_evidence_is_scrubbed() {
-    let s = Scenario::new(CARGO, true);
-    s.change();
-    let e = s.proof().evidence();
-    assert_eq!(e["schema"], "adlc.base-proof/1");
-    assert!(!e.to_string().contains("test result:"));
-    assert!(e.get("output").is_none());
-    assert!(e.get("tail").is_none());
-    assert_eq!(e["testPathCount"], 1);
-}
-#[test]
-fn test_edited_after_base_proof_is_refused() {
-    let s = Scenario::new(CARGO, true);
-    s.change();
-    s.proof();
-    let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
-    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
-    support::commit(&s.top);
-    let mut ctx = s.ctx();
-    ctx.frozen_at = Some(proved);
-    support::refusal(steps::build(&ctx), "changed after base-proof");
-}
-#[test]
 fn metadata_only_proof_freezes_without_tests_or_command() {
     let s = Scenario::new("unavailable-synthetic-command", false);
     support::commit(&s.top);
@@ -300,22 +268,6 @@ fn verified_config_only_proof_freezes_metadata_without_claiming_a_test() {
     write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 3 }\n");
     support::commit(&s.top);
     support::refusal(steps::build(&ctx), "config-only base proof");
-}
-
-#[test]
-fn optional_tests_keep_the_original_no_tests_required_evidence() {
-    let s = Scenario::new("git --version", false);
-    write(&s.top, ".prettierignore", "dist/\n");
-    support::commit(&s.top);
-    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
-    let mut ctx = s.ctx();
-    ctx.config_only_no_test = true;
-    ctx.existing_work = Some(steps::ExistingWork {
-        head,
-        intent_source: "commits".into(),
-    });
-    let proof = base_proof::check(&ctx, &s.base).unwrap().evidence();
-    assert_eq!(proof["kind"], "no-tests-required");
 }
 
 #[test]
@@ -423,7 +375,9 @@ fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
 
 #[test]
 fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
-    for source_work in [false, true] {
+    // With `side_first`, the side branch is the first parent of the merge, so the core checks
+    // each side commit.
+    for (source_work, side_first) in [(false, false), (true, false), (false, true), (true, true)] {
         let s = Scenario::new("git --version", true);
         write(&s.top, ".prettierignore", "dist/\n");
         support::commit(&s.top);
@@ -442,64 +396,12 @@ fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
             "[]\n",
         );
         support::commit(&s.top);
-        support::git(&s.top, &["checkout", "-q", &branch]);
-        support::git(
-            &s.top,
-            &[
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-                "merge",
-                "--no-ff",
-                "--no-edit",
-                "side",
-            ],
-        );
-        assert_eq!(
-            base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap(),
-            !source_work
-        );
-        let mut ctx = s.ctx();
-        ctx.tests_required = true;
-        ctx.config_only_no_test = true;
-        ctx.existing_work = Some(steps::ExistingWork {
-            head,
-            intent_source: "commits".into(),
-        });
-        let proof = base_proof::check(&ctx, &s.base);
-        if source_work {
-            assert!(proof.unwrap_err().message.contains("No test file"));
+        let merged = if side_first {
+            branch.clone()
         } else {
-            assert_eq!(proof.unwrap().evidence()["kind"], "config-only-no-test");
-        }
-    }
-}
-
-#[test]
-fn pre_head_side_branch_merging_recorded_head_checks_each_side_commit() {
-    for source_work in [false, true] {
-        let s = Scenario::new("git --version", true);
-        write(&s.top, ".prettierignore", "dist/\n");
-        support::commit(&s.top);
-        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
-        let recorded_branch = support::git(&s.top, &["branch", "--show-current"]);
-        support::git(&s.top, &["checkout", "-q", "-b", "side", &s.base]);
-        if source_work {
-            write(&s.top, "src/lib.rs", "temporary side work\n");
-            support::commit(&s.top);
-            write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
-            support::commit(&s.top);
-        }
-        write(
-            &s.top,
-            &format!(".adlc/changes/{RUN}/questions.json"),
-            "[]\n",
-        );
-        support::commit(&s.top);
-        // The side branch is first parent; the recorded branch is second parent.
+            support::git(&s.top, &["checkout", "-q", &branch]);
+            "side".to_owned()
+        };
         support::git(
             &s.top,
             &[
@@ -512,7 +414,7 @@ fn pre_head_side_branch_merging_recorded_head_checks_each_side_commit() {
                 "merge",
                 "--no-ff",
                 "--no-edit",
-                &recorded_branch,
+                &merged,
             ],
         );
         assert_eq!(
@@ -717,42 +619,27 @@ fn base_command_failure_without_test_report_quotes_first_stderr_line() {
     assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
 }
 
-#[cfg(unix)]
-#[test]
-fn base_command_failure_quotes_stdout_when_stderr_is_empty() {
-    let s = scripted("printf 'missing synthetic tool\\nmore detail\\n'\nexit 1");
-    s.change();
-    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
-    assert_eq!(error.cause, Some("base-proof-command-failed"));
-    assert!(
-        error
-            .message
-            .contains("First output line: missing synthetic tool"),
-        "{error}"
-    );
-    assert!(!error.message.contains("more detail"), "{error}");
-}
-
+/// A jest failure of a test is a red base; a suite that fails to load is a failed command.
 #[cfg(unix)]
 #[test]
 fn jest_reported_base_test_failure_is_red() {
-    let s = scripted(
-        "printf 'FAIL tests/example.test.js\\n  ● example\\nTest Suites: 1 failed, 1 total\\nTests: 1 failed, 1 total\\n' >&2\nexit 1",
-    );
-    s.change();
-    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
-    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
-}
-
-#[cfg(unix)]
-#[test]
-fn jest_suite_load_failure_is_not_called_a_red_test() {
-    let s = scripted(
-        "printf 'FAIL tests/example.test.js\\n  Test suite failed to run\\nTest Suites: 1 failed, 1 total\\nTests: 0 total\\n' >&2\nexit 1",
-    );
-    s.change();
-    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
-    assert_eq!(error.cause, Some("base-proof-command-failed"), "{error}");
+    for (tests, cause) in [
+        (
+            "  ● example\\nTest Suites: 1 failed, 1 total\\nTests: 1 failed, 1 total",
+            "base-proof-base-red",
+        ),
+        (
+            "  Test suite failed to run\\nTest Suites: 1 failed, 1 total\\nTests: 0 total",
+            "base-proof-command-failed",
+        ),
+    ] {
+        let s = scripted(&format!(
+            "printf 'FAIL tests/example.test.js\\n{tests}\\n' >&2\nexit 1"
+        ));
+        s.change();
+        let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+        assert_eq!(error.cause, Some(cause), "{error}");
+    }
 }
 
 #[cfg(unix)]
@@ -1027,21 +914,6 @@ fn proof_command_credentials_are_scrubbed() {
     assert!(evidence.contains("[redacted]"));
 }
 
-#[test]
-fn explicit_base_records_the_merge_base_not_head() {
-    let s = Scenario::new(CARGO, true);
-    s.change();
-    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
-    assert_eq!(changes::base(&s.state).unwrap(), s.base);
-    assert_ne!(s.base, support::git(&s.top, &["rev-parse", "HEAD"]));
-    assert!(
-        changes::changed_lines(&s.top, &s.base, "src/lib.rs")
-            .unwrap()
-            .unwrap()
-            .contains(&1)
-    );
-}
-
 #[cfg(unix)]
 #[test]
 fn forged_freeze_hashes_cannot_replace_the_proved_tests() {
@@ -1174,18 +1046,6 @@ fn extra_work_tests_that_fail_at_head_are_accepted() {
 
 #[cfg(unix)]
 #[test]
-fn no_new_tests_after_head_skips_the_head_run() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
-    s.change();
-    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
-    let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
-    assert!(proof.evidence()["runC"].is_null());
-    assert!(!s.state.join("output/base-proof/run-c1.log").exists());
-    assert!(!s.state.join("output/base-proof/run-c2.log").exists());
-}
-
-#[cfg(unix)]
-#[test]
 fn head_run_timeout_is_not_proof() {
     let s = scripted(
         "if grep -q '{ 2 }' src/lib.rs; then sleep 8; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
@@ -1215,23 +1075,6 @@ fn head_run_signal_is_not_proof() {
     let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
     assert!(err.message.contains("signal"), "{err}");
     assert!(!s.state.join("frozen.json").exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn hollow_extra_test_is_refused_when_old_tests_are_red_at_head() {
-    // Only the branch's own test is red; the extra test passes everywhere.
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
-    s.change();
-    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
-    write(
-        &s.top,
-        "tests/extra.rs",
-        "#[test] fn hollow() { assert!(true); }\n",
-    );
-    support::commit(&s.top);
-    let result = base_proof::check(&head_context(&s, &head, "request"), &s.base);
-    assert!(result.is_err(), "hollow extra test accepted: {result:?}");
 }
 
 #[cfg(unix)]

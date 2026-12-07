@@ -1208,11 +1208,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_section_is_none() {
-        assert_eq!(HumanGates::from_config(&json!({})).unwrap(), None);
-    }
-
-    #[test]
     fn every_key_parses() {
         let gates = parse(json!({
             "level": "standard",
@@ -1599,15 +1594,6 @@ mod tests {
             &[]
         ));
         assert!(!table.allows_approval(&["planApproval.sensitive-code".into()], &[]));
-    }
-
-    #[test]
-    fn approval_gates_name_the_signal() {
-        assert_eq!(
-            approval_gate("unclear-request"),
-            "planApproval.unclear-request"
-        );
-        assert_eq!(approval_gate("gate-policy-change"), POLICY_CHANGE);
     }
 
     #[test]

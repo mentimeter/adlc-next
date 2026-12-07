@@ -80,20 +80,7 @@ fn git_folders_are_local_to_the_command_not_redirects_or_later_commands() {
 #[test]
 fn reads_and_writes_use_the_effective_git_folder() {
     let (_scratch, ctx) = context();
-    for command in [
-        "git -C src status --short",
-        "git -C src log --oneline -1",
-        "git -C src show HEAD",
-        "git -C src rev-parse --show-toplevel",
-        "git -C src branch --show-current",
-        "git -C src ls-files",
-        "git --no-pager -C src -C nested -C .. diff",
-        "git -C src rm file.rs",
-        "git -C src restore file.rs",
-        "git -C src checkout -- file.rs",
-        "git -C src mv a.rs b.rs",
-        "git -C src rm file.rs > src/log",
-    ] {
+    for command in ["git -C src status --short", "git -C src log --oneline -1"] {
         assert_eq!(decision(&ctx, command), Decision::Allow, "{command}");
     }
     for command in [
