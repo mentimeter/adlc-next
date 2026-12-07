@@ -304,7 +304,7 @@ fn switched_contract_names_its_checks() {
     // Each check that the section names exists in the file that it names.
     for (file, tests) in [
         (
-            "crates/adlc-packs/tests/mutation_switched.rs",
+            "crates/adlc-packs/tests/it/mutation_switched.rs",
             &[
                 "switch_verdict_vectors_pass",
                 "rust_mutants_are_built_once_and_decided_by_the_tests_that_reach_them",
@@ -382,7 +382,7 @@ fn switched_contract_names_its_checks() {
             &["a_switched_mutant_is_decided_without_a_write_to_the_source"][..],
         ),
         (
-            "crates/adlc-packs/tests/mutation_switched_typescript.rs",
+            "crates/adlc-packs/tests/it/mutation_switched_typescript.rs",
             &[
                 "typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them",
                 "typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way",
@@ -430,11 +430,9 @@ fn switched_contract_names_its_checks() {
     assert!(cases.len() >= 12);
     assert!(section.contains("conformance/vectors/mutator/switch-verdict.jsonl"));
     let readme = fs::read_to_string(root.join("conformance/README.md")).unwrap();
-    assert!(
-        readme.contains(
-            "cargo test -p adlc-packs --test mutation_switched switch_verdict_vectors_pass"
-        )
-    );
+    assert!(readme.contains(
+        "cargo test -p adlc-packs --test it mutation_switched::switch_verdict_vectors_pass"
+    ));
     // The pack schema accepts the form and refuses an unknown key in it.
     let schema =
         fs::read_to_string(root.join("crates/adlc-packs/schema/adlc.pack-1.schema.json")).unwrap();

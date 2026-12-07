@@ -166,7 +166,7 @@ fn coverage_contract_names_its_checks() {
             ][..],
         ),
         (
-            "crates/adlc-packs/tests/mutation_coverage.rs",
+            "crates/adlc-packs/tests/it/mutation_coverage.rs",
             &[
                 "rust_mutant_runs_only_the_test_targets_that_cover_its_line",
                 "rust_mutant_that_the_covering_tests_do_not_kill_runs_the_full_command",
