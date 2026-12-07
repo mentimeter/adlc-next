@@ -43,6 +43,49 @@ Run one live run per machine at a time. Two runs on one machine can make steps t
 4. File each stall as a bug, with `adlc-next report` output.
 5. Stop the server and delete the temporary folders.
 
+## A live run in OpenChamber
+
+[OpenChamber](https://github.com/openchamber/openchamber) is a desktop and web interface for OpenCode. It starts its
+own OpenCode server. A run in OpenChamber checks what the server route does not: the command list, child-session
+views, the question prompt, notifications and restarts.
+
+A person does this run. An agent cannot click in OpenChamber, answer an owner question or approve a plan.
+
+### Before the run
+
+1. Quit OpenChamber. Run `adlc-next doctor` in a terminal, so that the plugin is current.
+2. Start OpenChamber and add the clone as a project. OpenChamber uses your own OpenCode config folder, so
+   `XDG_CONFIG_HOME` does not isolate this run.
+3. In OpenChamber's terminal, run `adlc-next doctor` in the clone. Check that it prints
+   `harness: openchamber (OPENCHAMBER_RUNTIME is set)`.
+4. Record these versions:
+
+   | Version | Where to read it |
+   |---|---|
+   | OpenChamber | OpenChamber's About window |
+   | OpenCode server | OpenChamber's settings, or the server that OpenChamber started |
+   | `adlc-next` | `adlc-next --version` in OpenChamber's terminal |
+
+### During the run
+
+1. Open a new session. Type `/` and check that `adlc-next` is in the command list.
+2. Send `/adlc-next <request>`.
+3. Check that the planner and the builder each show as a child session under the run's session.
+4. Answer each owner question in OpenChamber's question prompt, not in the chat. Record whether OpenChamber showed a
+   notification for it.
+5. When the core asks for plan approval, run `adlc-next approve` in a terminal in the clone.
+6. In a later step, while the builder works, record `adlc-next status --json`. Quit OpenChamber completely, then
+   start it again.
+7. Open the same session and send `/adlc-next` without a request. Check that `adlc-next status --json` names the same
+   run and step as before, and that the run continues.
+8. Let the run reach the pull request.
+
+### After the run
+
+Follow [after the run](#after-the-run). Also record the versions, the child sessions, the question prompts, the
+notifications and the restart result. Attach screenshots of the command list, the child sessions and the question
+prompt.
+
 ## Known gaps in isolation
 
 - `XDG_CONFIG_HOME` does not hide skills installed under your home folder.
