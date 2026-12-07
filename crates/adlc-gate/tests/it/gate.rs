@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 use adlc_conformance::{schema, vectors};
 use adlc_evidence::*;
 use adlc_gate::*;
@@ -7,7 +7,7 @@ use serde_json::json;
 use std::cell::RefCell;
 use support::{Host, ID, repo, subject};
 
-#[path = "../../adlc-evidence/tests/support/run_data.rs"]
+#[path = "../../../adlc-evidence/tests/support/run_data.rs"]
 mod run_data_vectors;
 
 #[test]
@@ -1203,7 +1203,7 @@ fn verify_reads_each_statement_object_once() {
     child
         .args([
             "--exact",
-            "verify_reads_each_statement_object_once",
+            "gate::verify_reads_each_statement_object_once",
             "--nocapture",
         ])
         .env(CHILD, "1")
@@ -2971,7 +2971,7 @@ fn failed_verbatim_patch_id_names_git_upgrade() {
     child
         .args([
             "--exact",
-            "failed_verbatim_patch_id_names_git_upgrade",
+            "gate::failed_verbatim_patch_id_names_git_upgrade",
             "--nocapture",
         ])
         .env(CHILD, "1")
@@ -3033,7 +3033,7 @@ fn other_verbatim_patch_id_failure_names_generic_next_action() {
     child
         .args([
             "--exact",
-            "other_verbatim_patch_id_failure_names_generic_next_action",
+            "gate::other_verbatim_patch_id_failure_names_generic_next_action",
             "--nocapture",
         ])
         .env(CHILD, "1")
@@ -3327,7 +3327,7 @@ fn frozen_history_uses_one_diff_tree_call() {
     child
         .args([
             "--exact",
-            "frozen_history_uses_one_diff_tree_call",
+            "gate::frozen_history_uses_one_diff_tree_call",
             "--nocapture",
         ])
         .env(CHILD, "1")
@@ -6580,7 +6580,7 @@ fn gate_vector(
 fn feedback_round_vectors_pass() {
     gate_vectors(
         "gate/feedback-round.jsonl",
-        include_str!("../../../conformance/vectors/gate/feedback-round.jsonl"),
+        include_str!("../../../../conformance/vectors/gate/feedback-round.jsonl"),
         |case| {
             let trim = match case.str("lastRound") {
                 "certified" => 0,
@@ -7149,7 +7149,7 @@ fn only_the_latest_review_eval_counts_contract() {
 fn review_eval_vectors_pass() {
     gate_vectors(
         "gate/review-eval.jsonl",
-        include_str!("../../../conformance/vectors/gate/review-eval.jsonl"),
+        include_str!("../../../../conformance/vectors/gate/review-eval.jsonl"),
         |case| {
             let report = |key| match case.str(key) {
                 "none" => None,
@@ -9022,7 +9022,7 @@ fn owner_countersignature_vectors_pass_contract() {
     };
     gate_vectors(
         "gate/countersign.jsonl",
-        include_str!("../../../conformance/vectors/gate/countersign.jsonl"),
+        include_str!("../../../../conformance/vectors/gate/countersign.jsonl"),
         |case| countersign_report(case, &owner, &owner_public, &other),
     );
 }

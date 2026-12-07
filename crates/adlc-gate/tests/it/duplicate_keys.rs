@@ -1,5 +1,4 @@
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod repo;
+use crate::support::repo;
 use adlc_gate::policy::BasePolicy;
 use repo::Repo;
 

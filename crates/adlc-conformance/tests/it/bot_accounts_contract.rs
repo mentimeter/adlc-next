@@ -36,7 +36,7 @@ fn gate_contract_states_when_a_bot_account_passes_without_a_run() {
     ] {
         assert!(rule.contains(text), "§10 must say {text}");
     }
-    let tests = fs::read_to_string(root.join("crates/adlc-gate/tests/bot_accounts.rs")).unwrap();
+    let tests = fs::read_to_string(root.join("crates/adlc-gate/tests/it/bot_accounts.rs")).unwrap();
     for name in [
         "a_listed_bot_passes_a_dependency_only_pull_request_without_a_run_contract",
         "an_unlisted_author_keeps_the_normal_rules_contract",

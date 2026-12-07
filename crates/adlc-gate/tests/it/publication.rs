@@ -8,7 +8,7 @@ const FILE: &str = "gate/publication.jsonl";
 fn publication_source_vectors_pass() {
     let cases = vectors::parse(
         FILE,
-        include_str!("../../../conformance/vectors/gate/publication.jsonl"),
+        include_str!("../../../../conformance/vectors/gate/publication.jsonl"),
     )
     .expect("read publication vectors");
     assert!(!cases.is_empty());

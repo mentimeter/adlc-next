@@ -255,7 +255,7 @@ fn contract_states_the_review_eval_in_runs_and_the_gate() {
     assert!(contract.contains("A file that a base `REVIEW.md` imports"));
     for (path, test) in [
         (
-            "crates/adlc-gate/tests/gate.rs",
+            "crates/adlc-gate/tests/it/gate.rs",
             "fn a_change_to_team_rules_needs_a_passing_review_eval_on_its_review()",
         ),
         (

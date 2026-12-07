@@ -2,7 +2,7 @@
 //! passes without a run. Every other case keeps the normal rules.
 // This file needs no run, so it uses no statement helper of the shared support.
 #[allow(dead_code)]
-mod support;
+use crate::support;
 use adlc_evidence::*;
 use adlc_gate::bots::{Account, HostCommit, PullRequest};
 use adlc_gate::*;

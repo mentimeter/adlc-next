@@ -1,5 +1,5 @@
 //! Stacked pull requests (contract §10, "Stacked pull requests").
-mod support;
+use crate::support;
 use adlc_conformance::{schema, vectors};
 use adlc_evidence::*;
 use adlc_gate::stack::{Candidate, select};
@@ -25,7 +25,7 @@ const STEPS: &[&str] = &[
 fn stack_vectors_pass() {
     let cases = vectors::parse(
         FILE,
-        include_str!("../../../conformance/vectors/gate/stack.jsonl"),
+        include_str!("../../../../conformance/vectors/gate/stack.jsonl"),
     )
     .expect("read stack vectors");
     assert!(!cases.is_empty());

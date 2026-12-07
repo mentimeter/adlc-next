@@ -148,7 +148,7 @@ cargo test -p adlc-gate
 
 | File | Covers |
 |---|---|
-| [`tests/gate.rs`](tests/gate.rs) | Modes, settings, comments, subjects, run data and chain checks |
-| [`tests/frozen_tests.rs`](tests/frozen_tests.rs) | Which tests `test-first` freezes |
-| [`tests/existing_work.rs`](tests/existing_work.rs) | Runs for existing work |
-| [`tests/readme.rs`](tests/readme.rs) | The git version note in this file |
+| [`tests/it/gate.rs`](tests/it/gate.rs) | Modes, settings, comments, subjects, run data and chain checks |
+| [`tests/it/frozen_tests.rs`](tests/it/frozen_tests.rs) | Which tests `test-first` freezes |
+| [`tests/it/existing_work.rs`](tests/it/existing_work.rs) | Runs for existing work |
+| [`tests/it/readme.rs`](tests/it/readme.rs) | The git version note in this file |
