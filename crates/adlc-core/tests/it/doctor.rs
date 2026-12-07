@@ -2001,6 +2001,111 @@ fn doctor_reads_proxy_answers_from_the_default_branch_and_not_the_working_tree()
     assert!(!line.contains("proxy-answers: off"), "{line}");
 }
 
+#[test]
+fn doctor_reads_chat_approval_from_the_default_branch_as_the_core_does() {
+    let repo = scratch_repo("doctor-chat-approval-base");
+    let home = support::tool_dir("doctor-chat-approval-base-home");
+    let run = |cloud: bool| {
+        let mut command = support::command();
+        command
+            .arg("doctor")
+            .current_dir(&repo.path)
+            .env("HOME", &home.path)
+            .env_remove("USERPROFILE")
+            .env_remove("CLAUDE_CODE_REMOTE")
+            .env("XDG_CONFIG_HOME", home.path.join("config"));
+        if cloud {
+            command
+                .env("CLAUDECODE", "1")
+                .env("CLAUDE_CODE_REMOTE", "true");
+        }
+        String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned()
+    };
+    let base = "refs/remotes/origin/master";
+    let off = format!("chat-approval: off on {base}");
+    // Missing: the base does not set the key.
+    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
+    assert_eq!(line_with(&run(false), "chat-approval:"), off);
+    // A working tree that allows chat approvals does not change the base line.
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"allowed"}}"#,
+    )
+    .unwrap();
+    assert_eq!(line_with(&run(false), "chat-approval:"), off);
+    // Off: the line says off and suggests nothing.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}"#,
+    );
+    let text = run(false);
+    assert_eq!(line_with(&text, "chat-approval:"), off);
+    assert_eq!(text.matches("\nchat-approval:").count(), 1, "{text}");
+    // Allowed.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"allowed"}}"#,
+    );
+    let text = run(false);
+    assert_eq!(
+        line_with(&text, "chat-approval:"),
+        format!("chat-approval: allowed on {base}")
+    );
+    assert_eq!(text.matches("\nchat-approval:").count(), 1, "{text}");
+    // In a cloud session the one line tells the owner how to approve.
+    let text = run(true);
+    assert!(
+        line_with(&text, "chat-approval:").starts_with(&format!(
+            "chat-approval: ok (humanGates.chatApproval on {base} allows it"
+        )),
+        "{text}"
+    );
+    assert_eq!(text.matches("\nchat-approval:").count(), 1, "{text}");
+    // Allowed, but a stricter setting makes the core refuse it: the line names the setting.
+    for (stricter, named) in [
+        (
+            r#""remoteApproval":"required""#,
+            "humanGates.remoteApproval is",
+        ),
+        // A required countersignature makes remote approvals required too (§12).
+        (
+            r#""ownerCountersign":"required""#,
+            "humanGates.remoteApproval and humanGates.ownerCountersign are",
+        ),
+    ] {
+        commit_config(
+            &repo,
+            &format!(
+                r#"{{"signing":{{"mode":"unsigned"}},"humanGates":{{"chatApproval":"allowed",{stricter}}}}}"#
+            ),
+        );
+        for cloud in [false, true] {
+            let text = run(cloud);
+            assert_eq!(
+                line_with(&text, "chat-approval:"),
+                format!(
+                    "chat-approval: off on {base}: humanGates.chatApproval is allowed, but {named} required there, so the core refuses a chat approval"
+                ),
+                "{stricter} cloud={cloud}"
+            );
+            assert_eq!(text.matches("\nchat-approval:").count(), 1, "{text}");
+        }
+    }
+    // A config error in the setting is a config error, not off.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"sometimes"}}"#,
+    );
+    let line = line_with(&run(false), "chat-approval:").to_string();
+    assert!(
+        line.starts_with(&format!("chat-approval: config error on {base}: ")),
+        "{line}"
+    );
+    assert!(line.contains("chatApproval"), "{line}");
+    assert!(line.contains(" Fix: "), "{line}");
+    assert!(!line.contains("chat-approval: off"), "{line}");
+}
+
 #[cfg(unix)]
 #[test]
 fn doctor_warns_when_the_machine_lock_cannot_be_opened() {

@@ -1881,6 +1881,13 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             "{}",
             crate::proxy_answer::doctor_line(&repo.top, claude_code)
         )?;
+        let cloud_relay = crate::claude_code::cloud_session(&|name| std::env::var(name).ok())
+            && crate::claude_code::native_question();
+        writeln!(
+            out,
+            "{}",
+            crate::chat_approval::doctor_line(&repo.top, cloud_relay, claude_code)
+        )?;
         if let Some(line) = crate::stale_core::doctor_line(&repo.top, claude_code) {
             writeln!(out, "{line}")?;
         }

@@ -20,12 +20,89 @@ pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
         .ok()
         .flatten()
         .and_then(|base| adlc_gate::policy::BasePolicy::read(&repo.top, &base, None).ok())
-        .and_then(|policy| policy.human_gates)
-        .is_some_and(|table| {
-            table.chat_approval_allowed
-                && !table.remote_approval_required
-                && !table.owner_countersign_required
-        })
+        .is_some_and(|policy| base_setting(policy.human_gates.as_ref()) == BaseSetting::Allowed)
+}
+
+/// What a base's effective human gate table says about a relayed chat approval. The core
+/// and doctor both read the setting through this one function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BaseSetting {
+    /// `chatApproval` is `allowed`, and no stricter setting closes it.
+    Allowed,
+    /// `chatApproval` is `off`, or the base does not set it.
+    Off,
+    /// `chatApproval` is `allowed`, but these stricter settings are `required`, so the gate
+    /// accepts no `chat` approval.
+    Closed(Vec<&'static str>),
+}
+
+/// Reads [`BaseSetting`] from a base's effective human gate table, or `None` when the base
+/// has no `humanGates` section.
+pub(crate) fn base_setting(table: Option<&adlc_signals::gates::Effective>) -> BaseSetting {
+    let Some(table) = table.filter(|table| table.chat_approval_allowed) else {
+        return BaseSetting::Off;
+    };
+    let stricter: Vec<&'static str> = [
+        (table.remote_approval_required, "humanGates.remoteApproval"),
+        (
+            table.owner_countersign_required,
+            "humanGates.ownerCountersign",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(required, name)| required.then_some(name))
+    .collect();
+    if stricter.is_empty() {
+        BaseSetting::Allowed
+    } else {
+        BaseSetting::Closed(stricter)
+    }
+}
+
+/// Doctor's `chat-approval` line (contract §7.1, "Check the setup"). It reads
+/// `humanGates.chatApproval` from the local default branch ref, as a run reads its trusted
+/// base, and never from the working tree. `cloud_relay` is whether this is a Claude Code
+/// cloud session whose adapter reports `nativeQuestion`: there the allowed line tells the
+/// owner how to approve. `claude_code` only picks the route text of a config error.
+pub(crate) fn doctor_line(top: &std::path::Path, cloud_relay: bool, claude_code: bool) -> String {
+    let adlc_evidence::DefaultBase::Found(reference) =
+        adlc_evidence::default_base(top).unwrap_or(adlc_evidence::DefaultBase::Missing)
+    else {
+        return "chat-approval: off (no default branch ref to read)".into();
+    };
+    let Ok(commit) = crate::git::git(
+        top,
+        &["rev-parse", "--verify", "--end-of-options", reference],
+    ) else {
+        return format!("chat-approval: off ({reference} cannot be read)");
+    };
+    match adlc_gate::policy::BasePolicy::read(top, commit.trim(), None) {
+        Ok(policy) => match base_setting(policy.human_gates.as_ref()) {
+            BaseSetting::Allowed if cloud_relay => format!(
+                "chat-approval: ok (humanGates.chatApproval on {reference} allows it: the owner approves the plan in this chat, in their own words, and the agent relays them)"
+            ),
+            BaseSetting::Allowed => format!("chat-approval: allowed on {reference}"),
+            BaseSetting::Off => format!("chat-approval: off on {reference}"),
+            BaseSetting::Closed(stricter) => format!(
+                "chat-approval: off on {reference}: humanGates.chatApproval is allowed, but {} required there, so the core refuses a chat approval",
+                match stricter.as_slice() {
+                    [one] => format!("{one} is"),
+                    many => format!("{} are", many.join(" and ")),
+                }
+            ),
+        },
+        Err(error) => {
+            let error = crate::stale_core::explain(
+                Refusal::new("config", error.message, error.next),
+                top,
+                claude_code,
+            );
+            format!(
+                "chat-approval: config error on {reference}: {} Fix: {}",
+                error.message, error.next
+            )
+        }
+    }
 }
 
 /// Whether the agent of a run whose adapter has no relayed `approve` of its own (Claude
