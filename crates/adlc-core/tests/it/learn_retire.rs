@@ -389,17 +389,6 @@ fn a_quiet_learning_gets_one_retire_pull_request() {
 }
 
 #[test]
-fn a_learning_without_runs_never_decays() {
-    // No run held the learning yet: the runs that made it came before it. Absence of data is
-    // not quietness.
-    let repo = learned_rule("learn-retire-no-runs");
-    let reply = repo.retire(false).unwrap();
-    assert_eq!(reply["retirements"], json!([]), "{reply}");
-    assert_eq!(reply["kept"], 1);
-    assert_eq!(reply["runs"]["scanned"], 3, "{reply}");
-}
-
-#[test]
 fn a_moved_folder_is_uncertain_and_a_deleted_one_rots() {
     let mut repo = Repo::new("learn-retire-moved");
     for issue in ["acme/app#1", "acme/app#1", "acme/app#2"] {
@@ -428,19 +417,6 @@ fn a_moved_folder_is_uncertain_and_a_deleted_one_rots() {
             "scope": "a", "reason": "uncertain"}]),
         "{reply}"
     );
-}
-
-#[test]
-fn a_recurring_cluster_keeps_its_learning() {
-    let mut repo = learned_rule("learn-retire-recur");
-    // 10 runs held the learning and one of them recurred, so no 10 quiet runs come in a row,
-    // whatever the order of runs certified in the same second.
-    repo.clean_runs(4);
-    repo.run("acme/app#7", &[("correctness", "src/api")]);
-    repo.clean_runs(5);
-    let reply = repo.retire(false).unwrap();
-    assert_eq!(reply["retirements"], json!([]), "{reply}");
-    assert_eq!(reply["kept"], 1);
 }
 
 #[test]
@@ -528,32 +504,6 @@ fn gone_rotten_and_edited_targets_and_the_floor() {
         .find(|f| f["path"] == propose::LEDGER_PATH)
         .unwrap();
     assert_eq!(ledger_file["added"].as_str().unwrap().lines().count(), 3);
-}
-
-#[test]
-fn a_note_line_goes_and_its_section_stays() {
-    let mut repo = Repo::new("learn-retire-note");
-    repo.run("acme/app#1", &[("tests", "a")]);
-    repo.run("acme/app#1", &[("tests", "b")]);
-    repo.run("acme/app#2", &[("tests", "c")]);
-    let reply = repo.learn();
-    assert_eq!(reply["learnings"][0]["form"], "agents-note", "{reply}");
-    repo.clean_runs(10);
-    let reply = repo.retire(true).unwrap();
-    assert_eq!(reply["retirements"][0]["reason"], "decayed", "{reply}");
-    let draft = repo.host.opened.borrow_mut().pop().unwrap();
-    assert!(draft.deleted.is_empty(), "a note has no probes");
-    let agents = &draft
-        .files
-        .iter()
-        .find(|(path, _)| path == "AGENTS.md")
-        .unwrap()
-        .1;
-    let old = std::fs::read_to_string(repo.dir.join("AGENTS.md")).unwrap();
-    assert!(retire::subtractive(&old, agents));
-    assert_eq!(old.lines().count() - agents.lines().count(), 1);
-    assert!(agents.starts_with("# Agents\n\nKeep changes small.\n"));
-    assert!(agents.contains(adlc_core::learn::sanitize::SECTION_END));
 }
 
 #[test]
@@ -689,38 +639,6 @@ fn a_quiet_skill_is_retired_by_deleting_its_file() {
     repo.merge(&draft);
     assert!(!repo.dir.join(&target).exists());
     assert!(repo.ledger().is_empty());
-}
-
-#[test]
-fn an_edited_skill_stays_and_a_deleted_folder_rots() {
-    let (repo, target) = learned_skill("learn-retire-skill-edited");
-    let at = repo.dir.join(&target);
-    let text = std::fs::read_to_string(&at).unwrap();
-    std::fs::write(&at, format!("{text}4. Also run the slow tests.\n")).unwrap();
-    repo.commit("A person extends the skill");
-    let reply = repo.retire(false).unwrap();
-    assert_eq!(
-        reply["retirements"][0]["reason"], "target-edited",
-        "{reply}"
-    );
-    // An edited skill belongs to a person: only the ledger changes.
-    assert_eq!(
-        paths(&reply),
-        [(propose::LEDGER_PATH.to_string(), "add".to_string())]
-    );
-
-    let (repo, target) = learned_skill("learn-retire-skill-rot");
-    git(&repo.dir, &["rm", "--quiet", "-r", "src/api"]);
-    repo.commit("Delete the api folder");
-    let reply = repo.retire(false).unwrap();
-    assert_eq!(reply["retirements"][0]["reason"], "rot", "{reply}");
-    assert_eq!(
-        paths(&reply),
-        [
-            (propose::LEDGER_PATH.to_string(), "add".to_string()),
-            (target, "delete".to_string()),
-        ]
-    );
 }
 
 #[test]

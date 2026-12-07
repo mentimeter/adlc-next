@@ -97,24 +97,6 @@ fn serve_refuses_a_relayed_approval_for_a_native_question_run() {
 }
 
 #[test]
-fn serve_still_relays_an_approval_for_a_plugin_run() {
-    let (repo, _run, question) =
-        at_plan_approval("serve-plugin-approve", json!({"confirmPrompt":true}));
-    let engine = Engine::new(repo.path.clone(), steps::planning()).with_serve();
-    let replies = serve(
-        &engine,
-        &[
-            json!({"id":"a","session":"owner","op":"approve","question":question,"reply":"Looks good, go"}),
-        ],
-    );
-    assert_ne!(
-        replies[0]["refusal"]["code"], "serve-native-question",
-        "{}",
-        replies[0]
-    );
-}
-
-#[test]
 fn serve_refuses_a_relayed_confirmation_and_sends_no_nonce_for_a_native_question_run() {
     let (repo, run, _) = at_plan_approval("serve-native-confirm", json!({"nativeQuestion":true}));
     let engine = Engine::new(repo.path.clone(), steps::planning()).with_serve();

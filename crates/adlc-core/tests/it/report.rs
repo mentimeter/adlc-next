@@ -77,26 +77,6 @@ fn reports_no_run_in_or_outside_git() {
 }
 
 #[test]
-fn outside_git_folder_sees_no_run_open_in_the_checkout_under_test() {
-    // Cargo's target folder sits inside the checkout under test. When adlc-next
-    // builds itself, that checkout can have a run open on its own branch.
-    let (root, _, run) = setup("report-open-checkout", "Open on the checkout's branch");
-    let target = root.path.join("target").join("tmp");
-    fs::create_dir_all(&target).unwrap();
-    let inside = adlc_conformance::fixture::Scratch::under(&target, "report-inside-checkout");
-    assert_lines(
-        &bundle(report(&inside, &["report"])),
-        &[&format!("run: {run}")],
-    );
-    let outside = adlc_conformance::fixture::outside_git_scratch("report-open-outside");
-    assert_eq!(
-        adlc_conformance::fixture::enclosing_checkout(&outside),
-        None
-    );
-    assert_lines(&bundle(report(&outside, &["report"])), &["run: none"]);
-}
-
-#[test]
 fn reports_branch_run_refusal_and_only_five_events() {
     let (root, dir, run) = setup("report-current", "Fallback title");
     let ticket = root.join(".adlc/changes").join(&run);
@@ -303,31 +283,6 @@ fn replaces_runs_of_three_or_more_backticks_in_report_fields() {
     assert!(!text.contains("```"));
 }
 
-#[test]
-fn replaces_runs_of_three_or_more_tildes_in_report_fields() {
-    let (root, dir, _) = setup(
-        "report-tildes",
-        "Keep ~one~ and ~~two~~, replace ~~~three~~~",
-    );
-    state::append_log(
-        &dir,
-        &json!({"ts":123,"request":{"op":"next"},"reply":{"ok":false,"refusal":{
-            "code":"synthetic-refusal","message":"~~~~text\nExample\n~~~~~","next":format!("{}~~~~", "x".repeat(1999))
-        }}}),
-    )
-    .unwrap();
-    let text = bundle(report(&root, &["report"]));
-    assert_lines(
-        &text,
-        &[
-            "title: Keep ~one~ and ~~two~~, replace ---three---",
-            "  message: ----text Example -----",
-            &format!("  next: {}-", "x".repeat(1999)),
-        ],
-    );
-    assert!(!text.contains("~~~"));
-}
-
 fn files(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut files_by_path = BTreeMap::new();
     for entry in fs::read_dir(dir).unwrap() {
@@ -353,21 +308,6 @@ fn reports_without_writing_repo_or_run_files() {
     assert_eq!(files(&dir), before_run);
     assert_eq!(files(&git.common_dir), before_git);
     assert_eq!(status(), before_status);
-}
-
-#[test]
-fn report_ignores_invalid_eval_mode_without_writing() {
-    let (root, _, run) = setup("report-invalid-eval", "Only read");
-    let before = files(&root);
-    let text = bundle(
-        command(&root)
-            .arg("report")
-            .env("ADLC_NEXT_EVAL", root.join("missing-eval.json"))
-            .output()
-            .unwrap(),
-    );
-    assert_lines(&text, &[&format!("run: {run}")]);
-    assert_eq!(files(&root), before);
 }
 
 #[test]

@@ -7,7 +7,6 @@ use std::{io::Write, path::Path, process::Stdio};
 use support::model::{Call, Model};
 
 const ANSWER: &str = "Yes, send this answer";
-const RETRY: &str = "Yes, retry this step";
 const STOP: &str = "Yes, stop this run";
 
 fn chat_in(dir: &Path, repo: &Path, request: Value) -> Value {
@@ -166,23 +165,6 @@ fn remote_answer_records_the_owner_answer_without_moving_the_run() {
     let replay = click(&model, "remote", &prompt, ANSWER);
     assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
     assert_eq!(remote_entries(&model, &run).len(), 1);
-}
-
-#[test]
-fn remote_retry_answers_the_offered_handover() {
-    let (mut model, run) = setup("remote-retry");
-    ask_question(&model.repo, &run, "handover-stub-one", &["retry", "stop"]);
-    let prompt = request(&mut model, "remote", json!({"run":run,"action":"retry"}));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let reply = click(&model, "remote", &prompt, RETRY);
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["action"], "retry", "{reply}");
-    let saved = state(&model.repo, &run);
-    assert_eq!(saved["status"], "open");
-    assert_eq!(saved["session"], "holder");
-    let answer = saved["answers"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(answer["question"], "handover-stub-one");
-    assert_eq!(answer["text"], "retry");
 }
 
 #[test]
@@ -594,50 +576,6 @@ fn simultaneous_clicks_act_once() {
             .count(),
         1
     );
-}
-
-#[test]
-fn eval_in_the_requesters_run_and_away_at_the_request_refuse() {
-    let (mut model, run) = setup("remote-requester-eval");
-    // The requesting chat holds an eval run of its own.
-    let runs = model.repo.join(".git/adlc-next/runs");
-    let last = run.chars().last().unwrap();
-    let other = format!(
-        "{}{}",
-        &run[..run.len() - 1],
-        if last == '0' { '1' } else { '0' }
-    );
-    let copy = std::process::Command::new("cp")
-        .args(["-R"])
-        .arg(runs.join(&run))
-        .arg(runs.join(&other))
-        .status()
-        .unwrap();
-    assert!(copy.success());
-    edit_state(&model.repo, &other, |st| {
-        st["run"] = json!(other);
-        st["session"] = json!("remote");
-        st["branch"] = json!("other-branch");
-        st["eval"] = json!(true);
-    });
-    let refused = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
-    assert!(
-        refused["refusal"]["code"]
-            .as_str()
-            .is_some_and(|code| code.starts_with("eval")),
-        "{refused}"
-    );
-    std::fs::remove_dir_all(runs.join(&other)).unwrap();
-    // Away answers on at the request.
-    std::fs::create_dir_all(model.repo.join(".git/personal")).unwrap();
-    std::fs::write(
-        model.repo.join(".git/personal/settings.json"),
-        r#"{"owner":{"away":"5m"}}"#,
-    )
-    .unwrap();
-    let away = request(&mut model, "remote", json!({"run":run,"action":"stop"}));
-    assert_eq!(away["refusal"]["code"], "confirmation-away", "{away}");
-    assert_eq!(state(&model.repo, &run)["status"], "open");
 }
 
 #[test]

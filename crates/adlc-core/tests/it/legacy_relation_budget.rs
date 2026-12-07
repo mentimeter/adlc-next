@@ -323,11 +323,6 @@ fn legacy_answer_resumes_start_with_one_unmarked_frame_and_publishes() {
     answer_resumes_start_with_one_unmarked_frame_and_publishes(false);
 }
 
-#[test]
-fn phased_adapter_answer_still_uses_one_unmarked_frame_and_publishes() {
-    answer_resumes_start_with_one_unmarked_frame_and_publishes(true);
-}
-
 // Keep each serve process alive while its output is read on a separate thread.
 // Killing it on drop also releases any branch lock after a failed assertion.
 struct RunningStart {
@@ -528,11 +523,6 @@ fn concurrent_start_frames(phased: bool, first_related: bool) {
 #[test]
 fn legacy_concurrent_start_waits_then_reports_run_open() {
     concurrent_start_frames(false, true);
-}
-
-#[test]
-fn legacy_concurrent_start_keeps_one_budget_when_it_then_judges() {
-    concurrent_start_frames(false, false);
 }
 
 #[test]

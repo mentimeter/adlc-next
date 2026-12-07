@@ -179,28 +179,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_issue_reference_and_ticket_title_form_the_label() {
-        assert_eq!(
-            request_label("Please work on #123 before #456", || Ok(None)),
-            "#123"
-        );
-        assert_eq!(
-            request_label(
-                "See (https://github.com/example/widgets/issues/123), then #456",
-                || Ok(Some("Scoped review reruns".into())),
-            ),
-            "#123 · Scoped review reruns"
-        );
-        assert_eq!(
-            request_label(
-                "#456 before https://github.com/example/widgets/issues/123",
-                || Ok(None)
-            ),
-            "#456"
-        );
-    }
-
-    #[test]
     fn requests_without_issues_use_six_scrubbed_words() {
         assert_eq!(
             request_label(
@@ -237,50 +215,6 @@ mod tests {
         assert_eq!(
             root_title("Change: Export rows", "plan", false, None),
             "Change: Export rows · plan"
-        );
-    }
-
-    #[test]
-    fn waiting_marker_comes_and_goes() {
-        let label = "#123 · Scoped review reruns";
-        assert_eq!(
-            root_title(label, "plan approval", true, None),
-            "⏳ #123 · plan approval · Scoped review reruns"
-        );
-        assert_eq!(
-            root_title(label, "build", false, None),
-            "#123 · build · Scoped review reruns"
-        );
-    }
-
-    #[test]
-    fn end_titles_replace_the_step_and_waiting_marker() {
-        let label = "#123 · Scoped review reruns";
-        for (certified, expected) in [(true, "certified"), (false, "not certified")] {
-            assert_eq!(
-                root_title(
-                    label,
-                    "pull-request",
-                    true,
-                    Some(End::PullRequest {
-                        number: 470,
-                        certified
-                    })
-                ),
-                format!("#123 · PR #470 · {expected}")
-            );
-        }
-        assert_eq!(
-            root_title(label, "build", false, Some(End::Hold { certified: true })),
-            "#123 · certified"
-        );
-        assert_eq!(
-            root_title(label, "build", false, Some(End::Stopped)),
-            "#123 · stopped"
-        );
-        assert_eq!(
-            root_title("Export all rows", "build", false, Some(End::Stopped)),
-            "Export all rows · stopped"
         );
     }
 

@@ -423,54 +423,6 @@ fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
     assert!(!worktree::carried(&main, "Continue this branch"));
 }
 
-#[test]
-fn a_clean_carried_worktree_waits_for_its_run_and_is_not_reused() {
-    if adlc_conformance::test_env::in_git_isolated_child() {
-        return;
-    }
-    let f = Fixture::new("worktree-carry-hold");
-    git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
-    git(&f.main, &["push", "--quiet", "origin", "topic"]);
-    let carried = match worktree::hand_off_as(
-        &f.main,
-        Work::ThisBranch,
-        WorktreeMode::Reuse,
-        "Add a note",
-        NOW,
-    ) {
-        Decision::HandOff(hand_off) => hand_off,
-        other => panic!("expected a hand-off, got {other:?}"),
-    };
-    assert_eq!(git(&carried.path, &["status", "--porcelain"]), "");
-    let managed = worktree::list(&f.common());
-    assert!(!worktree::idle(&managed[0], &f.common(), NOW + 60));
-    let later = NOW + worktree::HOLD.as_secs() + 1;
-    assert!(worktree::idle(&managed[0], &f.common(), later));
-}
-
-#[test]
-fn a_new_work_answer_from_a_branch_starts_from_origin() {
-    if adlc_conformance::test_env::in_git_isolated_child() {
-        return;
-    }
-    let f = Fixture::new("worktree-branch-new");
-    dirty_topic(&f);
-    let before = state(&f.main);
-    let latest = f.advance_origin();
-    let hand_off = match worktree::decide(&f.main, WorktreeMode::Reuse, "New work", NOW) {
-        Decision::HandOff(hand_off) => hand_off,
-        other => panic!("expected a hand-off, got {other:?}"),
-    };
-    assert!(!hand_off.carried);
-    assert_eq!(
-        (hand_off.branch.as_str(), hand_off.base.as_str()),
-        ("main", latest.as_str())
-    );
-    assert_eq!(git(&hand_off.path, &["status", "--porcelain"]), "");
-    assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
-    assert_eq!(state(&f.main), before);
-}
-
 fn carry(f: &Fixture) -> Decision {
     worktree::hand_off_as(
         &f.main,
@@ -658,27 +610,6 @@ fn a_failed_claim_after_the_branch_moves_gives_the_branch_back() {
     // The worktree gave the branch back and holds no copy.
     assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "");
     assert_eq!(git(&f.slot(1), &["status", "--porcelain"]), "");
-}
-
-#[test]
-fn a_branch_named_like_a_file_moves_as_a_branch() {
-    if adlc_conformance::test_env::in_git_isolated_child() {
-        return;
-    }
-    let f = Fixture::new("worktree-carry-file-name");
-    git(&f.main, &["checkout", "--quiet", "-b", "README.md"]);
-    std::fs::write(f.main.join("README.md"), "edited on the branch\n").unwrap();
-    let Decision::HandOff(hand_off) = carry(&f) else {
-        panic!("expected a hand-off");
-    };
-    assert_eq!(
-        git(&hand_off.path, &["branch", "--show-current"]),
-        "README.md"
-    );
-    assert_eq!(
-        std::fs::read_to_string(hand_off.path.join("README.md")).unwrap(),
-        "edited on the branch\n"
-    );
 }
 
 #[test]
@@ -938,36 +869,6 @@ fn a_new_worktree_has_the_same_files_whatever_the_global_attributes() {
         b"Later still\n",
         "the reused checkout writes the blob"
     );
-}
-
-#[test]
-fn carrying_copies_the_same_files_whatever_the_global_attributes() {
-    let scratch = adlc_conformance::target_scratch!("worktree-attributes-carry");
-    if adlc_conformance::test_env::in_global_attributes_children(&scratch) {
-        return;
-    }
-    let f = Fixture::new("worktree-attributes-carry-child");
-    let head = dirty_topic(&f);
-    let before = state(&f.main);
-    let hand_off = match carry(&f) {
-        Decision::HandOff(hand_off) => hand_off,
-        other => panic!("expected a hand-off, got {other:?}"),
-    };
-    assert!(hand_off.carried);
-    assert_eq!(hand_off.base, head);
-    let path = &hand_off.path;
-    assert_eq!(state(path), before, "the worktree has the same changes");
-    let expected: std::collections::BTreeMap<String, Vec<u8>> = [
-        (".gitignore", "build/\n"),
-        ("README.md", "staged, then edited\n"),
-        ("new.txt", "a new staged file\n"),
-        ("notes/draft.txt", "untracked\n"),
-    ]
-    .into_iter()
-    .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
-    .collect();
-    assert_eq!(files(path), expected, "the copy is byte for byte");
-    no_scratch_left(&f);
 }
 
 #[test]

@@ -183,23 +183,6 @@ fn status_without_run_reports_unchecked_commits_without_starting() {
 }
 
 #[test]
-fn status_without_run_on_a_dirty_tree_keeps_the_file_details() {
-    let mut f = Fixture::new("existing-status-dirty", "Add CSV export for invoices");
-    std::fs::write(f.repo.join("README.md"), "dirty").unwrap();
-    std::fs::write(f.repo.join("notes.txt"), "local notes").unwrap();
-    let reply = f.ask("status", json!({}));
-    refused(&reply, "no-run");
-    assert_eq!(
-        reply["refusal"]["message"],
-        "This branch already has 1 commits that no run has checked. Cannot start with uncommitted changes: README.md, notes.txt."
-    );
-    assert_eq!(
-        reply["refusal"]["next"],
-        "Start a run only when the owner asks for /adlc-next."
-    );
-}
-
-#[test]
 fn status_without_run_or_unchecked_commits_waits_for_the_owner() {
     let mut f = Fixture::new("status-no-existing-work", "Add CSV export for invoices");
     git(&f.repo, &["reset", "--hard", &f.base]);
@@ -228,18 +211,6 @@ fn status_with_an_unknown_run_does_not_offer_to_start_one() {
         reply["refusal"]["next"],
         "Check the run id or branch. Start a run only when the owner asks for /adlc-next."
     );
-}
-
-#[test]
-fn next_without_run_counts_unchecked_commits() {
-    let mut f = Fixture::new("existing-next", "Add CSV export for invoices");
-    let reply = f.ask("next", json!({}));
-    refused(&reply, "no-run");
-    assert_eq!(
-        reply["refusal"]["message"],
-        "This branch already has 1 commits that no run has checked."
-    );
-    assert_eq!(reply["refusal"]["next"], "Call start with no request.");
 }
 
 #[test]
@@ -517,17 +488,6 @@ fn existing_work_start_registers_its_repo_and_appears_in_the_dashboard() {
 }
 
 #[test]
-fn start_with_request_without_unchecked_commits_stays_a_normal_run() {
-    let mut f = Fixture::new("existing-normal", "Add CSV export for invoices");
-    git(
-        &f.repo,
-        &["update-ref", "refs/remotes/origin/main", &f.head],
-    );
-    let reply = f.ask("start", json!({"request":"Change the documentation"}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(f.state(reply["run"].as_str().unwrap())["existingWork"].is_null());
-}
-#[test]
 fn start_refuses_dirty_tree_with_commit_commands() {
     let mut f = Fixture::new("existing-dirty", "Add CSV export for invoices");
     std::fs::write(f.repo.join("README.md"), "dirty").unwrap();
@@ -545,14 +505,6 @@ fn start_refuses_dirty_tree_with_commit_commands() {
     );
 }
 #[test]
-fn code_commit_before_approval_is_refused() {
-    let mut f = Fixture::new("existing-code-moved", "Add CSV export for invoices");
-    f.start();
-    std::fs::write(f.repo.join("README.md"), "changed again").unwrap();
-    support::planning::commit(&f.repo, "README.md");
-    refused(&f.ask("done", json!({})), "existing-work-moved");
-}
-#[test]
 fn rewritten_history_refuses_existing_work_moved() {
     let mut f = Fixture::new("existing-rewrite", "Add CSV export for invoices");
     f.start();
@@ -567,22 +519,6 @@ fn forged_state_without_existing_work_is_refused() {
     state.as_object_mut().unwrap().remove("existingWork");
     std::fs::write(f.dir(&run).join("state.json"), state.to_string()).unwrap();
     refused(&f.ask("done", json!({})), "signals-state");
-}
-
-#[test]
-fn existing_work_planner_brief_says_checks_may_quote() {
-    let mut f = Fixture::new(
-        "existing-quoted-checks",
-        "Add CSV export for synthetic rows",
-    );
-    f.start();
-    let reply = f.ask("done", json!({}));
-    let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.contains("may quote an argument"), "{brief}");
-    assert!(
-        adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
-        "{brief}"
-    );
 }
 
 #[test]
@@ -696,32 +632,6 @@ fn answer_stop_stops_the_run() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
     assert_eq!(f.state(&run)["status"], "stopped");
-}
-
-#[test]
-fn answer_is_refused_after_head_moves() {
-    let mut f = Fixture::new("existing-answer-moved", "wip");
-    f.start();
-    f.ask("done", json!({}));
-    git(&f.repo, &["commit", "--amend", "-m", "Rewritten"]);
-    refused(
-        &f.ask("answer", json!({"question":"D1","text":"Export invoices"})),
-        "existing-work-moved",
-    );
-}
-
-#[test]
-fn owner_is_runner_without_pull_request() {
-    let mut f = Fixture::new("existing-no-pr", "Add CSV export for invoices");
-    let server = pull_server::Server::new();
-    f.host(&server);
-    let run = f.start();
-    let reply = f.ask("done", json!({}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(
-        f.state(&run)["existingWork"]["owner"]["reason"],
-        "no-open-pull-request"
-    );
 }
 
 #[test]

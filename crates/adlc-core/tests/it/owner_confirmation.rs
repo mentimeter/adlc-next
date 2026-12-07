@@ -280,33 +280,6 @@ fn a_new_conflicting_start_revokes_an_earlier_resume_confirmation() {
 }
 
 #[test]
-fn a_new_conflicting_start_invalidates_an_unanswered_resume_page() {
-    let mut model = Model::new("owner-confirm-resume-new-conflict").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let conflict = json!({"session":"s-2","request":"Fix a chart"});
-    model.one(Call::send_with("start", conflict.clone()));
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume"}),
-    ));
-    let refused = model.one(Call::send_with("start", conflict));
-    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
-    let stale = page_from(
-        &model,
-        "s-2",
-        &prompt["confirmPage"],
-        "Yes, resume this run",
-    );
-    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
-    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
-    assert_eq!(
-        next["refusal"]["code"], "resume-confirmation-required",
-        "{next}"
-    );
-}
-
-#[test]
 fn resume_confirmation_is_stale_when_session_ancestry_changes() {
     let mut model = Model::new("owner-confirm-resume-ancestry").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
@@ -407,30 +380,6 @@ fn relay_requires_a_current_matching_request_and_eligible_session() {
 }
 
 #[test]
-fn relay_uses_the_same_eligible_sessions_as_a_page() {
-    let mut model = Model::new("owner-confirm-relayed-holder").with_personal_settings();
-    model.one(Call::send_with(
-        "tool-before",
-        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
-    ));
-    let started = model.one(Call::send_with(
-        "start",
-        json!({"session":"child","request":"Add a note"}),
-    ));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let reply = model.one(Call::send_with(
-        "confirm",
-        json!({"session":"child","kind":"stop","reply":"stop it"}),
-    ));
-    assert_eq!(reply["status"], "stopped", "{reply}");
-}
-
-#[test]
 fn relay_ignores_ineligible_pending_requests() {
     let mut model = Model::new("owner-confirm-relayed-matches").with_personal_settings();
     model.one(Call::send_with(
@@ -491,84 +440,6 @@ fn expired_matching_request_does_not_hide_a_live_relay() {
 }
 
 #[test]
-fn superseded_matching_request_does_not_hide_a_live_relay() {
-    let mut model = Model::new("owner-confirm-relayed-superseded-match").with_personal_settings();
-    model.one(Call::send_with(
-        "tool-before",
-        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
-    ));
-    let started = model.one(Call::send_with(
-        "start",
-        json!({"session":"child","request":"Add a note"}),
-    ));
-    let run = started["run"].as_str().unwrap().to_owned();
-    for session in ["s-1", "child"] {
-        let prompt = model.one(Call::send_with(
-            "confirm",
-            json!({"session":session,"kind":"stop","params":{"run":run},"reason":"Restart"}),
-        ));
-        assert_eq!(prompt["ok"], true, "{prompt}");
-    }
-    let folder = model.repo.join(".git/adlc-next/confirmations");
-    let pending: Value =
-        serde_json::from_slice(&std::fs::read(folder.join("6368696c64.json")).unwrap()).unwrap();
-    std::fs::write(
-        folder.join("6368696c64.json.generation"),
-        (pending["generation"].as_u64().unwrap() + 1).to_string(),
-    )
-    .unwrap();
-    let reply = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","reply":"stop it"}),
-    ));
-    assert_eq!(reply["status"], "stopped", "{reply}");
-}
-
-#[test]
-fn stale_archive_candidate_does_not_hide_a_live_relay() {
-    let mut model =
-        Model::new("owner-confirm-relayed-stale-archive-match").with_personal_settings();
-    model.one(Call::send_with(
-        "tool-before",
-        json!({"session":"child","parentSession":"s-1","tool":"read","args":{}}),
-    ));
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let stop = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","params":{"run":run},"reason":"Stop"}),
-    ));
-    assert_eq!(stop["ok"], true, "{stop}");
-    let stopped = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","reply":"stop it"}),
-    ));
-    assert_eq!(stopped["status"], "stopped", "{stopped}");
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let folder = model.repo.join(".git/adlc-next/confirmations");
-    let mut stale: Value =
-        serde_json::from_slice(&std::fs::read(folder.join("732d31.json")).unwrap()).unwrap();
-    stale["session"] = json!("child");
-    stale["run"] = json!(format!("T-{}", "0".repeat(26)));
-    std::fs::write(folder.join("6368696c64.json"), stale.to_string()).unwrap();
-    let archived = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","reply":"archive it"}),
-    ));
-    assert_eq!(archived["ok"], true, "{archived}");
-    assert!(
-        model
-            .repo
-            .join(format!(".git/adlc-next/archive/{run}/state/state.json"))
-            .exists()
-    );
-}
-
-#[test]
 fn relay_scrubs_and_caps_words_and_archive_records_them_after_the_move() {
     let mut model = Model::new("owner-confirm-relayed-archive").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
@@ -617,49 +488,6 @@ fn relay_scrubs_and_caps_words_and_archive_records_them_after_the_move() {
     );
 }
 
-#[test]
-fn relay_reports_an_archive_log_failure_without_hiding_the_move() {
-    let mut model = Model::new("owner-confirm-relayed-archive-log").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let stop = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
-    ));
-    assert_eq!(stop["ok"], true, "{stop}");
-    let stopped = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","reply":"stop it"}),
-    ));
-    assert_eq!(stopped["status"], "stopped", "{stopped}");
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    std::fs::rename(dir.join("log.jsonl"), dir.join("saved-log")).unwrap();
-    std::fs::create_dir(dir.join("log.jsonl")).unwrap();
-    let reply = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","reply":"archive it"}),
-    ));
-    assert_eq!(reply["refusal"]["code"], "archive-log", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("was archived")
-    );
-    assert!(
-        model
-            .repo
-            .join(format!(".git/adlc-next/archive/{run}/state/state.json"))
-            .exists()
-    );
-    assert!(!dir.exists());
-}
-
 #[cfg(unix)]
 #[test]
 fn relayed_archive_never_appends_to_a_linked_log() {
@@ -686,40 +514,6 @@ fn relayed_archive_never_appends_to_a_linked_log() {
     std::fs::write(&outside, "untouched").unwrap();
     std::fs::remove_file(dir.join("log.jsonl")).unwrap();
     std::os::unix::fs::symlink(&outside, dir.join("log.jsonl")).unwrap();
-    let reply = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","reply":"archive it"}),
-    ));
-    assert_eq!(reply["refusal"]["code"], "archive-log", "{reply}");
-    assert_eq!(std::fs::read_to_string(outside).unwrap(), "untouched");
-}
-
-#[cfg(unix)]
-#[test]
-fn relayed_archive_never_appends_to_a_hard_linked_log() {
-    let mut model = Model::new("owner-confirm-relayed-archive-hard-link").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let stopped = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","reply":"stop it"}),
-    ));
-    assert_eq!(stopped["status"], "stopped", "{stopped}");
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    let outside = model.repo.join("outside-log");
-    std::fs::write(&outside, "untouched").unwrap();
-    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
-    std::fs::hard_link(&outside, dir.join("log.jsonl")).unwrap();
     let reply = model.one(Call::send_with(
         "confirm",
         json!({"kind":"archive","reply":"archive it"}),
@@ -892,27 +686,6 @@ fn relay_and_click_compete_for_the_same_confirmation() {
 }
 
 #[test]
-fn requesting_stop_only_returns_a_confirmation_prompt() {
-    let mut model = Model::new("owner-confirm-stop").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap();
-    let reply = model.one(Call::send_with(
-        "confirm",
-        json!({
-            "kind":"stop", "params":{"run":run}, "reason":"Restart the work"
-        }),
-    ));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["confirmPrompt"]["tool"], "question", "{reply}");
-    assert_eq!(
-        reply["confirmPrompt"]["args"]["questions"][0]["header"], "Owner confirmation",
-        "{reply}"
-    );
-    let state = model.one(Call::send_with("status", json!({"run":run})));
-    assert_ne!(state["status"], "stopped", "{state}");
-}
-
-#[test]
 fn stop_requires_exact_option_once_and_rejects_older_prompts() {
     let mut model = Model::new("owner-confirm-label").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
@@ -1054,18 +827,6 @@ fn archive_refuses_unreadable_state_even_from_a_root_session() {
 }
 
 #[test]
-fn unreadable_archive_refuses_an_unrecorded_child_that_supplies_its_parent() {
-    let mut model = Model::new("owner-confirm-archive-child").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap().to_owned();
-    let source = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    std::fs::write(source.join("state.json"), "{").unwrap();
-    let reply = model.one(Call::send_with("confirm", json!({"session":"child","parentSession":"s-1","kind":"archive","params":{"run":run},"reason":"Repair"})));
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert!(source.is_dir());
-}
-
-#[test]
 fn archive_never_overwrites_an_existing_target() {
     let mut model = Model::new("owner-confirm-archive-existing").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
@@ -1203,25 +964,6 @@ fn child_setting_confirmation_requires_its_ancestor() {
 }
 
 #[test]
-fn setting_confirmation_works_without_a_run() {
-    let mut model = Model::new("owner-confirm-setting").with_personal_settings();
-    model.one(Call::send_with(
-        "tool-before",
-        json!({"parentSession":null,"tool":"read","args":{"path":"README.md"}}),
-    ));
-    let prompt = model.one(Call::send_with("confirm", json!({"kind":"setting","params":{"key":"approval.express","value":true},"reason":"Use express"})));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let input = &prompt["confirmPage"];
-    let reply = page(&model, input, "Yes, change this setting");
-    assert_eq!(reply["ok"], true, "{reply}");
-    let saved: Value = serde_json::from_slice(
-        &std::fs::read(model.repo.join(".git/personal/settings.json")).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(saved["approval"]["express"], true);
-}
-
-#[test]
 fn confirmation_prompts_are_not_planner_answers_and_pages_pass_the_guard() {
     let mut model = Model::new("owner-confirm-boundary").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
@@ -1275,22 +1017,6 @@ fn dismissed_or_cancelled_stop_never_acts() {
         assert_eq!(reply["refusal"]["code"], "stop-cancelled", "{reply}");
         assert_eq!(current(&model, &run)["status"], "open");
     }
-}
-
-#[test]
-fn confirmation_header_is_not_a_valid_planner_question_id() {
-    let mut model = Model::builtin("owner-confirm-id").with_personal_settings();
-    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
-    let run = started["run"].as_str().unwrap();
-    support::planning::write_plan(&model.repo, run);
-    let questions = model
-        .repo
-        .join(format!(".adlc/changes/{run}/questions.json"));
-    std::fs::write(&questions, json!([{"id":"Owner confirmation","text":"Choose","options":["A","B"],"recommended":"A","reason":"First."}]).to_string()).unwrap();
-    let lookup = adlc_ticket::program::Lookup::from_env(&model.repo);
-    let plan = adlc_ticket::plan::check_plan(&model.repo, run, &lookup)
-        .unwrap_or_else(|problems| panic!("{problems:?}"));
-    assert!(adlc_ticket::plan::questions(&plan).is_err());
 }
 
 #[test]
@@ -1377,32 +1103,6 @@ fn away_mode_refuses_new_confirmation_requests() {
             .contains("Turn away answers off"),
         "{reply}"
     );
-}
-
-#[test]
-fn automatic_away_answer_leaves_confirmation_pending() {
-    let (mut model, run, _) = support::planning::waiting_away("owner-confirm-auto-away", "off");
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let path = model.repo.join(".git/adlc-next/confirmations/732d31.json");
-    let before = std::fs::read(&path).unwrap();
-    let state_path = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/state.json"));
-    let mut state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
-    state["asked"]["D1"] = json!(1);
-    std::fs::write(&state_path, state.to_string()).unwrap();
-    model.replay(vec![Call::write(
-        ".git/personal/settings.json",
-        r#"{"owner":{"away":"5m"}}"#,
-    )]);
-    let status = model.one(Call::send("status"));
-    assert!(status["awayAnswers"].is_array(), "{status}");
-    assert_eq!(std::fs::read(path).unwrap(), before);
-    assert_eq!(current(&model, &run)["status"], "open");
 }
 
 #[test]

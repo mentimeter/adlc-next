@@ -638,8 +638,8 @@ fn a_core_started_by_a_check_takes_no_machine_lock() {
 }
 
 #[test]
-fn turn_end_nudge_repeats_that_the_done_checks_are_the_cores_own() {
-    let mut s = Scenario::new("turn-end-done-checks-note", true, "");
+fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
+    let mut s = Scenario::new("turn-end-hook-order", true, "");
     let reply = s.ask("turn-ended", json!({}));
     let nudge = reply["nudge"].as_str().unwrap_or_else(|| panic!("{reply}"));
     assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
@@ -649,14 +649,15 @@ fn turn_end_nudge_repeats_that_the_done_checks_are_the_cores_own() {
         ),
         "{nudge}"
     );
-}
-
-#[test]
-fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
-    let mut s = Scenario::new("turn-end-hook-order", true, "");
-    let reply = s.ask("turn-ended", json!({}));
-    let nudge = reply["nudge"].as_str().unwrap_or_else(|| panic!("{reply}"));
-    assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
+    assert!(
+        nudge.contains("In this step, commit only the test files you changed, then call done."),
+        "{nudge}"
+    );
+    assert!(
+        nudge.contains(adlc_paths::decide::RUN_BRANCH_ORIGIN),
+        "{nudge}"
+    );
+    assert!(nudge.contains("at the certificate step"), "{nudge}");
     assert!(
         nudge.contains(adlc_core::engine::adapter::HOOK_ORDER),
         "{nudge}"
@@ -680,20 +681,7 @@ fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
 }
 
 #[test]
-fn turn_end_nudge_names_the_step_commit_and_how_the_branch_reaches_origin() {
-    let mut s = Scenario::new("turn-end-hook-push", true, "");
-    let reply = s.ask("turn-ended", json!({}));
-    let nudge = reply["nudge"].as_str().unwrap_or_else(|| panic!("{reply}"));
-    assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
-    assert!(
-        nudge.contains("In this step, commit only the test files you changed, then call done."),
-        "{nudge}"
-    );
-    assert!(
-        nudge.contains(adlc_paths::decide::RUN_BRANCH_ORIGIN),
-        "{nudge}"
-    );
-    assert!(nudge.contains("at the certificate step"), "{nudge}");
+fn hook_order_text_names_each_steps_commit() {
     for (step, commit) in [
         (
             "plan",

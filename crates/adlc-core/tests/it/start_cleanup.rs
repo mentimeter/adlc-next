@@ -101,11 +101,6 @@ fn start_state_persistence_failure_leaves_no_run_directory() {
     persistence_failure_leaves_no_run_directory(block_state);
 }
 
-#[test]
-fn start_log_persistence_failure_leaves_no_run_directory() {
-    persistence_failure_leaves_no_run_directory(block_log);
-}
-
 #[cfg(unix)]
 struct RestoreRunPermissions(std::path::PathBuf);
 

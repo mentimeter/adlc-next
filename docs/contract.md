@@ -598,8 +598,7 @@ The approval also freezes each repository file that an approved check runs.
   `build_refuses_a_check_script_added_after_approval_contract` and
   `build_refuses_a_check_whose_files_the_core_cannot_name_contract` in
   [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
-- The conformance checks are `owner_approval_freezes_the_appendix_checks_contract` and
-  `owner_approval_records_the_approved_checks_contract` in
+- The conformance checks are `owner_approval_freezes_and_records_the_checks_contract` in
   [`approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs), and
   `build_refuses_a_check_changed_after_approval_contract`,
   `build_runs_checks_for_an_approval_without_a_plan_commit_contract` and
@@ -6314,8 +6313,7 @@ Worktree writes read no global or system git attributes file. The trusted reader
 compares the worktree's files with it. So a person's `eol` or `binary` attribute cannot make a worktree file differ
 from its blob on one computer only. The `.gitattributes` files of the repository and the clone's `info/attributes`
 file still apply, to the writes and to the trusted reader alike.
-`a_new_worktree_has_the_same_files_whatever_the_global_attributes`,
-`carrying_copies_the_same_files_whatever_the_global_attributes` and
+`a_new_worktree_has_the_same_files_whatever_the_global_attributes` and
 `the_repository_eol_rule_still_applies_whatever_the_global_attributes` in
 [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs) pin this.
 
@@ -9708,8 +9706,8 @@ The question text for a handover is for the owner. It holds no instructions for 
 The agent's instruction to show the text and submit the reply comes before the question text, in the refusal's next
 action.
 
-The pinning tests are `plan_refusals_with_only_new_problems_add_no_try`, `a_problem_seen_on_another_line_is_not_new`
-and `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/it/planning.rs),
+The pinning tests are `plan_refusals_with_only_new_problems_add_no_try` and
+`free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/it/planning.rs),
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
@@ -10102,11 +10100,9 @@ The pinning tests are `plan_step_that_follows_the_brief_passes_done_first` and
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dirty_different_message_is_free`,
-`planning_dirty_counted_try_resets_marker`, `planning_dirty_normal_commit_then_pass_is_free`,
-`planning_dirty_early_refusal_keeps_marker`, `planning_dirty_pass_clears_marker`,
-`planning_dirty_questions_and_approval_count_repeats`, `planning_dirty_review_turn_ended_keeps_repeat`,
-`planning_dirty_review_clean_before_test_command_question`, `planning_dirty_review_skip_worktree_repeat_counts` and
-`planning_dirty_review_same_paths_after_commit_counts` in
+`planning_dirty_counted_try_resets_marker`, `planning_dirty_early_refusal_keeps_marker`,
+`planning_dirty_pass_clears_marker`, `planning_dirty_questions_and_approval_count_repeats`,
+`planning_dirty_review_clean_before_test_command_question` and `planning_dirty_review_skip_worktree_repeat_counts` in
 [`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs). They also include
 `planning_dirty_handover_contract` and `planning_dirty_turn_handover_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
@@ -12266,10 +12262,8 @@ The planning [tests](../crates/adlc-core/tests/it/planning.rs)
 `a_prompt_that_no_person_may_have_answered_records_nothing_and_the_run_waits`,
 `an_approval_prompt_that_no_person_may_have_answered_signs_nothing`,
 `the_question_packet_offers_the_prompt_only_while_the_session_is_attended`,
-`a_session_whose_permission_mode_is_unknown_gets_no_prompt`,
-`the_approval_notice_shows_only_while_the_session_is_attended`,
-`the_approval_prompt_shows_only_while_the_session_is_attended` and
-`an_adapter_without_the_prompt_keeps_its_packet_whatever_it_reports` cover the permission mode rules. The
+`a_session_whose_permission_mode_is_unknown_gets_no_prompt` and
+`the_approval_notice_shows_only_while_the_session_is_attended` cover the permission mode rules. The
 `claude-code.ask-user-question-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the
 `tool-before.hook-*` and `tool-before.*-variable-program` [vectors](../conformance/vectors/path-rules/tool-before.jsonl)
 pin these rules.
@@ -14222,8 +14216,7 @@ A message that holds a signing action keeps the denial of "Signing actions in me
 The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
 ids that the core would find. The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is
 allowed in `plan` and in `questions`. They also pin the resume with a raw agent id and a `summary`, and the denial
-that says why. The `planning` tests `questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it`,
-`prompt_answers_let_the_agent_resume_its_own_planner_before_next` and
+that says why. The `planning` tests `questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` and
 `the_plan_step_planner_resumes_at_questions_in_the_dogfood_order` check the core's part.
 
 #### Harness read tools

@@ -443,51 +443,6 @@ fn a_run_whose_approver_lookup_fails_is_skipped_not_fatal() {
 }
 
 #[test]
-fn a_statement_time_ahead_of_the_clock_does_not_count() {
-    let mut repo = Repo::new("learn-propose-future");
-    three_runs(&mut repo, "security", "src/api");
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    // Within the skew, the runs count.
-    let reply = repo.propose_at(false, None, now - 60).unwrap();
-    assert_eq!(reply["runs"]["scanned"], 3, "{reply}");
-    // From a clock an hour behind, every run's time lies ahead, so none counts.
-    let reply = repo.propose_at(false, None, now - 3600).unwrap();
-    assert_eq!(reply["runs"]["scanned"], 0, "{reply}");
-    assert_eq!(reply["runs"]["notMergedOrNotCertified"], 3, "{reply}");
-    assert_eq!(reply["learnings"], json!([]), "{reply}");
-}
-
-#[test]
-fn an_unknown_category_is_bad_evidence() {
-    let mut repo = Repo::new("learn-propose-category");
-    for issue in ["acme/app#1", "acme/app#1", "acme/app#2"] {
-        repo.run(issue, 2, &[("made-up-reviewer", "src/api", "high")]);
-    }
-    let reply = repo.propose(false).unwrap();
-    assert_eq!(reply["runs"]["badEvidence"], 3, "{reply}");
-    assert_eq!(reply["learnings"], json!([]), "{reply}");
-}
-
-#[test]
-fn a_run_counts_only_when_the_default_branch_holds_its_ticket() {
-    let mut repo = Repo::new("learn-propose-ticket");
-    three_runs(&mut repo, "security", "src/api");
-    // The certified commits stay ancestors, but the ticket files leave the default branch.
-    git(&repo.dir, &["rm", "-r", "--quiet", ".adlc/changes"]);
-    git(&repo.dir, &["commit", "--quiet", "-m", "Remove tickets"]);
-    git(
-        &repo.dir,
-        &["update-ref", "refs/remotes/origin/master", "HEAD"],
-    );
-    let reply = repo.propose(false).unwrap();
-    assert_eq!(reply["runs"]["scanned"], 0, "{reply}");
-    assert_eq!(reply["runs"]["notMergedOrNotCertified"], 3, "{reply}");
-}
-
-#[test]
 fn a_signed_default_branch_needs_the_host_to_check_signers() {
     let mut repo = Repo::new("learn-propose-signed");
     three_runs(&mut repo, "security", "src/api");

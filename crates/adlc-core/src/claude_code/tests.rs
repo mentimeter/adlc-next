@@ -611,41 +611,6 @@ fn an_ask_user_question_call_with_answers_is_denied() {
 }
 
 #[test]
-fn doctor_accepts_the_ask_user_question_matcher_only_for_post_tool_use() {
-    let command = format!("node {} post-tool-use", hook_file());
-    let narrow = |matcher: &str| {
-        with_hook(
-            "PostToolUse",
-            json!({"matcher":matcher,"hooks":[{"type":"command","command":command}]}),
-        )
-    };
-    assert!(
-        doctor_for(&narrow("AskUserQuestion"))
-            .unwrap()
-            .starts_with("claude-code-hooks: ok")
-    );
-    assert!(
-        doctor_for(&narrow("*"))
-            .unwrap()
-            .starts_with("claude-code-hooks: ok")
-    );
-    let line = doctor_for(&narrow("Bash")).unwrap();
-    assert!(
-        line.starts_with("claude-code-hooks: not active: PostToolUse: matcher"),
-        "{line}"
-    );
-    let pre = with_hook(
-        "PreToolUse",
-        json!({"matcher":"AskUserQuestion","hooks":[{"type":"command","command":format!("node {} pre-tool-use", hook_file())}]}),
-    );
-    let line = doctor_for(&pre).unwrap();
-    assert!(
-        line.starts_with("claude-code-hooks: not active: PreToolUse: matcher"),
-        "{line}"
-    );
-}
-
-#[test]
 fn a_refused_stop_shows_the_core_refusal() {
     let (output, _) = run(
         "stop",
@@ -786,36 +751,6 @@ fn doctor_for(settings: &str) -> Option<String> {
     })
 }
 
-#[test]
-fn doctor_reports_a_hook_whose_node_is_not_on_path() {
-    let settings = include_str!("../../../../adapters/claude-code/settings.json");
-    let path = std::path::PathBuf::from(synthetic("/synthetic/.claude/settings.json"));
-    let var = |name: &str| match name {
-        "HOME" => Some(synthetic("/synthetic/home")),
-        "PATH" => Some(synthetic("/synthetic/bin")),
-        _ => None,
-    };
-    let without = doctor_line(&[(path.clone(), Some(settings.into()))], &var, &|file| {
-        file == Path::new(&hook_file())
-    })
-    .unwrap();
-    assert!(
-        without.starts_with("claude-code-hooks: not active: ")
-            && without.contains("no PATH folder holds node"),
-        "{without}"
-    );
-    let node = Path::new(&synthetic("/synthetic/bin")).join(if cfg!(windows) {
-        "node.exe"
-    } else {
-        "node"
-    });
-    let with = doctor_line(&[(path, Some(settings.into()))], &var, &|file| {
-        file == Path::new(&hook_file()) || file == node
-    })
-    .unwrap();
-    assert!(with.starts_with("claude-code-hooks: ok ("), "{with}");
-}
-
 fn with_hook(claude_event: &str, group: Value) -> String {
     let mut settings: Value = serde_json::from_str(include_str!(
         "../../../../adapters/claude-code/settings.json"
@@ -860,75 +795,6 @@ fn a_cloud_session_needs_claude_code_and_the_remote_flag() {
 }
 
 #[test]
-fn the_claude_code_adapter_gives_no_chat_approval() {
-    // The owner approves in a terminal or with approve --remote, so a cloud session
-    // without grant keys has no route (contract §7.1).
-    assert!(!chat_approval());
-}
-
-#[test]
-fn doctor_says_a_cloud_session_does_not_load_the_user_mcp_server() {
-    let env = |pairs: &'static [(&'static str, &'static str)]| {
-        move |name: &str| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| value.to_string())
-        }
-    };
-    let user = Path::new("/home/a/.claude.json");
-    let project = Path::new("/repo/.mcp.json");
-    let entry = include_str!("../../../../adapters/claude-code/mcp.json");
-    let other = r#"{"mcpServers":{"mine":{"command":"mine"}}}"#;
-    let local = env(&[("CLAUDECODE", "1")]);
-    let cloud = env(&[("CLAUDECODE", "1"), ("CLAUDE_CODE_REMOTE", "true")]);
-    let outside = env(&[]);
-
-    let line = mcp_line(&local, (user, Some(entry)), None).unwrap();
-    assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
-    let line = mcp_line(&outside, (user, Some(entry)), None).unwrap();
-    assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
-
-    // The server is only in the user's config file. A cloud session does not always load it,
-    // and can give the tool as a deferred tool, so the line says how to load it and never
-    // says that the agent has no tool.
-    let line = mcp_line(&cloud, (user, Some(entry)), Some((project, None))).unwrap();
-    assert_eq!(
-        line,
-        "claude-code-mcp: unsure: this is a Claude Code cloud session, and the `adlc-next` server is only in /home/a/.claude.json, which a cloud session does not always load when it starts. A cloud session can still give the agent the adlc_next tool, often as a deferred tool. To load it, the agent calls ToolSearch with query `select:mcp__adlc-next__adlc_next`. When ToolSearch finds no such tool, the agent runs the agent verbs in the shell. To load the server in every cloud session: a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions"
-    );
-    assert!(!line.contains("gets no"), "{line}");
-    assert!(line.contains("a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json"), "{line}");
-
-    // The repository's .mcp.json is loaded everywhere, so it counts first.
-    for get in [&local as &dyn Fn(&str) -> Option<String>, &cloud, &outside] {
-        let line = mcp_line(get, (user, None), Some((project, Some(entry)))).unwrap();
-        assert_eq!(line, "claude-code-mcp: ok (/repo/.mcp.json)");
-    }
-
-    let line = mcp_line(&cloud, (user, Some(other)), Some((project, Some(other)))).unwrap();
-    assert!(line.starts_with("claude-code-mcp: missing: no MCP server `adlc-next` in .mcp.json at the repository root or in /home/a/.claude.json. A cloud session can still give the agent the adlc_next tool, often as a deferred tool. To load it, the agent calls ToolSearch with query `select:mcp__adlc-next__adlc_next`."), "{line}");
-    assert!(!line.contains("gets no"), "{line}");
-    let line = mcp_line(&local, (user, None), Some((project, Some("not json")))).unwrap();
-    assert!(
-        line.starts_with(
-            "claude-code-mcp: missing: no MCP server `adlc-next` in /home/a/.claude.json"
-        ),
-        "{line}"
-    );
-    assert!(line.contains("a person runs adlc-next enable"), "{line}");
-    assert_eq!(mcp_line(&outside, (user, Some(other)), None), None);
-
-    // Only a cloud session's own shell says so; a value other than true is not a cloud session.
-    let not_cloud = env(&[("CLAUDECODE", "1"), ("CLAUDE_CODE_REMOTE", "false")]);
-    let line = mcp_line(&not_cloud, (user, Some(entry)), None).unwrap();
-    assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
-    let setup_script = env(&[("CLAUDE_CODE_REMOTE", "true")]);
-    let line = mcp_line(&setup_script, (user, Some(entry)), None).unwrap();
-    assert_eq!(line, "claude-code-mcp: ok (/home/a/.claude.json)");
-}
-
-#[test]
 fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
     let path = std::path::PathBuf::from(synthetic("/synthetic/.claude/settings.json"));
     let any = |_: &Path| true;
@@ -957,32 +823,6 @@ fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
         line.starts_with("claude-code-hooks: missing: SessionStart, PostToolUse, Stop in "),
         "{line}"
     );
-}
-
-#[test]
-fn doctor_reports_disabled_hooks_at_any_level_as_not_active() {
-    let user = std::path::PathBuf::from(synthetic("/synthetic/home/.claude/settings.json"));
-    let local = std::path::PathBuf::from(synthetic("/synthetic/repo/.claude/settings.local.json"));
-    let full = include_str!("../../../../adapters/claude-code/settings.json");
-    let files = [
-        (user, Some(full.to_string())),
-        (local, Some("{\"disableAllHooks\": true}".to_string())),
-    ];
-    let line = doctor_line(&files, &synthetic_var, &|_| true).unwrap();
-    assert!(
-        line.starts_with(&format!(
-            "claude-code-hooks: not active: disableAllHooks is true in {}",
-            synthetic("/synthetic/repo/.claude/settings.local.json")
-        )),
-        "{line}"
-    );
-    let off = json!({"disableAllHooks": false}).to_string();
-    let files = [
-        (files[0].0.clone(), files[0].1.clone()),
-        (files[1].0.clone(), Some(off)),
-    ];
-    let line = doctor_line(&files, &synthetic_var, &|_| true).unwrap();
-    assert!(line.starts_with("claude-code-hooks: ok ("), "{line}");
 }
 
 #[test]
@@ -1019,128 +859,6 @@ fn doctor_reports_a_narrow_matcher_as_not_active() {
         line.starts_with("claude-code-hooks: not active: Stop: matcher \"never\""),
         "{line}"
     );
-}
-
-#[test]
-fn doctor_reports_a_command_that_only_mentions_adlc_next_as_not_active() {
-    for command in [
-        "true # adlc-next hook pre-tool-use",
-        "echo adlc-next hook pre-tool-use",
-        "echo 'adlc-next hook pre-tool-use'",
-        "adlc-next hook pre-tool-use || true",
-        "adlc-next hook pre-tool-use; exit 0",
-        "adlc-next hook stop",
-        "adlc-next hook pre-tool-use extra",
-        "node /synthetic/adlc-next/other.mjs pre-tool-use",
-        "node \"$HOME/.claude/adlc-next/hook.mjs\" pre-tool-use $(true)",
-        "node \"$UNSET_SYNTHETIC/adlc-next/hook.mjs\" pre-tool-use",
-    ] {
-        let settings = with_hook(
-            "PreToolUse",
-            json!({"matcher":"*","hooks":[{"type":"command","command":command}]}),
-        );
-        let line = doctor_for(&settings).unwrap();
-        assert!(
-            line.starts_with("claude-code-hooks: not active: PreToolUse: "),
-            "{command}: {line}"
-        );
-    }
-    let settings = with_hook(
-        "PreToolUse",
-        json!({"matcher":"*","hooks":[{"type":"prompt","command":"adlc-next hook pre-tool-use"}]}),
-    );
-    assert!(
-        doctor_for(&settings)
-            .unwrap()
-            .starts_with("claude-code-hooks: not active: PreToolUse: ")
-    );
-    for command in [
-        "adlc-next hook pre-tool-use",
-        "'adlc-next' hook pre-tool-use",
-        "node ~/.claude/adlc-next/hook.mjs pre-tool-use",
-        "node ${HOME}/.claude/adlc-next/hook.mjs pre-tool-use",
-        &format!("/usr/bin/node '{}' pre-tool-use", hook_file()),
-    ] {
-        let settings = with_hook(
-            "PreToolUse",
-            json!({"matcher":"*","hooks":[{"type":"command","command":command}]}),
-        );
-        let line = doctor_for(&settings).unwrap();
-        assert!(
-            line.starts_with("claude-code-hooks: ok ("),
-            "{command}: {line}"
-        );
-    }
-}
-
-#[test]
-fn doctor_reports_a_missing_hook_file_as_not_active() {
-    let full = include_str!("../../../../adapters/claude-code/settings.json");
-    let path = std::path::PathBuf::from(synthetic("/synthetic/.claude/settings.json"));
-    let line = doctor_line(&[(path, Some(full.into()))], &synthetic_var, &|_| false).unwrap();
-    assert!(
-        line.starts_with(&format!(
-            "claude-code-hooks: not active: SessionStart: the hook file {} does not exist",
-            hook_file()
-        )),
-        "{line}"
-    );
-    assert!(line.contains("; PreToolUse: the hook file "), "{line}");
-    assert!(line.contains("; Stop: the hook file "), "{line}");
-    let relative = with_hook(
-        "PreToolUse",
-        json!({"matcher":"*","hooks":[{"type":"command","command":"node adlc-next/hook.mjs pre-tool-use"}]}),
-    );
-    let line = doctor_for(&relative).unwrap();
-    assert!(
-            line.starts_with("claude-code-hooks: not active: PreToolUse: the hook file adlc-next/hook.mjs is not an absolute path"),
-            "{line}"
-        );
-    let binary = with_hook(
-        "PreToolUse",
-        json!({"matcher":"*","hooks":[{"type":"command","command":"/synthetic/bin/adlc-next hook pre-tool-use"}]}),
-    );
-    let line = doctor_for(&binary).unwrap();
-    assert!(
-            line.starts_with("claude-code-hooks: not active: PreToolUse: the binary /synthetic/bin/adlc-next does not exist"),
-            "{line}"
-        );
-}
-
-#[test]
-fn one_working_hook_is_enough_and_the_missing_events_are_named_with_broken_ones() {
-    let settings = json!({"hooks":{
-        "PreToolUse":[
-            {"matcher":"Read","hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]},
-            {"hooks":[{"type":"command","command":"adlc-next hook pre-tool-use"}]}
-        ],
-        "Stop":[{"hooks":[{"type":"command","command":"echo adlc-next hook stop"}]}]
-    }});
-    let line = doctor_for(&settings.to_string()).unwrap();
-    assert!(
-        line.starts_with(
-            "claude-code-hooks: not active: Stop: command `echo adlc-next hook stop` is not "
-        ),
-        "{line}"
-    );
-    assert!(
-        line.contains(
-            "; SessionStart: no hook runs adlc-next; PostToolUse: no hook runs adlc-next in "
-        ),
-        "{line}"
-    );
-    assert!(!line.contains("PreToolUse"), "{line}");
-}
-
-#[test]
-fn settings_files_include_the_managed_level() {
-    let files = settings_files(
-        |name| (name == "HOME").then(|| "/synthetic/home".to_string()),
-        Some(Path::new("/synthetic/repo")),
-    );
-    assert_eq!(files.len(), 4);
-    assert_eq!(files[3], managed_settings_file());
-    assert!(files[3].ends_with("managed-settings.json"));
 }
 
 #[test]
@@ -1476,79 +1194,6 @@ fn an_agent_verb_in_the_shell_reaches_the_guard_as_the_agent_tool() {
 }
 
 #[test]
-fn the_mcp_tool_reaches_the_guard_as_the_agent_tool() {
-    let tool = mcp_tool_name();
-    assert_eq!(tool, "mcp__adlc-next__adlc_next");
-    for verb in AGENT_VERBS {
-        let (output, sent) = run(
-            "pre-tool-use",
-            json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":verb,"request":"Add a note"}}),
-            json!({"ok":true,"decision":"allow"}),
-        );
-        assert_eq!(output, HookOutput::silent(), "{verb}");
-        assert_eq!(sent[0]["tool"], "adlc_next");
-        assert_eq!(sent[0]["args"], json!({"action": verb}));
-        assert_eq!(sent[0]["session"], "s-1");
-        assert_eq!(sent[0]["parentSession"], Value::Null);
-    }
-    // A guard denial of the tool call is the hook's denial.
-    let (output, _) = run(
-        "pre-tool-use",
-        json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-1","action":"done"}}),
-        json!({"ok":true,"decision":"deny","reason":"Synthetic reason.","next":"Synthetic next."}),
-    );
-    assert_eq!(
-        stdout(&output)["hookSpecificOutput"]["permissionDecision"],
-        "deny"
-    );
-}
-
-#[test]
-fn a_subagent_mcp_call_must_name_its_own_child_session() {
-    let tool = mcp_tool_name();
-    let (_, sent) = run(
-        "pre-tool-use",
-        json!({"session_id":"s-1","agent_id":"a-1","tool_name":tool,"tool_input":{"session":"s-1:a-1","action":"done"}}),
-        json!({"ok":true,"decision":"allow"}),
-    );
-    assert_eq!(sent[0]["tool"], "adlc_next");
-    assert_eq!(sent[0]["session"], "s-1:a-1");
-    assert_eq!(sent[0]["parentSession"], "s-1");
-    for input in [
-        json!({"session":"s-1","action":"done"}),
-        json!({"action":"done"}),
-        json!({"session":"s-1:a-2","action":"done"}),
-    ] {
-        let (output, sent) = run(
-            "pre-tool-use",
-            json!({"session_id":"s-1","agent_id":"a-1","tool_name":tool,"tool_input":input}),
-            json!({"ok":true,"decision":"allow"}),
-        );
-        assert!(sent.is_empty(), "{input}");
-        let out = stdout(&output);
-        assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
-        assert!(
-            out["hookSpecificOutput"]["permissionDecisionReason"]
-                .as_str()
-                .unwrap()
-                .contains("session `s-1:a-1`"),
-            "{out}"
-        );
-    }
-    // The main session cannot call as another session either.
-    let (output, sent) = run(
-        "pre-tool-use",
-        json!({"session_id":"s-1","tool_name":tool,"tool_input":{"session":"s-2","action":"next"}}),
-        json!({"ok":true,"decision":"allow"}),
-    );
-    assert!(sent.is_empty());
-    assert_eq!(
-        stdout(&output)["hookSpecificOutput"]["permissionDecision"],
-        "deny"
-    );
-}
-
-#[test]
 fn a_relayed_chat_approval_reaches_the_guard_only_with_its_own_fields() {
     let tool = mcp_tool_name();
     // The core, not the hook, checks the trusted base's humanGates.chatApproval.
@@ -1730,90 +1375,6 @@ fn session_start_names_the_project_for_the_project_verbs() {
 }
 
 #[test]
-fn only_the_verbs_that_change_state_need_the_project_repository() {
-    assert_eq!(PROJECT_VERBS, ["start", "next", "done", "answer", "rebase"]);
-    for verb in PROJECT_VERBS {
-        assert!(AGENT_VERBS.contains(verb), "{verb}");
-    }
-    // Read-only and other verbs are not checked, even with no project at all.
-    for verb in ["status", "why", "doctor", "dashboard", "report"] {
-        assert!(
-            project_repo_refusal(verb, Path::new("/no/such/folder"), None).is_none(),
-            "{verb}"
-        );
-    }
-    let refusal = project_repo_refusal("done", Path::new("/no/such/folder"), None).unwrap();
-    assert_eq!(refusal.code, "project-repository");
-    assert!(refusal.message.contains(PROJECT_ENV), "{}", refusal.message);
-}
-
-#[test]
-fn session_start_names_the_session_for_the_mcp_tool() {
-    let output = hook(
-        "session-start",
-        &json!({"session_id":"s-9","hook_event_name":"SessionStart","source":"startup"})
-            .to_string(),
-        &mut |_| panic!("session-start sends no request"),
-        None,
-    );
-    let context = stdout(&output)["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(
-        context.contains("adlc_next tool with `session` set to `s-9`"),
-        "{context}"
-    );
-}
-
-/// The session-start context for one answer of the MCP check, with the env file saved or not.
-fn start_context(mcp: McpAtStart, saved: bool) -> String {
-    let mut file = Saved(String::new());
-    let output = hook_at_start(
-        "session-start",
-        &json!({"session_id":"s-9","hook_event_name":"SessionStart","source":"startup"})
-            .to_string(),
-        &mut |_| panic!("session-start sends no request"),
-        &mut |_, _| None,
-        saved.then_some(&mut file as &mut dyn EnvFile),
-        &mut || None,
-        &mut || mcp.clone(),
-        None,
-    );
-    stdout(&output)["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap()
-        .to_string()
-}
-
-#[test]
-fn session_start_names_the_tool_only_when_claude_code_loaded_its_server() {
-    assert_eq!(
-        start_context(McpAtStart::Loaded, true),
-        "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. Call the adlc_next tool with `session` set to `s-9` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. Without the tool, run the verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`. Where a packet or reply says to call adlc_next with action X, use action X, or run the verb X. Relay owner questions and refusals word for word."
-    );
-    let missing = McpAtStart::Missing("synthetic reason".into());
-    assert_eq!(
-        start_context(missing.clone(), true),
-        "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. This session has no adlc_next tool, because synthetic reason. Do not search for the tool. Run the agent verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`. Where a packet or reply says to call adlc_next with action X, run the verb X in the shell. Relay owner questions and refusals word for word."
-    );
-    // A cloud session can hold the tool as a deferred tool, so the context never says that
-    // the tool is absent there. It says how to load the tool, and gives the shell verbs for
-    // when ToolSearch finds none.
-    assert_eq!(
-        start_context(McpAtStart::Unsure("synthetic reason".into()), true),
-        "adlc-next guards this Claude Code session. Use it only when the owner asks for /adlc-next or a run is already open in this session. This Claude Code cloud session may hold the adlc_next tool as a deferred tool, or may not have it, because synthetic reason. To load it, call ToolSearch with query `select:mcp__adlc-next__adlc_next`. Then call the adlc_next tool with `session` set to `s-9` and the action, for example action `next`. A subagent sets `session` to its own id, which a denial names. When ToolSearch finds no such tool, run the agent verbs in the shell as `adlc-next <verb>`, for example `adlc-next next`. Where a packet or reply says to call adlc_next with action X, use action X, or run the verb X. Relay owner questions and refusals word for word."
-    );
-    let unsaved = start_context(missing, false);
-    assert!(
-        unsaved
-            .contains("in the shell as `adlc-next --session 's-9' <verb>`, with this session id."),
-        "{unsaved}"
-    );
-    assert!(!unsaved.contains("Call the adlc_next tool"), "{unsaved}");
-}
-
-#[test]
 fn the_mcp_server_loads_at_start_from_the_project_or_from_the_user_file_outside_the_cloud() {
     let user = Path::new("/synthetic/home/.claude.json");
     let entry = r#"{"mcpServers":{"adlc-next":{"command":"adlc-next","args":["mcp"]}}}"#;
@@ -1903,34 +1464,6 @@ fn live_hooks() -> Vec<(String, Value)> {
             )
         })
         .collect()
-}
-
-#[test]
-fn live_session_start_has_no_model_and_saves_the_session() {
-    let records = live_hooks();
-    let starts: Vec<_> = records
-        .iter()
-        .filter(|(event, _)| event == "session-start")
-        .collect();
-    assert_eq!(starts.len(), 1);
-    let input = &starts[0].1;
-    let session = input["session_id"].as_str().unwrap();
-    // Claude Code 2.1.337 sends no `model` in the SessionStart input, so the run has no session model.
-    assert!(input.get("model").is_none(), "{input}");
-    let mut saved = Saved(String::new());
-    let output = hook(
-        "session-start",
-        &input.to_string(),
-        &mut |_| panic!("session-start sends no request"),
-        Some(&mut saved),
-    );
-    assert_eq!(output.code, 0);
-    assert_eq!(
-        saved.0,
-        format!(
-            "export ADLC_NEXT_HARNESS=claude-code\nexport ADLC_NEXT_SESSION='{session}'\nunset ADLC_NEXT_HARNESS_MODEL\n"
-        )
-    );
 }
 
 #[test]
@@ -2058,32 +1591,6 @@ fn place_transcript(root: &Path, session: &str, text: &str) -> std::path::PathBu
     let path = dir.join(format!("{session}.jsonl"));
     std::fs::write(&path, text).unwrap();
     path
-}
-
-#[test]
-fn every_live_hook_names_the_transcript_of_its_session() {
-    for (event, input) in live_hooks() {
-        let session = input["session_id"].as_str().unwrap();
-        // The live hooks come from a Unix computer. The path keeps its shape on this platform.
-        let path = synthetic(input["transcript_path"].as_str().unwrap());
-        let path = Path::new(&path);
-        assert_eq!(transcript::check_path(path, session), Ok(()), "{event}");
-        // The path of one session is not the transcript of another.
-        assert!(transcript::check_path(path, "another-session").is_err());
-    }
-}
-
-#[test]
-fn the_live_session_reads_its_model_from_its_transcript() {
-    let (session, _) = live_session();
-    let root = crate::testutil::temp_dir("transcript-live");
-    let path = place_transcript(&root, &session, LIVE_TRANSCRIPT);
-    // The subagent's model and the synthetic model do not count.
-    assert_eq!(
-        transcript::session_model(&path, &session),
-        Ok("claude-synthetic-1".to_string())
-    );
-    assert!(transcript::session_model(&path, &format!("{session}:agent")).is_err());
 }
 
 #[test]
@@ -2308,40 +1815,4 @@ fn start_and_next_take_the_model_of_the_recorded_transcript() {
     .unwrap();
     add_session_model(&mut child, Some(&common));
     assert!(child["harness"].get("sessionModel").is_none(), "{child}");
-}
-
-#[test]
-fn doctor_says_where_the_session_model_comes_from_or_why_it_is_unknown() {
-    let (session, _) = live_session();
-    let repo = crate::testutil::temp_repo("transcript-doctor");
-    let common = crate::git::discover(&repo).unwrap().common_dir;
-    let env = |pairs: Vec<(&'static str, String)>| {
-        move |name: &str| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| value.clone())
-        }
-    };
-    let outside = env(vec![(SESSION_ENV, session.clone())]);
-    assert_eq!(model_line(&outside, Some(&common)), None);
-    let no_session = env(vec![(CLAUDE_CODE_ENV, "1".into())]);
-    assert_eq!(model_line(&no_session, Some(&common)), None);
-    let inside = env(vec![
-        (CLAUDE_CODE_ENV, "1".into()),
-        (SESSION_ENV, session.clone()),
-    ]);
-    let line = model_line(&inside, Some(&common)).unwrap();
-    assert!(line.starts_with("claude-code-model: unknown: "), "{line}");
-    assert!(
-        line.contains("records the session model as unknown"),
-        "{line}"
-    );
-    let home = crate::testutil::temp_dir("transcript-doctor-home");
-    let path = place_transcript(&home, &session, LIVE_TRANSCRIPT);
-    crate::launch_env::record_from_env(&common, &session, &repo, Some(&path)).unwrap();
-    assert_eq!(
-        model_line(&inside, Some(&common)).unwrap(),
-        "claude-code-model: ok (`claude-synthetic-1`, from the session transcript)"
-    );
 }

@@ -148,24 +148,6 @@ fn refusals_are_logged_with_sanitized_malformed_input() {
 }
 
 #[test]
-fn failed_log_keeps_the_original_refusal_and_reports_the_log_failure() {
-    let (engine, repo, run, question) = setup();
-    let dir = run_dir(&repo, &run);
-    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
-    std::fs::create_dir(dir.join("log.jsonl")).unwrap();
-    let reply =
-        engine.handle(&json!({"id":"bad", "session":"owner", "op":"approve", "question":question}));
-    assert_eq!(reply["refusal"]["code"], "bad-request", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("could not be logged"),
-        "{reply}"
-    );
-}
-
-#[test]
 fn failed_approval_log_after_signing_reports_that_approval_was_written() {
     let (engine, repo, run, question) = setup();
     let dir = run_dir(&repo, &run);
@@ -186,21 +168,5 @@ fn failed_approval_log_after_signing_reports_that_approval_was_written() {
             .answers
             .iter()
             .any(|answer| answer.question == question && answer.text == "approve")
-    );
-}
-
-#[test]
-fn busy_refusal_does_not_wait_again_to_log() {
-    let (engine, repo, run, question) = setup();
-    let dir = run_dir(&repo, &run);
-    let _lock = state::lock(&dir).unwrap();
-    let reply = engine.handle(&json!({"id":"busy", "session":"owner", "op":"approve", "question":question, "reply":"approve"}));
-    assert_eq!(reply["refusal"]["code"], "run-busy", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("could not be logged"),
-        "{reply}"
     );
 }

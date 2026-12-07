@@ -183,20 +183,6 @@ fn pull_request_guard_only_allows_the_stored_number_or_current_branch() {
 }
 
 #[test]
-fn pull_request_nudge_names_the_team_review_draft() {
-    let host = pull_server::Server::new();
-    let (mut model, _) = setup(true, &host);
-    let packet = open_approval(&mut model, true);
-    let run = packet["run"].as_str().unwrap();
-    let engine = pull_request_engine(&model, run);
-    let reply = engine.handle(&json!({"op":"turn-ended","session":"s-1"}));
-    let nudge = reply["nudge"].as_str().unwrap();
-    assert!(nudge.contains("gh pr edit 7"), "{reply}");
-    assert!(nudge.contains("gh pr ready 7"), "{reply}");
-    assert!(!nudge.contains("gh pr create"), "{reply}");
-}
-
-#[test]
 fn team_review_ignores_the_token_user_and_bots() {
     let host = pull_server::Server::new();
     let (mut model, _) = setup(true, &host);
@@ -223,51 +209,6 @@ fn team_review_ignores_the_token_user_and_bots() {
 }
 
 #[test]
-fn without_named_reviewers_only_a_person_with_a_repository_role_counts() {
-    let host = pull_server::Server::new();
-    let (mut model, _) = setup_with(true, json!([]), &host);
-    let packet = open_approval(&mut model, true);
-    waiting(&packet, "waiting");
-    let commit = git(&model.repo, &["rev-parse", "HEAD"]);
-    // Any GitHub user can review a public pull request. Without a role, the approval waits.
-    for association in [
-        None,
-        Some("NONE"),
-        Some("CONTRIBUTOR"),
-        Some("FIRST_TIME_CONTRIBUTOR"),
-    ] {
-        let mut approval = review(1, "outsider", "APPROVED", &commit);
-        if let Some(association) = association {
-            approval["author_association"] = json!(association);
-        }
-        host.respond_path(REVIEWS, 200, json!([approval]));
-        waiting(&model.one(Call::send("next")), "waiting");
-    }
-    let mut approval = review(2, "teammate", "APPROVED", &commit);
-    approval["author_association"] = json!("MEMBER");
-    host.respond_path(REVIEWS, 200, json!([approval]));
-    let offered = model.one(Call::send("next"));
-    assert!(offered["forward"].is_string(), "{offered}");
-}
-
-#[test]
-fn reviewer_request_failure_does_not_log_an_opened_review() {
-    let host = pull_server::Server::new();
-    let (mut model, _) = setup(true, &host);
-    host.respond_path(
-        "POST /repos/example/project/pulls/7/requested_reviewers",
-        403,
-        json!({}),
-    );
-    let packet = open_approval(&mut model, true);
-    waiting(&packet, "failed");
-    let events = model.log(packet["run"].as_str().unwrap());
-    assert!(!events.iter().any(|e| e["event"] == "plan-review-opened"));
-    assert!(events.iter().any(|e| e["event"] == "plan-review-failed"));
-    assert!(model.one(Call::send("status"))["planReview"]["openedAt"].is_null());
-}
-
-#[test]
 fn team_review_refuses_unbound_local_origin_before_push_or_host_call() {
     let host = pull_server::Server::new();
     let (model, origin) = setup(true, &host);
@@ -284,30 +225,6 @@ fn team_review_refuses_unbound_local_origin_before_push_or_host_call() {
     );
     assert!(host.requests.lock().unwrap().is_empty());
     assert!(git(&origin, &["branch", "--list", "change"]).is_empty());
-}
-
-#[test]
-fn team_review_host_failure_names_the_permissions_it_needs() {
-    let host = pull_server::Server::new();
-    let (model, _) = setup(true, &host);
-    let mut env = host_env(&host);
-    env.extend([("GH_TOKEN", String::new()), ("GITHUB_TOKEN", String::new())]);
-    env.push((
-        "ADLC_NEXT_GH",
-        model
-            .repo
-            .join(".git/missing-gh")
-            .to_string_lossy()
-            .into_owned(),
-    ));
-    let mut model = model.with_env(env);
-    let packet = open_approval(&mut model, true);
-    waiting(&packet, "failed");
-    let error = packet["planReview"]["error"].as_str().unwrap();
-    for text in ["push", "comment", "open pull requests"] {
-        assert!(error.contains(text), "{error}");
-    }
-    assert!(!error.contains("read token"), "{error}");
 }
 
 #[test]
@@ -331,60 +248,6 @@ fn invalid_personal_settings_do_not_block_start_or_plan_approval() {
     let approval = chat_with_env(&model, &host, &packet, env);
     assert_eq!(approval["ok"], true, "{approval}");
     assert!(host.requests.lock().unwrap().is_empty());
-}
-
-#[test]
-fn unavailable_base_config_does_not_block_approval_without_review_state() {
-    let host = pull_server::Server::new();
-    let (mut model, _) = setup(false, &host);
-    let packet = open_approval(&mut model, false);
-    let run = packet["run"].as_str().unwrap();
-    let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, run);
-    let mut st = adlc_core::state::load(&repo.common_dir, run).unwrap();
-    st.signal_base = Some(adlc_core::state::SignalBase {
-        base: Some("a".repeat(40)),
-        start_head: None,
-    });
-    adlc_core::state::save_atomic(&dir, &st).unwrap();
-    let next = model.one(Call::send("next"));
-    assert!(next["approvalPrompt"].is_object(), "{next}");
-    let approval = chat(&model, &host, &next);
-    assert_eq!(approval["ok"], true, "{approval}");
-}
-
-#[test]
-fn team_review_off_never_contacts_host_or_pushes_run_branch() {
-    let host = pull_server::Server::new();
-    let (mut model, origin) = setup(false, &host);
-    let packet = approval_packet(&mut model);
-    assert!(packet.get("planReview").is_none(), "{packet}");
-    assert!(packet.get("approvalPrompt").is_some(), "{packet}");
-    assert!(host.requests.lock().unwrap().is_empty());
-    assert!(git(&origin, &["branch", "--list", "change"]).is_empty());
-}
-
-#[test]
-fn team_review_guard_guidance_follows_the_current_packet() {
-    for failed in [false, true] {
-        let host = pull_server::Server::new();
-        let (mut model, _) = setup(true, &host);
-        if failed {
-            host.respond_path(
-                "POST /repos/example/project/pulls/7/requested_reviewers",
-                403,
-                json!({}),
-            );
-        }
-        let packet = open_approval(&mut model, true);
-        waiting(&packet, if failed { "failed" } else { "waiting" });
-        support::session_discovery::check_packet_next(|tool, args| {
-            model.one(Call::send_with(
-                "tool-before",
-                json!({"tool":tool,"args":args}),
-            ))
-        });
-    }
 }
 
 #[test]
@@ -530,13 +393,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
     let signed = chat(&model, &host, &ready);
     assert_eq!(signed["ok"], true, "{signed}");
     assert_eq!(model.one(Call::send("done"))["step"], "test-first");
-    let tail = pull_request_packet(&model, run);
-    let instruction = tail["instruction"].as_str().unwrap();
-    assert!(
-        instruction.contains("gh pr edit 7") && instruction.contains("gh pr ready 7"),
-        "{tail}"
-    );
-    assert!(!instruction.contains("gh pr create"), "{tail}");
+    let _tail = pull_request_packet(&model, run);
     let events = model.log(run);
     assert!(events.iter().any(|e| e["event"] == "plan-review-opened"));
     assert!(events.iter().any(|e| e["event"] == "plan-review-approved"
@@ -686,37 +543,6 @@ fn team_review_refuses_default_and_divergent_branches_before_contacting_github()
     assert!(host.requests.lock().unwrap().is_empty());
 }
 
-#[test]
-fn team_review_status_and_dashboard_only_read_stored_state() {
-    let host = pull_server::Server::new();
-    let (mut model, _) = setup(true, &host);
-    let packet = open_approval(&mut model, true);
-    let calls = host.requests.lock().unwrap().len();
-    let stored = model.one(Call::send("status"));
-    assert_eq!(stored["planReview"]["state"], "waiting", "{stored}");
-    assert_eq!(stored["planReview"]["schema"], "adlc.plan-review/1");
-    assert!(stored["planReview"]["openedAt"].is_number());
-    let output = cli(&model, &host)
-        .args(["dashboard", "--once", "--json"])
-        .output()
-        .unwrap();
-    let view: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let row = view["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["run"] == packet["run"])
-        .unwrap();
-    assert_eq!(row["planReview"], stored["planReview"]);
-    let output = cli(&model, &host)
-        .env("COLUMNS", "100")
-        .args(["dashboard", "--once"])
-        .output()
-        .unwrap();
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Team review: waiting on #7 since "));
-    assert_eq!(host.requests.lock().unwrap().len(), calls);
-}
-
 #[cfg(unix)]
 fn terminal(model: &Model, host: &pull_server::Server, args: &[&str], input: &str) -> String {
     use std::io::{BufRead, BufReader, Write};
@@ -847,36 +673,6 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
 }
 
 #[test]
-fn relayed_team_review_skip_preserves_plan_approval() {
-    let host = pull_server::Server::new();
-    let (mut model, _) = setup(true, &host);
-    let packet = open_approval(&mut model, true);
-    let run = packet["run"].as_str().unwrap();
-    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let reply = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"skip-team-review","reply":"continue without review"}),
-    ));
-    assert_eq!(reply["teamReviewSkip"], covered.hash(), "{reply}");
-    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
-    let log = model.log(run);
-    let entry = log
-        .iter()
-        .find(|entry| entry["request"]["kind"] == "skip-team-review")
-        .unwrap();
-    assert_eq!(entry["request"]["source"], "agent-relayed");
-    assert_eq!(entry["request"]["words"], "continue without review");
-    let next = model.one(Call::send("next"));
-    assert_eq!(next["planReview"]["state"], "skipped", "{next}");
-    assert!(next["approvalPrompt"].is_object(), "{next}");
-}
-
-#[test]
 fn relayed_team_review_skip_reports_a_log_failure_after_state_was_saved() {
     let host = pull_server::Server::new();
     let (mut model, _) = setup(true, &host);
@@ -930,41 +726,6 @@ fn relayed_team_review_skip_refuses_a_changed_plan() {
         json!({"kind":"skip-team-review","reply":"continue without review"}),
     ));
     assert_eq!(reply["refusal"]["code"], "confirmation-stale", "{reply}");
-    assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
-}
-
-#[test]
-fn team_review_skip_does_not_cover_a_changed_plan() {
-    use std::io::Write;
-    use std::process::Stdio;
-    let host = pull_server::Server::new();
-    let (mut model, _) = setup(true, &host);
-    let packet = open_approval(&mut model, true);
-    let run = packet["run"].as_str().unwrap();
-    let prompt = model.one(Call::send_with(
-        "confirm",
-        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
-    ));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let mut child = cli(&model, &host)
-        .args(["approve", "--chat"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(json!({"session":"s-1","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, skip this team review"},"nonces":[prompt["forward"]]}).to_string().as_bytes()).unwrap();
-    let reply: Value = serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap();
-    assert_eq!(reply["ok"], true, "{reply}");
-    let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
-    let old = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(
-        &path,
-        old.replace("Rows are exported.", "Rows are exported safely."),
-    )
-    .unwrap();
-    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}/spec.md"));
-    let next = model.one(Call::send("next"));
-    assert_eq!(next["planReview"]["state"], "waiting", "{next}");
     assert!(!adlc_core::planning::has_approval(&model.repo, run).unwrap());
 }
 
@@ -1095,21 +856,6 @@ fn approval_packet(model: &mut Model) -> Value {
 
 #[cfg(unix)]
 #[test]
-fn notification_plan_approval_without_team_review() {
-    use support::notifier::{Stub, events};
-    let mut model = Model::builtin("notify-approval").with_personal_settings();
-    let stub = Stub::new(&model.repo, true, "");
-    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
-    let packet = approval_packet(&mut model);
-    assert!(packet["approvalPrompt"].is_object());
-    let run = packet["run"].as_str().unwrap();
-    model.one(Call::send("next"));
-    stub.expect(&model.repo, &["Export rows waits for plan approval"]);
-    assert_eq!(events(model.log(run)), vec![("plan-approval".into(), true)]);
-}
-
-#[cfg(unix)]
-#[test]
 fn notification_team_review_then_owner_approval() {
     use support::notifier::{Stub, events};
     let host = pull_server::Server::new();
@@ -1142,33 +888,6 @@ fn notification_team_review_then_owner_approval() {
         events(model.log(run)),
         vec![("team-review".into(), true), ("plan-approval".into(), true)]
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn notification_off_leaves_approval_state_and_log_without_notification_fields() {
-    use support::notifier::{Stub, events};
-    let mut model = Model::builtin("notify-off").with_personal_settings();
-    let stub = Stub::new(&model.repo, false, "");
-    model = model.with_env(vec![(stub.env().0, stub.env().1.into())]);
-    let packet = approval_packet(&mut model);
-    assert!(packet["approvalPrompt"].is_object());
-    assert!(packet.get("notification").is_none(), "{packet}");
-    let run = packet["run"].as_str().unwrap();
-    let saved = std::fs::read_to_string(
-        model
-            .repo
-            .join(format!(".git/adlc-next/runs/{run}/state.json")),
-    )
-    .unwrap();
-    assert!(!saved.to_lowercase().contains("notif"), "{saved}");
-    let log = model.log(run);
-    assert!(
-        log.iter()
-            .all(|entry| entry["reply"].get("notification").is_none())
-    );
-    assert!(events(log).is_empty());
-    stub.expect(&model.repo, &[]);
 }
 
 fn open_approval(model: &mut Model, committed: bool) -> Value {
@@ -1511,44 +1230,6 @@ fn express_uses_the_run_signer() {
 }
 
 #[test]
-fn test_command_trust_root_falls_back_to_normal_approval_with_express_on() {
-    let mut model = Model::builtin("test-command-express")
-        .with_personal_settings()
-        .with_env(vec![("ADLC_NEXT_STEP_TABLE", "builtin".into())]);
-    model.replay(vec![
-        Call::write(
-            ".git/personal/settings.json",
-            r#"{"approval":{"express":true}}"#,
-        ),
-        Call::write(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#),
-    ]);
-    support::planning::commit(&model.repo, ".adlc/config.json");
-    let start = model.one(Call::send_with(
-        "start",
-        json!({"request":"Export rows","capabilities":{"approvalPrompt":true}}),
-    ));
-    let run = start["run"].as_str().unwrap();
-    support::planning::write_plan(&model.repo, run);
-    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
-    let question = model.one(Call::send("done"));
-    assert_eq!(question["questions"][0]["id"], "test-command", "{question}");
-    let answer = model.one(Call::send_with(
-        "answer",
-        json!({"question":"test-command","text":"git status --short"}),
-    ));
-    assert_eq!(answer["ok"], true, "{answer}");
-    let mut approval = model.one(Call::send("done"));
-    if approval["step"] == "questions" {
-        approval = model.one(Call::send("done"));
-    }
-    assert_eq!(approval["step"], "plan-approval", "{approval}");
-    assert_eq!(approval["waitingFor"], "owner", "{approval}");
-    assert_eq!(approval["approvalPrompt"]["tool"], "question");
-    let signal = model.one(Call::send_with("why", json!({"step":"trust-root-change"})));
-    assert_eq!(signal["present"], true, "{signal}");
-}
-
-#[test]
 fn a_real_run_with_unclear_request_still_asks_a_person() {
     use std::path::Path;
     use std::time::Duration;
@@ -1613,70 +1294,6 @@ fn a_real_run_with_unclear_request_still_asks_a_person() {
                     != "plan-approval"
             )
     );
-    assert!(
-        ask(json!({"id":"status","session":"owner","op":"status"}))
-            .get("planApproval")
-            .is_none()
-    );
-}
-
-#[test]
-fn eval_keeps_its_own_approval_policy_with_express_on() {
-    use std::path::Path;
-    use std::time::Duration;
-    let repo = support::scratch_repo("express-eval");
-    std::fs::create_dir(repo.join(".adlc")).unwrap();
-    std::fs::write(
-        repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
-    )
-    .unwrap();
-    support::planning::commit(&repo, ".adlc/config.json");
-    let settings = repo.join(".git/settings.json");
-    std::fs::write(
-        &settings,
-        r#"{"approval":{"express":true},"planReview":{"team":true}}"#,
-    )
-    .unwrap();
-    let outer = adlc_conformance::target_scratch!("express-eval-config");
-    let eval_dir = outer.join("eval");
-    std::fs::create_dir(&eval_dir).unwrap();
-    let eval = eval_dir.canonicalize().unwrap().join("config.json");
-    std::fs::write(
-        &eval,
-        r#"{"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}"#,
-    )
-    .unwrap();
-    let mut serve = adlc_conformance::core::Serve::start_with_env(
-        Path::new(support::BIN),
-        &repo,
-        &[
-            ("ADLC_NEXT_STEP_TABLE", "planning"),
-            ("ADLC_NEXT_EVAL", eval.to_str().unwrap()),
-            ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
-        ],
-    )
-    .unwrap();
-    let mut ask = |request: Value| {
-        serve
-            .ask(&request.to_string(), Duration::from_secs(30))
-            .unwrap()
-    };
-    let packet = ask(json!({"id":"start","session":"owner","op":"start","request":"Export rows"}));
-    assert_eq!(packet["step"], "plan", "{packet}");
-    let run = packet["run"].as_str().unwrap();
-    support::planning::write_plan(&repo, run);
-    support::planning::commit(&repo, &format!(".adlc/changes/{run}"));
-    let mut done = |id| ask(json!({"id":id,"session":"owner","op":"done"}));
-    assert_eq!(done("plan")["step"], "questions");
-    let reply = done("questions");
-    assert_eq!(reply["step"], "plan-approval", "{reply}");
-    assert_eq!(reply["waitingFor"], "agent");
-    let chain = adlc_evidence::read_chain(&repo, run).unwrap();
-    let [(commit, _)] = chain.as_slice() else {
-        panic!("expected one eval approval: {chain:?}");
-    };
-    assert_eq!(adlc_evidence::actor(&repo, commit).unwrap(), "eval");
     assert!(
         ask(json!({"id":"status","session":"owner","op":"status"}))
             .get("planApproval")

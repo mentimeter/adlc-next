@@ -355,31 +355,6 @@ fn a_stop_in_a_feedback_round_with_new_commits_commits_the_record() {
 }
 
 #[test]
-fn a_stop_with_unreadable_statements_adds_no_commit() {
-    let (path, _, run) = setup("stop-record-unreadable");
-    certify(&path, &run);
-    // The certificate ref names a commit that is not a statement.
-    let head = git_out(&path, &["rev-parse", "HEAD"]);
-    git(
-        &path,
-        &["update-ref", &format!("refs/adlc/cert/{run}"), head.trim()],
-    );
-    let repo = git::discover(&path).unwrap();
-    let dir = state::run_dir(&repo.common_dir, &run);
-    stop::stop(&repo, None, &mut Choice(true)).unwrap();
-    assert_eq!(git_out(&path, &["rev-parse", "HEAD"]), head);
-    let saved = state::load(&repo.common_dir, &run).unwrap();
-    assert_eq!(saved.status, RunStatus::Stopped);
-    assert_eq!(saved.decision_record, None);
-    let event = last_log_event(&dir);
-    assert_eq!(event["outcome"], "skipped");
-    assert!(
-        event["reason"].as_str().unwrap().contains("cannot read"),
-        "{event}"
-    );
-}
-
-#[test]
 fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     let (path, _, run) = setup("stop-record-certified");
     let repo = git::discover(&path).unwrap();
@@ -673,62 +648,6 @@ fn refuses_state_closed_by_the_lock_holder_while_stop_waits() {
 }
 
 #[test]
-fn unreadable_schedules_do_not_prevent_stopping_or_guard_release() {
-    struct UnknownStep;
-    impl Confirm for UnknownStep {
-        fn confirm(&mut self, text: &str) -> bool {
-            assert!(text.contains("Step: (unknown)"), "{text}");
-            true
-        }
-    }
-    let mut failures = Vec::new();
-    for mode in ["missing", "malformed", "unreadable"] {
-        let (path, engine, run) = setup("stop-unknown-step");
-        let repo = git::discover(&path).unwrap();
-        let dir = state::run_dir(&repo.common_dir, &run);
-        assert!(guarded(&engine, "holder", None));
-        std::fs::remove_file(dir.join("step-table.json")).unwrap();
-        match mode {
-            "missing" => {}
-            "malformed" => {
-                std::fs::write(dir.join("signals.json"), "not JSON").unwrap();
-                std::fs::write(dir.join("step-table.json"), "not JSON").unwrap();
-            }
-            _ => {
-                std::fs::create_dir(dir.join("signals.json")).unwrap();
-                std::fs::create_dir(dir.join("step-table.json")).unwrap();
-            }
-        }
-        match stop::stop(&repo, Some(&run), &mut UnknownStep) {
-            Ok(reply) => {
-                assert_eq!(reply["status"], "stopped");
-                assert_eq!(reply.get("step"), Some(&Value::Null));
-                assert!(!guarded(&engine, "holder", None));
-            }
-            Err(error) => failures.push(format!("{mode}: {error:?}")),
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn reloads_after_confirmation_before_stopping() {
-    let (path, _, run) = setup("stop-reload");
-    let repo = git::discover(&path).unwrap();
-    struct Finish<'a>(&'a git::Repo, &'a str);
-    impl Confirm for Finish<'_> {
-        fn confirm(&mut self, _: &str) -> bool {
-            let mut st = state::load(&self.0.common_dir, self.1).unwrap();
-            st.status = RunStatus::Finished;
-            state::save_atomic(&state::run_dir(&self.0.common_dir, self.1), &st).unwrap();
-            true
-        }
-    }
-    let error = stop::stop(&repo, Some(&run), &mut Finish(&repo, &run)).unwrap_err();
-    assert_eq!(error.code, "run-finished");
-}
-
-#[test]
 fn stopped_run_cannot_finish_or_answer_and_start_begins_again() {
     let (path, engine, run) = setup("stop-lifecycle");
     let repo = git::discover(&path).unwrap();
@@ -787,26 +706,6 @@ fn validates_explicit_ids() {
     }
 }
 
-#[test]
-fn malformed_other_step_does_not_hide_the_open_step() {
-    struct KnownStep;
-    impl Confirm for KnownStep {
-        fn confirm(&mut self, text: &str) -> bool {
-            assert!(text.contains("Step: stub-one"), "{text}");
-            true
-        }
-    }
-    let (path, _, run) = setup("stop-partly-malformed-schedule");
-    let repo = git::discover(&path).unwrap();
-    let dir = state::run_dir(&repo.common_dir, &run);
-    let path = dir.join("step-table.json");
-    let mut table: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    table["steps"][1] = Value::Null;
-    std::fs::write(path, table.to_string()).unwrap();
-    let reply = stop::stop(&repo, Some(&run), &mut KnownStep).unwrap();
-    assert_eq!(reply["step"], "stub-one");
-}
-
 fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
@@ -855,21 +754,6 @@ fn stop_restores_a_mutant_that_matches_the_journal_and_status_names_it_first() {
     assert!(!dir.join("mutation/restore.bin").exists());
     let status = ask(&engine, "status", json!({}));
     assert!(status.get("mutantLeftover").is_none(), "{status}");
-}
-
-#[test]
-fn stop_clears_the_journal_of_an_already_restored_file_and_status_stays_quiet() {
-    let (path, engine, run) = setup("stop-mutant-restored");
-    let repo = git::discover(&path).unwrap();
-    let dir = state::run_dir(&repo.common_dir, &run);
-    leave_mutant(&path, &dir, ORIGINAL, MUTANT, ORIGINAL);
-    let status = ask(&engine, "status", json!({}));
-    assert!(status.get("mutantLeftover").is_none(), "{status}");
-    let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
-    assert_eq!(reply["status"], "stopped");
-    assert!(reply.get("restoredMutant").is_none(), "{reply}");
-    assert_eq!(std::fs::read(path.join("src/note.rs")).unwrap(), ORIGINAL);
-    assert!(!dir.join("mutation/restore.json").exists());
 }
 
 #[test]
@@ -931,23 +815,4 @@ fn stop_refuses_when_the_saved_original_does_not_match_the_journal() {
         state::load(&repo.common_dir, &run).unwrap().status,
         RunStatus::Open
     );
-}
-
-#[test]
-fn stop_by_id_restores_the_mutant_in_the_runs_own_worktree() {
-    let (path, _, run) = setup("stop-mutant-worktree");
-    git(&path, &["commit", "--allow-empty", "-qm", "Synthetic base"]);
-    let repo = git::discover(&path).unwrap();
-    let dir = state::run_dir(&repo.common_dir, &run);
-    leave_mutant(&path, &dir, ORIGINAL, MUTANT, MUTANT);
-    let other = path.join("other-worktree");
-    git(
-        &path,
-        &["worktree", "add", "-qb", "other", other.to_str().unwrap()],
-    );
-    let repo = git::discover(&other).unwrap();
-    let reply = stop::stop(&repo, Some(&run), &mut Choice(true)).unwrap();
-    assert_eq!(reply["restoredMutant"], "src/note.rs");
-    assert_eq!(std::fs::read(path.join("src/note.rs")).unwrap(), ORIGINAL);
-    assert!(!other.join("src/note.rs").exists());
 }

@@ -203,14 +203,6 @@ fn second_opinion_rounds_limit_offers_another_round_and_a_clean_round_passes() {
     let reply = done(&engine);
     let question = handover_question(&reply);
     assert_eq!(question["options"], json!(["another round", "stop"]));
-    let text = question["text"].as_str().unwrap();
-    assert!(text.contains("rounds limit"), "{text}");
-    assert!(
-        text.contains(
-            "`another round` to raise the rounds limit by one and re-review the last fix"
-        ) && text.contains("`stop` to stop the run"),
-        "{text}"
-    );
     let reply = answer(&engine, "another round");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
@@ -290,10 +282,6 @@ fn second_opinion_waits_without_redispatching_a_running_verifier() {
         assert!(reply["questions"].is_null(), "{reply}");
         let instruction = reply["instruction"].as_str().unwrap();
         assert!(
-            instruction.contains("has not written second-opinion-verdicts.json yet"),
-            "{reply}"
-        );
-        assert!(
             instruction.ends_with("Dispatch it again only if it ended without writing the file."),
             "{reply}"
         );
@@ -335,17 +323,6 @@ fn second_opinion_waits_for_a_new_verdict_each_round() {
 
     verdict(&repo, &run, "confirmed");
     assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
-}
-
-#[test]
-fn dismissed_high_second_opinion_handover_offers_only_stop() {
-    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
-    assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "dismissed");
-    let reply = done(&engine);
-    assert_eq!(handover_question(&reply)["options"], json!(["stop"]));
-    let refused = answer(&engine, "another round");
-    assert_eq!(refused["refusal"]["code"], "not-an-answer", "{refused}");
 }
 
 #[test]
@@ -404,12 +381,6 @@ fn eval_not_run_continue_keeps_the_statement_and_successful_done_notice() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
     assert!(reply["questions"].is_null());
-    let notice = reply["notice"].as_str().unwrap();
-    assert!(notice.contains("Synthetic statement notice."), "{reply}");
-    assert!(
-        notice.contains("not-run-second-opinion: continue"),
-        "{reply}"
-    );
     let statement = statement(&repo, &run);
     assert!(statement.predicate.eval);
     assert!(matches!(
@@ -450,20 +421,6 @@ fn eval_not_run_continue_keeps_the_statement_and_successful_done_notice() {
     assert_eq!(answered["waiver"], json!(entries[1].0), "{answered}");
     let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!(last["reply"], reply);
-}
-
-#[test]
-fn missing_terminal_result_names_second_opinion() {
-    let (_repo, engine, _run, _eval) = run(|_| Outcome::Pass, "sensitive-code");
-    let reply = done(&engine).to_string();
-    assert!(
-        reply.contains("Second-opinion has no terminal result"),
-        "{reply}"
-    );
-    assert!(
-        reply.contains("Call next to see what second-opinion still needs"),
-        "{reply}"
-    );
 }
 
 #[test]

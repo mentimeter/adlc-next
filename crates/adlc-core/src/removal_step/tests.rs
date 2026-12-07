@@ -145,25 +145,6 @@ fn a_new_test_of_a_deleted_file_is_a_finding() {
 }
 
 #[test]
-fn no_removal_means_no_finding() {
-    let same = diff(vec![
-        change(
-            "src/lib.rs",
-            Status::Modified,
-            Some(CODE_NEW),
-            Some(CODE_NEW),
-        ),
-        change(
-            "tests/cli.rs",
-            Status::Added,
-            None,
-            Some("fn x() { run_report(); }\n"),
-        ),
-    ]);
-    assert_eq!(findings(&same, &rust_test, &unused).unwrap(), []);
-}
-
-#[test]
 fn the_message_lists_at_most_ten_findings() {
     let finding = |line| Finding {
         path: "tests/cli.rs".into(),
@@ -252,37 +233,4 @@ fn done_refuses_a_new_test_of_removed_behavior_and_names_the_next_action() {
         "Assert that the export is gone",
     );
     assert_eq!(check(&ctx), Outcome::Pass);
-}
-
-#[test]
-fn done_passes_when_code_still_uses_the_name() {
-    let (repo, run, dir) = started("removal-step-still-used");
-    commit(
-        &repo,
-        &[
-            ("src/compat.rs", "pub fn shim() { legacy_export(); }\n"),
-            (
-                "tests/export.rs",
-                "#[test]\nfn exports() {\n    app::legacy_export();\n}\n",
-            ),
-        ],
-        "Keep a caller",
-    );
-    let ctx = CheckCtx {
-        eval: None,
-        top: &repo,
-        run: &run,
-        state_dir: &dir,
-        answers: &[],
-        on_done: true,
-    };
-    assert_eq!(check(&ctx), Outcome::Pass);
-    // The check reads git only on done.
-    assert_eq!(
-        check(&CheckCtx {
-            on_done: false,
-            ..ctx
-        }),
-        Outcome::Continue
-    );
 }

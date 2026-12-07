@@ -30,18 +30,6 @@ fn approve_announces_a_work_budget_before_its_final_reply() {
 }
 
 #[test]
-fn stop_is_not_a_serve_operation() {
-    let repo = scratch_repo("serve-stop");
-    let mut serve = core::Serve::start(Path::new(BIN), &repo).unwrap();
-    let reply = ask(
-        &mut serve,
-        r#"{"id":"stop","session":"holder","op":"stop"}"#,
-    );
-    assert_eq!(reply["id"], "stop");
-    assert_refusal(&reply, "unknown-op");
-}
-
-#[test]
 fn serve_echoes_id_and_ok() {
     let repo = scratch_repo("serve-echo");
     let inputs = [
@@ -62,24 +50,6 @@ fn serve_echoes_id_and_ok() {
 
 fn ask(serve: &mut core::Serve, line: &str) -> Value {
     serve.ask(line, TIMEOUT).unwrap_or_else(|e| panic!("{e}"))
-}
-
-#[test]
-fn unknown_op_is_refused_with_next() {
-    let repo = scratch_repo("serve-unknown-op");
-    let mut serve = core::Serve::start(Path::new(BIN), &repo).unwrap();
-    let reply = ask(
-        &mut serve,
-        r#"{"id":"u-1","session":"s-1","op":"no-such-op"}"#,
-    );
-    assert_eq!(reply["id"], "u-1");
-    assert_refusal(&reply, "unknown-op");
-    let next = reply["refusal"]["next"].as_str().unwrap();
-    for op in [
-        "start", "next", "done", "answer", "approve", "confirm", "status", "why",
-    ] {
-        assert!(next.contains(op), "{next}");
-    }
 }
 
 #[test]

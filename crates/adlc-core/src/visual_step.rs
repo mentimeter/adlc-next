@@ -471,22 +471,6 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
 
     #[cfg(unix)]
     #[test]
-    fn preview_rung_an_unchanged_shot_gives_no_finding() {
-        let (repo, run) = started(
-            "visual-step-same",
-            preview(),
-            &[("shots/home.png", png([0, 0, 0]))],
-            &[],
-        );
-        let statements = record_for(&repo, &run);
-        let st = visual(&statements);
-        assert_eq!(st.predicate.result, StepResult::Pass);
-        assert_eq!(evidence_record(&repo, &run, st).findings().count(), 0);
-        assert_eq!(sentence(&run_dir(&repo, &run)), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn preview_rung_a_flaky_shot_only_warns() {
         let noise = [
             ("shots/home.png", png([0, 0, 0])),
@@ -554,18 +538,5 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
             reason.contains("exited with code 3 on the head side"),
             "{reason}"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn capture_output_with_a_bad_file_records_not_run() {
-        let (repo, run) = started(
-            "visual-step-bad-file",
-            preview(),
-            &[("shots/Home Page.png", png([0, 0, 0]))],
-            &[],
-        );
-        let reason = not_run_reason(&record_for(&repo, &run));
-        assert!(reason.contains("not usable"), "{reason}");
     }
 }

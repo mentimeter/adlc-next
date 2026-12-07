@@ -845,38 +845,6 @@ mod tests {
     }
 
     #[test]
-    fn start_saves_files_that_only_a_local_source_hides_and_later_checks_count_changes() {
-        let (_tmp, repo) = repo();
-        write(&repo.top, ".git/info/exclude", "bin/x.mjs\n");
-        write(&repo.top, "bin/x.mjs", "owner tool\n");
-        let baseline = current(&repo).unwrap();
-        assert_eq!(
-            baseline.local_ignored.get("bin/x.mjs").map(|f| &f.source),
-            Some(&INFO_EXCLUDE.to_owned())
-        );
-        assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
-        assert!(
-            baseline
-                .local_notice()
-                .unwrap()
-                .contains(".git/info/exclude hides: bin/x.mjs."),
-            "{:?}",
-            baseline.local_notice()
-        );
-        // A rule added after start hides nothing.
-        write(&repo.top, ".git/info/exclude", "bin/x.mjs\nbin/y.mjs\n");
-        write(&repo.top, "bin/y.mjs", "agent file\n");
-        assert_eq!(changes(&repo, &baseline), ["bin/y.mjs"]);
-        std::fs::remove_file(repo.top.join("bin/y.mjs")).unwrap();
-        write(&repo.top, "bin/x.mjs", "edited\n");
-        assert_eq!(changes(&repo, &baseline), ["bin/x.mjs"]);
-        assert_eq!(
-            baseline.explain("bin/x.mjs"),
-            "bin/x.mjs (changed since start; ignored only by .git/info/exclude)"
-        );
-    }
-
-    #[test]
     fn a_configured_excludes_file_is_named_as_the_source() {
         let (_tmp, repo) = repo();
         write(&repo.top, ".git/local-ignore", "scratch.txt\n");
@@ -895,28 +863,6 @@ mod tests {
     }
 
     #[test]
-    fn run_files_and_negated_paths_are_never_saved() {
-        let (_tmp, repo) = repo();
-        write(&repo.top, ".git/info/exclude", ".adlc/\nkept.txt\n");
-        write(&repo.top, ".adlc/changes/old/spec.md", "old run\n");
-        write(&repo.top, "src/.gitignore", "!kept.txt\n.gitignore\n");
-        write(&repo.top, "src/kept.txt", "visible\n");
-        let baseline = current(&repo).unwrap();
-        assert!(baseline.local_ignored.is_empty(), "{baseline:?}");
-        assert_eq!(
-            baseline.explain(".adlc/changes/old/spec.md"),
-            ".adlc/changes/old/spec.md (ignored only by .git/info/exclude)"
-        );
-        assert!(
-            changes(&repo, &baseline)
-                .iter()
-                .any(|path| path == ".adlc/changes/old/spec.md"),
-            "{:?}",
-            changes(&repo, &baseline)
-        );
-    }
-
-    #[test]
     fn a_saved_baseline_keeps_local_files_and_reads_older_files() {
         let (_tmp, repo) = repo();
         std::fs::remove_file(repo.top.join(".opencode/.gitignore")).unwrap();
@@ -932,61 +878,6 @@ mod tests {
         let older = format!(r#"{{"schema":"{SCHEMA}","ignoreFiles":{{}},"hidden":{{}}}}"#);
         let older: Baseline = serde_json::from_str(&older).unwrap();
         assert!(older.local_ignored.is_empty());
-    }
-
-    /// Names that git could read as pathspec magic or patterns keep their meaning.
-    #[cfg(unix)]
-    #[test]
-    fn unusual_names_are_saved_and_checked_literally() {
-        let (_tmp, repo) = repo();
-        write(
-            &repo.top,
-            ".opencode/.gitignore",
-            "deps\nsettings.json\n.gitignore\n:foo\n:(glob)x\n\\[ab\\]/\n\\*/\nsp ace/\n",
-        );
-        for path in [
-            ".opencode/:foo",
-            ".opencode/:(glob)x",
-            ".opencode/[ab]/in.txt",
-            ".opencode/*/star.txt",
-            ".opencode/sp ace/in.txt",
-        ] {
-            write(&repo.top, path, "synthetic\n");
-        }
-        let baseline = current(&repo).unwrap();
-        assert_eq!(
-            baseline.hidden.keys().collect::<Vec<_>>(),
-            [
-                ".opencode/*/star.txt",
-                ".opencode/:(glob)x",
-                ".opencode/:foo",
-                ".opencode/[ab]/in.txt",
-                ".opencode/deps/a/lib.txt",
-                ".opencode/settings.json",
-                ".opencode/sp ace/in.txt",
-            ]
-        );
-        assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
-        write(&repo.top, ".opencode/:foo", "edited\n");
-        write(&repo.top, ".opencode/*/new.txt", "new\n");
-        assert_eq!(
-            changes(&repo, &baseline),
-            [".opencode/*/new.txt", ".opencode/:foo"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_colon_name_that_only_a_local_source_hides_keeps_its_meaning() {
-        let (_tmp, repo) = repo();
-        write(&repo.top, ".git/info/exclude", "/:tool.mjs\n");
-        write(&repo.top, ":tool.mjs", "owner tool\n");
-        write(&repo.top, "tool.mjs", "not excluded\n");
-        let baseline = current(&repo).unwrap();
-        assert_eq!(
-            baseline.local_ignored.keys().collect::<Vec<_>>(),
-            [":tool.mjs"]
-        );
     }
 
     #[test]

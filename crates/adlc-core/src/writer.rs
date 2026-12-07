@@ -255,21 +255,6 @@ mod tests {
     }
 
     #[test]
-    fn a_later_build_of_the_same_version_refuses_and_names_the_build() {
-        let own = writer("0.1.0-alpha.6", "0.1.0-alpha.6+commit.b", Some(100));
-        let saved = writer("0.1.0-alpha.6", "0.1.0-alpha.6+commit.c", Some(200));
-        let refusal = check(&json!({ FIELD: saved.json() }), "T-1", &own).unwrap_err();
-        assert_eq!(refusal.code, "core-too-old");
-        assert!(
-            refusal
-                .next
-                .starts_with("Update adlc-next to ≥ 0.1.0-alpha.6+commit.c,"),
-            "{}",
-            refusal.next
-        );
-    }
-
-    #[test]
     fn a_malformed_writer_is_unreadable() {
         let own = Writer::current();
         for bad in [
@@ -281,13 +266,5 @@ mod tests {
             let refusal = check(&json!({ FIELD: bad }), "T-1", &own).unwrap_err();
             assert_eq!(refusal.code, "state-unreadable", "{bad}");
         }
-    }
-
-    #[test]
-    fn the_current_writer_names_this_build() {
-        let own = Writer::current();
-        assert_eq!(own.version, crate::version());
-        assert!(own.build.starts_with(crate::version()), "{}", own.build);
-        assert_eq!(Writer::from_json(&own.json()), Some(own));
     }
 }

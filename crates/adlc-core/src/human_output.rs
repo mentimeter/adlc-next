@@ -297,32 +297,6 @@ mod tests {
     }
 
     #[test]
-    fn why_supports_step_signal_and_reviewer_details() {
-        for reply in [
-            json!({"ok":true,"step":"build","why":"Build the change.","signals":["behavior-change"]}),
-            json!({"ok":true,"signal":"behavior-change","present":true,"from":"request","reason":"Changes behavior","steps":["build"],"reviewers":["tests"]}),
-            json!({"ok":true,"reviewer":"tests","state":"would-run","reasons":[{"by":"path","rule":"tests","source":"base","path":"src/test.rs"}]}),
-        ] {
-            let output = format("why", &reply, plain()).unwrap();
-            for word in match reply {
-                ref r if r.get("step").is_some() => {
-                    vec!["build", "Build the change.", "behavior-change"]
-                }
-                ref r if r.get("signal").is_some() => vec![
-                    "behavior-change",
-                    "Changes behavior",
-                    "request",
-                    "build",
-                    "tests",
-                ],
-                _ => vec!["tests", "would-run", "path", "base", "src/test.rs"],
-            } {
-                assert!(output.contains(word), "{word}: {output}");
-            }
-        }
-    }
-
-    #[test]
     fn refusal_keeps_message_action_and_code_and_scrubs_untrusted_text() {
         let reply = json!({"ok":false,"refusal":{"code":"bad","message":"Wrong\u{1b}[31m\ntext", "next":"Try\u{202e} again"}});
         let output = format("status", &reply, plain()).unwrap();

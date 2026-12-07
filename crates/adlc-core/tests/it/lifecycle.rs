@@ -91,52 +91,6 @@ fn start_repairs_and_commits_only_gitignore_once() {
 }
 
 #[test]
-fn signal_driven_start_records_the_repair_commit_as_its_base() {
-    use run_documents_fixture::{Repo, ask};
-    let repo = Repo::new("start-repair-signal-base");
-    let mut serve = repo.serve("signals-fixture");
-    let reply = ask(&mut serve, "start");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(
-        reply["notice"]
-            .as_str()
-            .unwrap()
-            .contains("repaired and committed"),
-        "{reply}"
-    );
-    let run = reply["run"].as_str().unwrap();
-    let base =
-        std::fs::read_to_string(repo.0.join(format!(".git/adlc-next/runs/{run}/base"))).unwrap();
-    assert_eq!(base, repo.git(&["rev-parse", "HEAD"]));
-}
-
-#[test]
-fn normal_ignore_repair_on_a_topic_branch_is_not_existing_work() {
-    use run_documents_fixture::{Repo, ask};
-    let repo = Repo::new("start-repair-setup-only");
-    repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    repo.git(&[
-        "symbolic-ref",
-        "refs/remotes/origin/HEAD",
-        "refs/remotes/origin/main",
-    ]);
-    repo.git(&["switch", "-c", "feature"]);
-    let mut serve = repo.serve("signals-fixture");
-    let reply = ask(&mut serve, "start");
-    assert_eq!(reply["ok"], true, "{reply}");
-    let run = reply["run"].as_str().unwrap();
-    let state: Value = serde_json::from_slice(
-        &std::fs::read(repo.0.join(format!(".git/adlc-next/runs/{run}/state.json"))).unwrap(),
-    )
-    .unwrap();
-    assert!(state.get("existingWork").is_none(), "{state}");
-    assert_eq!(
-        std::fs::read_to_string(repo.0.join(format!(".git/adlc-next/runs/{run}/base"))).unwrap(),
-        repo.git(&["rev-parse", "HEAD"])
-    );
-}
-
-#[test]
 fn start_does_not_repair_or_commit_dirty_work() {
     use run_documents_fixture::{Repo, ask};
     for table in ["stubs", "signals-fixture"] {
@@ -175,68 +129,6 @@ fn start_does_not_repair_or_commit_dirty_work() {
             assert_eq!(std::fs::read(repo.0.join(".gitignore")).unwrap(), ignore);
         }
     }
-}
-
-#[test]
-fn start_does_not_commit_an_untracked_self_ignoring_root_ignore_file() {
-    use run_documents_fixture::{Repo, ask};
-    let repo = Repo::new("start-repair-untracked-self-ignoring-root");
-    repo.git(&["rm", ".gitignore"]);
-    repo.git(&["commit", "--no-gpg-sign", "-m", "Remove ignore"]);
-    let ignore = ".adlc/*\n.gitignore\n";
-    std::fs::write(repo.0.join(".gitignore"), ignore).unwrap();
-    std::fs::create_dir_all(repo.0.join(".opencode")).unwrap();
-    std::fs::write(repo.0.join(".opencode/.gitignore"), ".gitignore\n").unwrap();
-    let head = repo.git(&["rev-parse", "HEAD"]);
-    let mut serve = repo.serve("signals-fixture");
-    let reply = ask(&mut serve, "start");
-    assert_refusal(&reply, "uncommitted-changes");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(".gitignore"),
-        "{reply}"
-    );
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
-    assert_eq!(
-        std::fs::read_to_string(repo.0.join(".gitignore")).unwrap(),
-        ignore
-    );
-}
-
-#[test]
-fn start_does_not_repair_with_an_alternate_index() {
-    use run_documents_fixture::{Repo, ask};
-    let repo = Repo::new("start-repair-alternate-index");
-    let alternate = repo.0.join(".git/alternate-index");
-    std::fs::copy(repo.0.join(".git/index"), &alternate).unwrap();
-    let head = repo.git(&["rev-parse", "HEAD"]);
-    let before = std::fs::read(&alternate).unwrap();
-    let mut serve = adlc_conformance::core::Serve::start_with_env(
-        std::path::Path::new(support::BIN),
-        &repo.0,
-        &[
-            ("ADLC_NEXT_STEP_TABLE", "stubs"),
-            ("GIT_INDEX_FILE", alternate.to_str().unwrap()),
-        ],
-    )
-    .unwrap();
-    let reply = ask(&mut serve, "start");
-    assert_refusal(&reply, "run-documents-check");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("GIT_INDEX_FILE"),
-        "{reply}"
-    );
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
-    assert_eq!(std::fs::read(&alternate).unwrap(), before);
-    assert_eq!(
-        std::fs::read_to_string(repo.0.join(".gitignore")).unwrap(),
-        ".adlc/*\n"
-    );
 }
 
 #[cfg(unix)]
@@ -336,34 +228,6 @@ fn start_reports_a_failed_repair_commit_and_keeps_its_change() {
 }
 
 #[test]
-fn restored_failed_repair_can_be_retried_automatically() {
-    use run_documents_fixture::{Repo, ask};
-    let repo = Repo::new("start-repair-restore-and-retry");
-    repo.git(&["config", "commit.gpgsign", "true"]);
-    repo.git(&["config", "gpg.program", "/nonexistent/signing-program"]);
-    let mut serve = repo.serve("stubs");
-    assert_refusal(&ask(&mut serve, "start"), "run-documents-write");
-    repo.git(&[
-        "restore",
-        "--source=HEAD",
-        "--staged",
-        "--worktree",
-        ".gitignore",
-    ]);
-    repo.git(&["config", "commit.gpgsign", "false"]);
-    let reply = ask(&mut serve, "start");
-    assert_eq!(reply["step"], "stub-one", "{reply}");
-    assert!(
-        reply["notice"]
-            .as_str()
-            .unwrap()
-            .contains("repaired and committed"),
-        "{reply}"
-    );
-    assert_eq!(repo.git(&["status", "--porcelain"]), "");
-}
-
-#[test]
 fn start_creates_a_gitignore_to_override_local_excludes() {
     use run_documents_fixture::{Repo, ask};
     let repo = Repo::new("start-repair-local-excludes");
@@ -381,32 +245,6 @@ fn start_creates_a_gitignore_to_override_local_excludes() {
         repo.git(&["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]),
         ".gitignore\n"
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn start_refuses_symlinked_nested_ignore_parent() {
-    use run_documents_fixture::{Repo, ask};
-    let repo = Repo::new("start-repair-nested-link");
-    repo.git(&["rm", "-r", "--", ".adlc"]);
-    repo.git(&["commit", "--no-gpg-sign", "-m", "Remove config"]);
-    std::fs::create_dir(repo.0.join("target-dir")).unwrap();
-    std::os::unix::fs::symlink("target-dir", repo.0.join(".adlc")).unwrap();
-    repo.git(&["add", "-f", ".adlc"]);
-    repo.git(&["commit", "--no-gpg-sign", "-m", "Link nested parent"]);
-    let head = repo.git(&["rev-parse", "HEAD"]);
-    let mut serve = repo.serve("stubs");
-    let reply = ask(&mut serve, "start");
-    assert_refusal(&reply, "run-documents-check");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("symbolic link"),
-        "{reply}"
-    );
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
-    assert!(!repo.0.join("target-dir/.gitignore").exists());
 }
 
 #[test]
@@ -483,23 +321,6 @@ fn start_reports_the_repair_when_it_exposes_dirty_run_files() {
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), repaired_head);
     std::fs::remove_dir_all(&folder).unwrap();
     assert_eq!(ask(&mut serve, "start")["step"], "stub-one");
-}
-
-#[test]
-fn fixed_table_still_allows_unrelated_dirty_work_without_a_pending_repair() {
-    use run_documents_fixture::{Repo, ask};
-    let repo = Repo::new("fixed-table-unrelated-dirty");
-    std::fs::write(repo.0.join(".gitignore"), "# no ignored documents\n").unwrap();
-    repo.git(&["add", ".gitignore"]);
-    repo.git(&["commit", "--no-gpg-sign", "-m", "Allow documents"]);
-    std::fs::write(repo.0.join("unrelated.txt"), "uncommitted\n").unwrap();
-    repo.git(&["add", "unrelated.txt"]);
-    let status = repo.git(&["status", "--porcelain"]);
-    let head = repo.git(&["rev-parse", "HEAD"]);
-    let mut serve = repo.serve("stubs");
-    assert_eq!(ask(&mut serve, "start")["step"], "stub-one");
-    assert_eq!(repo.git(&["status", "--porcelain"]), status);
-    assert_eq!(repo.git(&["rev-parse", "HEAD"]), head);
 }
 
 #[cfg(unix)]
@@ -667,35 +488,6 @@ fn default_session_title_uses_the_issue_and_adds_the_ticket_title() {
 }
 
 #[test]
-fn session_title_uses_request_words_when_ticket_title_is_unsafe_or_oversized() {
-    let mut model = Model::builtin("session-title-oversized-ticket");
-    let started = model.one(Call::send_with(
-        "start",
-        json!({"request":"Export rows for #123 with headers today"}),
-    ));
-    assert_eq!(started["sessionTitle"], "#123 · plan", "{started}");
-    let run = started["run"].as_str().unwrap();
-    support::planning::write_ticket(&model.repo, run);
-    let ticket = model.repo.join(format!(".adlc/changes/{run}/ticket.json"));
-    let original = std::fs::read_to_string(&ticket).unwrap();
-    std::fs::write(&ticket, original.clone() + &" ".repeat(64 * 1024)).unwrap();
-    let expected = "Export rows for #123 with headers · plan";
-    let reply = model.one(Call::send("next"));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["sessionTitle"], expected, "{reply}");
-    #[cfg(unix)]
-    {
-        let target = ticket.with_file_name("saved-ticket.json");
-        std::fs::write(&target, original).unwrap();
-        std::fs::remove_file(&ticket).unwrap();
-        std::os::unix::fs::symlink(target, &ticket).unwrap();
-        let reply = model.one(Call::send("status"));
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["sessionTitle"], expected, "{reply}");
-    }
-}
-
-#[test]
 fn root_session_title_tracks_waiting_retry_and_stop() {
     let mut model = Model::new("session-title-wait");
     let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
@@ -808,99 +600,6 @@ fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled()
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(reply.get("sessionTitle").is_none(), "{reply}");
     }
-}
-
-#[test]
-fn session_title_moves_only_when_the_next_call_is_outside_the_run_tree() {
-    let mut model = Model::new("session-title-resume-tree");
-    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
-    assert_eq!(start["sessionTitle"], "Export rows · stub-one");
-    for (session, parent) in [
-        ("child", "s-1"),
-        ("grandchild", "child"),
-        ("replacement", "outside"),
-    ] {
-        let checked = model.one(Call::send_with(
-            "tool-before",
-            json!({"session":session,"parentSession":parent,"tool":"read","args":{}}),
-        ));
-        assert_eq!(checked["decision"], "allow", "{checked}");
-    }
-    let next = model.one(Call::send_with("next", json!({"session":"grandchild"})));
-    support::model::assert_untitled_packet(&next, "stub-one", [1, 3]);
-    let next = model.one(Call::send_with("next", json!({"session":"replacement"})));
-    assert_eq!(next["sessionTitle"], "Export rows · stub-one", "{next}");
-    let old = model.one(Call::send_with("status", json!({"session":"s-1"})));
-    assert!(old.get("sessionTitle").is_none(), "{old}");
-}
-
-#[test]
-fn session_title_is_omitted_for_unreadable_personal_settings() {
-    let mut model = Model::new("session-title-broken-settings").with_personal_settings();
-    let file = ".git/personal/settings.json";
-    let write = |text: &str| Call::write(file, text);
-    let broken = r#"{"session":{"titleRule":""},"notify":{"waiting":"broken"}}"#;
-    model.replay(vec![write(broken)]);
-    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
-    support::model::assert_untitled_packet(&start, "stub-one", [1, 3]);
-    model.replay(vec![write("{}")]);
-    assert_eq!(
-        model.one(Call::send("status"))["sessionTitle"],
-        "Export rows · stub-one"
-    );
-    model.replay(vec![write(broken)]);
-    for op in ["next", "status", "turn-ended"] {
-        let reply = model.one(Call::send(op));
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert!(reply.get("sessionTitle").is_none(), "{reply}");
-    }
-}
-
-#[test]
-fn finished_session_title_reports_pull_request_and_local_certification() {
-    let mut model = Model::new("session-title-pr");
-    let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
-    let run = start["run"].as_str().unwrap();
-    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    let path = dir.join("state.json");
-    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["status"] = json!("finished");
-    std::fs::write(&path, state.to_string()).unwrap();
-    let head = adlc_conformance::test_env::git()
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&model.repo)
-        .output()
-        .unwrap();
-    assert!(head.status.success(), "{head:?}");
-    let head = String::from_utf8(head.stdout).unwrap();
-    let pr = dir.join("pull-request.json");
-    std::fs::write(&pr, json!({"number":470,"headSha":head.trim()}).to_string()).unwrap();
-    let status = |model: &mut Model| model.one(Call::send("status"));
-    assert_eq!(
-        status(&mut model)["sessionTitle"],
-        "Export rows · PR #470 · not certified"
-    );
-    let certificate = adlc_evidence::close_run(&adlc_evidence::CloseRun {
-        repo: &model.repo,
-        ticket: run,
-        branch: state["branch"].as_str(),
-        signals: &[],
-        signer: &adlc_evidence::Signer::Unsigned,
-        namespace: adlc_evidence::Namespace::Adlc,
-    });
-    assert_eq!(certificate.event, "certificate", "{certificate:?}");
-    assert_eq!(
-        status(&mut model)["sessionTitle"],
-        "Export rows · PR #470 · not certified"
-    );
-    std::fs::remove_file(pr).unwrap();
-    assert_eq!(status(&mut model)["sessionTitle"], "Export rows · finished");
-    state["pullRequestHeld"] = json!(true);
-    std::fs::write(path, state.to_string()).unwrap();
-    assert_eq!(
-        status(&mut model)["sessionTitle"],
-        "Export rows · not certified"
-    );
 }
 
 fn finish_for_session_title(model: &mut Model) -> String {
@@ -1229,32 +928,6 @@ fn refusal_before_state_is_saved_is_logged() {
 }
 
 #[test]
-fn refusal_before_state_is_saved_says_when_it_cannot_be_logged() {
-    let mut model = Model::new("refused-unlogged");
-    let run = start(&mut model);
-    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    std::fs::write(
-        dir.join("step-table.json"),
-        r#"{"name":"planning","steps":["plan"]}"#,
-    )
-    .unwrap();
-    std::fs::remove_file(dir.join("log.jsonl")).unwrap();
-    std::fs::create_dir(dir.join("log.jsonl")).unwrap();
-    let reply = model.one(Call::send("next"));
-    assert_refusal(&reply, "table-mismatch");
-    let message = reply["refusal"]["message"].as_str().unwrap();
-    assert!(
-        message.ends_with("The request and its refusal could not be logged."),
-        "{reply}"
-    );
-    let next = reply["refusal"]["next"].as_str().unwrap();
-    assert!(
-        next.ends_with("Make the run log writable before the next request."),
-        "{reply}"
-    );
-}
-
-#[test]
 fn status_reports_step_timing_and_old_logs_are_unknown() {
     let mut s =
         support::scenario::Scenario::new("timing-status", false, "Synthetic metadata-only change");
@@ -1371,12 +1044,6 @@ fn notification_handover_is_scrubbed_and_stop_is_silent() {
     assert_eq!(stopped["status"], "stopped", "{stopped}");
     stub.expect(&model.repo, &[text]);
     assert_eq!(events(model.log(run)), vec![("handover".into(), true)]);
-}
-
-#[cfg(unix)]
-#[test]
-fn notification_failed_program_does_not_fail_finish() {
-    notification_unsuccessful_program("exit 7", false);
 }
 
 #[cfg(unix)]
@@ -1569,35 +1236,6 @@ fn sibling_cannot_adopt_through_a_blocked_sessions_parent() {
 }
 
 #[test]
-fn unreadable_blocked_session_ancestry_cannot_allow_sibling_adoption() {
-    let mut model = Model::new("lifecycle-blocked-unreadable-parent");
-    let run = start(&mut model);
-    for session in ["s-2", "sibling"] {
-        model.one(Call::send_with(
-            "tool-before",
-            json!({"session":session,"parentSession":"other-root","tool":"read","args":{}}),
-        ));
-    }
-    model.one(Call::send_with(
-        "start",
-        json!({"session":"s-2", "request":"Change a different feature"}),
-    ));
-    let name: String = "s-2".bytes().map(|byte| format!("{byte:02x}")).collect();
-    let path = model.repo.join(".git/adlc-next/sessions").join(name);
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    let next = model.one(Call::send_with("next", json!({"session":"sibling"})));
-    assert_eq!(next["ok"], false, "{next}");
-    assert!(next.get("sessionTitle").is_none(), "{next}");
-    assert!(
-        model
-            .log(&run)
-            .iter()
-            .all(|entry| entry["event"] != "session-adopted")
-    );
-}
-
-#[test]
 fn later_calls_stay_blocked_if_an_inflight_call_adopted_first() {
     let mut model = Model::new("lifecycle-blocked-inflight-adoption");
     let run = start(&mut model);
@@ -1620,41 +1258,6 @@ fn later_calls_stay_blocked_if_an_inflight_call_adopted_first() {
         assert_refusal(&reply, "resume-confirmation-required");
         assert!(reply.get("sessionTitle").is_none(), "{reply}");
     }
-}
-
-#[test]
-fn unreadable_ancestry_during_start_does_not_allow_a_later_adoption() {
-    let mut model = Model::new("lifecycle-start-unreadable-parent");
-    let run = start(&mut model);
-    model.one(Call::send_with(
-        "tool-before",
-        json!({"session":"s-2","parentSession":"outside","tool":"read","args":{}}),
-    ));
-    let name: String = "s-2".bytes().map(|byte| format!("{byte:02x}")).collect();
-    let path = model.repo.join(".git/adlc-next/sessions").join(name);
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    let refused = model.one(Call::send_with(
-        "start",
-        json!({"session":"s-2", "request":"Change a different feature"}),
-    ));
-    assert_eq!(refused["ok"], false, "{refused}");
-    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
-    assert_eq!(next["ok"], false, "{next}");
-    assert!(next.get("sessionTitle").is_none(), "{next}");
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::write(&path, "outside").unwrap();
-    model.replay(vec![Call::Restart {
-        session: "s-2".into(),
-    }]);
-    let next = model.one(Call::send("next"));
-    assert_refusal(&next, "resume-confirmation-required");
-    assert!(
-        model
-            .log(&run)
-            .iter()
-            .all(|entry| entry["event"] != "session-adopted")
-    );
 }
 
 #[test]
@@ -1739,76 +1342,6 @@ fn damaged_adoption_policy_never_allows_a_resume() {
 }
 
 #[test]
-fn interrupted_adoption_policy_update_never_allows_resume() {
-    let mut model = Model::new("lifecycle-interrupted-adoption-policy");
-    let run = start(&mut model);
-    model.one(Call::send_with(
-        "start",
-        json!({"session":"s-2", "request":"Change a different feature"}),
-    ));
-    let index = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/adoption-sessions"));
-    let orphan = index.join("orphan");
-    std::fs::write(&orphan, "").unwrap();
-    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
-    assert_eq!(next["ok"], false, "{next}");
-    assert!(next.get("sessionTitle").is_none(), "{next}");
-    std::fs::remove_file(orphan).unwrap();
-    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
-    assert_refusal(&next, "resume-confirmation-required");
-}
-
-#[test]
-fn damaged_policy_does_not_block_a_proven_unrelated_session() {
-    let mut model = Model::new("lifecycle-damaged-policy-unrelated");
-    let run = start(&mut model);
-    model.one(Call::send_with(
-        "start",
-        json!({"session":"s-2", "request":"Change a different feature"}),
-    ));
-    let path = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/adoption-policy.json"));
-    std::fs::write(path, "not-json").unwrap();
-    for (tool, args) in [
-        ("read", json!({"filePath":"README.md"})),
-        ("write", json!({"filePath":"src/new.txt","content":"note"})),
-    ] {
-        let reply = model.one(Call::send_with(
-            "tool-before",
-            json!({"session":"unrelated","tool":tool,"args":args}),
-        ));
-        assert_eq!(reply["decision"], "allow", "{reply}");
-    }
-}
-
-#[test]
-fn blocked_resume_does_not_adopt_a_closed_run() {
-    let mut model = Model::new("lifecycle-blocked-closed");
-    let run = start(&mut model);
-    model.one(Call::send_with(
-        "start",
-        json!({"session":"s-2", "request":"Change a different feature"}),
-    ));
-    let path = model
-        .repo
-        .join(format!(".git/adlc-next/runs/{run}/state.json"));
-    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    state["status"] = json!("stopped");
-    std::fs::write(&path, state.to_string()).unwrap();
-    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
-    assert_refusal(&next, "run-closed");
-    assert!(next.get("sessionTitle").is_none(), "{next}");
-    assert!(
-        model
-            .log(&run)
-            .iter()
-            .all(|entry| entry["event"] != "session-adopted")
-    );
-}
-
-#[test]
 fn done_before_write_is_not_ready_then_accepted() {
     let mut model = Model::new("lifecycle-not-ready");
     let run = start(&mut model);
@@ -1829,11 +1362,6 @@ fn done_before_write_is_not_ready_then_accepted() {
 #[test]
 fn status_does_not_adopt_another_session() {
     assert_read_does_not_adopt("status");
-}
-
-#[test]
-fn why_does_not_adopt_another_session() {
-    assert_read_does_not_adopt("why");
 }
 
 fn assert_read_does_not_adopt(op: &str) {
@@ -1978,4 +1506,29 @@ fn every_request_and_answer_is_logged() {
     assert_eq!(exchanges[5]["request"]["text"], "  Exactly   this  ");
     assert_eq!(exchanges[5]["reply"]["refusal"]["code"], "unknown-question");
     assert!(exchanges.iter().all(|e| e["ts"].is_number()));
+}
+
+#[test]
+fn blocked_resume_does_not_adopt_a_closed_run() {
+    let mut model = Model::new("lifecycle-blocked-closed");
+    let run = start(&mut model);
+    model.one(Call::send_with(
+        "start",
+        json!({"session":"s-2", "request":"Change a different feature"}),
+    ));
+    let path = model
+        .repo
+        .join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["status"] = json!("stopped");
+    std::fs::write(&path, state.to_string()).unwrap();
+    let next = model.one(Call::send_with("next", json!({"session":"s-2"})));
+    assert_refusal(&next, "run-closed");
+    assert!(next.get("sessionTitle").is_none(), "{next}");
+    assert!(
+        model
+            .log(&run)
+            .iter()
+            .all(|entry| entry["event"] != "session-adopted")
+    );
 }

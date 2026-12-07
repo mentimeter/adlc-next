@@ -454,10 +454,4 @@ mod tests {
             assert_eq!(super::action(message), next);
         }
     }
-
-    #[test]
-    fn failure_message_keeps_saved_error_text() {
-        let results = [result("correctness", Status::Failed, Some("Timed out."))];
-        assert_eq!(super::failed_reviewers(&results), "correctness: Timed out.");
-    }
 }

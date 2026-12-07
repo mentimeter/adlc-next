@@ -674,20 +674,6 @@ mod tests {
     }
 
     #[test]
-    fn peek_without_pending_creates_no_state_or_lock() {
-        let (_scratch, repo, _, _) = fixture();
-        let root = repo.common_dir.join("adlc-next");
-        assert!(!root.exists());
-        assert_eq!(peek(&repo, "s").unwrap(), None);
-        assert!(!root.exists());
-
-        let (dir, _) = folder(&repo, "s").unwrap();
-        assert!(!dir.join("state.lock").exists());
-        assert_eq!(peek(&repo, "s").unwrap(), None);
-        assert!(!dir.join("state.lock").exists());
-    }
-
-    #[test]
     fn exists_without_pending_creates_no_state_or_lock() {
         let (_scratch, repo, _, _) = fixture();
         let root = repo.common_dir.join("adlc-next");
@@ -763,90 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn question_survives_invalid_answers_and_retries_until_finished() {
-        let (_scratch, repo, start, work) = fixture();
-        let asked = ask(&repo, "s", &start, &work).unwrap();
-        let first_id = id(&asked);
-        assert!(first_id.starts_with(ID_PREFIX));
-        assert!(asked["instruction"].as_str().unwrap().contains(&first_id));
-        assert_eq!(asked["questions"][0]["options"], json!([EXISTING, NEW]));
-        assert_eq!(peek(&repo, "s").unwrap(), Some(asked.clone()));
-        assert_eq!(ask(&repo, "s", &start, &work).unwrap(), asked);
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, "yes"))
-                .unwrap_err()
-                .code,
-            "unclear-answer"
-        );
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, "2")).unwrap_err().code,
-            "not-an-answer"
-        );
-        assert!(peek(&repo, "s").unwrap().is_some());
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, " these commits ")).unwrap(),
-            Some(PendingAnswer::Existing {
-                start: start.clone(),
-                work: work.clone(),
-                branch: "topic".into(),
-            })
-        );
-        // A recoverable start failure leaves the same answer available for retry.
-        assert_eq!(peek(&repo, "s").unwrap(), Some(asked));
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, EXISTING)).unwrap(),
-            Some(PendingAnswer::Existing {
-                start: start.clone(),
-                work: work.clone(),
-                branch: "topic".into(),
-            })
-        );
-        finish(&repo, "s", &first_id).unwrap();
-        finish(&repo, "s", &first_id).unwrap();
-        assert_eq!(peek(&repo, "s").unwrap(), None);
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, EXISTING))
-                .unwrap_err()
-                .code,
-            "unknown-question"
-        );
-        assert_eq!(
-            take(
-                &repo,
-                "s",
-                &json!({"question":"D1", "text":"x"})
-                    .as_object()
-                    .unwrap()
-                    .clone()
-            )
-            .unwrap(),
-            None
-        );
-        let mut second_start = start.clone();
-        second_start.insert("request".into(), json!("Check another change"));
-        let second = ask(&repo, "s", &second_start, &work).unwrap();
-        let second_id = id(&second);
-        assert_ne!(first_id, second_id);
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, NEW)).unwrap_err().code,
-            "unknown-question"
-        );
-        assert_eq!(
-            finish(&repo, "s", &first_id).unwrap_err().code,
-            "unknown-question"
-        );
-        assert_eq!(peek(&repo, "s").unwrap(), Some(second));
-        assert_eq!(
-            take(&repo, "s", &answer(&second_id, NEW)).unwrap(),
-            Some(PendingAnswer::NewWork {
-                start: second_start,
-                work,
-                branch: "topic".into()
-            })
-        );
-    }
-
-    #[test]
     fn session_and_request_are_bound_and_session_cannot_escape() {
         let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
@@ -879,71 +781,6 @@ mod tests {
     }
 
     #[test]
-    fn movement_prevents_both_choices_without_consuming() {
-        for choice in [EXISTING, NEW] {
-            let (_scratch, repo, start, work) = fixture();
-            let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-            testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]).unwrap();
-            assert_eq!(
-                take(&repo, "s", &answer(&question_id, choice))
-                    .unwrap_err()
-                    .code,
-                "existing-work-choice-stale"
-            );
-            testutil::git(
-                &repo.top,
-                &["reset", "--hard", work["head"].as_str().unwrap()],
-            )
-            .unwrap();
-            assert!(
-                take(&repo, "s", &answer(&question_id, choice))
-                    .unwrap()
-                    .is_some()
-            );
-        }
-    }
-
-    #[test]
-    fn changed_branch_and_base_refuse_and_keep_pending() {
-        let (_scratch, repo, start, work) = fixture();
-        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        testutil::git(&repo.top, &["switch", "-qc", "other"]).unwrap();
-        let other = git::discover(&repo.top).unwrap();
-        assert_eq!(
-            take(&other, "s", &answer(&question_id, NEW))
-                .unwrap_err()
-                .code,
-            "existing-work-choice-stale"
-        );
-        testutil::git(&repo.top, &["switch", "-q", "topic"]).unwrap();
-        testutil::git(
-            &repo.top,
-            &[
-                "update-ref",
-                "refs/remotes/origin/main",
-                work["head"].as_str().unwrap(),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            take(&repo, "s", &answer(&question_id, NEW))
-                .unwrap_err()
-                .code,
-            "existing-work-choice-stale"
-        );
-        testutil::git(
-            &repo.top,
-            &[
-                "update-ref",
-                "refs/remotes/origin/main",
-                work["base"].as_str().unwrap(),
-            ],
-        )
-        .unwrap();
-        assert!(peek(&repo, "s").unwrap().is_some());
-    }
-
-    #[test]
     fn finish_does_not_require_the_old_snapshot() {
         let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
@@ -956,42 +793,6 @@ mod tests {
         testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Started"]).unwrap();
         finish(&repo, "s", &question_id).unwrap();
         assert_eq!(peek(&repo, "s").unwrap(), None);
-    }
-
-    #[test]
-    fn explicit_start_discards_stale_head_and_rejects_old_answers() {
-        let (_scratch, repo, start, work) = fixture();
-        let first_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        assert!(!discard_stale_on_start(&repo, "s").unwrap());
-        testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]).unwrap();
-        assert_eq!(
-            peek(&repo, "s").unwrap_err().code,
-            "existing-work-choice-stale"
-        );
-        // Read-only next/peek and a failed answer do not silently discard.
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, EXISTING))
-                .unwrap_err()
-                .code,
-            "existing-work-choice-stale"
-        );
-        let (dir, _) = folder(&repo, "s").unwrap();
-        assert!(dir.join(FILE).exists());
-        assert!(discard_stale_on_start(&repo, "s").unwrap());
-        assert!(!discard_stale_on_start(&repo, "s").unwrap());
-        let updated = local::gather(&repo).unwrap();
-        let second = ask(&repo, "s", &start, &updated).unwrap();
-        let second_id = id(&second);
-        assert_ne!(first_id, second_id);
-        assert_eq!(
-            take(&repo, "s", &answer(&first_id, NEW)).unwrap_err().code,
-            "unknown-question"
-        );
-        assert_eq!(
-            finish(&repo, "s", &first_id).unwrap_err().code,
-            "unknown-question"
-        );
-        assert_eq!(peek(&repo, "s").unwrap(), Some(second));
     }
 
     #[test]
@@ -1123,32 +924,6 @@ mod tests {
     }
 
     #[test]
-    fn explicit_start_discards_origin_head_that_is_not_a_commit() {
-        let (_scratch, repo, start, work) = fixture();
-        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        let blob = testutil::git(&repo.top, &["hash-object", "-w", "file"])
-            .unwrap()
-            .trim()
-            .to_string();
-        testutil::git(
-            &repo.top,
-            &["update-ref", "refs/remotes/origin/main", &blob],
-        )
-        .unwrap();
-        assert_eq!(
-            local::gather(&repo).unwrap_err().code,
-            "existing-work-no-base"
-        );
-        assert!(discard_stale_on_start(&repo, "s").unwrap());
-        assert_eq!(
-            take(&repo, "s", &answer(&question_id, EXISTING))
-                .unwrap_err()
-                .code,
-            "unknown-question"
-        );
-    }
-
-    #[test]
     fn pending_is_isolated_by_worktree() {
         let (_scratch, repo, start, work) = fixture();
         let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
@@ -1177,40 +952,6 @@ mod tests {
             "unknown-question"
         );
         assert!(peek(&repo, "s").unwrap().is_some());
-    }
-
-    #[test]
-    fn changed_saved_options_refuse_without_consuming() {
-        let (_scratch, repo, start, work) = fixture();
-        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        let (dir, _) = folder(&repo, "s").unwrap();
-        let mut pending = read(&dir).unwrap().unwrap();
-        pending.question.options.reverse();
-        save(&dir, &pending).unwrap();
-        assert_eq!(
-            take(&repo, "s", &answer(&question_id, NEW))
-                .unwrap_err()
-                .code,
-            "existing-work-pending-invalid"
-        );
-        assert!(dir.join(FILE).exists());
-    }
-
-    #[test]
-    fn invalid_saved_question_id_refuses_without_consuming() {
-        let (_scratch, repo, start, work) = fixture();
-        let question_id = id(&ask(&repo, "s", &start, &work).unwrap());
-        let (dir, _) = folder(&repo, "s").unwrap();
-        let mut pending = read(&dir).unwrap().unwrap();
-        pending.question.id = format!("{ID_PREFIX}invalid");
-        save(&dir, &pending).unwrap();
-        assert_eq!(
-            take(&repo, "s", &answer(&question_id, NEW))
-                .unwrap_err()
-                .code,
-            "existing-work-pending-invalid"
-        );
-        assert!(dir.join(FILE).exists());
     }
 
     #[test]

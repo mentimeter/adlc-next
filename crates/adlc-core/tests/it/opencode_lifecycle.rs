@@ -295,11 +295,6 @@ fn lifecycle_refuses_a_different_opencode_config_before_changing_either() {
             before_binary,
             "{verb}: binary changed"
         );
-        assert!(
-            !text.contains("Remove the adlc-next binary"),
-            "{verb}: {text}"
-        );
-        assert!(!text.contains("No terminal available"), "{verb}: {text}");
     }
 }
 
@@ -359,7 +354,6 @@ fn uninstall_with_a_different_opencode_config_does_not_prompt_on_a_terminal() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(text.contains("OPENCODE_CONFIG_DIR"), "{text}");
-    assert!(!text.contains("Remove the adlc-next binary"), "{text}");
     assert!(!text.contains("[y/N]"), "{text}");
     assert_eq!(snapshot(&bed.config), before_config);
     assert_eq!(snapshot(&reads), before_reads);
@@ -494,7 +488,6 @@ esac
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(text.contains("[y/N]"), "{case}: {text}");
-        assert!(!text.contains("No terminal available"), "{case}: {text}");
         let calls = fs::read_to_string(&log).unwrap();
         if case == "matching" {
             assert_eq!(

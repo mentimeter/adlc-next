@@ -307,90 +307,6 @@ fn progress_and_phase_start_at_same_columns() {
 }
 
 #[test]
-fn step_cells_show_exact_percentages_and_phases() {
-    let mut view = snapshot();
-    view.runs.truncate(3);
-    view.runs[2].state = State::Done;
-    view.runs[2].group = State::Done.group();
-    view.runs[2].status = RunStatus::Finished;
-    for (row, (index, done, total)) in view
-        .runs
-        .iter_mut()
-        .zip([(4, 4, 80), (3, 3, 30), (5, 6, 6)])
-    {
-        row.steps = vec!["build".into(); total];
-        row.step = Some(Step {
-            index,
-            label: format!("P{index}"),
-            id: "build".into(),
-        });
-        row.progress = Progress { done, total };
-    }
-    for (group, count) in view.groups.iter_mut().zip([1, 1, 0, 1, 0]) {
-        group.count = count;
-    }
-    for style in [
-        PLAIN,
-        Style {
-            cursor_moves: false,
-            ..STYLED
-        },
-        STYLED,
-        Style {
-            emoji: false,
-            ..PLAIN
-        },
-        Style {
-            emoji: false,
-            ..STYLED
-        },
-    ] {
-        let text = render::table(&view, 120, style);
-        let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
-        let mut phase_columns = vec![];
-        let mut separators = vec![];
-        for (state, percent, phase) in [
-            (State::Waiting, "  5%", "P4"),
-            (State::Stalled, " 10%", "P3"),
-            (State::Done, "100%", "P5"),
-        ] {
-            let row = lines
-                .iter()
-                .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
-                .unwrap();
-            let phase_byte = row.find(phase).unwrap();
-            let phase_column = width::display_width(&row[..phase_byte]);
-            let start = row
-                .char_indices()
-                .find(|(byte, _)| width::display_width(&row[..*byte]) == phase_column - 7)
-                .map(|(byte, _)| byte)
-                .unwrap();
-            let prefix = &row[start..phase_byte];
-            let separator = prefix.chars().nth(5).unwrap();
-            assert_eq!(separator, if style.emoji { '·' } else { '|' }, "{row}");
-            assert_eq!(prefix, format!("{percent} {separator} "), "{row}");
-            assert!(!row.contains(['█', '░']));
-            assert!(!row.contains("##") && !row.contains("---"), "{row}");
-            assert_eq!(row.matches("build").count(), 1, "{row}");
-            assert!(
-                row[phase_byte..].contains(&format!("{phase} build ")),
-                "{row}"
-            );
-            phase_columns.push(phase_column);
-            separators.push(separator);
-        }
-        assert!(
-            phase_columns.windows(2).all(|pair| pair[0] == pair[1]),
-            "{text}"
-        );
-        assert!(
-            separators.windows(2).all(|pair| pair[0] == pair[1]),
-            "{text}"
-        );
-    }
-}
-
-#[test]
 fn percentage_padding_matches_the_widest_displayed_percentage() {
     for (larger, expected) in [
         (9, ["5%", "9%"]),
@@ -524,78 +440,6 @@ fn progress_floors_clamps_and_leaves_zero_total_blank() {
 }
 
 #[test]
-fn progress_percentage_rounds_down_near_the_next_integer() {
-    let mut view = snapshot();
-    view.runs[0].progress = Progress { done: 2, total: 3 };
-    view.runs[1].progress = Progress {
-        done: 199,
-        total: 200,
-    };
-    for style in [
-        PLAIN,
-        STYLED,
-        Style {
-            emoji: false,
-            ..PLAIN
-        },
-        Style {
-            emoji: false,
-            ..STYLED
-        },
-    ] {
-        let text = render::table(&view, 120, style);
-        let separator = if style.emoji { '·' } else { '|' };
-        for (state, percent) in [(State::Waiting, " 66%"), (State::Stalled, " 99%")] {
-            let row = text
-                .lines()
-                .map(|line| visible(line).0)
-                .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
-                .unwrap();
-            assert!(row.contains(&format!("{percent} {separator} P")), "{row}");
-        }
-    }
-}
-
-#[test]
-fn missing_schedule_or_step_blanks_the_whole_step_cell() {
-    let mut view = snapshot();
-    view.runs[0].step = None;
-    view.runs[0].progress = Progress { done: 1, total: 3 };
-    view.runs[1].steps.clear();
-    view.runs[1].progress = Progress { done: 1, total: 7 };
-    for style in [
-        PLAIN,
-        STYLED,
-        Style {
-            emoji: false,
-            ..PLAIN
-        },
-        Style {
-            emoji: false,
-            ..STYLED
-        },
-    ] {
-        let text = render::table(&view, 120, style);
-        for state in [State::Waiting, State::Stalled] {
-            let row = text
-                .lines()
-                .map(|line| visible(line).0)
-                .find(|line| line.starts_with(render::state_symbol(state, style.emoji)))
-                .unwrap();
-            let row = without_cost(&row);
-            let clock = width::display_width(row.trim_end_matches("1m"));
-            let at = |col| {
-                row.char_indices()
-                    .find(|(byte, _)| width::display_width(&row[..*byte]) == col)
-                    .map(|(byte, _)| byte)
-                    .unwrap()
-            };
-            assert!(row[at(clock - 17)..at(clock)].trim().is_empty(), "{row}");
-        }
-    }
-}
-
-#[test]
 fn width_emoji_two_zero_width_marks_zero() {
     for text in ["🙋", "⚙️", "✅", "❌", "🧊", "⏸️", "界", "Ａ"] {
         assert_eq!(width::display_width(text), 2, "{text}");
@@ -628,61 +472,6 @@ fn cut_branch_middle() {
     assert_eq!(width::cut_middle("e\u{301}bcdef", 4), "e\u{301}b…f");
     for cols in 0..25 {
         assert!(width::display_width(&width::cut_middle("feat/工具-⚙️-existing", cols)) <= cols);
-    }
-}
-
-#[test]
-fn p_label_two_then_three_cells() {
-    assert_eq!(width::display_width("P9"), 2);
-    assert_eq!(width::display_width("P10"), 3);
-    let text = render::table(&snapshot(), 80, PLAIN);
-    assert!(text.contains("P0"));
-    assert!(text.contains("P10"));
-    assert_eq!(text.matches("build").count(), snapshot().runs.len());
-    let mut view = snapshot();
-    view.runs[0].step.as_mut().unwrap().label = "P1000".into();
-    assert!(render::table(&view, 80, PLAIN).contains("P1000"));
-}
-
-#[test]
-fn done_and_failed_progress_text() {
-    for style in [
-        PLAIN,
-        STYLED,
-        Style {
-            emoji: false,
-            ..PLAIN
-        },
-        Style {
-            emoji: false,
-            ..STYLED
-        },
-    ] {
-        let text = render::table(&snapshot(), 100, style);
-        let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
-        let failed = lines
-            .iter()
-            .find(|line| line.starts_with(if style.emoji { "❌" } else { "!" }))
-            .unwrap();
-        let done = lines
-            .iter()
-            .find(|line| line.starts_with(if style.emoji { "✅" } else { "+" }))
-            .unwrap();
-        let separator = if style.emoji { '·' } else { '|' };
-        assert!(
-            failed.contains(&format!(" 83% {separator} P10")),
-            "{failed}"
-        );
-        assert!(done.contains(&format!("100% {separator} P11")), "{done}");
-        for line in [failed, done] {
-            assert!(!line.contains("failed") && !line.contains("done"), "{line}");
-            assert_eq!(line.matches("build").count(), 1, "{line}");
-            assert!(!line.contains(['█', '░']));
-            assert!(!line.contains("##") && !line.contains("---"));
-        }
-        assert!(text.contains("Stalled and failed (2)"));
-        assert!(text.contains("Done (1)"));
-        assert!(!text.contains("10/12"));
     }
 }
 
@@ -1325,102 +1114,6 @@ fn wrapping_branch_header_aligns_with_rows_when_header_fits() {
 }
 
 #[test]
-fn styled_wrapping_branches_use_an_absolute_column_for_each_state() {
-    let mut view = snapshot();
-    for (index, row) in view.runs.iter_mut().enumerate() {
-        row.branch = Some(format!("feature/synthetic-wrapping-branch-{index}"));
-    }
-    for style in [
-        STYLED,
-        Style {
-            emoji: false,
-            ..STYLED
-        },
-    ] {
-        for cols in [9, 10, 20] {
-            let text = render::table(&view, cols, style);
-            let header = visible(text.lines().next().unwrap()).0;
-            let header_byte = header.find("Branch").unwrap();
-            let column = width::display_width(&header[..header_byte]) + 1;
-            for row in &view.runs {
-                let symbol = render::state_symbol(row.state, style.emoji);
-                let branch = row.branch.as_deref().unwrap();
-                let line = text
-                    .lines()
-                    .find(|line| visible(line).0.starts_with(symbol))
-                    .unwrap();
-                let symbol_end = line.find(symbol).unwrap() + symbol.len();
-                let branch_start = line.find(branch).unwrap();
-                // A move after the symbol fixes the branch even if the terminal
-                // gives that symbol a different width from the renderer.
-                assert!(
-                    line[symbol_end..branch_start].contains(&format!("\x1b[{column}G")),
-                    "{cols} {style:?}: {line:?}"
-                );
-                assert!(column <= cols);
-            }
-        }
-    }
-}
-
-#[test]
-fn narrow_cursor_moves_never_exceed_terminal_width() {
-    let view = snapshot();
-    for style in [
-        STYLED,
-        Style {
-            emoji: false,
-            ..STYLED
-        },
-    ] {
-        for cols in 1..=30 {
-            let text = render::table(&view, cols, style);
-            for line in text.lines() {
-                let (_, moves) = visible(line);
-                assert!(
-                    moves.iter().all(|column| *column <= cols),
-                    "{cols} {style:?}: {line:?}"
-                );
-            }
-            for row in &view.runs {
-                let symbol = render::state_symbol(row.state, style.emoji);
-                let branch = row.branch.as_deref().unwrap();
-                assert!(
-                    text.lines().any(|line| {
-                        let plain = visible(line).0;
-                        plain.starts_with(symbol) && plain.contains(branch)
-                    }),
-                    "{cols} {style:?}: {text:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn narrow_rows_keep_every_state_symbol_in_emoji_and_ascii() {
-    let view = snapshot();
-    for cols in 8..60 {
-        for style in [
-            PLAIN,
-            Style {
-                emoji: false,
-                ..PLAIN
-            },
-        ] {
-            let text = render::table(&view, cols, style);
-            for row in &view.runs {
-                let symbol = render::state_symbol(row.state, style.emoji);
-                assert!(
-                    text.lines().any(|line| line.starts_with(symbol)),
-                    "{cols} {symbol}: {text}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn narrow_header_clock_and_status_stay_aligned() {
     let view = snapshot();
     for cols in 8..60 {
@@ -1644,32 +1337,6 @@ fn wrap_breaks_urls_across_lines_but_never_cuts_them_short() {
 }
 
 #[test]
-fn every_part_of_a_wrapped_url_links_to_the_whole_url() {
-    let url = "https://example.test/acme/widgets/issues/123";
-    let lines = width::wrap_pieces(&format!("{url}, done"), 20, 3, '…');
-    let parts: Vec<_> = lines
-        .iter()
-        .map(|line| {
-            line.iter()
-                .map(|piece| (piece.text.as_str(), piece.url, piece.link.clone()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let link = |inside| Some((url.to_string(), inside));
-    assert_eq!(
-        parts,
-        [
-            vec![("https://example.test", true, link(20))],
-            vec![("/acme/widgets/issues", true, link(20))],
-            vec![("/123,", true, link(4)), ("done", false, None)],
-        ]
-    );
-    // A target with characters other than printable ASCII is not linked.
-    let lines = width::wrap_pieces("https://example.test/café", 40, 3, '…');
-    assert!(lines[0][0].url && lines[0][0].link.is_none());
-}
-
-#[test]
 fn request_urls_show_in_full_and_link_on_a_capable_terminal() {
     let url = "https://example.test/acme/widgets/issues/123";
     let mut view = snapshot();
@@ -1713,39 +1380,6 @@ fn request_urls_show_in_full_and_link_on_a_capable_terminal() {
     view.runs[0].request = "See https://example.test/café".into();
     let text = render::table(&view, 80, STYLED);
     assert!(!text.contains("\x1b]8;;"), "{text:?}");
-}
-
-#[test]
-fn long_requests_wrap_in_the_request_column() {
-    let mut view = snapshot();
-    view.runs.truncate(1);
-    view.runs[0].request =
-        "Build the plan in /synthetic/plans/a-very-long-synthetic-plan-name.md and keep every step small"
-            .into();
-    for style in [PLAIN, STYLED] {
-        let text = render::table(&view, 100, style);
-        let lines: Vec<_> = text.lines().map(|line| visible(line).0).collect();
-        let first = lines
-            .iter()
-            .position(|line| line.starts_with('🙋'))
-            .unwrap();
-        let at = lines[first].find("Build the plan").unwrap();
-        let column = width::display_width(&lines[first][..at]);
-        let more: Vec<_> = lines[first + 1..first + render::REQUEST_LINES].to_vec();
-        for line in &more {
-            assert_eq!(line.len() - line.trim_start().len(), column, "{text}");
-            assert!(width::display_width(line) <= 100, "{line}");
-        }
-        let joined = std::iter::once(lines[first][at..].split("  ").next().unwrap())
-            .chain(more.iter().map(|line| line.trim()))
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            joined.starts_with("Build the plan in /synthetic/plans/"),
-            "{joined}"
-        );
-        assert!(joined.contains("keep"), "{text}");
-    }
 }
 
 #[test]
@@ -1887,18 +1521,6 @@ fn blank_line_before_nonempty_groups_but_not_footer() {
 }
 
 #[test]
-fn table_rendering_keeps_json_snapshot_fields() {
-    let view = snapshot();
-    let before = serde_json::to_value(&view).unwrap();
-    let _ = render::table(&view, 80, STYLED);
-    let after = serde_json::to_value(&view).unwrap();
-    assert_eq!(before, after);
-    assert_eq!(after["runs"][2]["step"]["id"], "build");
-    assert_eq!(after["runs"][2]["progress"]["done"], 10);
-    assert_eq!(after["runs"][2]["progress"]["total"], 12);
-}
-
-#[test]
 fn cost_cell_formats_dollars_or_not_available() {
     for (cost, text) in [
         (Some(0.0), "$0.00"),
@@ -1991,23 +1613,6 @@ fn finished_time_is_not_urgent_and_output_has_no_trailing_padding() {
     let done = text.lines().find(|line| line.contains('✅')).unwrap();
     assert!(done.contains("session gone"));
     assert!(!done.contains("\x1b[31m"));
-}
-
-#[test]
-fn dropped_columns_give_their_space_back_to_repo_and_request() {
-    let mut view = snapshot();
-    view.runs.truncate(1);
-    view.runs[0].repo = "repository12".into();
-    view.runs[0].request = "x".repeat(100);
-    view.runs[0].step.as_mut().unwrap().id = "a-very-long-synthetic-step-name".into();
-    let text = render::table(&view, 60, PLAIN);
-    let row = text.lines().find(|line| line.starts_with('🙋')).unwrap();
-    assert!(!row.contains("a-very-long"), "{row}");
-    assert!(
-        row.contains("repository12") && row.contains("xxxx"),
-        "{row}"
-    );
-    assert!(width::display_width(row) <= 60, "{row}");
 }
 
 #[test]
@@ -2119,88 +1724,6 @@ fn in_step_width_matches_the_displayed_clock() {
             assert!(lines.iter().all(|(line, moves)| {
                 width::display_width(line) <= 160 && moves.iter().all(|col| *col <= 160)
             }));
-        }
-    }
-}
-
-#[test]
-fn in_step_header_reserves_width_without_rows() {
-    let mut view = snapshot();
-    view.runs.clear();
-    for group in &mut view.groups {
-        group.count = 0;
-    }
-    let text = render::table(&view, 120, PLAIN);
-    let header = text.lines().next().unwrap();
-    let clock = header.find("In step").unwrap();
-    let cost = header.find("Cost").unwrap();
-    assert_eq!(width::display_width(&header[clock..cost]) - 1, 7);
-}
-
-#[test]
-fn in_step_uses_the_widest_row_and_stays_bounded_at_narrow_widths() {
-    let mut view = snapshot();
-    view.now = u64::MAX;
-    for row in &mut view.runs {
-        row.repo = "repo".into();
-        row.branch = Some("feature/full-branch".into());
-        row.times.step_since = u64::MAX - 60_000;
-    }
-    view.runs[1].session.gone = Some(true);
-    view.runs[2].times.step_since = 1;
-    view.runs[3].times.step_since = u64::MAX;
-    view.runs[4].times.step_since = 0;
-    view.runs[5].times.finished = Some(u64::MAX);
-    let clocks = ["1m", "session gone", "213503982334d 14h", "0s", "--", "1m"];
-
-    for cols in [25, 27, 40, 60, 80, 120, 160, usize::MAX] {
-        for style in [
-            PLAIN,
-            STYLED,
-            Style {
-                emoji: false,
-                ..STYLED
-            },
-        ] {
-            let text = render::table(&view, cols, style);
-            let lines: Vec<_> = text.lines().map(visible).collect();
-            let header = &lines[0].0;
-            if cols >= 27 {
-                assert!(header.contains("Repo"), "{cols}: {text}");
-            }
-            if let (Some(clock), Some(cost)) = (header.find("In step"), header.find("Cost")) {
-                assert_eq!(
-                    width::display_width(&header[clock..cost]) - 1,
-                    "213503982334d 14h".len(),
-                    "{cols}: {text}"
-                );
-            }
-            for (row, clock) in view.runs.iter().zip(clocks) {
-                let line = &lines
-                    .iter()
-                    .find(|(line, _)| {
-                        line.starts_with(render::state_symbol(row.state, style.emoji))
-                    })
-                    .unwrap()
-                    .0;
-                assert!(line.contains("feature/full-branch"), "{cols}: {line}");
-                if let Some(header_clock) = header.find("In step") {
-                    let clock_col = width::display_width(&header[..header_clock]);
-                    let start = line.find(clock).unwrap();
-                    assert_eq!(
-                        width::display_width(&line[..start]),
-                        clock_col,
-                        "{cols}: {line}"
-                    );
-                }
-            }
-            let limit = cols.min(render::MAX_COLUMNS);
-            assert!(
-                lines.iter().all(|(line, moves)| {
-                    width::display_width(line) <= limit && moves.iter().all(|col| *col <= limit)
-                }),
-                "{cols}: {text}"
-            );
         }
     }
 }

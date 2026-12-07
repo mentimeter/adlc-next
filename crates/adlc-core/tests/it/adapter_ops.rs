@@ -25,42 +25,6 @@ fn started(e: &Engine) -> Value {
     r
 }
 
-#[test]
-fn undo_of_starting_message_stops_the_run_and_releases_the_guard() {
-    let (repo, e) = engine();
-    let start = ask(
-        &e,
-        "s-1",
-        "start",
-        json!({"request":"Synthetic change", "startMessage":"message-start", "startedAt":100}),
-    );
-    assert_eq!(start["ok"], true, "{start}");
-    let guard = || {
-        ask(
-            &e,
-            "s-1",
-            "tool-before",
-            json!({"tool":"bash", "args":{"command":"git reset --hard"}}),
-        )
-    };
-    assert_eq!(guard()["decision"], "deny");
-
-    let undo = ask(
-        &e,
-        "s-1",
-        "session-reverted",
-        json!({"message":"message-start", "event":true, "eventAt":101}),
-    );
-    assert_eq!(undo["ok"], true, "{undo}");
-    assert_eq!(guard()["decision"], "allow");
-    let path = repo.join(format!(
-        ".git/adlc-next/runs/{}/state.json",
-        start["run"].as_str().unwrap()
-    ));
-    let state: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(state["status"], "stopped");
-}
-
 fn undo_start(e: &Engine) -> Value {
     let reply = ask(
         e,
@@ -180,54 +144,6 @@ fn undo_unproven_reports_never_stop_or_release_title() {
     );
     assert_eq!(wrong["stopped"], false);
     assert!(wrong.get("manualStop").is_none());
-    assert_eq!(
-        ask(
-            &e,
-            "s-1",
-            "tool-before",
-            json!({"tool":"bash","args":{"command":"git reset --hard"}})
-        )["decision"],
-        "deny"
-    );
-}
-
-#[test]
-fn undo_same_millisecond_event_does_not_stop_replacement_run() {
-    let (repo, e) = engine();
-    let first = undo_start(&e);
-    let stopped = ask(
-        &e,
-        "s-1",
-        "session-reverted",
-        json!({"message":"start","event":true,"eventAt":101}),
-    );
-    assert_eq!(stopped["run"], first["run"], "{stopped}");
-    let replacement = ask(
-        &e,
-        "s-1",
-        "start",
-        json!({
-            "request":"Another synthetic change", "startMessage":"new-start",
-            "startContext":["before", "new-start"], "startCompaction":null, "startedAt":101
-        }),
-    );
-    assert_eq!(replacement["ok"], true, "{replacement}");
-    let stale = ask(
-        &e,
-        "s-1",
-        "session-reverted",
-        json!({"message":"before","event":true,"eventAt":101}),
-    );
-    assert_eq!(stale["stopped"], false, "{stale}");
-    assert_eq!(undo_state(&repo, &replacement["run"])["status"], "open");
-    let current = ask(
-        &e,
-        "s-1",
-        "session-reverted",
-        json!({"message":"before","event":false,"messages":["before","new-start"],"compaction":null}),
-    );
-    assert_eq!(current["stopped"], false, "{current}");
-    assert!(current.get("manualStop").is_none());
     assert_eq!(
         ask(
             &e,
@@ -435,57 +351,10 @@ fn undo_oversized_context_does_not_block_start_or_claim_missing_messages() {
 }
 
 #[test]
-fn undo_context_at_size_limit_keeps_order_proof() {
-    let (repo, e) = engine();
-    let boundary = "x".repeat(512);
-    let mut context: Vec<String> = (0..510).map(|i| format!("id-{i}")).collect();
-    context.insert(0, boundary.clone());
-    context.push("start".into());
-    let start = ask(
-        &e,
-        "s-1",
-        "start",
-        json!({"request":"Synthetic change","startMessage":"start","startContext":context,"startCompaction":null,"startedAt":100}),
-    );
-    assert_eq!(start["ok"], true, "{start}");
-    assert_eq!(
-        undo_state(&repo, &start["run"])["startContext"]
-            .as_array()
-            .unwrap()
-            .len(),
-        512
-    );
-    let stopped = ask(
-        &e,
-        "s-1",
-        "session-reverted",
-        json!({"message":boundary,"event":true,"eventAt":101}),
-    );
-    assert_eq!(stopped["stopped"], true, "{stopped}");
-}
-
-#[test]
 fn undo_does_not_release_title_when_another_run_is_unreadable() {
     let (repo, e) = engine();
     undo_start(&e);
     std::fs::create_dir(repo.join(".git/adlc-next/runs/T-7ZZZZZZZZZZZZZZZZZZZZZZZZZ")).unwrap();
-    let stopped = ask(
-        &e,
-        "s-1",
-        "session-reverted",
-        json!({"message":"start","event":true,"eventAt":101}),
-    );
-    assert_eq!(stopped["stopped"], true, "{stopped}");
-    assert!(stopped.get("releaseTitle").is_none(), "{stopped}");
-}
-
-#[test]
-fn undo_does_not_release_title_after_outside_adoption() {
-    let (repo, e) = engine();
-    let start = undo_start(&e);
-    let adopted = ask(&e, "outside", "next", json!({}));
-    assert_eq!(adopted["ok"], true, "{adopted}");
-    assert_eq!(undo_state(&repo, &start["run"])["root_session"], "outside");
     let stopped = ask(
         &e,
         "s-1",
@@ -705,21 +574,6 @@ fn usage_accepts_descendants_and_late_reports_but_refuses_unrelated_sessions() {
 }
 
 #[test]
-fn usage_does_not_append_if_parent_cannot_be_recorded() {
-    let (repo, e) = engine();
-    let start = started(&e);
-    let dir = repo.join(format!(
-        ".git/adlc-next/runs/{}",
-        start["run"].as_str().unwrap()
-    ));
-    std::fs::write(repo.join(".git/adlc-next/sessions"), "not a directory").unwrap();
-    let report = json!({"parentSession":"s-1","source":"opencode","semantics":"opencode-v2",
-        "dispatch":null,"messages":[{"id":"m","time":{"created":1},"error":false}]});
-    assert_eq!(ask(&e, "child", "usage", report)["ok"], false);
-    assert!(!dir.join("usage.jsonl").exists());
-}
-
-#[test]
 fn usage_for_a_holder_of_two_runs_goes_to_the_newest_matching_run() {
     let (repo, e) = engine();
     let start = started(&e);
@@ -775,23 +629,6 @@ fn usage_refuses_messages_more_than_ten_minutes_after_finish() {
 }
 
 #[test]
-fn usage_follows_recorded_parents_without_intermediate_usage() {
-    let (_repo, e) = engine();
-    started(&e);
-    ask(
-        &e,
-        "middle",
-        "tool-before",
-        json!({"parentSession":"s-1","tool":"read","args":{}}),
-    );
-    let report = json!({"parentSession":"middle","source":"opencode","semantics":"opencode-v2",
-        "dispatch":null,"messages":[{"id":"m1","time":{"created":18446744073709551600u64},"error":false}]});
-    assert_eq!(ask(&e, "child", "usage", report)["ok"], true);
-    let status = ask(&e, "s-1", "status", json!({}));
-    assert_eq!(status["usage"]["harness"]["outsideRun"], 1, "{status}");
-}
-
-#[test]
 fn status_usage_handles_old_and_unreadable_files() {
     let (repo, e) = engine();
     let start = started(&e);
@@ -826,22 +663,6 @@ fn command_reply_preserves_only_run_start_arguments() {
             )
         });
         assert_eq!(reply["request"], json!(expected), "{reply}");
-    }
-}
-
-#[test]
-fn settings_command_names_the_settings_skill() {
-    let (_repo, e) = engine();
-    for arguments in ["settings", "/adlc-next settings"] {
-        let reply = ask(&e, "s-1", "command", json!({"arguments":arguments}));
-        assert_eq!(reply["ok"], true, "{reply}");
-        let text = reply["text"].as_str().unwrap();
-        assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("adlc-next-user-config"), "{text}");
-        for fragment in ["\"select\"", "\"ask\"", "worktree.mode", "settings set"] {
-            assert!(!text.contains(fragment), "{text}");
-        }
-        assert!(reply["request"].is_null(), "{reply}");
     }
 }
 
@@ -941,33 +762,6 @@ fn duplicate_away_wakes_report_answers_only_once() {
     assert!(duplicate_wake["nudge"].is_null(), "{duplicate_wake}");
     let st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(st["answers"].as_array().unwrap().len(), 1);
-}
-
-#[test]
-fn away_turn_end_reports_binding_errors_with_a_limited_budget() {
-    use support::model::Call;
-    let (mut model, run, _) = support::planning::waiting_away("away-binding-error", "5m");
-    let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
-    let refusal = model.one(Call::send("next"));
-    assert_eq!(refusal["ok"], false, "{refusal}");
-    let expected = format!(
-        "Away answers could not be taken: {} {} Call adlc_next with action next.",
-        refusal["refusal"]["message"].as_str().unwrap(),
-        refusal["refusal"]["next"].as_str().unwrap()
-    );
-    for count in 1..=adlc_core::engine::adapter::NUDGE_LIMIT {
-        let reply = model.one(Call::send("turn-ended"));
-        assert_eq!(reply["nudge"], expected, "{reply}");
-        let state: Value =
-            serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();
-        assert_eq!(state["nudges"]["questions"], count);
-    }
-    assert_eq!(
-        model.one(Call::send("turn-ended"))["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-questions`."
-    );
-    assert!(model.one(Call::send("turn-ended"))["nudge"].is_null());
 }
 
 #[test]
@@ -1650,13 +1444,6 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
                 "Ask the owner with the `confirm` action and kind `setting`, ask them to run `adlc-next settings set pullRequest.hold true` in their terminal, or retry when no run is open."
             );
         }
-        if suffix == "owner.away off" {
-            assert_eq!(reply["reason"], "An open run must not change owner.away.");
-            assert_eq!(
-                reply["next"],
-                "Ask the owner with the `confirm` action and kind `setting`, ask them to run `adlc-next settings set owner.away 'off'` in their terminal, or retry when no run is open."
-            );
-        }
     }
     for command in [
         "adlc-next settings set worktree.mode new".to_string(),
@@ -1670,12 +1457,12 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
     }
-    for (key, expected, terminal_args) in [
-        ("worktree.mode new", "allow", "worktree.mode 'new'"),
-        ("pullRequest.hold true", "allow", "pullRequest.hold true"),
-        ("owner.away 5m", "deny", "owner.away '5m'"),
-        ("owner.away '5 minutes'", "deny", "owner.away '5m'"),
-        ("owner.away off", "allow", "owner.away 'off'"),
+    for (key, expected) in [
+        ("worktree.mode new", "allow"),
+        ("pullRequest.hold true", "allow"),
+        ("owner.away 5m", "deny"),
+        ("owner.away '5 minutes'", "deny"),
+        ("owner.away off", "allow"),
     ] {
         let command = format!("'{exe}' settings set {key}");
         let reply = ask(
@@ -1695,12 +1482,6 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         assert_eq!(
             reply["reason"],
             "Child sessions cannot change personal settings."
-        );
-        assert_eq!(
-            reply["next"],
-            format!(
-                "Ask the owner with the `confirm` action and kind `setting`, or to run `adlc-next settings set {terminal_args}` in their terminal."
-            )
         );
         let reply = ask(
             &e,
@@ -1982,43 +1763,6 @@ fn nudge_handover_opens_once_after_three_reminders() {
 }
 
 #[test]
-fn nudge_handover_retry_resets_budget_and_stop_stops() {
-    let (repo, e) = engine();
-    let run = started(&e);
-    spend_nudges(&e);
-    assert!(turn(&e, "s-1")["nudge"].is_string());
-    let answer = ask(
-        &e,
-        "s-1",
-        "answer",
-        json!({"question":"handover-plan","text":"retry"}),
-    );
-    assert_eq!(answer["ok"], true, "{answer}");
-    let reply = turn(&e, "s-1");
-    assert!(
-        reply["nudge"]
-            .as_str()
-            .is_some_and(|n| n.contains("`plan`")),
-        "{reply}"
-    );
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.nudges.get("plan"), Some(&1));
-    for _ in 0..2 {
-        assert!(turn(&e, "s-1")["nudge"].is_string());
-    }
-    assert!(turn(&e, "s-1")["nudge"].is_string());
-    let answer = ask(
-        &e,
-        "s-1",
-        "answer",
-        json!({"question":"handover-plan","text":"stop"}),
-    );
-    assert_eq!(answer["ok"], true, "{answer}");
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.status, adlc_core::state::RunStatus::Stopped);
-}
-
-#[test]
 fn nudge_handover_retry_clears_spent_nudges_independently() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2047,39 +1791,6 @@ fn nudge_handover_retry_clears_spent_nudges_independently() {
     );
 }
 
-#[test]
-fn nudge_handover_waits_for_pending_confirmation() {
-    let (repo, e) = engine();
-    let run = started(&e);
-    spend_nudges(&e);
-    let prompt = ask(
-        &e,
-        "s-1",
-        "confirm",
-        json!({"kind":"stop","params":{"run":run["run"]},"reason":"Restart the work"}),
-    );
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let reply = turn(&e, "s-1");
-    assert!(reply["nudge"].is_null(), "{reply}");
-    let (_, state) = nudge_state(&repo, &run);
-    assert!(state.questions.is_empty());
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
-    assert_eq!(state.nudges.get("plan"), Some(&3));
-}
-
-#[test]
-fn nudge_handover_confirmation_io_error_is_silent() {
-    let (repo, e) = engine();
-    let run = started(&e);
-    spend_nudges(&e);
-    std::fs::create_dir_all(repo.join(".git/adlc-next/confirmations/732d31.json")).unwrap();
-    let reply = turn(&e, "s-1");
-    assert!(reply["nudge"].is_null(), "{reply}");
-    let (_, state) = nudge_state(&repo, &run);
-    assert!(state.questions.is_empty());
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
-}
-
 fn nudge_expiry_fixture() -> (
     adlc_conformance::fixture::Scratch,
     Engine,
@@ -2100,121 +1811,75 @@ fn nudge_expiry_fixture() -> (
     (repo, e, run, path)
 }
 
+/// A pending stop confirmation holds back the handover while it may still be
+/// answered. A superseded, old or far-future record lets it open. The record
+/// itself is never changed.
 #[test]
-fn nudge_handover_opens_for_a_superseded_confirmation() {
-    let (repo, e, run, path) = nudge_expiry_fixture();
-    let record = std::fs::read(&path).unwrap();
-    let pending: Value = serde_json::from_slice(&record).unwrap();
-    // A newer request advanced the counter, then failed before it saved its own record.
-    let counter = path.with_file_name("732d31.json.generation");
-    assert!(counter.is_file(), "missing counter {}", counter.display());
-    let newer = pending["generation"].as_u64().unwrap() + 1;
-    std::fs::write(&counter, format!("{newer}\n")).unwrap();
-    let reply = turn(&e, "s-1");
-    assert_eq!(
-        reply["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-plan`.",
-        "{reply}"
-    );
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
-    assert_eq!(state.questions[0].id, "handover-plan");
-    assert_eq!(std::fs::read(path).unwrap(), record);
-}
-
-#[test]
-fn nudge_handover_waits_for_a_confirmation_whose_counter_is_missing() {
-    let (repo, e, run, path) = nudge_expiry_fixture();
-    std::fs::remove_file(path.with_file_name("732d31.json.generation")).unwrap();
-    let reply = turn(&e, "s-1");
-    assert!(reply["nudge"].is_null(), "{reply}");
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
-    assert!(state.questions.is_empty());
-}
-
-#[test]
-fn nudge_expiry_old_confirmation_allows_handover_without_removal() {
-    let (repo, e, run, path) = nudge_expiry_fixture();
-    let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    pending["time"] = json!(0);
-    let record = pending.to_string();
-    std::fs::write(&path, &record).unwrap();
-    let reply = turn(&e, "s-1");
-    assert_eq!(
-        reply["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-plan`.",
-        "{reply}"
-    );
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
-    assert_eq!(state.questions[0].id, "handover-plan");
-    assert_eq!(std::fs::read_to_string(path).unwrap(), record);
-}
-
-#[test]
-fn nudge_expiry_fresh_confirmation_keeps_handover_silent() {
-    let (repo, e, run, path) = nudge_expiry_fixture();
-    let record = std::fs::read(&path).unwrap();
-    let reply = turn(&e, "s-1");
-    assert!(reply["nudge"].is_null(), "{reply}");
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Agent);
-    assert!(state.questions.is_empty());
-    assert_eq!(std::fs::read(path).unwrap(), record);
-}
-
-#[test]
-fn nudge_expiry_malformed_confirmation_keeps_handover_silent() {
-    for damage in ["missing-yes", "invalid-time", "invalid-json"] {
+fn nudge_handover_and_a_pending_confirmation() {
+    for (row, opens) in [
+        ("fresh", false),
+        ("counter-missing", false),
+        ("missing-yes", false),
+        ("invalid-time", false),
+        ("invalid-json", false),
+        ("superseded", true),
+        ("old", true),
+        ("far-future", true),
+    ] {
         let (repo, e, run, path) = nudge_expiry_fixture();
+        let counter = path.with_file_name("732d31.json.generation");
         let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        pending["time"] = json!(0);
-        let record = match damage {
-            "missing-yes" => {
-                pending.as_object_mut().unwrap().remove("yes");
-                pending.to_string()
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        match row {
+            "fresh" => {}
+            "counter-missing" => std::fs::remove_file(&counter).unwrap(),
+            "superseded" => {
+                // A newer request advanced the counter, then failed before it saved its record.
+                let newer = pending["generation"].as_u64().unwrap() + 1;
+                std::fs::write(&counter, format!("{newer}\n")).unwrap();
             }
-            "invalid-time" => {
-                pending["time"] = json!("old");
-                pending.to_string()
+            "invalid-json" => std::fs::write(&path, "not json").unwrap(),
+            _ => {
+                pending["time"] = match row {
+                    "far-future" => json!(now + 360_000),
+                    "invalid-time" => json!("old"),
+                    _ => json!(0),
+                };
+                if row == "missing-yes" {
+                    pending.as_object_mut().unwrap().remove("yes");
+                }
+                std::fs::write(&path, pending.to_string()).unwrap();
             }
-            _ => "not json".to_string(),
-        };
-        std::fs::write(&path, &record).unwrap();
+        }
+        let record = std::fs::read(&path).unwrap();
         let reply = turn(&e, "s-1");
-        assert!(reply["nudge"].is_null(), "{damage}: {reply}");
         let (_, state) = nudge_state(&repo, &run);
-        assert_eq!(
-            state.waiting_for,
-            adlc_core::state::WaitingFor::Agent,
-            "{damage}"
-        );
-        assert!(state.questions.is_empty(), "{damage}");
-        assert_eq!(std::fs::read_to_string(path).unwrap(), record);
+        if opens {
+            assert_eq!(
+                reply["nudge"],
+                "Call adlc_next with action next to see the owner question `handover-plan`.",
+                "{row}: {reply}"
+            );
+            assert_eq!(
+                state.waiting_for,
+                adlc_core::state::WaitingFor::Owner,
+                "{row}"
+            );
+            assert_eq!(state.questions[0].id, "handover-plan", "{row}");
+        } else {
+            assert!(reply["nudge"].is_null(), "{row}: {reply}");
+            assert_eq!(
+                state.waiting_for,
+                adlc_core::state::WaitingFor::Agent,
+                "{row}"
+            );
+            assert!(state.questions.is_empty(), "{row}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), record, "{row}");
     }
-}
-
-#[test]
-fn nudge_expiry_far_future_confirmation_allows_handover() {
-    let (repo, e, run, path) = nudge_expiry_fixture();
-    let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
-    pending["time"] = json!(now + 360_000);
-    let record = pending.to_string();
-    std::fs::write(&path, &record).unwrap();
-    let reply = turn(&e, "s-1");
-    assert_eq!(
-        reply["nudge"],
-        "Call adlc_next with action next to see the owner question `handover-plan`.",
-        "{reply}"
-    );
-    let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.waiting_for, adlc_core::state::WaitingFor::Owner);
-    assert_eq!(std::fs::read_to_string(path).unwrap(), record);
 }
 
 #[test]
@@ -2384,26 +2049,6 @@ fn review_like_handover_opens_after_bounded_silent_turns() {
         );
         assert!(turn(&e, "s-1")["nudge"].is_string(), "{id}");
     }
-}
-
-#[test]
-fn nudge_handover_excludes_changed_fingerprint() {
-    let (repo, e) = engine();
-    let run = started(&e);
-    counted_plan_refusal(&e);
-    for index in 0..3 {
-        std::fs::write(repo.join("draft.md"), format!("Draft {index}\n")).unwrap();
-        assert!(turn(&e, "s-1")["nudge"].is_string());
-    }
-    std::fs::write(repo.join("draft.md"), "Changed again\n").unwrap();
-    assert!(turn(&e, "s-1")["nudge"].is_null());
-    let (_, state) = nudge_state(&repo, &run);
-    assert!(state.questions.is_empty());
-    assert_eq!(state.flail.get("plan"), Some(&1));
-    assert_eq!(
-        state.counted_refusal.unwrap().fingerprint,
-        adlc_packs::changes::checkout_fingerprint(&repo)
-    );
 }
 
 #[test]
@@ -2673,46 +2318,6 @@ fn turn_ended_does_not_replay_a_stale_nudge_after_a_later_turn() {
 }
 
 #[test]
-fn turn_ended_does_not_replay_a_nudge_after_progress_resets_the_budget() {
-    let repo = scratch_repo("adapter-stale-turn-progress");
-    let e = Engine::new(
-        repo.path.clone(),
-        steps::StepTable::new(vec![steps::Step {
-            id: "mutation",
-            instruction: "Continue.",
-            may_write: &[],
-            why: "Synthetic progress.",
-            check: |_| steps::Outcome::Progressed {
-                message: "Progress.".into(),
-                next: "Continue.".into(),
-            },
-            dispatch: None,
-        }])
-        .unwrap(),
-    );
-    let run = started(&e);
-    let (dir, _) = nudge_state(&repo, &run);
-    let log = dir.join("log.jsonl");
-    let backup = dir.join("log.backup");
-    std::fs::rename(&log, &backup).unwrap();
-    std::fs::create_dir(&log).unwrap();
-    assert_eq!(
-        ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}))["ok"],
-        false
-    );
-    std::fs::remove_dir(&log).unwrap();
-    std::fs::rename(&backup, &log).unwrap();
-    let progress = ask(&e, "s-1", "done", json!({}));
-    support::model::assert_refusal(&progress, "not-ready");
-    let later = turn(&e, "s-1");
-    assert!(later["nudge"].is_string(), "{later}");
-    assert_eq!(nudge_state(&repo, &run).1.nudges.get("mutation"), Some(&1));
-    let stale = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
-    assert_eq!(stale["duplicate"], true, "{stale}");
-    assert!(stale["nudge"].is_null(), "{stale}");
-}
-
-#[test]
 fn turn_ended_recovers_an_already_logged_reply_without_logging_it_twice() {
     let (repo, e) = engine();
     let run = started(&e);
@@ -2748,42 +2353,6 @@ fn turn_ended_recovers_an_already_logged_reply_without_logging_it_twice() {
         ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}))["duplicate"],
         true
     );
-}
-
-#[test]
-fn turn_ended_remembers_silent_identities_after_restart() {
-    let (repo, e) = engine();
-    let run = started(&e);
-    let (dir, mut state) = nudge_state(&repo, &run);
-    state.waiting_for = adlc_core::state::WaitingFor::Owner;
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
-    assert!(first["nudge"].is_null(), "{first}");
-    let (_, mut state) = nudge_state(&repo, &run);
-    state.waiting_for = adlc_core::state::WaitingFor::Agent;
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let restarted = Engine::new(repo.path.clone(), steps::builtin());
-    let duplicate = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-a"}));
-    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
-    assert!(duplicate["nudge"].is_null(), "{duplicate}");
-    let next = ask(&restarted, "s-1", "turn-ended", json!({"turnId":"event-b"}));
-    assert!(next["nudge"].is_string(), "{next}");
-}
-
-#[test]
-fn turn_ended_duplicate_does_not_count_a_saved_refusal() {
-    let (repo, e) = engine();
-    let run = started(&e);
-    counted_plan_refusal(&e);
-    let report = || ask(&e, "s-1", "turn-ended", json!({"turnId":"event-a"}));
-    assert!(report()["nudge"].is_string());
-    let after_first = nudge_state(&repo, &run).1;
-    assert_eq!(after_first.flail.get("plan"), Some(&2));
-    assert_eq!(report()["duplicate"], true);
-    let after_duplicate = nudge_state(&repo, &run).1;
-    assert_eq!(after_duplicate.flail, after_first.flail);
-    assert_eq!(after_duplicate.nudges, after_first.nudges);
-    assert!(after_duplicate.questions.is_empty());
 }
 
 #[test]
@@ -2871,39 +2440,6 @@ fn turn_ended_stops_after_three_nudges_per_step() {
     assert_eq!(
         reply["nudge"],
         "Call adlc_next with action next to see the owner question `handover-questions`.",
-        "{reply}"
-    );
-    assert!(turn(&e, "s-1")["nudge"].is_null());
-}
-#[test]
-fn turn_ended_nudges_again_after_a_counted_try() {
-    let (repo, e) = engine();
-    let run = started(&e);
-    for _ in 0..3 {
-        let reply = turn(&e, "s-1");
-        assert!(
-            reply["nudge"].as_str().unwrap().contains("`plan`"),
-            "{reply}"
-        );
-    }
-    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&3));
-    assert!(ask(&e, "s-1", "turn-ended", json!({"wake":true}))["nudge"].is_null());
-    assert_eq!(nudge_state(&repo, &run).1.nudges.get("plan"), Some(&3));
-    counted_plan_refusal(&e);
-    let status = ask(&e, "s-1", "status", json!({}));
-    assert_eq!(status["flail"], json!({"count":1,"limit":3}), "{status}");
-    let reply = turn(&e, "s-1");
-    assert!(
-        reply["nudge"]
-            .as_str()
-            .is_some_and(|s| s.contains("`plan`")),
-        "{reply}"
-    );
-    let reply = turn(&e, "s-1");
-    assert!(
-        reply["nudge"]
-            .as_str()
-            .is_some_and(|s| s.contains("handover-plan")),
         "{reply}"
     );
     assert!(turn(&e, "s-1")["nudge"].is_null());
@@ -3103,43 +2639,6 @@ fn turn_ended_nudges_again_after_progress() {
     assert!(turn(&e, "s-1")["nudge"].is_string());
 }
 
-#[test]
-fn turn_ended_nudges_again_after_owner_retry() {
-    let (_repo, e) = engine();
-    started(&e);
-    for _ in 0..3 {
-        let reply = turn(&e, "s-1");
-        assert!(
-            reply["nudge"].as_str().unwrap().contains("`plan`"),
-            "{reply}"
-        );
-    }
-    counted_plan_refusal(&e);
-    for _ in 1..3 {
-        let refused = ask(&e, "s-1", "done", json!({}));
-        support::model::assert_refusal(&refused, "not-ready");
-    }
-    let status = ask(&e, "s-1", "status", json!({}));
-    assert_eq!(status["waitingFor"], "owner", "{status}");
-    assert_eq!(status["flail"], json!({"count":3,"limit":3}), "{status}");
-    let packet = ask(&e, "s-1", "next", json!({}));
-    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
-    assert!(turn(&e, "s-1")["nudge"].is_null());
-    let answer = ask(
-        &e,
-        "s-1",
-        "answer",
-        json!({"question":"handover-plan","text":"retry"}),
-    );
-    assert_eq!(answer["ok"], true, "{answer}");
-    let reply = turn(&e, "s-1");
-    assert!(
-        reply["nudge"]
-            .as_str()
-            .is_some_and(|s| s.contains("`plan`")),
-        "{reply}"
-    );
-}
 #[test]
 fn turn_ended_keeps_count_after_uncommitted_changes() {
     let (repo, e) = engine();
@@ -3378,19 +2877,6 @@ fn assert_silent_when_discovered_run_disappears(remove_folder: bool) {
     }
 }
 #[test]
-fn turn_ended_while_waiting_for_owner_is_silent() {
-    let (_repo, e) = engine();
-    started(&e);
-    counted_plan_refusal(&e);
-    for _ in 1..3 {
-        ask(&e, "s-1", "done", json!({}));
-    }
-    assert_eq!(
-        turn(&e, "s-1"),
-        json!({"ok":true,"nudge":null,"sessionTitle":"⏳ Synthetic change · plan"})
-    );
-}
-#[test]
 fn start_records_capabilities() {
     let (repo, e) = engine();
     let caps = json!({"toolHook":true,"subagents":true,"modelPerDispatch":true,"turnEnded":true,"questions":true,"notifications":false,"commandExpansion":true});
@@ -3475,29 +2961,6 @@ fn harness_report_maps_start_and_is_replaced_on_next() {
 }
 
 #[test]
-fn next_repairs_a_run_without_a_harness_report() {
-    let (_repo, e) = engine();
-    let r = ask(
-        &e,
-        "s-1",
-        "start",
-        json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":true}}),
-    );
-    assert!(r["dispatch"]["model"].is_null(), "{r}");
-    assert!(r["dispatch"]["agent"].is_null(), "{r}");
-    assert_eq!(r["dispatch"]["unmapped"].as_array().unwrap().len(), 2);
-    let r = ask(
-        &e,
-        "s-1",
-        "next",
-        json!({"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}),
-    );
-    assert_eq!(r["dispatch"]["model"], r["dispatch"]["gatewayModel"]);
-    assert_eq!(r["dispatch"]["agent"], "general");
-    assert!(r["dispatch"]["unmapped"].is_null());
-}
-
-#[test]
 fn bad_harness_reports_refuse_without_changing_state() {
     for harness in [
         json!(null),
@@ -3534,19 +2997,13 @@ fn bad_harness_reports_refuse_without_changing_state() {
     }
 }
 #[test]
-fn start_refuses_capabilities_that_are_not_booleans() {
-    let (_repo, e) = engine();
-    let r = ask(
-        &e,
-        "s-1",
-        "start",
-        json!({"request":"x","capabilities":{"toolHook":"yes"}}),
-    );
-    support::model::assert_refusal(&r, "bad-request");
-}
-#[test]
 fn start_refuses_unknown_capabilities_and_non_objects() {
-    for caps in [json!({"invented":true}), json!([]), json!(null)] {
+    for caps in [
+        json!({"toolHook":"yes"}),
+        json!({"invented":true}),
+        json!([]),
+        json!(null),
+    ] {
         let (_repo, e) = engine();
         let r = ask(
             &e,

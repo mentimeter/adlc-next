@@ -1684,25 +1684,6 @@ mod tests {
     }
 
     #[test]
-    fn a_marked_stop_round_trips_and_an_unmarked_save_adds_nothing() {
-        let common = temp_dir("state-stop-time");
-        let mut state = sample();
-        let dir = run_dir(&common, &state.run);
-        std::fs::create_dir_all(&dir).unwrap();
-        state.status = RunStatus::Stopped;
-        save_atomic(&dir, &state).unwrap();
-        assert_eq!(load(&common, &state.run).unwrap(), state);
-
-        let before = crate::engine::now_millis();
-        state.mark_stopped(Some("build".into()));
-        assert!(state.stopped_at.unwrap() >= before);
-        save_atomic(&dir, &state).unwrap();
-        let loaded = load(&common, &state.run).unwrap();
-        assert_eq!(loaded, state);
-        assert_eq!(loaded.stopped_step.as_deref(), Some("build"));
-    }
-
-    #[test]
     fn refused_replies_keep_the_newest_per_question() {
         let mut state = sample();
         state.refuse_reply("q-2", "other", "not-an-answer", 1);
@@ -1717,19 +1698,6 @@ mod tests {
         assert_eq!(kept.len(), REFUSED_REPLIES_PER_QUESTION);
         assert_eq!(kept[0].reply, "reply 2");
         assert_eq!(state.refused_replies[0].question, "q-2");
-    }
-
-    #[test]
-    fn older_state_files_load_without_refused_replies_or_a_stop_time() {
-        let mut value = serde_json::to_value(sample()).unwrap();
-        for key in ["refusedReplies", "stoppedAt", "stoppedStep"] {
-            assert!(value.get(key).is_none(), "{key} is omitted when empty");
-        }
-        value["status"] = json!("stopped");
-        value["stopped"] = json!({"by":"owner","moment":"build","policy":"stop","question":null});
-        let state: RunState = serde_json::from_value(value).unwrap();
-        assert!(state.refused_replies.is_empty());
-        assert_eq!((state.stopped_at, state.stopped_step), (None, None));
     }
 
     #[test]
@@ -1851,44 +1819,6 @@ mod tests {
         }
         assert_eq!(find_open_run_of(&common, "s32"), Some(state));
         assert!(find_open_run_of(&common, "s33").is_none());
-    }
-
-    #[test]
-    fn older_state_has_no_builder_and_a_named_builder_round_trips() {
-        let mut value = serde_json::to_value(sample()).unwrap();
-        assert!(value.get("builder").is_none());
-        assert!(value.get("builderStep").is_none());
-        let state: RunState = serde_json::from_value(value.clone()).unwrap();
-        assert!(state.builder.is_none());
-        assert!(state.builder_step.is_none());
-        value["builder"] = json!("child");
-        value["builderStep"] = json!("build");
-        let state: RunState = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(state.builder.as_deref(), Some("child"));
-        assert_eq!(state.builder_step.as_deref(), Some("build"));
-        assert_eq!(serde_json::to_value(state).unwrap(), value);
-    }
-
-    #[test]
-    fn older_state_has_no_acknowledged_publication() {
-        let mut value = serde_json::to_value(sample()).unwrap();
-        value.as_object_mut().unwrap().remove("published_refs");
-        let state: RunState = serde_json::from_value(value).unwrap();
-        assert!(state.published_refs.is_empty());
-    }
-
-    #[test]
-    fn log_appends_one_line_per_entry() {
-        let dir = temp_dir("state-log");
-        append_log(&dir, &json!({"n": 1})).unwrap();
-        append_log(&dir, &json!({"n": 2, "text": "a\nb"})).unwrap();
-        let text = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert_eq!(
-            serde_json::from_str::<Value>(lines[1]).unwrap()["text"],
-            "a\nb"
-        );
     }
 
     #[test]

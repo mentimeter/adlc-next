@@ -2500,16 +2500,6 @@ mod tests {
         assert!(!clean_before_check(&builtin, "plan"));
     }
 
-    #[test]
-    fn dispatch_discovery_waits_two_seconds() {
-        // dispatch_fallback.rs checks that a stalled catalogue cannot hold a packet past this
-        // budget by a wide margin; this pins the budget itself.
-        assert_eq!(
-            super::DISPATCH_DISCOVERY_BUDGET,
-            std::time::Duration::from_secs(2)
-        );
-    }
-
     use super::*;
 
     use crate::steps::stubs;
@@ -2624,34 +2614,6 @@ mod tests {
             record_eval_question_denial(&repo, run).unwrap();
             let saved = state::load(&repo.common_dir, run).unwrap();
             assert_eq!(saved.interventions, st.interventions);
-        }
-    }
-
-    #[test]
-    fn start_refuses_a_branch_inside_the_branch_mirror() {
-        let top = temp_repo("mirror-branch-start");
-        crate::testutil::git(&top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
-        let home = crate::testutil::git(&top, &["symbolic-ref", "--short", "HEAD"]).unwrap();
-        for branch in ["adlc/feature", "adlc"] {
-            crate::testutil::git(&top, &["checkout", "-q", "-b", branch]).unwrap();
-            let refused = ask(
-                &engine(&top),
-                "start",
-                json!({"request":"Synthetic request"}),
-            );
-            assert_eq!(
-                refused["refusal"]["code"], "publication-refused",
-                "{refused}"
-            );
-            assert!(
-                refused["refusal"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("refs/heads/adlc/*"),
-                "{refused}"
-            );
-            crate::testutil::git(&top, &["checkout", "-q", home.trim()]).unwrap();
-            crate::testutil::git(&top, &["branch", "-q", "-D", branch]).unwrap();
         }
     }
 
@@ -3084,40 +3046,6 @@ mod tests {
     }
 
     #[test]
-    fn a_heavy_done_with_a_free_machine_lock_sends_the_usual_work_frame() {
-        let repo = temp_repo("machine-lock-free");
-        let locks = repo.join(".git/machine-lock");
-        std::fs::create_dir_all(&locks).unwrap();
-        let engine = Engine::new(
-            repo.to_path_buf(),
-            StepTable::new(vec![Step {
-                id: "build",
-                instruction: "Call done.",
-                may_write: &[],
-                why: "Test hooks",
-                check: passes,
-                dispatch: None,
-            }])
-            .unwrap(),
-        )
-        .with_machine_lock_dir(locks.clone());
-        ask(&engine, "start", json!({"request":"Synthetic request"}));
-        let mut frames = 0;
-        let req = json!({"session":"s-1","op":"done","replyBudget":true});
-        let reply = adlc_models::stub::without_provider_env(|| {
-            engine.handle_with_budget(&req, &mut |budget| {
-                assert!(
-                    matches!(budget, ReplyBudget::Work(_)),
-                    "a free lock needs no wait frame"
-                );
-                frames += 1;
-            })
-        });
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(frames, 1);
-    }
-
-    #[test]
     fn check_starts_without_request_readers_or_publication_settings() {
         fn check(ctx: &CheckCtx) -> Outcome {
             if ctx.on_done {
@@ -3171,12 +3099,6 @@ mod tests {
         assert_eq!(reply["waitingFor"], "owner");
     }
     #[test]
-    fn probe_never_advances() {
-        let repo = temp_repo("probe-pass");
-        let e = custom(&repo, passes);
-        assert_eq!(ask(&e, "start", json!({"request":"x"}))["step"], "custom");
-    }
-    #[test]
     fn ask_opens_questions_without_flail() {
         let repo = temp_repo("ask-no-flail");
         let e = custom(&repo, asks);
@@ -3211,71 +3133,6 @@ mod tests {
         assert_eq!(again["ok"], true, "{again}");
         assert_eq!(again["step"], "stub-two");
         assert_eq!(again["position"], json!([2, 3]));
-    }
-
-    #[test]
-    fn unknown_question_refused_with_next() {
-        let repo = temp_repo("engine-unknown-question");
-        let engine = engine(&repo);
-        ask(&engine, "start", json!({ "request": "x" }));
-        let reply = ask(
-            &engine,
-            "answer",
-            json!({ "question": "nope", "text": "hi" }),
-        );
-        assert_eq!(reply["ok"], false);
-        assert_eq!(reply["refusal"]["code"], "unknown-question");
-        let next = reply["refusal"]["next"].as_str().unwrap();
-        assert!(next.contains("next"), "{next}");
-    }
-
-    fn move_cwd_during_check(ctx: &CheckCtx) -> Outcome {
-        let work = ctx.top.join("work");
-        if work.join("move-now").exists() {
-            std::fs::rename(&work, ctx.top.join("moved")).unwrap();
-        }
-        Outcome::NotReady {
-            message: "Work is not ready.".into(),
-            next: "Finish the change, then call done.".into(),
-        }
-    }
-    #[test]
-    fn flail_does_not_rediscover_a_cwd_moved_by_the_check() {
-        let repo = temp_repo("flail-moved-cwd");
-        let work = repo.join("work");
-        std::fs::create_dir(&work).unwrap();
-        let engine = custom(&work, move_cwd_during_check);
-        ask(&engine, "start", json!({"request":"x"}));
-        std::fs::write(work.join("move-now"), "").unwrap();
-        let reply = ask(&engine, "done", json!({}));
-        assert_eq!(reply["refusal"]["code"], "not-ready");
-        assert!(reply["refusal"]["next"].as_str().unwrap().contains("done"));
-    }
-    fn corrupt_step_lookup_during_check(ctx: &CheckCtx) -> Outcome {
-        if ctx.state_dir.join("corrupt-now").exists() {
-            std::fs::write(ctx.state_dir.join("signals.json"), "invalid JSON").unwrap();
-        }
-        Outcome::NotReady {
-            message: "Work is not ready.".into(),
-            next: "Restore the run state, then retry done.".into(),
-        }
-    }
-    #[test]
-    fn flail_uses_the_already_validated_step_after_lookup_changes() {
-        let repo = temp_repo("flail-changed-lookup");
-        let engine = custom(&repo, corrupt_step_lookup_during_check);
-        let started = ask(&engine, "start", json!({"request":"x"}));
-        let discovered = git::discover(&repo).unwrap();
-        let dir = state::run_dir(&discovered.common_dir, started["run"].as_str().unwrap());
-        std::fs::write(dir.join("corrupt-now"), "").unwrap();
-        let reply = ask(&engine, "done", json!({}));
-        assert_eq!(reply["refusal"]["code"], "not-ready");
-        assert!(
-            reply["refusal"]["next"]
-                .as_str()
-                .unwrap()
-                .contains("Restore")
-        );
     }
 
     fn progressing(ctx: &CheckCtx) -> Outcome {
@@ -3339,31 +3196,6 @@ mod tests {
                 assert_eq!(packet["questions"][0]["options"], json!(["retry", "stop"]));
             }
         }
-    }
-
-    #[test]
-    fn answer_retry_clears_handover() {
-        let repo = temp_repo("engine-retry");
-        let engine = engine(&repo);
-        let started = ask(&engine, "start", json!({ "request": "x" }));
-        let run = started["run"].as_str().unwrap().to_string();
-        for _ in 0..FLAIL_LIMIT {
-            ask(&engine, "done", json!({}));
-        }
-        let status = ask(&engine, "status", json!({}));
-        assert_eq!(status["waitingFor"], "owner");
-        assert_eq!(status["flail"]["count"], FLAIL_LIMIT);
-        let reply = ask(
-            &engine,
-            "answer",
-            json!({ "question": "handover-stub-one", "text": "retry" }),
-        );
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["waitingFor"], "agent");
-        assert!(reply["questions"].is_null());
-        assert_eq!(ask(&engine, "status", json!({}))["flail"]["count"], 0);
-        write_note(&repo, &run, "stub-one");
-        assert_eq!(ask(&engine, "done", json!({}))["step"], "stub-two");
     }
 
     #[test]

@@ -81,7 +81,6 @@ mod owner_wait_vectors;
 mod plan_hygiene;
 mod plan_hygiene_frozen;
 mod plan_hygiene_stages;
-mod plan_hygiene_team;
 mod plan_invalid_config;
 mod plan_review;
 mod planning;

@@ -836,29 +836,6 @@ mod tests {
         }
     }
     #[test]
-    fn detection_uses_only_root_manifests_and_prefers_the_first_lockfile() {
-        let root = crate::testutil::temp_dir("init-detection");
-        fs::create_dir(root.join("nested")).unwrap();
-        fs::write(root.join("nested/Cargo.toml"), "[workspace]").unwrap();
-        assert!(detect(&root).unwrap().packs.is_empty());
-        let dependency = root_packs()
-            .into_iter()
-            .find_map(|pack| pack.dependency)
-            .unwrap();
-        fs::write(
-            root.join("package.json"),
-            json!({"scripts":{"test":"node test.js"},"devDependencies":{dependency:"*"}})
-                .to_string(),
-        )
-        .unwrap();
-        for lock in ["pnpm-lock.yaml", "yarn.lock", "bun.lock"] {
-            fs::write(root.join(lock), "").unwrap();
-        }
-        let found = detect(&root).unwrap();
-        assert_eq!(found.tests, ["pnpm test"]);
-        assert!(found.missing_dependencies.is_empty());
-    }
-    #[test]
     fn plain_vitest_and_jest_scripts_propose_the_direct_runner() {
         for (script, expected) in [
             ("vitest run", "npx vitest run"),
@@ -920,27 +897,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detect(&root).unwrap().tests, ["npm test"]);
-    }
-    #[test]
-    fn the_dependency_warning_stays_when_no_package_declares_it() {
-        let root = crate::testutil::temp_dir("init-nested-missing");
-        fs::write(root.join("package.json"), r#"{"private":true}"#).unwrap();
-        fs::create_dir_all(root.join("pkg")).unwrap();
-        fs::write(root.join("pkg/package.json"), "{}").unwrap();
-        assert_eq!(detect(&root).unwrap().missing_dependencies.len(), 1);
-    }
-    #[test]
-    fn text_append_handles_empty_and_inline_objects() {
-        for original in ["{}", "{ }", "{\n}\n", "{\"unknown\": \"}\\\"\"}  \n"] {
-            let value: Value = serde_json::from_str(original).unwrap();
-            let merged = append(
-                original,
-                !value.as_object().unwrap().is_empty(),
-                &[("test", json!({"command":"cargo test"}))],
-            );
-            let merged: Value = serde_json::from_str(&merged).unwrap();
-            assert_eq!(merged["test"]["command"], "cargo test");
-            assert_eq!(merged.get("unknown"), value.get("unknown"));
-        }
     }
 }

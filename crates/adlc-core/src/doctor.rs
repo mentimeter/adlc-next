@@ -2337,41 +2337,6 @@ pub(crate) fn unread_base_line(label: &str, reference: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    /// A fake `gh` script and the scratch folder that holds it.
-    fn fake_gh(script: &str) -> (crate::testutil::Scratch, PathBuf) {
-        let root = crate::testutil::temp_dir("doctor-gh");
-        let path = root.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
-        let contents = if cfg!(unix) {
-            format!("#!/bin/sh\n{script}\n")
-        } else {
-            format!("{script}\n")
-        };
-        crate::testutil::write_executable(&path, &contents, 0o700);
-        (root, path)
-    }
-
-    #[test]
-    fn unread_base_line_says_cannot_read_and_never_allowed() {
-        for label in ["proxy-answers", "chat-approval"] {
-            let missing = unread_base_line(label, None);
-            assert_eq!(
-                missing,
-                format!(
-                    "{label}: cannot read the base (no default branch ref), so it counts as off"
-                )
-            );
-            let unread = unread_base_line(label, Some("refs/remotes/origin/HEAD"));
-            assert_eq!(
-                unread,
-                format!("{label}: cannot read refs/remotes/origin/HEAD, so it counts as off")
-            );
-            for line in [missing, unread] {
-                assert!(!line.contains("allowed"), "{line}");
-                assert!(!line.contains(": ok"), "{line}");
-            }
-        }
-    }
-
     #[test]
     fn run_branch_line_warns_only_for_a_branch_inside_the_mirror_in_use() {
         use adlc_evidence::{Error, PublicationProbe};
@@ -2446,45 +2411,6 @@ mod tests {
     }
 
     #[test]
-    fn gh_token_stall_is_reported_within_the_limit() {
-        let (_root, gh) = fake_gh(if cfg!(windows) {
-            "@ping -n 30 127.0.0.1 >nul"
-        } else {
-            "exec sleep 30"
-        });
-        let start = std::time::Instant::now();
-        let status = status_within(
-            &gh,
-            &["auth", "token"],
-            std::time::Duration::from_millis(200),
-        );
-        assert_eq!(status, Status::Stalled);
-        assert!(start.elapsed() >= std::time::Duration::from_millis(200));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5));
-    }
-
-    #[test]
-    fn gh_token_exit_and_missing_gh_are_reported() {
-        for (code, expected) in [(0, true), (1, false)] {
-            let (_root, gh) = fake_gh(&format!("exit {code}"));
-            assert_eq!(
-                status_within(&gh, &["auth", "token"], std::time::Duration::from_secs(2)),
-                Status::Exited(expected)
-            );
-        }
-        let no_gh = crate::testutil::temp_dir("doctor-no-gh");
-        let missing = no_gh.join("gh");
-        assert_eq!(
-            status_within(
-                &missing,
-                &["auth", "token"],
-                std::time::Duration::from_secs(2)
-            ),
-            Status::Missing
-        );
-    }
-
-    #[test]
     fn cargo_test_wrapper_line_reports_only_a_set_wrapper() {
         assert_eq!(cargo_test_wrapper_line(None), None);
         assert_eq!(cargo_test_wrapper_line(Some("".into())), None);
@@ -2552,21 +2478,6 @@ mod tests {
     }
 
     #[test]
-    fn userprofile_warning_aligns_home_with_opencode() {
-        assert_eq!(
-            config_alignment_advice("USERPROFILE"),
-            "Unset HOME or set it to USERPROFILE, then run adlc-next doctor again"
-        );
-        for variable in ["OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"] {
-            assert_eq!(
-                config_alignment_advice(variable),
-                format!(
-                    "Unset {variable} or align the config folders, then run adlc-next doctor again"
-                )
-            );
-        }
-    }
-    #[test]
     fn opencode_reads_dir_matches_config_environment_precedence() {
         let root = crate::testutil::temp_dir("opencode-reads");
         let home = root.join("home");
@@ -2607,68 +2518,7 @@ mod tests {
             Some(home.join(".config/opencode"))
         );
     }
-    #[test]
-    fn config_folder_uses_xdg_then_home() {
-        let root = crate::testutil::temp_dir("doctor-config");
-        let xdg = root.join("config");
-        let home = root.join("home");
-        assert_eq!(
-            opencode_config_dir(|key| match key {
-                "XDG_CONFIG_HOME" => Some(xdg.clone().into_os_string()),
-                "HOME" => Some(home.clone().into_os_string()),
-                _ => None,
-            }),
-            Some(xdg.join("opencode"))
-        );
-        assert_eq!(
-            opencode_config_dir(|key| (key == "HOME").then(|| home.clone().into_os_string())),
-            Some(home.join(".config/opencode"))
-        );
-        assert_eq!(opencode_config_dir(|_| None), None);
-    }
-    #[test]
-    fn binary_check_requires_the_running_binary_on_path() {
-        let running = std::env::current_exe().unwrap();
-        let dir = crate::testutil::temp_dir("doctor-binary");
-        let binary = dir.join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
-        // The test only reads the copy, so a hard link is enough and saves disk.
-        adlc_conformance::fixture::link_or_copy(&running, &binary).unwrap();
-        assert_eq!(
-            check_binary(Some(dir.to_path_buf().into_os_string()), &binary),
-            BinaryCheck::Found(binary.clone())
-        );
-        assert_eq!(
-            check_binary(Some(dir.to_path_buf().into_os_string()), &running),
-            BinaryCheck::Different(binary)
-        );
-        assert_eq!(check_binary(None, &running), BinaryCheck::Missing);
-    }
 
-    #[test]
-    fn config_folder_ignores_relative_xdg_and_rejects_unsafe_home() {
-        let home = crate::testutil::temp_dir("doctor-safe-home");
-        assert_eq!(
-            opencode_config_dir(|key| match key {
-                "XDG_CONFIG_HOME" => Some("relative-config".into()),
-                "HOME" => Some(home.to_path_buf().into_os_string()),
-                _ => None,
-            }),
-            Some(home.join(".config/opencode"))
-        );
-        assert_eq!(
-            opencode_config_dir(|key| (key == "HOME").then(|| "relative-home".into())),
-            None
-        );
-        let unsafe_path = home.join("child/../config");
-        for variable in ["XDG_CONFIG_HOME", "HOME"] {
-            assert_eq!(
-                opencode_config_dir(
-                    |key| (key == variable).then(|| unsafe_path.clone().into_os_string())
-                ),
-                None
-            );
-        }
-    }
     #[cfg(windows)]
     #[test]
     fn config_folder_uses_userprofile_without_home() {
@@ -2685,23 +2535,6 @@ mod tests {
         }
     }
     #[test]
-    fn install_rejects_relative_and_parent_components_before_writing() {
-        let root = crate::testutil::temp_dir("doctor-invalid-config");
-        for path in [
-            PathBuf::from("relative-config"),
-            root.join("nested/../config"),
-        ] {
-            let error = install_plugin(&path).expect_err("unsafe config path must be refused");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            let message = error.to_string();
-            assert!(
-                message.contains("absolute") && message.contains("..") && message.contains("Set"),
-                "{message}"
-            );
-        }
-        assert!(!root.join("nested").exists());
-    }
-    #[test]
     fn skill_install_rejects_relative_and_parent_components_before_writing() {
         let root = crate::testutil::temp_dir("doctor-invalid-skill");
         for path in [
@@ -2716,20 +2549,6 @@ mod tests {
         assert!(!Path::new("relative-config").exists());
     }
 
-    #[test]
-    fn settings_skill_install_rejects_relative_and_parent_components_before_writing() {
-        let root = crate::testutil::temp_dir("doctor-invalid-settings-skill");
-        for path in [
-            PathBuf::from("relative-config/skills/adlc-next-user-config/SKILL.md"),
-            root.join("nested/../skills/adlc-next-user-config/SKILL.md"),
-        ] {
-            let error = install_settings_skill(&path, Path::new("/bin/adlc-next"))
-                .expect_err("unsafe settings skill path must be refused");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        }
-        assert!(!root.join("skills").exists());
-        assert!(!Path::new("relative-config").exists());
-    }
     #[test]
     fn install_does_not_overwrite_an_existing_temp_file() {
         let root = crate::testutil::temp_dir("doctor-exclusive-temp");

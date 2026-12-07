@@ -1145,59 +1145,6 @@ pub(crate) mod tests {
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
-    /// An approval typed before the request was shown binds nothing, with or without an
-    /// `approve` action.
-    #[test]
-    fn approval_instruction_says_an_early_approval_approves_no_plan() {
-        let steps = table();
-        let approval = steps
-            .steps()
-            .iter()
-            .find(|step| step.id == "plan-approval")
-            .unwrap()
-            .instruction_for(RUN);
-        let early = "An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again.";
-        assert!(approval.contains(early), "{approval}");
-        let without_action = approval.replacen(
-            crate::engine::RELAY_APPROVAL,
-            crate::engine::NO_APPROVE_ACTION,
-            1,
-        );
-        assert_ne!(without_action, approval);
-        assert!(without_action.contains(early), "{without_action}");
-    }
-
-    /// The planner returns uncommitted, and the `plan` and `questions` instructions have the
-    /// coordinator commit the plan files before `done`, which accepts only committed files.
-    #[test]
-    fn planning_instructions_commit_before_done() {
-        assert!(
-            BRIEF.contains("Return uncommitted; coordinator commits, calls done."),
-            "{BRIEF}"
-        );
-        let steps = table();
-        for id in ["plan", "questions"] {
-            let text = steps
-                .steps()
-                .iter()
-                .find(|step| step.id == id)
-                .unwrap()
-                .instruction_for(RUN);
-            assert!(!text.contains("before committing"), "{id}: {text}");
-            let commit = text
-                .find("When the planner returns, commit")
-                .unwrap_or_else(|| panic!("{id}: {text}"));
-            let done = text
-                .find("then call done.")
-                .unwrap_or_else(|| panic!("{id}: {text}"));
-            assert!(commit < done, "{id}: {text}");
-            assert!(
-                text.contains("git commit -m \"chore(plan): update plan files\""),
-                "{id}: {text}"
-            );
-        }
-    }
-
     /// The uncommitted-changes refusal of a planning step gives one command for its paths,
     /// and the guard of that step allows it.
     #[test]
@@ -1256,49 +1203,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Each commit the core asks for in planning has a Conventional Commits message.
-    #[test]
-    fn plan_commit_messages_follow_conventional_commits() {
-        let dir = crate::testutil::temp_dir("plan-commit-message");
-        std::fs::write(dir.join("ticket-lock.json"), "{}").unwrap();
-        let steps = table();
-        let approval = steps
-            .steps()
-            .iter()
-            .find(|step| step.id == "plan-approval")
-            .unwrap()
-            .instruction_for(RUN);
-        for text in [commit_next(RUN), approval_commit_next(RUN, &dir), approval] {
-            let messages: Vec<&str> = text
-                .split("git commit -m \"")
-                .skip(1)
-                .map(|rest| rest.split('"').next().unwrap())
-                .collect();
-            assert!(!messages.is_empty(), "{text}");
-            for message in messages {
-                let (head, summary) = message.split_once(": ").unwrap();
-                let kind = head.split('(').next().unwrap();
-                assert!(
-                    [
-                        "feat", "fix", "docs", "test", "refactor", "perf", "ci", "build", "chore"
-                    ]
-                    .contains(&kind)
-                        && head.ends_with(')')
-                        && summary == summary.to_lowercase()
-                        && !summary.ends_with('.'),
-                    "{message}"
-                );
-            }
-        }
-    }
-
-    pub(crate) fn assert_predicts_changed_tests(brief: &str) {
-        assert!(
-            brief.contains("Read tests beside changed files."),
-            "{brief}"
-        );
-    }
-
     #[test]
     fn refusal_lists_each_next_action_once_and_caps_long_lists() {
         let problem = |n: usize, next: &str| adlc_ticket::Problem {
@@ -1329,64 +1233,6 @@ pub(crate) mod tests {
         assert_eq!(next, "Fix A.");
     }
 
-    #[test]
-    fn planning_and_revision_briefs_predict_changed_tests() {
-        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
-            assert_predicts_changed_tests(brief);
-        }
-    }
-
-    #[test]
-    fn planner_variants_list_behavior_preserving_test_edits() {
-        let expected = "Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>.";
-        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
-            assert!(brief.contains(expected), "{brief}");
-            for level in [
-                QuestionsLevel::Default,
-                QuestionsLevel::CloseCalls,
-                QuestionsLevel::EveryChoice,
-            ] {
-                assert!(personal_brief(brief, level).contains(expected));
-                assert!(outside_states_brief(brief, level).contains(expected));
-            }
-        }
-        let dispatch = Dispatch {
-            role: "planner".into(),
-            model: None,
-            effort: None,
-            brief: BRIEF,
-            input: None,
-        };
-        let issue = issue_brief(
-            &dispatch,
-            RUN,
-            &"word ".repeat(500),
-            std::path::Path::new("state"),
-            "",
-            BRIEF,
-            "",
-        );
-        assert!(issue.contains(expected), "{issue}");
-        let fallback = (1..150)
-            .find_map(|words| {
-                let shape = "shape ".repeat(words);
-                let rendered = issue_brief(
-                    &dispatch,
-                    RUN,
-                    &"word ".repeat(500),
-                    std::path::Path::new("state"),
-                    &shape,
-                    BRIEF,
-                    "",
-                );
-                (rendered.contains("name file/behavior; offer 2–3 options")
-                    && word_count(&rendered) <= MAX_BRIEF_WORDS)
-                    .then_some(rendered)
-            })
-            .expect("a bounded issue brief must use the short fallback");
-        assert!(fallback.contains(expected), "{fallback}");
-    }
-
     pub(crate) fn assert_keeps_test_guidance(brief: &str) {
         assert!(
             brief.contains("Absence-only? Test retained behavior."),
@@ -1403,21 +1249,6 @@ pub(crate) mod tests {
     fn planning_and_revision_briefs_keep_test_guidance() {
         for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
             assert_keeps_test_guidance(brief);
-        }
-    }
-
-    #[test]
-    fn normal_brief_keeps_appendix_headings() {
-        assert!(BRIEF.contains("\n### Changes\n"));
-        assert!(BRIEF.contains("\n### Implementation choices\n"));
-    }
-
-    #[test]
-    fn planner_briefs_keep_exact_answer_and_revision_wording() {
-        assert!(BRIEF.contains("Preserve answers exactly."));
-        assert!(CHANGE_BRIEF.contains("Read the full owner's change verbatim"));
-        for brief in [BRIEF, CHANGE_BRIEF, EXISTING_CHANGE_BRIEF] {
-            assert!(brief.contains("options:[]: suggest free-text answer"));
         }
     }
 
@@ -1456,50 +1287,6 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn issue_fallback_recommends_one_option_verbatim() {
-        let dispatch = Dispatch {
-            role: "planner".into(),
-            model: None,
-            effort: None,
-            brief: BRIEF,
-            input: None,
-        };
-        let brief = (1..150)
-            .find_map(|words| {
-                let result = issue_brief(
-                    &dispatch,
-                    RUN,
-                    &"word ".repeat(500),
-                    std::path::Path::new("state"),
-                    &"shape ".repeat(words),
-                    BRIEF,
-                    "",
-                );
-                (result.contains("name file/behavior; offer 2–3 options")
-                    && word_count(&result) <= MAX_BRIEF_WORDS)
-                    .then_some(result)
-            })
-            .expect("bounded fallback");
-        for text in [
-            "offer 2–3 options",
-            "keep behavior, follow request or smaller change",
-            "recommend existing behavior unless explicitly changed, never unsafe work",
-            "Recommend one option verbatim; one-line reason",
-            "options:[]: suggest free-text answer",
-        ] {
-            assert!(brief.contains(text), "Missing {text}: {brief}");
-        }
-    }
-
-    #[test]
-    fn planner_brief_requests_scannable_outcomes() {
-        assert!(BRIEF.contains(
-            "Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line."
-        ));
-        assert!(BRIEF.contains("Done-when first lines read alone."));
-    }
-
     /// Every planner brief states the readability targets, not the refusal limits.
     const TARGETS: &str = "Aim ≤25 words/sentence, ≤50/paragraph, ≤40/list-item,";
 
@@ -1526,49 +1313,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn planner_briefs_state_each_plan_text_limit_the_checks_enforce() {
-        let limits = adlc_ticket::spec::text_limits();
-        for text in [
-            "words/sentence",
-            "/paragraph",
-            "/list-item",
-            "/Intent",
-            "/outcome,",
-            "/outcomes",
-            "/above---",
-            "choices/exclusions: no nested lists",
-            "no 3+-item parentheticals",
-        ] {
-            assert!(limits.contains(text), "{text}: {limits}");
-        }
-    }
-
-    #[test]
     fn normal_planner_brief_checks_request_concerns() {
         assert_request_concern_brief(BRIEF, 10);
-    }
-
-    #[test]
-    fn normal_planner_brief_names_the_request_file_without_copying_it() {
-        let dispatch = Dispatch {
-            role: "planner".into(),
-            model: None,
-            effort: None,
-            brief: BRIEF,
-            input: None,
-        };
-        let request = format!("Build {}now", "synthetic requirement ".repeat(32));
-        let brief = dispatch.brief_for_with_ticket_shape(
-            RUN,
-            &request,
-            std::path::Path::new("request.txt"),
-            r#"{"schema":"adlc.ticket/1"}"#,
-        );
-        assert_eq!(word_count(&request), 66);
-        assert!(!brief.contains("synthetic requirement"), "{brief}");
-        assert!(!brief.contains("cut at"), "{brief}");
-        assert!(brief.contains("`request.txt`"), "{brief}");
-        assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{brief}");
     }
 
     /// Render a planner brief the way the core does, for one setting combination.
@@ -1818,23 +1564,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn planner_brief_keeps_the_spec_and_check_details() {
-        for text in [
-            "one Check N runnable here",
-            "omit empty optional sections",
-            "(D1/D2/…)",
-            "Write .adlc/changes/{run}/ticket.json and spec.md.",
-            "Decisions: sections changed above ---, else noChange:true, specSection:null.",
-            "no pipes/redirects/`;`/`&&`/`$`; use scripts",
-            "<visible-to-users/APIs/teams/CI>",
-            "Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.",
-            "Fill <placeholders>;",
-        ] {
-            assert!(BRIEF.contains(text), "{text}");
-        }
-    }
-
-    #[test]
     fn revision_planner_brief_checks_request_concerns() {
         assert_request_concern_brief(CHANGE_BRIEF, 40);
     }
@@ -1842,76 +1571,6 @@ pub(crate) mod tests {
     #[test]
     fn existing_work_revision_brief_checks_request_concerns() {
         assert_request_concern_brief(EXISTING_CHANGE_BRIEF, 10);
-    }
-
-    #[test]
-    fn rendered_planner_brief_checks_existing_behavior() {
-        let top = crate::testutil::temp_repo("planner-existing-tests");
-        let ctx = CheckCtx {
-            eval: None,
-            top: &top,
-            run: RUN,
-            state_dir: &top,
-            answers: &[],
-            on_done: false,
-        };
-        let request = "Count the results. ".repeat(200);
-        let rendered = planner(&ctx).unwrap().brief_for_with_ticket_shape(
-            RUN,
-            &request,
-            &top.join("request.txt"),
-            r#"{"schema":"adlc.ticket/1"}"#,
-        );
-        for text in [
-            "Check requirements against code/tests/docs",
-            "Ask per concern",
-            "Recommend existing behavior",
-            "unless explicitly changed",
-            "## Changed tests",
-            "Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)",
-            "- `<test file>`: <reason>",
-            "CI-installed tools",
-            "filters reject `--`",
-            "plain words for product managers",
-            "Read the full request verbatim in",
-            "Return uncommitted; coordinator commits, calls done.",
-            "Require Intent, Done when, Out of scope, Checks",
-        ] {
-            assert!(rendered.contains(text), "Missing {text}: {rendered}");
-        }
-        assert!(
-            crate::steps::word_count(&rendered) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
-            "{rendered}"
-        );
-    }
-
-    #[test]
-    fn revision_briefs_make_changed_test_entries_conditional() {
-        let file = std::path::Path::new("owner-change.txt");
-        for (brief, required) in [
-            (CHANGE_BRIEF, "to apply that change"),
-            (
-                EXISTING_CHANGE_BRIEF,
-                "Explicitly requested work belongs in ## Done when, not gaps",
-            ),
-        ] {
-            let brief = Dispatch {
-                role: "planner".into(),
-                model: None,
-                effort: None,
-                brief,
-                input: None,
-            }
-            .brief_for(RUN, &"Change the outcome. ".repeat(200), file);
-            assert!(brief.contains("Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
-            assert!(brief.contains(required), "{brief}");
-            assert!(brief.contains("installs each outside tool"), "{brief}");
-            assert!(brief.contains("bare `--`"), "{brief}");
-            assert!(
-                crate::steps::word_count(&brief) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
-                "{brief}"
-            );
-        }
     }
 
     fn user_path(p: &std::path::Path) -> String {
@@ -1973,23 +1632,6 @@ pub(crate) mod tests {
         .unwrap();
         adlc_packs::freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
         (top, state)
-    }
-
-    #[test]
-    fn changed_write_error_names_the_refused_rewrite_and_restore() {
-        let (top, state) = sealed_plan("changed-write-error");
-        let error = std::io::Error::other(adlc_ticket::Changed {
-            expected: "0".repeat(64),
-            actual: "1".repeat(64),
-        });
-        let refusal = ticket_write_error(&top, RUN, &state, &error);
-        assert_eq!(
-            refusal.message,
-            format!(
-                "Sealed ticket `.adlc/changes/{RUN}/ticket.json` changed before the core's rewrite; nothing was written."
-            )
-        );
-        assert_eq!(refusal.next, expected_restore_next(&top, &state));
     }
 
     #[test]

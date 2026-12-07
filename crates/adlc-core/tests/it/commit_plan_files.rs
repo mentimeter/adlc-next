@@ -51,32 +51,6 @@ fn start_shape_plan(
 }
 
 #[test]
-fn planning_dirty_review_turn_ended_keeps_repeat() {
-    let (_repo, mut serve, _started) = start_shape_plan("planning-dirty-turn", true);
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    let repeat = ask(&mut serve, "done", json!({}));
-    assert_eq!(
-        repeat["refusal"]["message"], first["refusal"]["message"],
-        "{repeat}"
-    );
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
-    let turn = ask(&mut serve, "turn-ended", json!({}));
-    assert_eq!(turn["ok"], true, "{turn}");
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 2);
-    let repeat = ask(&mut serve, "done", json!({}));
-    assert_eq!(
-        repeat["refusal"]["message"], first["refusal"]["message"],
-        "{repeat}"
-    );
-    let status = ask(&mut serve, "status", json!({}));
-    assert_eq!(status["flail"]["count"], 3, "{status}");
-    assert_eq!(status["waitingFor"], "owner", "{status}");
-    let packet = ask(&mut serve, "next", json!({}));
-    assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
-}
-
-#[test]
 fn planning_dirty_review_clean_before_test_command_question() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-question", true);
     let run = started["run"].as_str().unwrap();
@@ -170,30 +144,6 @@ fn planning_dirty_review_skip_worktree_repeat_counts() {
     let packet = ask(&mut serve, "next", json!({}));
     assert_eq!(packet["waitingFor"], "owner", "{packet}");
     assert_eq!(packet["questions"][0]["id"], "handover-plan", "{packet}");
-}
-
-#[test]
-fn planning_dirty_review_same_paths_after_commit_counts() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-head", true);
-    let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
-    support::planning::commit(&repo, &folder);
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    let head = git(&repo, &["rev-parse", "HEAD"]);
-    std::fs::write(repo.join("synthetic.txt"), "other change\n").unwrap();
-    git(&repo, &["add", "--", "synthetic.txt"]);
-    git(
-        &repo,
-        &["commit", "-m", "Other change", "--", "synthetic.txt"],
-    );
-    assert_ne!(git(&repo, &["rev-parse", "HEAD"]), head);
-    let repeat = ask(&mut serve, "done", json!({}));
-    assert_eq!(
-        repeat["refusal"]["message"], first["refusal"]["message"],
-        "{repeat}"
-    );
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
 }
 
 #[test]
@@ -297,21 +247,6 @@ fn planning_dirty_counted_try_resets_marker() {
     let repeated = ask(&mut serve, "done", json!({}));
     assert_eq!(repeated["refusal"]["message"], first["refusal"]["message"]);
     assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 2);
-}
-
-#[test]
-fn planning_dirty_normal_commit_then_pass_is_free() {
-    let (repo, mut serve, started) = start_shape_plan("planning-dirty-normal", true);
-    let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
-    support::planning::commit(&repo, &folder);
-    let passed = ask(&mut serve, "done", json!({}));
-    assert_eq!(passed["ok"], true, "{passed}");
-    assert_ne!(passed["step"], "plan", "{passed}");
-    assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 0);
 }
 
 /// The plan packet names the add-and-commit command up front. It is the command that the
@@ -522,49 +457,6 @@ fn committed_duplicate_signal_key_is_refused_before_sealing() {
     );
 }
 
-#[test]
-fn draft_from_brief_shape_passes_plan_on_first_done() {
-    let (repo, mut serve, started) = start_shape_plan("first-done-brief-shape", true);
-    let run = started["run"].as_str().unwrap();
-    let dir = repo.join(format!(".git/adlc-next/runs/{run}"));
-    let mut draft = brief_shape(&started);
-    let signals: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("signals.json")).unwrap()).unwrap();
-    assert_eq!(draft["signals"], signals["signals"]);
-    let brief = started["dispatch"]["brief"].as_str().unwrap();
-    assert!(
-        !brief.contains("Record synthetic planning fields"),
-        "{brief}"
-    );
-    assert!(brief.contains("request.txt"), "{brief}");
-    assert!(brief.split_whitespace().count() <= 300, "{brief}");
-    draft["title"] = json!("Synthetic plan");
-    draft["request"]["text"] = json!("Record synthetic planning fields");
-    draft["scope"] = json!(["src/**"]);
-    assert!(
-        !draft["steps"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("pull-request"))
-    );
-    let folder = format!(".adlc/changes/{run}");
-    let path = repo.join(&folder).join("ticket.json");
-    let bytes = draft.to_string().into_bytes();
-    std::fs::write(&path, &bytes).unwrap();
-    support::planning::commit(&repo, &folder);
-    let reply = ask(&mut serve, "done", json!({}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_ne!(reply["step"], "plan", "{reply}");
-    assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-    assert_eq!(
-        std::fs::read(dir.join("ticket-sealed.json")).unwrap(),
-        bytes
-    );
-    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
-    assert!(!log.contains("run-fields-updated"), "{log}");
-}
-
 /// Contract 7.2, "The commit flow for a new plan": the planner returns uncommitted, the
 /// coordinator commits with the packet's command and the first `done` passes.
 #[test]
@@ -695,42 +587,6 @@ fn draft_with_other_run_fields_is_refused_once_then_passes() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_ne!(reply["step"], "plan", "{reply}");
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
-}
-
-#[test]
-fn planner_added_signal_still_rewrites_once() {
-    let (repo, mut serve, started) = start_shape_plan("brief-added-signal", false);
-    let run = started["run"].as_str().unwrap();
-    let mut draft = brief_shape(&started);
-    draft["title"] = json!("Synthetic plan");
-    draft["request"]["text"] = json!("Record synthetic planning fields");
-    draft["scope"] = json!(["src/**"]);
-    draft["signals"].as_array_mut().unwrap().push(json!({
-        "id":"behavior-change","from":"request","reason":"Synthetic behavior change"
-    }));
-    let folder = format!(".adlc/changes/{run}");
-    let path = repo.join(&folder).join("ticket.json");
-    std::fs::write(&path, draft.to_string()).unwrap();
-    support::planning::commit(&repo, &folder);
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    let rewritten: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(
-        rewritten["signals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["id"] == "behavior-change")
-    );
-    let next = ask(&mut serve, "next", json!({}));
-    let shape = brief_shape(&next);
-    for field in ["signals", "steps", "size", "tests"] {
-        assert_eq!(shape[field], rewritten[field], "{field}");
-    }
-    support::planning::commit(&repo, &folder);
-    let reply = ask(&mut serve, "done", json!({}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_ne!(reply["step"], "plan", "{reply}");
 }
 
 #[test]

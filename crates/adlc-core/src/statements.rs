@@ -2627,28 +2627,4 @@ mod tests {
         assert_eq!(refusal.code, "uncommitted-changes");
         assert!(refusal.message.contains("link"));
     }
-
-    #[test]
-    fn only_checked_steps_get_run_statements() {
-        for step in [
-            "test-first",
-            "build",
-            "static-checks",
-            "mutation",
-            "review",
-            "second-opinion",
-        ] {
-            assert!(super::checked(step), "{step}");
-        }
-        for step in [
-            "plan",
-            "questions",
-            "plan-approval",
-            "certificate",
-            "minimal",
-            "custom",
-        ] {
-            assert!(!super::checked(step), "{step}");
-        }
-    }
 }

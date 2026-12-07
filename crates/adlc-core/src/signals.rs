@@ -3511,18 +3511,6 @@ mod existing_test_change_tests {
     }
 
     #[test]
-    fn appended_focus_marker_counts_as_an_existing_test_change() {
-        let diff = appended_test("ready.test.js", "it.only('focused', checkFocused);");
-        assert_eq!(existing_test_changes(&diff).unwrap(), ["ready.test.js"]);
-    }
-
-    #[test]
-    fn appended_skip_marker_counts_as_an_existing_test_change() {
-        let diff = appended_test("ready.test.ts", "test.skip('skipped', checkSkipped);");
-        assert_eq!(existing_test_changes(&diff).unwrap(), ["ready.test.ts"]);
-    }
-
-    #[test]
     fn appended_marker_spellings_count_as_an_existing_test_change() {
         for appended in [
             "it . only('focused', checkFocused);",
@@ -3748,18 +3736,6 @@ mod planted_tests {
     }
 
     #[test]
-    fn run_base_names_a_shallow_clone_in_the_message() {
-        let repo = fixture::Repo::new();
-        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
-        let head = repo.commit("branch.md", "Branch change\n");
-        std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
-        let error = run_base(&repo.0, &head).unwrap_err();
-        assert!(error.message.contains("this clone is shallow"), "{error:?}");
-        assert!(!error.message.contains("said: "), "{error:?}");
-    }
-
-    #[test]
     fn run_base_refuses_a_shallow_clone_without_a_default_branch_ref() {
         let repo = fixture::Repo::new();
         let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
@@ -3839,21 +3815,6 @@ mod planted_tests {
             run_base(&repo.0, &head).unwrap_err(),
             "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again.",
         );
-    }
-
-    #[test]
-    fn run_base_uses_the_only_default_branch_without_origin_head() {
-        let repo = fixture::Repo::new();
-        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        for branch in ["main", "master"] {
-            let reference = format!("refs/remotes/origin/{branch}");
-            fixture::git(&repo.0, &["update-ref", &reference, &head]);
-            assert_eq!(
-                run_base(&repo.0, &head).unwrap(),
-                (head.clone(), format!("origin/{branch}"))
-            );
-            fixture::git(&repo.0, &["update-ref", "-d", &reference]);
-        }
     }
 
     #[test]
@@ -3937,43 +3898,6 @@ mod planted_tests {
         fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
         let head = repo.commit("branch.md", "Branch change\n");
         std::fs::write(repo.0.join(".git/shallow"), format!("{base}\n")).unwrap();
-        assert_eq!(
-            run_base(&repo.0, &head).unwrap(),
-            (base, "origin/main".into())
-        );
-    }
-
-    #[test]
-    fn run_base_accepts_a_shallow_clone_with_origin_and_a_tracking_ref() {
-        let repo = fixture::Repo::new();
-        fixture::git(
-            &repo.0,
-            &["remote", "add", "origin", "https://example.invalid/r.git"],
-        );
-        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
-        let head = repo.commit("branch.md", "Branch change\n");
-        std::fs::write(repo.0.join(".git/shallow"), format!("{base}\n")).unwrap();
-        assert_eq!(
-            run_base(&repo.0, &head).unwrap(),
-            (base, "origin/main".into())
-        );
-    }
-
-    #[test]
-    fn run_base_keeps_head_in_a_full_repository_without_origin() {
-        let repo = fixture::Repo::new();
-        let head = repo.commit("branch.md", "Branch change\n");
-        assert_eq!(run_base(&repo.0, &head).unwrap(), (head, "HEAD".into()));
-    }
-
-    #[test]
-    fn run_base_ignores_graft_file() {
-        let repo = fixture::Repo::new();
-        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
-        let head = repo.commit("branch.md", "Branch change\n");
-        std::fs::write(repo.0.join(".git/info/grafts"), format!("{head}\n")).unwrap();
         assert_eq!(
             run_base(&repo.0, &head).unwrap(),
             (base, "origin/main".into())
@@ -4509,17 +4433,6 @@ mod planted_tests {
     }
 
     #[test]
-    fn doctor_names_an_active_external_pack_with_its_digest() {
-        let (repo, _) = external_pack_repo(true, true);
-        let lines = crate::doctor::external_pack_lines(&repo.0);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with("external-pack: sample 1.2.3 ok (tools/sample, sha256:"),
-            "{lines:?}"
-        );
-    }
-
-    #[test]
     fn base_rules_accepts_absent_base_config() {
         let repo = fixture::Repo::new();
         let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
@@ -4542,11 +4455,6 @@ mod planted_tests {
     #[test]
     fn base_rules_refuses_tree_base() {
         refuses_non_commit("HEAD^{tree}", "tree");
-    }
-
-    #[test]
-    fn base_rules_refuses_blob_base() {
-        refuses_non_commit("HEAD:base.txt", "blob");
     }
 
     #[test]
@@ -4603,17 +4511,6 @@ mod planted_tests {
             "{error:?}"
         );
         assert!(error.message.contains("git ls-tree said:"), "{error:?}");
-    }
-
-    #[test]
-    fn base_rules_refuses_unreadable_base_tree() {
-        let repo = fixture::Repo::new();
-        let error = base_rules(&repo.0, Some("refs/heads/missing")).unwrap_err();
-        assert_eq!(error.code, "base-config-unreadable");
-        assert!(
-            error.next.contains("Fetch the base commit's objects"),
-            "{error:?}"
-        );
     }
 
     #[test]

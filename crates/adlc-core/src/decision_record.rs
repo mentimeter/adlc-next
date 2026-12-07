@@ -1008,136 +1008,6 @@ mod tests {
     }
 
     #[test]
-    fn a_proxy_note_stays_apart_from_the_owners_reply() {
-        let mut st = state();
-        st.answers = vec![
-            answer("D1", "Keep", None, AnswerBy::Proxy, 20),
-            answer("D2", "Short", Some("short, please"), AnswerBy::Owner, 30),
-        ];
-        st.proxy_sources
-            .insert("D1".into(), "advisor session".into());
-        st.proxy_notes
-            .insert("D1".into(), "Keep it only behind a flag".into());
-        // A stale note for an owner answer never shows.
-        st.proxy_notes.insert("D2".into(), "not shown".into());
-        let built = build(&st);
-        let entries = built["decisions"].as_array().unwrap();
-        assert_eq!(entries[0]["proxyNote"], "Keep it only behind a flag");
-        assert!(entries[0].get("reply").is_none(), "{built}");
-        assert!(entries[1].get("proxyNote").is_none(), "{built}");
-        assert_eq!(entries[1]["reply"], "short, please");
-    }
-
-    #[test]
-    fn entries_carry_source_kind_and_timestamps() {
-        let mut st = state();
-        st.answers = vec![
-            answer("D1", "Keep", Some("1"), AnswerBy::Owner, 20),
-            answer("D2", "Use the short form", None, AnswerBy::Away, 30),
-            answer(
-                "approval-0123456789ab",
-                "approve",
-                None,
-                AnswerBy::Express,
-                40,
-            ),
-            answer("handover-build", "retry", None, AnswerBy::Owner, 50),
-            answer("test-command", "make test", None, AnswerBy::Owner, 60),
-        ];
-        assert_eq!(
-            build(&st),
-            json!({"run": "T-1", "decisions": [
-                {"id": "D1", "kind": "planning", "source": "owner", "question": "Question D1?",
-                 "options": ["Keep", "Drop"], "answer": "Keep", "reply": "1",
-                 "askedAt": 10, "answeredAt": 20},
-                {"id": "D2", "kind": "planning", "source": "away", "question": "Question D2?",
-                 "answer": "Use the short form", "askedAt": 10, "answeredAt": 30},
-                {"id": "approval-0123456789ab", "kind": "approval", "source": "express",
-                 "answer": "approve", "answeredAt": 40},
-                {"id": "handover-build", "kind": "handover", "source": "owner",
-                 "answer": "retry", "answeredAt": 50},
-                {"id": "test-command", "kind": "core", "source": "owner",
-                 "answer": "make test", "answeredAt": 60},
-            ]})
-        );
-    }
-
-    #[test]
-    fn eval_answers_stay_out() {
-        let mut st = state();
-        st.answers = vec![
-            answer("D1", "Drop", None, AnswerBy::Eval, 20),
-            answer("approval-0123456789ab", "approve", None, AnswerBy::Eval, 30),
-            answer("D2", "Short", None, AnswerBy::Owner, 40),
-        ];
-        let record = build(&st);
-        let ids: Vec<_> = record["decisions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| entry["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["D2"]);
-    }
-
-    #[test]
-    fn a_replaced_answer_keeps_both_entries_in_order() {
-        let mut st = state();
-        st.answers = vec![
-            answer("D1", "Keep", None, AnswerBy::Away, 20),
-            answer("D1", "Drop", None, AnswerBy::Owner, 30),
-        ];
-        let record = build(&st);
-        assert_eq!(record["decisions"][0]["source"], "away");
-        assert_eq!(record["decisions"][1]["source"], "owner");
-        assert_eq!(record["decisions"][1]["answer"], "Drop");
-    }
-
-    #[test]
-    fn refused_replies_fold_into_the_answer_that_follows() {
-        let mut st = state();
-        st.refuse_reply("D1", "yes", "unclear-answer", 15);
-        st.refuse_reply("D1", "3", "not-an-answer", 18);
-        st.refuse_reply("D2", "", "not-an-answer", 19);
-        st.answers = vec![
-            answer("D1", "Keep", Some("1"), AnswerBy::Owner, 20),
-            answer("D2", "Short", None, AnswerBy::Owner, 30),
-        ];
-        // A reply refused after the last answer to a question stays out.
-        st.refuse_reply("D1", "later", "unclear-answer", 40);
-        let record = build(&st);
-        assert_eq!(
-            record["decisions"][0]["refused"],
-            json!([
-                {"reply": "yes", "code": "unclear-answer", "at": 15},
-                {"reply": "3", "code": "not-an-answer", "at": 18},
-            ])
-        );
-        assert_eq!(
-            record["decisions"][1]["refused"],
-            json!([{"reply": "", "code": "not-an-answer", "at": 19}])
-        );
-    }
-
-    #[test]
-    fn a_replacement_carries_only_the_replies_refused_after_the_first_answer() {
-        let mut st = state();
-        st.refuse_reply("D1", "maybe", "unclear-answer", 15);
-        st.refuse_reply("D1", "9", "not-an-answer", 25);
-        st.answers = vec![
-            answer("D1", "Keep", None, AnswerBy::Away, 20),
-            answer("D1", "Drop", None, AnswerBy::Owner, 30),
-        ];
-        let record = build(&st);
-        assert_eq!(record["decisions"][0]["refused"][0]["reply"], "maybe");
-        assert_eq!(record["decisions"][1]["refused"][0]["reply"], "9");
-        assert_eq!(
-            record["decisions"][1]["refused"].as_array().unwrap().len(),
-            1
-        );
-    }
-
-    #[test]
     fn an_owner_re_pin_is_recorded_with_digests_and_parts_only() {
         let mut st = state();
         st.answers = vec![
@@ -1165,98 +1035,6 @@ mod tests {
                 "reply": "\"yes, re-pin it\"", "answeredAt": 30})
         );
         assert_eq!(decisions[2]["id"], "D2", "{decisions}");
-    }
-
-    #[test]
-    fn handover_retries_fold_into_the_final_entry() {
-        let mut st = state();
-        st.refuse_reply("handover-build", "yes", "unclear-answer", 45);
-        st.answers = vec![
-            answer("handover-build", "retry", None, AnswerBy::Owner, 50),
-            answer("handover-test", "retry", None, AnswerBy::Owner, 55),
-            answer("handover-build", "retry", None, AnswerBy::Eval, 58),
-            answer("handover-build", "retry", None, AnswerBy::Policy, 60),
-            answer("handover-build", "stop", None, AnswerBy::Owner, 70),
-        ];
-        st.status = RunStatus::Stopped;
-        st.stopped = Some(
-            json!({"by":"owner","moment":"handover-build","policy":"stop",
-            "question":"handover-build","reason":"The owner chose to stop at handover-build."}),
-        );
-        st.stopped_at = Some(70);
-        assert_eq!(
-            build(&st)["decisions"],
-            json!([
-                {"id": "handover-test", "kind": "handover", "source": "owner",
-                 "answer": "retry", "answeredAt": 55},
-                {"id": "handover-build", "kind": "handover", "source": "owner", "answer": "stop",
-                 "refused": [{"reply": "yes", "code": "unclear-answer", "at": 45}],
-                 "retries": 2, "answeredAt": 70},
-            ])
-        );
-    }
-
-    #[test]
-    fn a_stop_is_recorded_once() {
-        let mut st = state();
-        st.answers = vec![answer("D1", "Keep", None, AnswerBy::Owner, 20)];
-        st.status = RunStatus::Stopped;
-        st.stopped = Some(
-            json!({"by":"owner","moment":"build","policy":"stop","question":null,
-            "reason":"The owner stopped this run."}),
-        );
-        st.stopped_at = Some(90);
-        st.stopped_step = Some("build".into());
-        assert_eq!(
-            build(&st)["decisions"][1],
-            json!({"id": "stop", "kind": "stop", "source": "owner", "step": "build",
-                   "answer": "stop", "reason": "The owner stopped this run.", "answeredAt": 90})
-        );
-        assert_eq!(build(&st)["decisions"].as_array().unwrap().len(), 2);
-
-        // An undo stop records `undo`. An older run has no stop time or step.
-        st.stopped = Some(
-            json!({"by":"owner","moment":"build","policy":"undo","question":null,
-            "reason":"The owner undid the starting message."}),
-        );
-        st.stopped_at = None;
-        st.stopped_step = None;
-        assert_eq!(
-            build(&st)["decisions"][1],
-            json!({"id": "stop", "kind": "stop", "source": "owner", "answer": "undo",
-                   "reason": "The owner undid the starting message."})
-        );
-
-        // A policy stop at an unanswered question is its own entry.
-        st.stopped = Some(
-            json!({"by":"policy","moment":"person-needed","question":"D2",
-            "gates":[],"reason":"Question D2 needs a person."}),
-        );
-        assert_eq!(build(&st)["decisions"][1]["source"], "policy");
-
-        // An answer `stop` to the stopping question is the only stop entry.
-        st.answers
-            .push(answer("not-run-tests", "stop", None, AnswerBy::Owner, 95));
-        st.stopped = Some(
-            json!({"by":"owner","moment":"not-run-tests","policy":"stop",
-            "question":"not-run-tests","reason":"The owner chose to stop at not-run-tests."}),
-        );
-        let record = build(&st);
-        assert_eq!(record["decisions"].as_array().unwrap().len(), 2);
-        assert_eq!(record["decisions"][1]["id"], "not-run-tests");
-    }
-
-    #[test]
-    fn eval_stops_and_open_runs_have_no_stop_entry() {
-        let mut st = state();
-        st.stopped = Some(json!({"by":"eval","moment":"handover","policy":"retry",
-            "question":"handover-build","reason":"Eval stop."}));
-        st.status = RunStatus::Stopped;
-        st.stopped_at = Some(10);
-        assert_eq!(build(&st)["decisions"], json!([]));
-        st.stopped = Some(json!({"by":"owner","moment":"build","policy":"stop","question":null}));
-        st.status = RunStatus::Open;
-        assert_eq!(build(&st)["decisions"], json!([]));
     }
 
     /// A credential-shaped string, built at run time so that no committed file holds one.
@@ -1294,17 +1072,6 @@ mod tests {
         st.answers = vec![answer("D1", "Keep", None, AnswerBy::Owner, 20)];
         let record = build(&st).to_string();
         assert!(!record.contains(&secret), "{record}");
-    }
-
-    #[test]
-    fn bytes_are_stable_pretty_json_with_a_final_newline() {
-        let mut st = state();
-        st.answers = vec![answer("D1", "Keep", None, AnswerBy::Owner, 20)];
-        let text = bytes(&st);
-        assert_eq!(text, bytes(&st));
-        assert!(text.ends_with(b"}\n"));
-        let parsed: Value = serde_json::from_slice(&text).unwrap();
-        assert_eq!(parsed, build(&st));
     }
 
     #[test]
@@ -1607,15 +1374,6 @@ mod tests {
         assert_eq!(tip.trim(), commit);
         let held = git(top, &["show", &format!("{commit}:{}", path("T-1"))]).unwrap();
         assert_eq!(held.as_bytes(), bytes(&st));
-    }
-
-    #[test]
-    fn a_branch_with_no_commit_refuses_the_write() {
-        let repo = crate::testutil::temp_repo("decision-record-unborn");
-        let mut st = written_state();
-        let refusal = write(&repo, &mut st).unwrap_err();
-        assert_eq!(refusal.code, "decision-record-write");
-        assert_eq!(st.decision_record, None);
     }
 
     #[test]

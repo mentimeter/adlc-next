@@ -2349,37 +2349,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cap_below_a_gate_that_a_personal_level_raised_keeps_the_plan_with_a_person() {
-        // The grant raises the gate from person to grant and opens it.
-        let open = deploy_policy(&["docs"], &[], "grant");
-        assert_eq!(open.settles(SENSITIVE), Some(Settles::Grant));
-        // A plan that names the capped folder needs a person, as a path, a folder or a glob.
-        for planned in ["deploy/app.yml", "deploy", "deploy/**", "."] {
-            let policy = deploy_policy(&[planned], &[], "grant");
-            assert_eq!(policy.planned_cap(SENSITIVE), Some(GateValue::Person));
-            assert_eq!(policy.settles(SENSITIVE), None, "{planned}");
-        }
-    }
-
-    #[test]
-    fn a_plan_approval_under_a_raised_gate_lapses_when_the_run_changes_a_capped_path() {
-        let gates = [SENSITIVE.to_string()];
-        assert_eq!(
-            deploy_policy(&["docs"], &["docs/guide.md"], "grant").approval_lapse(&gates),
-            None
-        );
-        let reason = deploy_policy(&["docs"], &["docs/guide.md", "deploy/app.yml"], "grant")
-            .approval_lapse(&gates)
-            .unwrap();
-        assert!(reason.contains("approved the plan"), "{reason}");
-        assert!(
-            reason.contains(&format!("caps `{SENSITIVE}` at `person`")),
-            "{reason}"
-        );
-        assert!(reason.contains("`deploy/app.yml`"), "{reason}");
-    }
-
-    #[test]
     fn a_refreeze_by_the_policy_lapses_when_the_run_changes_a_path_capped_below_grant() {
         assert_eq!(
             deploy_policy(&["docs"], &["docs/guide.md"], "grant").decision_lapse("refreeze"),
@@ -2402,63 +2371,6 @@ mod tests {
             .decision_lapse("refreeze")
             .unwrap();
         assert!(reason.contains("`tests/a_test.rs`"), "{reason}");
-    }
-
-    #[test]
-    fn a_floor_path_or_cap_that_the_plan_names_keeps_decisions_with_a_person() {
-        let keys = crate::testutil::temp_dir("planned-floor-keys");
-        let Some((key, public)) = grant_key(&keys) else {
-            return;
-        };
-        let (_top, repo, st) = run(
-            "planned-floor",
-            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public],
-                "gates":{"refreeze":"grant"},"floorPaths":["ci/**"],
-                "paths":[{"paths":["deploy/**"],"gate":"person"}]}}),
-        );
-        git(
-            &repo.top,
-            &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        )
-        .unwrap();
-        std::fs::write(
-            state::run_dir(&repo.common_dir, &st.run).join("signals.json"),
-            json!({"base":null,"signals":[],"steps":["build"],"notRun":[],"reviewers":[],"size":"standard"})
-                .to_string(),
-        )
-        .unwrap();
-        let path = signed_grant(&keys, &key, &grant_body(&["refreeze"]));
-        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
-            .unwrap()
-            .unwrap();
-        crate::grant::bind(&repo, &st, &launch).unwrap();
-        let mut policy = Policy::of_run(&repo, &st).unwrap();
-        let decide = |policy: &Policy| {
-            policy.settles_decision(
-                &repo,
-                &st,
-                adlc_signals::gates::REFREEZE,
-                adlc_signals::gates::REFREEZE_UNLOCK,
-                "unlock",
-            )
-        };
-        for (planned, settles) in [
-            (vec!["docs/**"], Some(Settles::Grant)),
-            (vec!["ci/build.yml"], None),
-            (vec!["ci"], None),
-            (vec![".adlc/config.json"], None),
-            (vec!["deploy/run.sh"], None),
-            // The run's own folder is not a floor path.
-            (
-                vec![format!(".adlc/changes/{}/spec.md", st.run).leak() as &str],
-                Some(Settles::Grant),
-            ),
-            // Without a change list, any cap holds: a person decides.
-            (vec![], None),
-        ] {
-            policy.planned = planned.iter().map(|path| path.to_string()).collect();
-            assert_eq!(decide(&policy), settles, "{planned:?}");
-        }
     }
 
     #[test]

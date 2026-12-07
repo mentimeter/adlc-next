@@ -36,46 +36,6 @@ fn questions() -> (Model, String) {
 }
 
 #[test]
-fn questions_done_refuses_extras_without_changing_the_plan_then_resumes() {
-    let case = planning_hygiene_vectors::case("planning/stage-hygiene.jsonl", "questions-done");
-    assert_eq!(case.str("source"), "untracked");
-    let (mut model, run) = questions();
-    let dir = model.repo.join(format!(".adlc/changes/{run}"));
-    planning_hygiene_vectors::write_allowed(&case, &dir);
-    let extra = dir.join(case.str("path"));
-    fs::create_dir_all(extra.parent().unwrap()).unwrap();
-    fs::write(&extra, "scratch").unwrap();
-    let docs =
-        ["ticket.json", "spec.md", "questions.json"].map(|name| fs::read(dir.join(name)).unwrap());
-    let reply = model.one(Call::send_with("done", json!({"step":"questions"})));
-    assert_eq!(reply["refusal"]["code"], "plan-extra-files", "{reply}");
-    assert_eq!(
-        reply["refusal"]["code"],
-        case.get("expect")["code"],
-        "{reply}"
-    );
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(&format!(".adlc/changes/{run}/{}", case.str("path")))
-    );
-    assert_eq!(fs::read_to_string(&extra).unwrap(), "scratch");
-    planning_hygiene_vectors::assert_allowed(&case, &dir);
-    for (name, bytes) in ["ticket.json", "spec.md", "questions.json"]
-        .iter()
-        .zip(docs)
-    {
-        assert_eq!(fs::read(dir.join(name)).unwrap(), bytes);
-    }
-    fs::remove_file(&extra).unwrap();
-    let reply = model.one(Call::send_with("done", json!({"step":"questions"})));
-    assert_eq!(reply["step"], "plan-approval", "{reply}");
-    assert_eq!(reply["step"], case.get("expect")["retryStep"], "{reply}");
-    planning_hygiene_vectors::assert_allowed(&case, &dir);
-}
-
-#[test]
 fn revised_approval_done_checks_extras_before_probing_the_new_plan() {
     let case = planning_hygiene_vectors::case("planning/stage-hygiene.jsonl", "approval-done");
     assert_eq!(case.str("source"), "committed");

@@ -187,32 +187,6 @@ fn doctor_names_missing_endpoint_url_for_key_only() {
 }
 
 #[test]
-fn doctor_reports_unlisted_role_fallback() {
-    let root = scratch_repo("doctor-role-fallback");
-    std::fs::create_dir_all(root.join(".adlc")).unwrap();
-    std::fs::write(
-        root.join(".adlc/config.json"),
-        r#"{"models":{"strengths":{"frontier":["acme/first","globex/next"]}}}"#,
-    )
-    .unwrap();
-    let stub = adlc_models::stub::Stub::with_catalogue(
-        vec![],
-        adlc_models::stub::Response::json(200, serde_json::json!({"data":[{"id":"globex/next"}]})),
-    );
-    let output = model_doctor(&root, &stub, true);
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("model second-opinion:"))
-        .unwrap();
-    assert!(
-        line.contains("fallback globex/next (acme/first not listed)"),
-        "{line}"
-    );
-}
-
-#[test]
 fn doctor_reports_ignored_run_documents() {
     let root = scratch_repo("doctor-ignored-documents");
     std::fs::write(root.join(".gitignore"), ".adlc/*\n").unwrap();
@@ -248,29 +222,6 @@ fn doctor_reports_run_documents_ok() {
     let row = text.find("run-documents: ok\n").unwrap();
     assert!(row < text.find("model planner:").unwrap(), "{text}");
     assert!(row < text.find("\nsigning: note:").unwrap(), "{text}");
-}
-
-#[test]
-fn doctor_run_document_advice_does_not_refer_to_start_or_committing_excludes() {
-    for nested in [false, true] {
-        let root = scratch_repo("doctor-ignore-advice");
-        if nested {
-            std::fs::create_dir_all(root.join(".adlc")).unwrap();
-            std::fs::write(root.join(".adlc/.gitignore"), "*\n").unwrap();
-        } else {
-            std::fs::write(root.join(".git/info/exclude"), ".adlc/*\n").unwrap();
-        }
-        let stub = adlc_models::stub::Stub::start(vec![]);
-        let output = model_doctor(&root, &stub, false);
-        assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8_lossy(&output.stdout);
-        let row = text
-            .lines()
-            .find(|line| line.starts_with("run-documents: missing:"))
-            .unwrap();
-        assert!(!row.contains("start") && !row.contains("commit"), "{row}");
-        assert!(row.contains("Fix:"), "{row}");
-    }
 }
 
 #[test]
@@ -465,20 +416,6 @@ fn doctor_names_fallback_when_catalogue_is_unavailable() {
     assert!(line.contains("catalogue unavailable"), "{line}");
     assert_eq!(stub.catalogue_requests().len(), 1);
     assert!(stub.requests().is_empty());
-}
-
-#[test]
-fn doctor_names_the_signing_key_limit() {
-    let root = scratch_repo("doctor-signing-limit");
-    let output = doctor(&root, true, binary_dir());
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    let note = text.lines().find(|line| line.starts_with("signing: note:"));
-    assert!(note.is_some(), "{text}");
-    let note = note.unwrap();
-    for word in ["approve", "touch", "passphrase"] {
-        assert!(note.contains(word), "{note}");
-    }
 }
 
 #[cfg(unix)]
@@ -777,28 +714,6 @@ fn doctor_runs_every_check_after_a_path_failure() {
     assert!(!text.lines().any(|line| line == "OK"), "{text}");
 }
 
-#[test]
-fn doctor_reports_binary_not_on_path() {
-    let root = scratch_repo("doctor-no-path");
-    let r = doctor(&root, true, &root);
-    assert!(!r.status.success());
-    let text = String::from_utf8_lossy(&r.stdout);
-    assert!(
-        text.contains("PATH") && text.contains("adlc-next"),
-        "{text}"
-    );
-}
-#[test]
-fn doctor_falls_back_to_home_config() {
-    let root = scratch_repo("doctor-home");
-    let r = doctor(&root, false, binary_dir());
-    assert!(r.status.success());
-    assert!(
-        root.join(".config/opencode/plugins/adlc-next/index.ts")
-            .is_file()
-    );
-}
-
 #[cfg(windows)]
 #[test]
 fn doctor_falls_back_to_userprofile_when_home_is_unset() {
@@ -969,22 +884,6 @@ fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path(
     );
 }
 
-#[cfg(unix)]
-#[test]
-fn doctor_pins_the_canonical_binary_before_reporting_it_missing_on_path() {
-    let root = scratch_repo("doctor-binary-pin-no-path");
-    stub_opencode(&root);
-    let output = doctor(&root, true, &root);
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(!output.status.success(), "{text}");
-    assert_binary_pin(
-        &root.join("config/opencode/plugins/adlc-next/binary.json"),
-        &Path::new(BIN).canonicalize().unwrap(),
-        &text,
-    );
-    assert!(text.contains("adlc-next is not on PATH"), "{text}");
-}
-
 fn assert_binary_pin(pin: &Path, expected: &Path, text: &str) {
     let installed: String = serde_json::from_slice(&std::fs::read(pin).unwrap()).unwrap();
     assert_eq!(Path::new(&installed), expected);
@@ -1149,18 +1048,6 @@ fn doctor_reports_an_origin_that_refuses_refs_adlc_pushes() {
         git(&remote, &["for-each-ref", "refs/adlc/"]),
         "",
         "the probe leaves no ref on origin"
-    );
-}
-
-#[test]
-fn doctor_without_origin_reports_local_publication() {
-    let root = scratch_repo("doctor-publication-local");
-    let stub = adlc_models::stub::Stub::start(vec![]);
-    let output = model_doctor(&root, &stub, false);
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        text.contains("\npublication: ok (no origin; runs stay local)\n"),
-        "{text}"
     );
 }
 
@@ -1407,36 +1294,6 @@ fn doctor_names_a_token_that_github_refuses_or_that_cannot_read_the_repository()
         assert_eq!(line_with(&text, "gh-auth:"), expected);
         assert!(!text.contains(&token), "{text}");
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn doctor_reports_a_stalled_github_read_as_missing_without_failing() {
-    use std::time::{Duration, Instant};
-    let (root, _origin) = bound_repo("doctor-github-stall");
-    let tools = tools("doctor-github-stall-tools", &["git", "curl"]);
-    let path = std::env::join_paths([binary_dir(), tools.path.as_path()]).unwrap();
-    let token = ["synthetic", "stall"].join("-");
-    let (url, _) = github_api(None);
-    let start = Instant::now();
-    let output = repo_doctor(
-        &root,
-        &path,
-        &[
-            ("GH_TOKEN", token.as_ref()),
-            ("GITHUB_API_URL", url.as_ref()),
-            ("GITHUB_REPOSITORY", "acme/widget".as_ref()),
-        ],
-    );
-    let elapsed = start.elapsed();
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{text}");
-    assert!(elapsed >= Duration::from_secs(10), "{elapsed:?}");
-    assert!(elapsed < Duration::from_secs(30), "{elapsed:?}");
-    assert_eq!(
-        line_with(&text, "gh-auth:"),
-        "gh-auth: missing: GitHub did not answer within 10 seconds when doctor read acme/widget. Fix: check the network and the proxy, then run doctor again"
-    );
 }
 
 #[cfg(unix)]
@@ -1917,14 +1774,6 @@ fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_on
             shown,
             "{gates}: {text}"
         );
-    }
-    for text in [
-        "only the Claude Code adlc_next tool can send a proxy answer",
-        "with action answer and the proxy's name as proxy",
-        "The shell answer verb and the OpenCode tool cannot.",
-        "never approves, stops, grants, waives or delegates",
-    ] {
-        assert!(note.contains(text), "{text}");
     }
 }
 

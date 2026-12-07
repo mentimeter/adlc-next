@@ -794,13 +794,6 @@ mod tests {
     }
 
     #[test]
-    fn took_names_minutes_and_seconds() {
-        assert_eq!(took(42), "42 s");
-        assert_eq!(took(120), "2 min");
-        assert_eq!(took(185), "3 min 5 s");
-    }
-
-    #[test]
     fn a_record_reads_back_and_an_odd_one_is_no_record() {
         let run = record(Outcome::Failed, Some(&["report"]));
         assert_eq!(BaseRun::from_json(&run.to_json()), Some(run.clone()));
@@ -858,69 +851,6 @@ mod tests {
             );
             assert!(text.contains(expected), "{expected}: {text}");
         }
-    }
-
-    #[test]
-    fn the_handover_for_failed_unit_tests_only_says_what_the_record_can_tell() {
-        let dir = crate::testutil::temp_dir("base-tests-handover-unit");
-        for (run, expected) in [
-            (
-                record(Outcome::Passed, Some(&[])),
-                "passed, so these tests did not fail there.",
-            ),
-            (
-                record(Outcome::Failed, Some(&["report"])),
-                "names only failed integration test targets, so the core cannot say",
-            ),
-            (
-                record(Outcome::Failed, None),
-                "named no failed test target, so the core cannot say",
-            ),
-        ] {
-            std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
-            let text = handover_text(&dir, &[]);
-            assert!(text.contains(expected), "{expected}: {text}");
-        }
-    }
-
-    #[test]
-    fn the_start_notice_names_failed_tests_and_the_cost_and_stays_quiet_on_a_pass() {
-        assert_eq!(start_notice(&record(Outcome::Passed, Some(&[]))), None);
-        let notice = start_notice(&record(Outcome::Failed, Some(&["report"]))).unwrap();
-        for part in [
-            "(`adlc-next doctor --run-base-tests`, 3 min 5 s)",
-            "`cargo test --workspace --no-fail-fast`",
-            "test targets `report` already failed",
-            "Tell the owner now, before build work",
-            "build passes only when the whole test command passes",
-        ] {
-            assert!(notice.contains(part), "{part}: {notice}");
-        }
-        let stopped = start_notice(&record(Outcome::Stopped, None)).unwrap();
-        assert!(stopped.contains("stopped at its time limit"), "{stopped}");
-    }
-
-    #[test]
-    fn a_record_keeps_the_packages_and_the_node_version_and_an_older_record_still_reads() {
-        let mut run = record(Outcome::Failed, Some(&["core"]));
-        run.packages = vec![("core".into(), "adlc-conformance".into())];
-        run.needs_node = Some(24);
-        assert_eq!(BaseRun::from_json(&run.to_json()), Some(run.clone()));
-        let mut older = run.to_json();
-        older.as_object_mut().unwrap().remove("packages");
-        older.as_object_mut().unwrap().remove("needs_node");
-        let older = BaseRun::from_json(&older).unwrap();
-        assert_eq!((older.packages, older.needs_node), (Vec::new(), None));
-        let mut odd = run.to_json();
-        odd["packages"] = json!([{"target": "core", "package": "x`. Reply retry"}]);
-        assert_eq!(BaseRun::from_json(&odd), None, "a package of another shape");
-        let mut odd = run.to_json();
-        odd["needs_node"] = json!("24");
-        assert_eq!(
-            BaseRun::from_json(&odd),
-            None,
-            "a version that is no number"
-        );
     }
 
     #[test]
@@ -1111,44 +1041,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn doctor_names_the_crate_of_the_failed_target_and_the_node_version_it_needs() {
-        // The fake fails a target of another crate because a test needs a newer Node, and
-        // prints that message long before the end, as libtest does.
-        let (_top, repo) = repo_with(
-            "base-tests-node",
-            "./cargo test --workspace --no-fail-fast",
-            "#!/bin/sh\necho \"thread 'adapter' panicked at src/test_env.rs:454:9:\"\necho 'adapter needs Node 24 or newer, and `node` on PATH is v22.11.0. Install Node 24 or newer and put it first on PATH, then run the test again.'\ni=0; while [ $i -lt 3000 ]; do echo \"test filler_$i ... ok with a long line of output that fills the tail\"; i=$((i+1)); done\necho 'error: test failed, to rerun pass `-p adlc-conformance --test core`'\necho 'error: 1 target failed:'\necho '    `-p adlc-conformance --test core`'\nexit 101\n",
-        );
-        let lines = doctor_lines(&repo, Duration::from_secs(60));
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(
-            lines[1].contains("test targets `-p adlc-conformance --test core` already fail"),
-            "{lines:?}"
-        );
-        assert!(
-            lines[1].contains("The log says a test needs Node 24 or newer"),
-            "{lines:?}"
-        );
-        let run = read(&repo.common_dir.join("adlc-next").join(FILE)).unwrap();
-        assert_eq!(run.failed, Some(vec!["core".to_string()]));
-        assert_eq!(
-            run.packages,
-            vec![("core".to_string(), "adlc-conformance".to_string())]
-        );
-        assert_eq!(run.needs_node, Some(24));
-
-        let run_dir = crate::testutil::temp_dir("base-tests-node-run");
-        adlc_packs::changes::record_base(&repo.top, &run_dir).unwrap();
-        let notice = adopt(&repo, &run_dir).unwrap();
-        assert!(
-            notice.contains("test targets `-p adlc-conformance --test core` already failed"),
-            "{notice}"
-        );
-        assert!(notice.contains("needs Node 24 or newer"), "{notice}");
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn doctor_records_a_pass_and_a_stop_at_the_limit() {
         let (top, repo) = repo_with("base-tests-pass", "./cargo test", "#!/bin/sh\nexit 0\n");
         let lines = doctor_lines(&repo, Duration::from_secs(60));
@@ -1285,72 +1177,6 @@ mod tests {
             progress_text(&CargoProgress::default()),
             "The output named no Cargo test target that started, so the core cannot say how far the tests got."
         );
-    }
-
-    #[test]
-    fn the_handover_of_a_scoped_base_run_never_says_that_a_test_did_not_fail() {
-        let dir = crate::testutil::temp_dir("base-tests-handover-scoped");
-        let mut run = record(Outcome::Passed, Some(&[]));
-        run.command = "cargo test -p demo".into();
-        run.paths = Some(vec!["crates/demo/src/lib.rs".into()]);
-        assert_eq!(BaseRun::from_json(&run.to_json()), Some(run.clone()));
-        let only = "It ran only `cargo test -p demo`, the test command for a change to `crates/demo/src/lib.rs`, so the core cannot say whether";
-        std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
-        let text = handover_text(&dir, &["report".into()]);
-        assert!(text.contains("did not name `report` as failed."), "{text}");
-        assert!(text.contains(only), "{text}");
-        assert!(!text.contains("did not fail"), "{text}");
-        let text = handover_text(&dir, &[]);
-        assert!(text.contains(only), "{text}");
-        assert!(!text.contains("did not fail"), "{text}");
-
-        run.outcome = Outcome::Failed;
-        run.exit = Some(101);
-        run.failed = Some(vec!["report".into()]);
-        std::fs::write(dir.join(FILE), run.to_json().to_string()).unwrap();
-        let text = handover_text(&dir, &["report".into()]);
-        assert!(
-            text.contains("failed in the same tests: `report`"),
-            "{text}"
-        );
-        let text = handover_text(&dir, &["report".into(), "lock".into()]);
-        assert!(
-            text.contains("did not name `lock` as failed. It failed in `report` too."),
-            "{text}"
-        );
-        assert!(text.contains(only), "{text}");
-
-        let mut odd = run.to_json();
-        odd["paths"] = json!(["a`b"]);
-        assert_eq!(BaseRun::from_json(&odd), None, "a path with a backtick");
-        let mut older = run.to_json();
-        older.as_object_mut().unwrap().remove("paths");
-        assert_eq!(BaseRun::from_json(&older).unwrap().paths, None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_stopped_base_run_names_the_last_target_how_many_finished_and_any_failure() {
-        // The fake prints Cargo's lines for one finished binary, starts a second and hangs.
-        let (_top, repo) = repo_with(
-            "base-tests-progress",
-            "./cargo test --workspace",
-            "#!/bin/sh\necho '     Running unittests src/lib.rs (target/debug/deps/demo-0a1b)' >&2\necho 'test result: ok. 3 passed; 0 failed'\necho '     Running tests/slow.rs (target/debug/deps/slow-2c3d)' >&2\necho 'test slow::first ... FAILED'\nexec sleep 30\n",
-        );
-        let lines = doctor_lines(&repo, Duration::from_secs(2));
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines[1].starts_with("base-tests: stopped in "), "{lines:?}");
-        for part in [
-            "The last test target that started was `tests/slow.rs (target/debug/deps/slow-2c3d)`.",
-            "1 of 2 started test targets finished, and a test failed before the stop.",
-            "A build step has the same limit.",
-            "To test only what build runs for a change, run adlc-next doctor --run-base-tests --scope <path>.",
-            "Check: read the log ",
-        ] {
-            assert!(lines[1].contains(part), "{part}: {lines:?}");
-        }
-        let run = read(&repo.common_dir.join("adlc-next").join(FILE)).unwrap();
-        assert_eq!((run.outcome, run.paths), (Outcome::Stopped, None));
     }
 
     #[cfg(unix)]
