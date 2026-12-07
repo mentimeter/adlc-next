@@ -245,7 +245,7 @@ fn repository_core_and_contract_changes_use_core_and_conformance_tests() {
 fn repository_conformance_and_contract_changes_use_core_and_conformance_tests() {
     assert_selected_test_command(
         &[
-            "crates/adlc-conformance/tests/vectors.rs",
+            "crates/adlc-conformance/tests/it/vectors.rs",
             "docs/contract.md",
         ],
         CORE_AND_CONFORMANCE_COMMAND,

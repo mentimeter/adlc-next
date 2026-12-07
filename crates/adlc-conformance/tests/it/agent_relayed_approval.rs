@@ -3,8 +3,7 @@ use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
+use crate::fixture;
 
 fn ask(serve: &mut Serve, id: u32, op: &str, extra: Value) -> Value {
     ask_as(serve, "owner", id, op, extra)
@@ -39,7 +38,7 @@ fn approval_packet_with_prompt(
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -47,7 +46,7 @@ fn approval_packet_with_prompt(
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);

@@ -1,9 +1,8 @@
 //! Contract 6, 7.2 and 13: recommendation refusals and visible away answers over Serve.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 fn ask(serve: &mut Serve, id: &mut u32, op: &str, mut extra: Value) -> Value {
     *id += 1;
@@ -67,7 +66,7 @@ pub fn recommendation_rule_and_status(bin: &Path) {
         let change = repo.0.join(&folder);
         std::fs::create_dir_all(&change).unwrap();
         let mut ticket: Value = serde_json::from_str(include_str!(
-            "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+            "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
         ))
         .unwrap();
         ticket["id"] = json!(run);
@@ -75,7 +74,7 @@ pub fn recommendation_rule_and_status(bin: &Path) {
         std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
         std::fs::write(
             change.join("spec.md"),
-            include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+            include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
         )
         .unwrap();
         question["id"] = json!("D1");
@@ -286,7 +285,7 @@ fn planning_dirty_handover_contract() {
     let change = repo.0.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -294,7 +293,7 @@ fn planning_dirty_handover_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
@@ -394,7 +393,7 @@ fn plan_packet_commit_command_contract() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -402,7 +401,7 @@ fn plan_packet_commit_command_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
@@ -498,7 +497,7 @@ fn plan_brief_commit_order_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let out = std::process::Command::new("sh")
@@ -542,13 +541,13 @@ fn new_plan_problems_add_no_try_contract() {
     let change = repo.0.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
-    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
+    let spec = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md");
     let done_without = |serve: &mut Serve, id: &mut u32, heading: &str| {
         let start = spec.find(heading).unwrap();
         let end = start + spec[start..].find("\n\n").unwrap() + 2;
@@ -624,7 +623,7 @@ fn planning_dirty_turn_handover_contract() {
     let change = repo.0.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -632,7 +631,7 @@ fn planning_dirty_turn_handover_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), "[]").unwrap();
@@ -997,7 +996,7 @@ fn numbered_and_unclear_answers_contract() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -1005,7 +1004,7 @@ fn numbered_and_unclear_answers_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let questions = json!([
@@ -1105,7 +1104,7 @@ fn question_prompt_contract() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -1113,7 +1112,7 @@ fn question_prompt_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let questions = json!([
@@ -1209,7 +1208,7 @@ fn question_page_contract() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -1217,7 +1216,7 @@ fn question_page_contract() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     let questions = json!([

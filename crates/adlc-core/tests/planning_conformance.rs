@@ -1,4 +1,8 @@
-#[path = "../../adlc-conformance/tests/planning.rs"]
+// The contract file uses the shared git fixture as `crate::fixture`.
+#[path = "../../adlc-evidence/tests/support/repo.rs"]
+mod fixture;
+
+#[path = "../../adlc-conformance/tests/it/planning.rs"]
 mod contract;
 
 #[test]

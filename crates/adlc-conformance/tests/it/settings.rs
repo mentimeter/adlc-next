@@ -1,8 +1,7 @@
 //! Settings work without a repository; only the core supplies the questions.
+use crate::fixture;
 use adlc_conformance::{core, fixture::Scratch};
 use serde_json::Value;
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 #[test]
 fn personal_settings_questions_and_round_trip() {

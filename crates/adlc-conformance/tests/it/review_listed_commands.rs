@@ -5,8 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, time::Duration};
 
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
+use crate::fixture;
 
 #[test]
 fn review_listed_commands() {

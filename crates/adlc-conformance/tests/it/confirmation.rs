@@ -1,9 +1,8 @@
 //! Contract 7.2: current owner confirmations act once by page or agent relay.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, process::Stdio, time::Duration};
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 fn chat(bin: &Path, repo: &Path, settings: &Path, request: Value) -> Value {
     let mut child = core::isolated_command(bin)
@@ -530,7 +529,7 @@ fn relay_skip_team_review_keeps_plan_approval_open() {
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -538,7 +537,7 @@ fn relay_skip_team_review_keeps_plan_approval_open() {
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
     .unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);

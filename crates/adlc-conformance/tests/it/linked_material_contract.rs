@@ -1,10 +1,9 @@
 //! Contract 7.2, linked material: the core lists the links and asks the owner about each one that the planner
 //! could not read. The core never fetches a link.
+use crate::fixture;
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::time::Duration;
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
 
 const LINK: &str = "https://example.test/prototype/7";
 
@@ -48,7 +47,7 @@ fn an_unreadable_link_reaches_the_owner_contract() {
     assert!(list.ends_with(&format!("\n{LINK}\n")), "{list}");
 
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -58,7 +57,7 @@ fn an_unreadable_link_reaches_the_owner_contract() {
         &format!(".adlc/changes/{run}/ticket.json"),
         &ticket.to_string(),
     );
-    let spec = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md").replacen(
+    let spec = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md").replacen(
         "## Appendix\n",
         &format!("## Appendix\n\n### Links\n- `{LINK}`: unreadable, it asks for a sign-in.\n\n"),
         1,

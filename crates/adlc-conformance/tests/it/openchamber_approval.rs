@@ -3,8 +3,7 @@ use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, process::Stdio, time::Duration};
 
-#[path = "../../adlc-evidence/tests/support/repo.rs"]
-mod fixture;
+use crate::fixture;
 
 fn ask(serve: &mut Serve, id: u32, op: &str, mut extra: Value) -> Value {
     extra["id"] = json!(id);
@@ -24,7 +23,7 @@ fn approval_packet(
         repo,
         serve,
         capabilities,
-        include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
+        include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md"),
     )
 }
 
@@ -45,7 +44,7 @@ fn approval_packet_with_spec(
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
-        "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
     .unwrap();
     ticket["id"] = json!(run);
@@ -285,7 +284,7 @@ fn a_plan_that_links_the_repository_keeps_its_page_and_falls_back_when_unsafe() 
     let Some(bin) = core::bin_or_skip("approval_page_repository_link_and_fallback") else {
         return;
     };
-    let good = include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md");
+    let good = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md");
     let linked = good.replace(
         "Keep exported rows readable.",
         "Keep exported rows readable ([issue](https://github.com/example/adlc-next/issues/7)).",

@@ -156,13 +156,13 @@ jobs:
           fi
           bash scripts/check-no-fixture-tables.sh "$BIN"
           test "$("$BIN" --version)" = "adlc-next $V"
-          ADLC_NEXT_BIN="$BIN" cargo test --locked -p adlc-conformance --test core path_rules 2>&1 | tee "$RUNNER_TEMP/path-rules.log"
+          ADLC_NEXT_BIN="$BIN" cargo test --locked -p adlc-conformance --test it core::path_rules 2>&1 | tee "$RUNNER_TEMP/path-rules.log"
           if grep -q 'skipped:' "$RUNNER_TEMP/path-rules.log"; then
             echo 'Conformance skipped a target. Check ADLC_NEXT_BIN and rerun.' >&2
             exit 1
           fi
-          grep -q 'test path_rules_glob ... ok' "$RUNNER_TEMP/path-rules.log"
-          grep -q 'test path_rules_tool_before ... ok' "$RUNNER_TEMP/path-rules.log"
+          grep -q 'test core::path_rules_glob ... ok' "$RUNNER_TEMP/path-rules.log"
+          grep -q 'test core::path_rules_tool_before ... ok' "$RUNNER_TEMP/path-rules.log"
           grep -q 'test result: ok. 2 passed; 0 failed;' "$RUNNER_TEMP/path-rules.log"
           mkdir -p dist
           name="adlc-next-$V-$T"
