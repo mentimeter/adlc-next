@@ -30,9 +30,6 @@ pub struct StoreLookup<'a> {
     table: &'a StepTable,
     session: &'a str,
     runs: Result<Vec<state::RunState>, Decision>,
-    /// Open runs of this worktree's branch that do not hold the caller (contract 8,
-    /// "Guarded sessions"). The guard denies the caller's writes while one is open.
-    outside: Vec<state::RunState>,
     /// The eval mode of the process, which decides how approvals verify.
     eval: Option<&'a crate::eval::EvalMode>,
     /// The harness that sent the call. It picks the harness's message tools and the tool
@@ -63,11 +60,10 @@ impl<'a> StoreLookup<'a> {
                 })
                 .clone()
         };
-        let open = state::open_runs(&repo.common_dir);
         let runs = adlc_paths::decide::session_chain(session, &mut parent_of).and_then(|chain| {
             let mut seen = BTreeSet::new();
             let mut runs = Vec::new();
-            for run in open.iter().cloned() {
+            for run in state::open_runs(&repo.common_dir) {
                 let members = run.session_members(&mut parent_of);
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 if chain.is_disjoint(&members) {
@@ -135,42 +131,11 @@ impl<'a> StoreLookup<'a> {
             }),
             None => runs,
         };
-        let outside = match &runs {
-            Ok(governing) => {
-                let mut candidates = open
-                    .into_iter()
-                    .filter(|run| governing.iter().all(|held| held.run != run.run))
-                    .peekable();
-                match &repo.branch {
-                    Some(branch) => candidates
-                        .filter(|run| run.branch.as_deref() == Some(branch.as_str()))
-                        .collect(),
-                    None if candidates.peek().is_none() => Vec::new(),
-                    None => {
-                        // A detached HEAD does not name the branch of this worktree. Fail
-                        // closed: a run counts as here unless another worktree has its
-                        // branch checked out.
-                        let elsewhere = branches_checked_out_elsewhere(repo);
-                        candidates
-                            .filter(|run| {
-                                elsewhere.as_ref().is_none_or(|elsewhere| {
-                                    run.branch
-                                        .as_ref()
-                                        .is_none_or(|branch| !elsewhere.contains(branch))
-                                })
-                            })
-                            .collect()
-                    }
-                }
-            }
-            Err(_) => Vec::new(),
-        };
         Self {
             repo,
             table,
             session,
             runs,
-            outside,
             eval: None,
             harness: DEFAULT_HARNESS,
             scratchpad: None,
@@ -229,26 +194,6 @@ impl<'a> StoreLookup<'a> {
     }
 }
 
-/// The branches checked out in the other worktrees of the clone, or `None` when git
-/// cannot list them.
-fn branches_checked_out_elsewhere(repo: &Repo) -> Option<BTreeSet<String>> {
-    let list = crate::git::git_read(&repo.top, &["worktree", "list", "--porcelain", "-z"]).ok()?;
-    let here = repo.top.canonicalize().ok()?;
-    let mut branches = BTreeSet::new();
-    let mut other = false;
-    for field in list.split('\0') {
-        if let Some(top) = field.strip_prefix("worktree ") {
-            // A folder that does not resolve may be this one, so it does not count.
-            other = Path::new(top).canonicalize().is_ok_and(|top| top != here);
-        } else if let Some(branch) = field.strip_prefix("branch refs/heads/")
-            && other
-        {
-            branches.insert(branch.to_string());
-        }
-    }
-    Some(branches)
-}
-
 fn expand_members(
     mut members: BTreeSet<String>,
     parent_of: &mut impl FnMut(&str) -> Option<String>,
@@ -299,48 +244,6 @@ impl RunLookup for StoreLookup<'_> {
                 })
             })
             .collect()
-    }
-
-    fn outside_runs_for_session(
-        &self,
-        session: &str,
-    ) -> Result<Vec<(String, GuardedStep)>, Decision> {
-        if session != self.session {
-            return StoreLookup::new(self.repo, self.table, session, None)
-                .with_eval(self.eval)
-                .with_harness(self.harness)
-                .with_scratchpad(self.scratchpad)
-                .outside_runs_for_session(session);
-        }
-        Ok(self
-            .outside
-            .iter()
-            .map(|run| {
-                let dir = state::run_dir(&self.repo.common_dir, &run.run);
-                let ctx = self
-                    .table
-                    .verifies_open_binding(&dir, run.open)
-                    .then(|| self.context(run))
-                    .flatten()
-                    .unwrap_or_else(|| GuardedStep {
-                        // The outside guard needs no step permissions. An empty step says
-                        // the real step is unavailable, not that the run is absent.
-                        context: StepContext {
-                            harness: self.harness.to_string(),
-                            root: self.repo.top.to_string_lossy().into_owned(),
-                            step: String::new(),
-                            may_write: Vec::new(),
-                            frozen: Vec::new(),
-                            harness_owned: Vec::new(),
-                            scratchpad: None,
-                        },
-                        test_config_repair: TestConfigRepair::Inactive,
-                        restore: None,
-                        existing_tests: Default::default(),
-                    });
-                (run.run.clone(), ctx)
-            })
-            .collect())
     }
 
     fn confirmed_hook_command(&self, run: &str, session: &str) -> Option<String> {
@@ -1252,181 +1155,80 @@ mod tests {
     }
 
     #[test]
-    fn an_unrelated_session_reads_but_cannot_write_while_a_run_is_open_here() {
-        let top = temp_repo("outside-session-writes");
+    fn an_unrelated_session_is_not_guarded_by_a_run_open_here() {
+        let top = temp_repo("unrelated-session-writes");
         commit_all(&top);
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());
-        let call = |session: &str, tool: &str, args: serde_json::Value| {
-            engine.handle(&json!({"session":session, "parentSession":null, "op":"tool-before", "tool":tool, "args":args}))
+        let call = |session: &str, parent: Option<&str>, tool: &str, args: serde_json::Value| {
+            engine.handle(&json!({"session":session, "parentSession":parent, "op":"tool-before", "tool":tool, "args":args}))
         };
-        let before = call(
-            "other",
-            "write",
-            json!({"filePath":"src/lib.rs", "content":"x"}),
-        );
-        assert_eq!(before["decision"], "allow", "{before}");
         let started =
             engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
         assert_eq!(started["ok"], true, "{started}");
-        let run = started["run"].as_str().unwrap().to_string();
         let notes = "tests/new_check.rs";
-        let holder = engine.handle(&json!({"session":"holder", "op":"tool-before", "tool":"write", "args":{"filePath":notes, "content":"x"}}));
-        assert_eq!(holder["decision"], "allow", "{holder}");
-        for (tool, args) in [
-            ("write", json!({"filePath":"src/lib.rs", "content":"x"})),
-            ("write", json!({"filePath":notes, "content":"x"})),
-            (
-                "edit",
-                json!({"filePath":"README.md", "oldString":"a", "newString":"b"}),
-            ),
-            ("bash", json!({"command":"echo x > notes.txt"})),
-            ("bash", json!({"command":"rm README.md"})),
-            ("mcp_files_write", json!({"path":"src/lib.rs"})),
-        ] {
-            let reply = call("other", tool, args.clone());
-            assert_eq!(reply["decision"], "deny", "{tool} {args}: {reply}");
-            let reason = reply["reason"].as_str().unwrap();
-            assert!(reason.contains(&run), "{reason}");
-            assert!(reason.contains("outside its session tree"), "{reason}");
-            let next = reply["next"].as_str().unwrap();
-            for part in ["`next` action", "adlc-next stop", "another worktree"] {
-                assert!(next.contains(part), "{next}");
-            }
-            // A subagent of the unrelated session is outside the run too.
-            let child = engine.handle(&json!({"session":"other-child", "parentSession":"other", "op":"tool-before", "tool":tool, "args":args}));
-            assert_eq!(child["decision"], "deny", "{tool} {args}: {child}");
-        }
-        for (tool, args) in [
-            ("read", json!({"filePath":"README.md"})),
-            ("grep", json!({"pattern":"check"})),
-            ("bash", json!({"command":"git status"})),
-            ("adlc_next", json!({"action":"next"})),
-        ] {
-            let reply = call("other", tool, args.clone());
-            assert_eq!(reply["decision"], "allow", "{tool} {args}: {reply}");
-        }
-        // Personal settings are not files of the run, so the settings rules still decide.
-        let core = std::env::current_exe().unwrap();
-        let core = core.to_str().unwrap();
-        let setting = call(
-            "other",
-            "bash",
-            json!({"command":format!("'{core}' settings set owner.away off")}),
+        let holder = call(
+            "holder",
+            None,
+            "write",
+            json!({"filePath":"src/lib.rs", "content":"x"}),
         );
-        assert_eq!(setting["decision"], "allow", "{setting}");
-        // After next adopts the session, the open step's normal rules apply.
+        assert_eq!(holder["decision"], "deny", "{holder}");
+        for (session, parent) in [("other", None), ("other-child", Some("other"))] {
+            for (tool, args) in [
+                ("write", json!({"filePath":"src/lib.rs", "content":"x"})),
+                ("write", json!({"filePath":notes, "content":"x"})),
+                (
+                    "edit",
+                    json!({"filePath":"README.md", "oldString":"a", "newString":"b"}),
+                ),
+                ("bash", json!({"command":"echo x > notes.txt"})),
+                ("bash", json!({"command":"git pull"})),
+                ("bash", json!({"command":"git switch -c unrelated"})),
+                ("mcp_files_write", json!({"path":"src/lib.rs"})),
+                ("read", json!({"filePath":"README.md"})),
+            ] {
+                let reply = call(session, parent, tool, args.clone());
+                assert_eq!(
+                    reply["decision"], "allow",
+                    "{session} {tool} {args}: {reply}"
+                );
+            }
+        }
+        // After next adopts the session, the open step's rules apply to it.
         let adopted = engine.handle(&json!({"session":"other", "op":"next"}));
         assert_eq!(adopted["ok"], true, "{adopted}");
-        let allowed = call("other", "write", json!({"filePath":notes, "content":"x"}));
-        assert_eq!(allowed["decision"], "allow", "{allowed}");
         let denied = call(
             "other",
+            None,
             "write",
             json!({"filePath":"src/lib.rs", "content":"x"}),
         );
         assert_eq!(denied["decision"], "deny", "{denied}");
-        assert!(
-            !denied["reason"]
-                .as_str()
-                .unwrap()
-                .contains("outside its session tree"),
-            "{denied}"
+        let allowed = call(
+            "other",
+            None,
+            "write",
+            json!({"filePath":notes, "content":"x"}),
         );
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
     }
 
     #[test]
-    fn an_unrelated_session_in_another_worktree_is_not_held_by_the_run() {
-        let top = temp_repo("outside-session-worktree");
+    fn an_unrelated_session_is_free_on_a_detached_head_too() {
+        let top = temp_repo("unrelated-session-detached");
         commit_all(&top);
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
             engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
         assert_eq!(started["ok"], true, "{started}");
-        let linked = top.join("linked");
-        crate::testutil::git(
-            &top,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "-b",
-                "other-work",
-                linked.to_str().unwrap(),
-            ],
-        )
-        .unwrap();
-        let other = Engine::new(linked.clone(), steps::build_steps());
-        let reply = other.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
-        assert_eq!(reply["decision"], "allow", "{reply}");
-        let here = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
-        assert_eq!(here["decision"], "deny", "{here}");
-    }
-
-    #[test]
-    fn an_unrelated_session_cannot_write_in_a_broad_step() {
-        let top = temp_repo("outside-session-broad");
-        commit_all(&top);
-        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
-        let started =
-            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
-        let run = started["run"].as_str().unwrap();
-        let repo = crate::git::discover(&top).unwrap();
-        let table = steps::build_steps();
-        let build = table.index_of("build").unwrap();
-        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
-        state.open = build;
-        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, run), &state).unwrap();
-        let holder = engine.handle(&json!({"session":"holder", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
-        assert_eq!(holder["decision"], "allow", "{holder}");
-        for (tool, args) in [
-            ("write", json!({"filePath":"src/lib.rs", "content":"x"})),
-            ("bash", json!({"command":"some-tool --fix"})),
-        ] {
-            let reply = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":tool, "args":args}));
-            assert_eq!(reply["decision"], "deny", "{tool}: {reply}");
-        }
-        let read = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"read", "args":{"filePath":"src/lib.rs"}}));
-        assert_eq!(read["decision"], "allow", "{read}");
-    }
-
-    #[test]
-    fn a_detached_head_fails_closed_unless_the_run_branch_is_checked_out_elsewhere() {
-        let top = temp_repo("outside-session-detached");
-        commit_all(&top);
-        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
-        let started =
-            engine.handle(&json!({"session":"holder", "op":"start", "request":"Add a check"}));
-        assert_eq!(started["ok"], true, "{started}");
-        let write = json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}});
-        // A linked worktree on a detached HEAD while the run's branch is checked out here.
-        let linked = top.join("linked");
-        crate::testutil::git(
-            &top,
-            &[
-                "worktree",
-                "add",
-                "--quiet",
-                "--detach",
-                linked.to_str().unwrap(),
-            ],
-        )
-        .unwrap();
-        let other = Engine::new(linked.clone(), steps::build_steps());
-        let reply = other.handle(&write);
-        assert_eq!(reply["decision"], "allow", "{reply}");
-        // The run's own worktree on a detached HEAD: no worktree names the branch.
         crate::testutil::git(&top, &["checkout", "--quiet", "--detach"]).unwrap();
-        for engine in [&engine, &other] {
-            let reply = engine.handle(&write);
-            assert_eq!(reply["decision"], "deny", "{reply}");
-            let reason = reply["reason"].as_str().unwrap();
-            assert!(reason.contains("at step `test-first`"), "{reason}");
-        }
+        let reply = engine.handle(&json!({"session":"other", "parentSession":null, "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
+        assert_eq!(reply["decision"], "allow", "{reply}");
     }
 
     #[test]
-    fn a_subagent_of_the_holder_is_a_member_and_not_outside() {
-        let top = temp_repo("outside-session-member");
+    fn a_subagent_of_the_holder_is_a_member_of_the_run() {
+        let top = temp_repo("run-member-subagent");
         commit_all(&top);
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());
         let started =
@@ -1440,7 +1242,6 @@ mod tests {
         let denied = call("src/lib.rs");
         assert_eq!(denied["decision"], "deny", "{denied}");
         let reason = denied["reason"].as_str().unwrap();
-        assert!(!reason.contains("outside its session tree"), "{reason}");
         assert!(reason.contains("may write only"), "{reason}");
     }
 }

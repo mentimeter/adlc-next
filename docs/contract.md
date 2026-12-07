@@ -11415,42 +11415,23 @@ comparison, not a judgment of the requests' meaning.
 - With several runs, a denial names the run that denied it.
 - A loop, or more than 32 parent links, denies the call.
 
-A session outside the tree of a run that is open in its worktree cannot write. Its worktree is the one that the core
-runs in. Examples of such a session are a Claude Code session after `/clear` or in a second terminal, and a new
-OpenCode chat in the same folder.
+A run guards only its own session tree: the holder, the recorded ancestors, their subagents, and sessions that `next`
+adopted. A session outside that tree is not guarded by the run. It can read and write. It can also change branches and
+run `git pull`, whatever step the run has open. Examples of such a session are a Claude Code session after `/clear` or
+in a second terminal, and a new OpenCode chat in the same folder.
 
-A run is open in a worktree in these cases:
-
-- Its branch is the branch checked out there.
-- The worktree has a detached HEAD, and no other worktree has the run's branch checked out.
-- The worktree has a detached HEAD, and git cannot list the worktrees.
-
-The rule covers the session's subagents too:
-
-- The guard judges the call as in a step where no path is writable and no step exception applies. It ignores
-  harness-owned paths and listed commands. Reads pass. So do the `adlc_next` tool, questions and pages that pass the
-  other guard checks.
-- Every write is denied, shell commands with unknown writes included. A checkout that changes the branch is denied
-  even when it changes no worktree files: otherwise the session could leave the run's guard in the same worktree.
-  Git reads with explicit options that run a helper are denied. So are reads with arguments the core cannot read before
-  a proven `--`. Git can still run helpers from its configuration or environment (§8, [`git -C`](#git--c)). The reason
-  names the run and its open step. The next action is to resume the run in this session with `next`, to ask the owner
-  to stop it with `adlc-next stop`, or to use another worktree.
-- If the core cannot resolve or verify the open step of a known outside run, the same check applies. Reads and other
-  calls that pass the guard stay available. Writes stay denied. The reason names the run id and says that the step is
-  unknown. The next action offers a way to recover or stop the run, or to use another worktree for other work. It says
-  to use the same or a newer core than the one that saved the run.
+- The branch that the worktree has checked out does not matter, and neither does a detached HEAD.
+- A run whose open step the core cannot read does not guard a session outside its tree. It still guards the
+  members of its tree: their calls are denied and the reason names the run.
+- A run whose state does not load can belong to any caller, so the guard cannot tell whom it covers. It denies every
+  session's call until the owner repairs it.
 - After `next` adopts the session, or after a confirmed resume and `next`, the session is in the run's tree. The open
   step's normal rules then apply.
-- A run whose branch is checked out only in another worktree does not apply. With no open run in the worktree, the
-  normal rules apply.
-- A literal settings command keeps the rules of "The shell guard for settings" (§7.1). Personal settings are not
-  files of the run.
+- A literal settings command keeps the rules of "The shell guard for settings" (§7.1).
 
-The `claude-code.other-session-write-denied` and `claude-code.detached-head-fails-closed`
-[vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-write-denied`
-[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule. The `claude-code.outside-run-unknown-step`
-[vector](../conformance/vectors/adapter/claude-code.jsonl) pins the case where the open step cannot be resolved.
+The `claude-code.other-session-passes` and `claude-code.unknown-step-guards-only-the-run-tree`
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-passes`
+[vector](../conformance/vectors/adapter/serve.jsonl) pin this rule.
 
 #### When the core cannot start
 
@@ -11966,8 +11947,8 @@ prints the core's output unchanged. The core holds the mapping:
   questions under Claude Code" below.
 - `SubagentStop` has no hook. The `stop` hook refuses any input whose `hook_event_name` is not `Stop`. It exits 1 with
   a message that names both events, and it sends nothing to the core.
-- `/clear` and a second terminal start a session id that has no recorded parent. While a run is open in the
-  worktree, that session can read but not write ("Guarded sessions").
+- `/clear` and a second terminal start a session id that has no recorded parent. The run does not guard that
+  session ("Guarded sessions").
 - `allow` prints nothing, so Claude Code still applies its own permission rules.
 - On `pre-tool-use`, input that is not one JSON object, a missing session or tool name, a wrong event name and a core
   refusal all deny the call.

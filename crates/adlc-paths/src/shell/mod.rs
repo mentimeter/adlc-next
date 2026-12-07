@@ -86,10 +86,6 @@ pub struct CommandWrites {
     pub(crate) restore_pathspecs: Vec<RestorePathspec>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
-    /// A checkout can change HEAD without restoring worktree files.
-    pub(crate) changes_branch: bool,
-    /// A Git read names an option that can run a helper or write its output.
-    pub(crate) unsafe_git_read: bool,
     /// A protected-file scan cannot identify a different git worktree's root.
     pub(crate) protected_worktree_unknown: bool,
     /// Operands that may carry a folder's links to another place.
@@ -2485,8 +2481,7 @@ fn planning_git_read(words: &[Word]) -> bool {
     !git_read_unsafe_options(args)
 }
 
-/// Options on a Git read that can run a helper or write output. Keep the
-/// same option reading for planning and for sessions outside an open run.
+/// Options on a Git read that can run a helper or write output.
 fn git_read_unsafe_options(args: &[Word]) -> bool {
     let Some(sub) = args.first().map(|word| word.text.as_str()) else {
         return false;
@@ -3500,9 +3495,6 @@ fn read_checked_inner(
                     return Err("many `cd` commands".into());
                 }
             } else if !is_link_command(words)? {
-                if name == "git" {
-                    found.unsafe_git_read = git_read_unsafe_options(&words[1..]);
-                }
                 if name == "gh"
                     && (cmd.words.len() != words.len()
                         || commands[..index].iter().any(sets_shell_variable))
@@ -3561,7 +3553,6 @@ fn read_checked_inner(
                     restore_maybe_source = restore.maybe_source;
                     restored = restore.places;
                     found.restores_worktree = restore.worktree;
-                    found.changes_branch = restore.changes_branch;
                 }
                 if let Some(transfer) = transfer_operands(words, &paths)? {
                     sources.extend(transfer.sources.iter().cloned());
