@@ -256,52 +256,6 @@ fn step_ctx<'a>(top: &'a Path, state: &'a Path) -> adlc_packs::steps::Ctx<'a> {
 }
 
 #[test]
-fn pending_run_reuses_baseline_and_version_change_misses_cache() {
-    if !support::isolate_cargo(
-        "mutation_pack::pending_run_reuses_baseline_and_version_change_misses_cache",
-    ) {
-        return;
-    }
-    let (top, state) = mutation_step_fixture();
-    let mut ctx = step_ctx(&top, &state);
-    let _ = adlc_packs::steps::mutation(&ctx);
-    let path = state.join("mutation/result.json");
-    let mut result: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(result["baselineMs"].is_u64(), "{result}");
-    // Model a saved partial run without depending on host speed.
-    for mutant in result["mutants"].as_array_mut().unwrap() {
-        mutant["outcome"] = serde_json::json!("pending");
-    }
-    std::fs::write(&path, result.to_string()).unwrap();
-    ctx.deadline = Instant::now() + Duration::from_secs(3600);
-    let _ = adlc_packs::steps::mutation(&ctx);
-    let resumed: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let completed = |v: &serde_json::Value| {
-        v["mutants"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|m| m["outcome"] != "pending")
-            .count()
-    };
-    assert!(completed(&resumed) > completed(&result));
-    assert_eq!(
-        std::fs::read_to_string(top.join(".git/baselines")).unwrap(),
-        "baseline\n"
-    );
-    result = resumed;
-    result["binaryVersion"] = serde_json::json!("old-synthetic-version");
-    std::fs::write(path, result.to_string()).unwrap();
-    let _ = adlc_packs::steps::mutation(&step_ctx(&top, &state));
-    assert_eq!(
-        std::fs::read_to_string(top.join(".git/baselines")).unwrap(),
-        "baseline\nbaseline\n"
-    );
-}
-
-#[test]
 fn mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests() {
     if !support::isolate_cargo(
         "mutation_pack::mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests",

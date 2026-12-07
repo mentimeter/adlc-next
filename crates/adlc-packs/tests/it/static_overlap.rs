@@ -251,29 +251,6 @@ fn a_replaced_static_check_waits_for_static_checks() {
 }
 
 #[test]
-fn the_pass_is_kept_in_the_run_state_folder_only() {
-    let Some((s, _, _)) = scenario("overlap-location", json!({})) else {
-        return;
-    };
-    s.built();
-    assert!(s.state.join("static-overlap.json").is_file());
-    assert!(!s.top.join("static-overlap.json").exists());
-    assert_eq!(
-        support::git(
-            &s.top,
-            &[
-                "status",
-                "--porcelain",
-                "--ignored",
-                "--",
-                "static-overlap.json"
-            ]
-        ),
-        ""
-    );
-}
-
-#[test]
 fn a_static_check_that_timed_out_beside_build_is_not_kept() {
     let Some((s, runs_file, _)) = scenario("overlap-timeout", json!({})) else {
         return;

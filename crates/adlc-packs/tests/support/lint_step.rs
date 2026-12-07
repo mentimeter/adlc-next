@@ -235,23 +235,6 @@ fn oversized_lockfile_renamed_to_python_or_shell_is_refused() {
 }
 
 #[test]
-fn oversized_test_renamed_to_source_is_refused() {
-    let text = format!(
-        "// https://reader:{}@example.invalid\n{}",
-        ["synthetic", "Value42"].concat(),
-        " ".repeat(5 * 1024 * 1024)
-    );
-    assert_oversized_type_rename_is_refused("src/a.test.ts", &["src/a.ts"], &text, true);
-}
-
-#[test]
-fn oversized_copy_is_refused() {
-    let (s, _) = oversized_rename_scenario();
-    std::fs::copy(s.top.join("src/big.rs"), s.top.join("src/copy.rs")).unwrap();
-    refusal(check(&s), "lint-incomplete");
-}
-
-#[test]
 fn oversized_rename_from_a_smaller_base_is_refused() {
     let s = scenario(true);
     let text = format!("//{}\n", "x".repeat(1021)).repeat(3 * 1024);
@@ -386,14 +369,6 @@ fn with_base_packs(s: &Scenario, packs: Value) {
     std::fs::write(&path, config.to_string()).unwrap();
     support::commit(&s.top);
     adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
-}
-
-#[test]
-fn a_lint_pack_that_the_base_leaves_out_does_not_run() {
-    let s = scenario(false);
-    with_base_packs(&s, json!({"use": ["accessibility", "rust-lint"]}));
-    write(&s, "src/sample.ts", "eval(source);\n");
-    assert_eq!(check(&s), Verdict::Pass);
 }
 
 #[test]

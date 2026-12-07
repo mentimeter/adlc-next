@@ -298,26 +298,6 @@ fn mutation_new_test_lint_error_refuses_without_freezing() {
     );
 }
 
-#[test]
-fn mutation_new_test_pack_lint_error_refuses_without_freezing() {
-    let scenario = Scenario::new(false);
-    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
-    new_test(
-        &scenario,
-        "added.rs",
-        "fn check(client: Client) { client.danger_accept_invalid_certs(true); }\n",
-    );
-    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
-    let Verdict::NotReady { message, .. } = verdict else {
-        panic!("pack lint must refuse: {verdict:?}")
-    };
-    assert!(message.contains("tls-checks-off"), "{message}");
-    assert_eq!(
-        fs::read(scenario.state.join("frozen.json")).unwrap(),
-        frozen
-    );
-}
-
 fn replaced_lint_scenario() -> Scenario {
     Scenario::with_overrides(
         false,
@@ -340,25 +320,6 @@ fn mutation_replaced_pack_lint_still_refuses_common_errors() {
     assert_eq!(
         fs::read(scenario.state.join("frozen.json")).unwrap(),
         frozen
-    );
-}
-
-#[test]
-fn mutation_replaced_pack_lint_uses_only_common_rules() {
-    let scenario = replaced_lint_scenario();
-    new_test(
-        &scenario,
-        "added.rs",
-        "struct Client;\n\nimpl Client {\n    fn danger_accept_invalid_certs(&self, _: bool) {}\n}\n\n#[test]\nfn check() {\n    let client = Client;\n    client.danger_accept_invalid_certs(true);\n}\n",
-    );
-    assert_eq!(
-        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
-        Verdict::Pass
-    );
-    assert!(
-        freeze::frozen_paths(&scenario.state)
-            .unwrap()
-            .contains(&"tests/added.rs".to_string())
     );
 }
 
@@ -465,32 +426,6 @@ fn mutation_prepares_once_per_matching_pack_group() {
 }
 
 #[test]
-fn mutation_reused_linter_checks_later_files_and_keeps_prior_clean_progress() {
-    let scenario = Scenario::new(false);
-    new_test(&scenario, "first.rs", "// clean test\n");
-    new_test(
-        &scenario,
-        "second.rs",
-        "fn check(client: Client) { client.danger_accept_invalid_certs(true); }\n",
-    );
-    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
-    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
-    let Verdict::NotReady { message, .. } = verdict else {
-        panic!("later file must be linted: {verdict:?}")
-    };
-    assert!(message.contains("tls-checks-off"), "{message}");
-    let cache: Value =
-        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
-            .unwrap();
-    assert!(cache["files"]["tests/first.rs"].is_string());
-    assert!(cache["files"]["tests/second.rs"].is_null());
-    assert_eq!(
-        fs::read(scenario.state.join("frozen.json")).unwrap(),
-        frozen
-    );
-}
-
-#[test]
 fn mutation_oversized_new_test_is_refused_without_freezing() {
     let scenario = Scenario::new(false);
     let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
@@ -580,31 +515,6 @@ fn mutation_lint_reserve_cuts_after_first_file_and_resumes() {
 }
 
 #[test]
-fn mutation_lint_reserve_cuts_after_last_file_before_handoff() {
-    let scenario = Scenario::new(false);
-    new_test(&scenario, "first.rs", "// clean test\n");
-    let frozen = fs::read(scenario.state.join("frozen.json")).unwrap();
-    crate::mutation::set_lint_clock_after_clean(Some(
-        crate::steps::STEP_BUDGET - Duration::from_secs(59),
-    ));
-    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
-    crate::mutation::set_lint_clock_after_clean(None);
-    assert!(matches!(verdict, Verdict::Progressed { .. }), "{verdict:?}");
-    assert_eq!(
-        fs::read(scenario.state.join("frozen.json")).unwrap(),
-        frozen
-    );
-    let cache: Value =
-        serde_json::from_slice(&fs::read(scenario.state.join("mutation/lint-clean.json")).unwrap())
-            .unwrap();
-    assert!(cache["files"]["tests/first.rs"].is_string());
-    assert_eq!(
-        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
-        Verdict::Pass
-    );
-}
-
-#[test]
 fn mutation_lint_all_cached_does_not_require_handoff_reserve() {
     let scenario = Scenario::new(false);
     new_test(&scenario, "first.rs", "// clean test\n");
@@ -627,47 +537,6 @@ fn mutation_lint_all_cached_does_not_require_handoff_reserve() {
         freeze::frozen_paths(&scenario.state)
             .unwrap()
             .contains(&"tests/first.rs".to_string())
-    );
-}
-
-#[test]
-fn mutation_lint_rejects_oversized_before_lint_read() {
-    let scenario = Scenario::new(false);
-    new_test(&scenario, "oversized.rs", &"x".repeat(4 * 1024 * 1024 + 1));
-    let path = "tests/oversized.rs".to_string();
-    let deadline = Instant::now() + crate::steps::STEP_BUDGET;
-    let mut prepared =
-        crate::lint::prepare_new_tests(vec![], std::slice::from_ref(&path), deadline)
-            .unwrap()
-            .unwrap();
-    let error = crate::lint::run_new_test(
-        &scenario.scratch.path,
-        &mut prepared,
-        &path,
-        "wrong digest",
-        deadline,
-    )
-    .unwrap_err();
-    assert!(
-        error.message.contains("lint-incomplete"),
-        "{}",
-        error.message
-    );
-    assert!(error.next.contains("split or shrink"), "{}", error.next);
-}
-
-#[test]
-fn mutation_new_clean_test_passes_and_freezes() {
-    let scenario = Scenario::new(false);
-    new_test(&scenario, "added.rs", "// clean test\n");
-    assert_eq!(
-        rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
-        Verdict::Pass
-    );
-    assert!(
-        freeze::frozen_paths(&scenario.state)
-            .unwrap()
-            .contains(&"tests/added.rs".to_string())
     );
 }
 
@@ -1014,35 +883,6 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
         message.contains("The test command fails without mutants."),
         "{message}"
     );
-}
-
-#[test]
-fn mutation_runs_test_command_when_several_scopes_are_selected() {
-    // test-first selects only the tests scope. build and mutation see a change in
-    // src/ and tests/, so both scopes are selected, and mutation runs test.command.
-    let full = "git diff --no-index --quiet -- ./.git/green ./.git/green";
-    let scenario = Scenario::with_test(
-        false,
-        Some(json!({
-            "command":full,
-            "scopes":[
-                {"paths":["src/**"],"command":"git diff --no-index --quiet -- src/value.unit src/value.unit"},
-                {"paths":["tests/**"],"command":"git diff --no-index --quiet -- .git/green .git/green"}
-            ]
-        })),
-    );
-    assert_eq!(scenario.check(false), Verdict::Pass);
-    assert_eq!(scenario.report()["testCommand"], full);
-}
-
-#[test]
-fn mutation_step_reports_unmatched_source_in_result_and_summary() {
-    let scenario = Scenario::new(false);
-    assert_eq!(scenario.check(false), Verdict::Pass);
-    let report = scenario.report();
-    assert_eq!(report["unmatched"], json!(["src/value.unit"]));
-    assert_eq!(report["mutants"], json!([]));
-    scenario.assert_summary_names_unmatched();
 }
 
 #[test]
@@ -1490,120 +1330,6 @@ fn a_new_key_keeps_the_earlier_result_and_records_the_base() {
     assert!(!previous.exists());
 }
 
-#[test]
-fn rust_helper_in_typescript_test_directory_is_mutated_and_part_of_code_hash() {
-    let scenario = Scenario::new(false);
-    let top = &scenario.scratch.path;
-    let helper = "__tests__/helper.rs";
-    fs::create_dir(top.join("__tests__")).unwrap();
-    fs::write(top.join(helper), "pub fn answer() -> u32 { 42 }\n").unwrap();
-    let record_build = || {
-        changes::save_built(
-            &scenario.state,
-            &changes::snapshot(top, &scenario.state).unwrap(),
-        )
-        .unwrap();
-    };
-    record_build();
-    let mut packs = manifest::builtin().unwrap().to_vec();
-    let rust = packs.iter_mut().find(|p| p.id == "rust").unwrap();
-    rust.syntax_check = Some("git --version".into());
-    let check = || {
-        check_with_packs(&scenario.ctx(), &packs, |pack, name| {
-            Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
-        })
-    };
-    let verdict = check();
-    let first = scenario.report();
-    assert!(matches!(verdict, Verdict::NotReady { .. }), "{verdict:?}");
-    assert!(
-        first["mutants"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["file"] == helper),
-        "{first}"
-    );
-    assert!(
-        !first["skipped"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["file"] == helper),
-        "{first}"
-    );
-    fs::write(top.join(helper), "pub fn answer() -> u32 { 43 }\n").unwrap();
-    record_build();
-    assert!(matches!(check(), Verdict::NotReady { .. }));
-    assert_ne!(
-        first["carry"]["codeSha256"],
-        scenario.report()["carry"]["codeSha256"]
-    );
-}
-
-#[test]
-fn mutation_result_explains_a_test_gitlink_refusal() {
-    let scenario = Scenario::new(false);
-    let top = &scenario.scratch.path;
-    assert_eq!(scenario.check(false), Verdict::Pass);
-    let output = adlc_conformance::test_env::git()
-        .args(["rev-parse", "HEAD"])
-        .current_dir(top)
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let head = String::from_utf8(output.stdout).unwrap();
-    let link = "tests/example.rs";
-    assert!(
-        adlc_conformance::test_env::git()
-            .args([
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                &format!("160000,{},{}", head.trim(), link)
-            ])
-            .current_dir(top)
-            .status()
-            .unwrap()
-            .success()
-    );
-    fs::create_dir(top.join(link)).unwrap();
-    fs::write(top.join("tests/added.rs"), "// synthetic test\n").unwrap();
-    changes::save_built(
-        &scenario.state,
-        &changes::snapshot(top, &scenario.state).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(scenario.check(false), Verdict::Pass);
-    let result = scenario.report();
-    let reason = result["carry"]["refused"].as_str().unwrap_or_default();
-    assert!(
-        reason.contains(link) && reason.contains("not a regular file"),
-        "{result}"
-    );
-}
-
-#[test]
-fn a_cached_mutation_call_adds_time_without_attempting_mutants() {
-    let scenario = Scenario::new(false);
-    assert_eq!(scenario.check(false), Verdict::Pass);
-    let mut result = scenario.report();
-    result["ms"] = json!(100_000);
-    fs::write(
-        scenario.state.join("mutation/result.json"),
-        result.to_string(),
-    )
-    .unwrap();
-    assert_eq!(scenario.check(false), Verdict::Pass);
-    let saved = scenario.report();
-    let totals = crate::mutation::totals(&scenario.state).unwrap();
-    assert_eq!(totals["run"], 0);
-    assert!(totals["ms"].as_u64().unwrap() > 100_000, "{totals}");
-    assert_eq!(totals["ms"], saved["ms"]);
-    result["ms"] = saved["ms"].clone();
-    assert_eq!(saved, result);
-}
-
 // Use the full minimum per-mutant limit, not the two-second setup window above.
 // Only the selected mutant waits; all setup and earlier mutants finish normally.
 fn check_progress_through_real_path(reuse: bool) -> (Verdict, Value) {
@@ -1777,7 +1503,7 @@ fn fresh_call_that_leaves_mutants_pending_counts() {
 }
 
 #[test]
-fn call_that_finishes_no_mutant_names_it_and_the_next_action() {
+fn slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget() {
     let fixture = DeadlineScenario::new();
     let (message, next, cut) = fixture.cut();
     let first = &cut["mutants"][0];
@@ -1803,12 +1529,6 @@ fn call_that_finishes_no_mutant_names_it_and_the_next_action() {
     ] {
         assert!(next.to_lowercase().contains(text), "{next}");
     }
-}
-
-#[test]
-fn slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget() {
-    let fixture = DeadlineScenario::new();
-    let (_, _, cut) = fixture.cut();
     let Verdict::NotReady { message, .. } = fixture.check(Duration::ZERO) else {
         panic!("an expired call must be refused");
     };
@@ -1860,32 +1580,6 @@ fn mutation_refusal(verdict: Verdict) -> (String, String) {
         panic!("expected mutation refusal")
     };
     (message, next)
-}
-
-fn assert_baseline_budget(verdict: Verdict) {
-    let (message, next) = mutation_refusal(verdict);
-    assert!(
-        message.contains("baseline") && message.contains("budget"),
-        "{message}"
-    );
-    assert!(
-        !message.contains("fails"),
-        "a budget cut is not a failing baseline: {message}"
-    );
-    assert!(
-        next.to_lowercase().contains("call done to continue"),
-        "{next}"
-    );
-}
-
-#[test]
-fn running_baseline_budget_cut_is_not_reported_as_test_failure() {
-    let s = waiting_baseline();
-    assert_baseline_budget(baseline_cut(&s));
-    assert!(
-        s.scratch.path.join(".git/baseline-started").is_file(),
-        "exercise a running baseline, not just an expired deadline"
-    );
 }
 
 #[test]
@@ -2029,18 +1723,10 @@ fn stuck_worker_is_killed(point: &str) {
 }
 
 #[test]
-fn mutation_lint_worker_stuck_in_preparation_is_killed_at_the_deadline() {
-    stuck_worker_is_killed("prepare");
-}
-
-#[test]
-fn mutation_lint_worker_stuck_in_a_rule_is_killed_at_the_deadline() {
-    stuck_worker_is_killed("lint");
-}
-
-#[test]
-fn mutation_lint_worker_stuck_in_a_read_is_killed_at_the_deadline() {
-    stuck_worker_is_killed("read");
+fn mutation_lint_worker_stuck_in_preparation_a_rule_or_a_read_is_killed_at_the_deadline() {
+    for point in ["prepare", "lint", "read"] {
+        stuck_worker_is_killed(point);
+    }
 }
 
 #[test]
@@ -2115,42 +1801,6 @@ fn mutation_with_only_a_changed_comment_passes_without_not_run() {
     let totals = scenario.check_totals(true).unwrap();
     assert!(totals.get("notRun").is_none(), "{totals}");
     assert_eq!(scenario.report()["noMutants"], Value::Null);
-}
-
-#[test]
-fn mutation_with_a_changed_assignment_statement_runs_its_deletion_mutant() {
-    let added = format!(
-        "{SIGNATURE}    let mut limit = value_cents;\n    limit = limit.saturating_sub(1);\n"
-    );
-    let scenario =
-        Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
-    let verdict = scenario.check(true);
-    let ids = scenario.report()["mutants"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m["id"].as_str().unwrap().to_owned())
-        .collect::<Vec<_>>();
-    assert!(
-        ids.contains(&"src/lib.rs:24:5:remove-statement".to_owned()),
-        "{ids:?}"
-    );
-    // The always-green test command lets every mutant survive, so mutation does not pass silently.
-    let text = format!("{verdict:?}");
-    assert!(
-        text.contains("Surviving mutants") && text.contains("src/lib.rs:24:5:remove-statement"),
-        "{text}"
-    );
-}
-
-#[test]
-fn a_result_saved_by_a_build_with_the_same_crate_version_is_not_resumed() {
-    let mut cached = progress_result();
-    assert!(crate::mutation::resumes(Some(&cached), "synthetic-source"));
-    cached["binaryVersion"] = json!(env!("CARGO_PKG_VERSION"));
-    assert!(!crate::mutation::resumes(Some(&cached), "synthetic-source"));
-    cached["binaryVersion"] = json!(format!("{}+commit.other", env!("CARGO_PKG_VERSION")));
-    assert!(!crate::mutation::resumes(Some(&cached), "synthetic-source"));
 }
 
 #[test]

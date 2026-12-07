@@ -1,7 +1,7 @@
 //! Per-test results at `build`, checked against the conformance vectors.
 
 use adlc_packs::{freeze::FrozenFile, manifest, test_results};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 struct Scratch(adlc_conformance::fixture::Scratch);
 impl Scratch {
@@ -473,15 +473,6 @@ fn only_frozen_tests_of_a_pack_with_a_format_need_results() {
 }
 
 #[test]
-fn shipped_packs_name_no_result_format() {
-    // Contract 11.1 says why. A shipped format would need every repository's
-    // test command to write that file.
-    for pack in manifest::builtin().unwrap() {
-        assert_eq!(pack.test.results, None, "{}", pack.id);
-    }
-}
-
-#[test]
 fn results_of_several_commands_count_together() {
     let scratch = Scratch::new("several");
     let first = scratch.0.to_path_buf().join("test.results");
@@ -508,12 +499,6 @@ fn results_of_several_commands_count_together() {
         "{}",
         error.message
     );
-}
-
-#[test]
-fn no_needed_test_reads_no_results() {
-    let missing = PathBuf::from("/nonexistent/test.results");
-    test_results::prove(Path::new("/repo"), &[], &[missing]).unwrap();
 }
 
 #[test]

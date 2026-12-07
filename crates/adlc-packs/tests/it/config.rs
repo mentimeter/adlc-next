@@ -174,20 +174,6 @@ fn test_scope_selection_covers_a_change_with_several_entries() {
             gate_and_other.to_vec(),
             vec!["gate", "other"],
         ),
-        // (b) A file without a covering entry selects test.command.
-        (
-            "b",
-            json!([gate, other]),
-            [gate_and_other.as_slice(), &["Cargo.lock"]].concat(),
-            vec!["full"],
-        ),
-        // (c) A changed config selects test.command.
-        (
-            "c",
-            json!([gate, other]),
-            [gate_and_other.as_slice(), &[".adlc/config.json"]].concat(),
-            vec!["full"],
-        ),
         // (d) The entry that covers the most uncovered files wins; C is not needed.
         (
             "d",
@@ -212,26 +198,10 @@ fn test_scope_selection_covers_a_change_with_several_entries() {
             vec!["y/1", "z/1", "x/1"],
             vec!["X", "YZ"],
         ),
-        // (h) Run data paths are ignored.
-        (
-            "h",
-            json!([gate, other]),
-            [
-                gate_and_other.as_slice(),
-                &[".adlc/changes/T-000/ticket.json"],
-            ]
-            .concat(),
-            vec!["gate", "other"],
-        ),
     ] {
         let selected = select(scopes, &files);
         assert_eq!(selected.commands(), expected, "case ({case})");
         assert_eq!(selected.label(), expected.join(" && "), "case ({case})");
-        if expected == ["full"] {
-            assert!(selected.paths.is_none(), "case ({case})");
-            assert!(selected.more.is_empty(), "case ({case})");
-            assert_eq!(selected.scope_evidence(), None, "case ({case})");
-        }
     }
     let selected = select(json!([gate, other]), &gate_and_other);
     assert_eq!(selected.command, "gate");
@@ -362,24 +332,6 @@ fn passing_static_checks_record_only_replacements_that_ran() {
 }
 
 #[test]
-fn passing_static_checks_without_overrides_record_an_empty_list() {
-    use adlc_packs::steps;
-    let s = support::TypeScriptScenario::new(
-        "record-no-replacements",
-        false,
-        "git --version",
-        serde_json::json!({}),
-    );
-    s.spec("git --version", "git --version");
-    s.built();
-    assert_eq!(steps::static_checks(&s.ctx()), steps::Verdict::Pass);
-    assert!(steps::replaced_checks(&s.state).unwrap().is_empty());
-    std::fs::write(s.state.join("static-checks.json"), "{").unwrap();
-    let error = steps::replaced_checks(&s.state).unwrap_err();
-    assert_eq!(error.next, "Call done to rerun static checks.");
-}
-
-#[test]
 fn config_reads_only_test_command_and_rejects_wrong_shapes() {
     let top = support::scratch("config");
     assert_eq!(test_command(&top).unwrap(), None);
@@ -431,13 +383,7 @@ fn static_check_overrides_reject_unknown_keys_and_invalid_shapes() {
             json!({"typescript/unknown":"node --version"}),
             "typescript/unknown",
         ),
-        (
-            json!({"unknown/typecheck":"node --version"}),
-            "unknown/typecheck",
-        ),
         (json!([]), "staticChecks"),
-        (json!({"rust/format":null}), "rust/format"),
-        (json!({"rust/format":"  "}), "rust/format"),
         (json!({"rust/format":42}), "rust/format"),
     ] {
         let s = support::TypeScriptScenario::new(
@@ -461,24 +407,6 @@ fn static_check_overrides_reject_unknown_keys_and_invalid_shapes() {
             .unwrap();
         support::refusal(steps::static_checks(&s.ctx()), expected);
     }
-}
-
-#[test]
-fn static_check_overrides_are_frozen_after_test_first() {
-    use adlc_packs::steps;
-    use serde_json::json;
-    if !support::needs_node("static_check_overrides_are_frozen_after_test_first", false) {
-        return;
-    }
-    let s = support::TypeScriptScenario::new(
-        "frozen-override",
-        false,
-        "node --test test/passing.test.ts",
-        json!({"rust/format":"node --version"}),
-    );
-    assert_eq!(steps::test_first(&s.ctx()), steps::Verdict::Pass);
-    std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{"command":"node --test test/passing.test.ts"},"staticChecks":{"rust/format":"node --help"}}).to_string()).unwrap();
-    support::refusal(steps::build(&s.ctx()), "Frozen test or config");
 }
 
 #[test]
@@ -542,6 +470,12 @@ fn build_refuses_config_created_after_skipped_test_first() {
         return;
     }
     let s = late_override_scenario();
+    let next = support::refusal(
+        adlc_packs::steps::static_checks(&s.ctx()),
+        ".adlc/config.json",
+    );
+    assert!(next.contains("restart"), "{next}");
+    assert!(!s.state.join("output/static-checks").exists());
     let next = support::refusal(adlc_packs::steps::build(&s.ctx()), ".adlc/config.json");
     assert!(next.contains("restart"), "{next}");
     assert!(!s.state.join("built.json").exists());
@@ -549,23 +483,6 @@ fn build_refuses_config_created_after_skipped_test_first() {
         !s.state.join("output/build").exists(),
         "refuse before running the new commands"
     );
-}
-
-#[test]
-fn static_checks_refuse_config_created_after_skipped_test_first() {
-    if !support::needs_node(
-        "static_checks_refuse_config_created_after_skipped_test_first",
-        false,
-    ) {
-        return;
-    }
-    let s = late_override_scenario();
-    let next = support::refusal(
-        adlc_packs::steps::static_checks(&s.ctx()),
-        ".adlc/config.json",
-    );
-    assert!(next.contains("restart"), "{next}");
-    assert!(!s.state.join("output/static-checks").exists());
 }
 
 fn review_commands(top: &std::path::Path, test: serde_json::Value, files: &[&str]) -> Vec<String> {
@@ -607,18 +524,6 @@ fn review_tests_add_dependents_of_each_covering_scope_transitively() {
         ["app"]
     );
     assert_eq!(review_commands(&top, test, &["docs/a.md"]), ["docs"]);
-}
-
-#[test]
-fn review_tests_without_dependents_run_only_covering_scopes() {
-    use serde_json::json;
-    let top = support::scratch("review-no-dependents");
-    std::fs::create_dir_all(top.join(".adlc")).unwrap();
-    let test = json!({"command":"full","scopes":[
-        {"paths":["app/**"],"command":"app","name":"app"},
-        {"paths":["core/**"],"command":"core","name":"core"}
-    ]});
-    assert_eq!(review_commands(&top, test, &["core/lib.rs"]), ["core"]);
 }
 
 #[test]

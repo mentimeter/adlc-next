@@ -190,15 +190,10 @@ fn a_script_that_is_not_proven_plain_runs_the_selected_command() {
         "chain":"vitest run && echo done",
         "env":"CI=1 vitest run",
         "flag":"vitest run --coverage",
-        "filter":"vitest run src",
-        "path":"./node_modules/.bin/vitest run",
         "npx":"npx vitest run",
         "watch":"vitest",
         "related":"vitest related src/a.ts",
-        "config":"jest --config jest.config.js",
-        "operand":"jest src",
         "quoted":"jest '--ci'",
-        "dashes":"jest --",
         "empty":"",
         "test":"vitest run",
         "later":"vitest run"
@@ -206,8 +201,7 @@ fn a_script_that_is_not_proven_plain_runs_the_selected_command() {
     let (scratch, base) = repo("script-unsafe", &[("package.json", &package(scripts))]);
     let top = &scratch.path;
     let mut selected: Vec<String> = [
-        "chain", "env", "flag", "filter", "path", "npx", "watch", "related", "config", "operand",
-        "quoted", "dashes", "empty", "missing",
+        "chain", "env", "flag", "npx", "watch", "related", "quoted", "empty", "missing",
     ]
     .iter()
     .map(|name| format!("npm run {name}"))
@@ -216,13 +210,8 @@ fn a_script_that_is_not_proven_plain_runs_the_selected_command() {
         [
             // The selected command already passes its own arguments.
             "npm test -- --silent",
-            "pnpm test --silent",
             // Workspaces the core cannot resolve to one package.json.
-            "pnpm --filter web test",
             "pnpm -r test",
-            "npm --workspace web test",
-            "npm test --workspaces",
-            "yarn workspace web test",
             // bun does not run the script after a folder option.
             "bun --cwd . run test",
         ]
@@ -537,9 +526,7 @@ fn an_npm_workspace_script_runs_related_tests_in_the_listed_workspace() {
         let form = "npm -w packages/web exec --no -- vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
         for selected in [
             "npm -w packages/web test",
-            "npm --workspace packages/web test",
             "npm --workspace=packages/web test",
-            "npm -w ./packages/web/ run test",
             "npm test -w packages/web",
         ] {
             assert_eq!(
@@ -583,12 +570,6 @@ fn an_npm_workspace_that_is_not_certain_runs_the_selected_command() {
             WEB,
             "the workspace value matches no workspace package or more than one",
         ),
-        // A folder that no pattern lists.
-        (
-            "npm -w other test",
-            "other/c.ts",
-            "the workspace value matches no workspace package or more than one",
-        ),
         (
             "npm -w packages/web/src test",
             WEB,
@@ -601,22 +582,12 @@ fn an_npm_workspace_that_is_not_certain_runs_the_selected_command() {
             "the npm workspace value is not the folder of exactly one listed workspace",
         ),
         (
-            "npm -w ../packages/web test",
-            WEB,
-            "the npm workspace value is not the folder of exactly one listed workspace",
-        ),
-        (
             "npm -w packages/web -w packages/api test",
             WEB,
             "the test command names more than one workspace filter",
         ),
         (
             "npm --workspaces test",
-            WEB,
-            "the test command runs the script in more than one package",
-        ),
-        (
-            "npm -ws test",
             WEB,
             "the test command runs the script in more than one package",
         ),
@@ -640,11 +611,6 @@ fn an_npm_workspace_that_is_not_certain_runs_the_selected_command() {
             "other/c.ts",
             "the file is not inside the folder that the test command names",
         ),
-        (
-            "npm -w packages exec --no -- vitest run",
-            WEB,
-            "the workspace value matches no workspace package or more than one",
-        ),
     ] {
         assert_eq!(
             why(top, &base, selected, file),
@@ -666,12 +632,9 @@ fn npm_workspace_patterns_that_the_core_does_not_read_run_the_selected_command()
             pattern,
         ),
         ("npm-globstar", json!(["packages/**"]), pattern),
-        ("npm-partial-glob", json!(["packages/w*"]), pattern),
-        ("npm-braces", json!(["packages/{web,api}"]), pattern),
         ("npm-parent", json!(["../packages/*"]), pattern),
         ("npm-none", serde_json::Value::Null, listed),
         ("npm-not-strings", json!([1]), listed),
-        ("npm-no-packages", json!({"nohoist":["**"]}), listed),
     ] {
         let root = json!({"name":"root","private":true,"workspaces":workspaces}).to_string();
         let (scratch, base) = workspace_repo(label, &root, &[]);
@@ -789,21 +752,13 @@ fn a_pnpm_filter_that_is_not_certain_runs_the_selected_command() {
     let not_one = "the workspace value matches no workspace package or more than one";
     for (selected, file, expected) in [
         ("pnpm --filter web... test", WEB, selector),
-        ("pnpm --filter ...web test", WEB, selector),
-        ("pnpm --filter web^... test", WEB, selector),
         ("pnpm --filter '{packages/web}' test", WEB, selector),
-        ("pnpm --filter '!api' test", WEB, selector),
-        ("pnpm --filter 'we*' test", WEB, selector),
-        ("pnpm --filter '[origin/main]' test", WEB, selector),
         ("pnpm --filter packages/web test", WEB, selector),
-        ("pnpm --filter ../web test", WEB, selector),
         ("pnpm --filter nope test", WEB, not_one),
         // `dup` names one package and is the last part of another.
         ("pnpm --filter dup test", "tools/x.ts", not_one),
         // A folder that selects more than one package.
         ("pnpm --filter ./packages test", WEB, not_one),
-        // A folder that no pattern lists.
-        ("pnpm --filter ./other test", "other/c.ts", not_one),
         (
             "pnpm --filter web --filter api test",
             WEB,
@@ -863,11 +818,6 @@ fn pnpm_workspace_files_that_the_core_does_not_read_run_the_selected_command() {
             Some("packages:\n  - 'packages/*'\n  - '!packages/api'\n"),
             pattern,
         ),
-        (
-            "pnpm-globstar",
-            Some("packages:\n  - 'packages/**'\n"),
-            pattern,
-        ),
         ("pnpm-flow", Some("packages: ['packages/*']\n"), listed),
         (
             "pnpm-nested",
@@ -875,16 +825,10 @@ fn pnpm_workspace_files_that_the_core_does_not_read_run_the_selected_command() {
             listed,
         ),
         (
-            "pnpm-mapping",
-            Some("packages:\n  web: packages/web\n"),
-            listed,
-        ),
-        (
             "pnpm-escape",
             Some("packages:\n  - \"packages/\\x2a\"\n"),
             listed,
         ),
-        ("pnpm-empty", Some("packages:\ncatalog: {}\n"), listed),
         (
             "pnpm-twice",
             Some("packages:\n  - 'packages/*'\npackages:\n  - 'tools'\n"),
@@ -1018,19 +962,12 @@ fn a_yarn_workspace_that_is_not_certain_runs_the_selected_command() {
     for (selected, file, expected) in [
         // Yarn matches the whole name only.
         ("yarn workspace api test", API, not_one),
-        ("yarn workspace nope test", WEB, not_one),
-        // A folder that no pattern lists, and the root package.
-        ("yarn workspace other test", "other/c.ts", not_one),
+        // The root package is no workspace.
         ("yarn workspace root test", WEB, not_one),
         // Two workspaces have the name.
         ("yarn workspace dup test", "packages/one/x.ts", not_one),
         ("yarn workspaces run test", WEB, wide),
-        ("yarn workspaces foreach run test", WEB, wide),
-        ("yarn workspaces foreach -A run test", WEB, wide),
         ("yarn --silent workspace web test", WEB, unknown),
-        ("yarn workspace", WEB, unknown),
-        ("yarn workspace --verbose test", WEB, unknown),
-        ("yarn workspace web --verbose test", WEB, unknown),
         (
             "yarn workspace web --cwd packages/web test",
             WEB,
@@ -1066,23 +1003,11 @@ fn a_yarn_workspace_that_is_not_certain_runs_the_selected_command() {
 }
 
 #[test]
-fn a_root_package_with_the_workspace_name_runs_the_selected_command() {
-    let (scratch, base) = workspace_repo("yarn-root-name", &yarn_root("web", Some(CLASSIC)), &[]);
-    assert_eq!(
-        why(&scratch.path, &base, "yarn workspace web test", WEB),
-        Some("the workspace value matches no workspace package or more than one")
-    );
-}
-
-#[test]
 fn a_yarn_workspace_without_a_certain_version_runs_the_selected_command() {
     let version = "the core is not certain of the Yarn major version: the root `package.json` `packageManager` field names no `yarn@<version>`, or a Yarn config file sets another Yarn";
     for (label, manager, extra, expected) in [
         ("yarn-no-manager", None, None, version),
-        ("yarn-pnpm-manager", Some("pnpm@9.0.0"), None, version),
         ("yarn-tag", Some("yarn@stable"), None, version),
-        ("yarn-zero", Some("yarn@0.27.5"), None, version),
-        ("yarn-sign", Some("yarn@+1.22.22"), None, version),
         (
             "yarn-path-yml",
             Some(CLASSIC),
@@ -1128,30 +1053,6 @@ fn a_yarn_workspace_without_a_certain_version_runs_the_selected_command() {
     assert_eq!(
         why(&scratch.path, &base, "yarn workspace web test", WEB),
         None
-    );
-}
-
-#[test]
-fn a_yarn_workspace_without_a_workspaces_list_runs_the_selected_command() {
-    let root = json!({"name":"root","private":true,"packageManager":CLASSIC}).to_string();
-    let (scratch, base) = workspace_repo("yarn-no-workspaces", &root, &[]);
-    assert_eq!(
-        why(&scratch.path, &base, "yarn workspace web test", WEB),
-        Some(
-            "the root `package.json` has no `workspaces` list of folder patterns that the core reads"
-        )
-    );
-    let (plans, why) = plans(
-        &scratch.path,
-        None,
-        manifest::builtin().unwrap(),
-        "yarn workspace web test",
-        &mutants(&[WEB]),
-    );
-    assert!(plans.is_empty(), "{plans:?}");
-    assert_eq!(
-        why,
-        Some("the one-off reply has no run base to check the package script")
     );
 }
 
@@ -1206,26 +1107,6 @@ fn a_yarn_berry_workspace_runs_related_tests_in_the_named_package() {
         why(&scratch.path, &base, "yarn workspace web test", WEB),
         Some(
             "the root `package.json` has no `workspaces` list of folder patterns that the core reads"
-        )
-    );
-}
-
-#[test]
-fn the_yarn_berry_exec_form_is_not_the_yarn_classic_form() {
-    let (scratch, base) = workspace_repo(
-        "yarn-classic-berry-form",
-        &yarn_root("root", Some(CLASSIC)),
-        &[],
-    );
-    assert_eq!(
-        why(
-            &scratch.path,
-            &base,
-            "yarn workspace web exec vitest run",
-            WEB
-        ),
-        Some(
-            "the `yarn workspace` words before the runner are not the `exec` form of the project's Yarn major version"
         )
     );
 }

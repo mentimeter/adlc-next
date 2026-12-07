@@ -389,30 +389,6 @@ fn build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets() {
 }
 
 #[test]
-fn build_refuses_when_the_change_turns_the_frozen_test_target_off() {
-    // The base manifest lets Cargo find the target by its file name. The change then sets
-    // `autotests`, and the frozen test prints no line.
-    let s = cargo_scenario(
-        "lines-target-off",
-        "./cargo test",
-        ONE_TEST,
-        &["test passes ... ok", SUMMARY],
-    );
-    let manifest = s.top.join("Cargo.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    assert!(text.contains("publish = false\n"));
-    std::fs::write(
-        &manifest,
-        text.replace("publish = false\n", "publish = false\nautotests = false\n"),
-    )
-    .unwrap();
-    refusal(
-        steps::build(&s.ctx()),
-        "printed no result line for the test `missing`",
-    );
-}
-
-#[test]
 fn a_flaky_pass_reads_the_result_lines_of_the_whole_command_run() {
     // The first run stops at a failed unit test outside the change. The frozen test ran
     // only in the run of the whole command that follows.

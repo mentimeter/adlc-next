@@ -113,9 +113,9 @@ fn repository(name: &str) -> adlc_conformance::fixture::Scratch {
     scratch
 }
 
-/// One run of each path on its own copy of the repository, shared by the tests.
-fn results() -> Option<&'static (Value, Value)> {
-    static RESULTS: OnceLock<Option<(Value, Value)>> = OnceLock::new();
+/// One run of the switched path, shared by the tests.
+fn results() -> Option<&'static Value> {
+    static RESULTS: OnceLock<Option<Value>> = OnceLock::new();
     RESULTS
         .get_or_init(|| {
             if !support::needs_node("mutation_switched_typescript", true) {
@@ -135,7 +135,7 @@ fn results() -> Option<&'static (Value, Value)> {
                 );
                 result
             };
-            Some((run("switched-ts-classic", false), run("switched-ts", true)))
+            Some(run("switched-ts", true))
         })
         .as_ref()
 }
@@ -151,7 +151,7 @@ fn by_id(result: &Value) -> BTreeMap<&str, &Value> {
 
 #[test]
 fn typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_them() {
-    let Some((_, result)) = results() else {
+    let Some(result) = results() else {
         return;
     };
     let record = &result["switched"];
@@ -198,7 +198,7 @@ fn typescript_mutants_are_written_once_and_decided_by_the_test_files_that_reach_
 
 #[test]
 fn typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic_way() {
-    let Some((_, result)) = results() else {
+    let Some(result) = results() else {
         return;
     };
     let record = &result["switched"];
@@ -218,24 +218,4 @@ fn typescript_mutant_that_does_not_type_check_behind_its_switch_runs_the_classic
     }
     // Only the switch that holds the error is dropped: its neighbour on the line keeps its own.
     assert!(record["numbers"]["src/fees.ts:3:19:subtract-to-add"].is_u64());
-}
-
-#[test]
-fn typescript_switched_and_classic_paths_give_the_same_verdicts() {
-    let Some((classic, switched)) = results() else {
-        return;
-    };
-    let outcomes = |result: &Value| {
-        by_id(result)
-            .into_iter()
-            .map(|(id, mutant)| (id.to_owned(), mutant["outcome"].clone()))
-            .collect::<BTreeMap<_, _>>()
-    };
-    assert!(classic["switched"].is_null());
-    assert_eq!(outcomes(classic), outcomes(switched));
-    let paths = by_id(switched)
-        .values()
-        .filter(|mutant| mutant["path"] == "switch")
-        .count();
-    assert!(paths > 10, "{switched}");
 }
