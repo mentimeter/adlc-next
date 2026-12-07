@@ -273,42 +273,102 @@ fn protected_write(
     tool: &str,
     args: &Value,
 ) -> Option<ProtectedWrite> {
-    let (Some(volume), Some(file)) = (
-        protected
+    let protected = protected.to_str()?;
+    // Each spelling of the protected path, with the volume it is read from. On Windows,
+    // `\\?\C:\x` and `C:\x` are the same file, so the scan compares both forms.
+    // A Windows path that the core cannot place (a short name it cannot spell, or a network
+    // or device path outside the root) may name the file. Fail closed: such a protected
+    // spelling, or such a written path, counts as a match.
+    let unplaced = |error: &ResolveError| {
+        matches!(
+            error,
+            ResolveError::Path(PathError::ShortName { .. } | PathError::NetworkPath { .. })
+        )
+    };
+    let mut files = Vec::new();
+    let mut file_unplaced = false;
+    for spelling in windows_spellings(protected) {
+        let Some(volume) = std::path::Path::new(&spelling)
             .ancestors()
             .last()
-            .and_then(std::path::Path::to_str),
-        protected.to_str(),
-    ) else {
+            .and_then(std::path::Path::to_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        match resolve(&volume, None, &spelling) {
+            Ok(file) => files.push((volume, file)),
+            Err(error) => file_unplaced |= unplaced(&error),
+        }
+    }
+    if files.is_empty() && !file_unplaced {
         return None;
-    };
-    let Ok(file) = resolve(volume, None, file) else {
-        return None;
-    };
+    }
+    let windows_root = root.to_str().is_some_and(crate::normalise::is_windows_root);
     let matches = |target: &Target, subtree: bool| {
+        if file_unplaced {
+            return true;
+        }
         let path = root
             .join(target.cwd.as_deref().unwrap_or(""))
             .join(&target.raw);
-        path.to_str()
-            .and_then(|path| resolve(volume, None, path).ok())
-            .is_some_and(|path| {
-                path.text.iter().chain(&path.written).any(|written| {
-                    file.text.iter().chain(&file.written).any(|file| {
-                        written.eq_ignore_ascii_case(file)
-                            || (subtree && at_or_below(file, written))
-                            || (folder && at_or_below(written, file))
-                    })
-                })
-            })
+        let Some(path) = path.to_str() else {
+            return false;
+        };
+        // Each group is one reading of the written path: the joined path with its other
+        // spellings, and the Git Bash reading of a shell path. Git Bash reads a rooted `/c/x`
+        // as the drive path `C:/x`; `Path::join` on Windows reads it as `C:\c\x`.
+        let mut groups = vec![windows_spellings(path)];
+        if windows_root
+            && let Some(drive_path) =
+                crate::normalise::git_bash_reading(target.cwd.as_deref(), &target.raw)
+        {
+            groups.push(vec![drive_path]);
+        }
+        // A written path counts when a spelling names the file. It also counts when one
+        // reading cannot be placed in any of its spellings: then that reading may name the
+        // file, whatever the other reading does.
+        groups.iter().any(|spellings| {
+            let mut placed = false;
+            let mut unproven = false;
+            for path in spellings {
+                for (volume, file) in &files {
+                    match resolve(volume, None, path) {
+                        Ok(path) => {
+                            placed = true;
+                            if path.text.iter().chain(&path.written).any(|written| {
+                                file.text.iter().chain(&file.written).any(|file| {
+                                    written.eq_ignore_ascii_case(file)
+                                        || (subtree && at_or_below(file, written))
+                                        || (folder && at_or_below(written, file))
+                                })
+                            }) {
+                                return true;
+                            }
+                        }
+                        Err(error) if unplaced(&error) => unproven = true,
+                        Err(_) => placed = true,
+                    }
+                }
+            }
+            unproven && !placed
+        })
     };
     if tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell") {
         let (Some(command), Some(root)) = (args["command"].as_str(), root.to_str()) else {
             return None;
         };
         let workdir = args["workdir"].as_str();
-        let expanded = home
-            .and_then(std::path::Path::to_str)
-            .and_then(|home| shell::expand_home(command, home));
+        // On Windows a shell writes the home folder in its plain form with `/`, as in
+        // `C:/Users/x`, even when the guard reads it as `\\?\C:\Users\x`.
+        let home = home.and_then(std::path::Path::to_str).map(|home| {
+            if cfg!(windows) {
+                crate::verbatim::shell_home(home)
+            } else {
+                home.to_string()
+            }
+        });
+        let expanded = home.and_then(|home| shell::expand_home(command, &home));
         let command = expanded.as_deref().unwrap_or(command);
         let unresolved =
             || shell::unresolved_write(command, workdir, root).then_some(ProtectedWrite::Unproven);
@@ -356,6 +416,18 @@ fn protected_write(
     matches!(crate::tools::classify("opencode", tool, args), Access::Write(targets)
         if targets.iter().any(|target| matches(target, false)))
     .then_some(ProtectedWrite::Named)
+}
+
+/// The spellings of `path` that name the same place: the path itself and, on Windows, its
+/// form without the `\\?\` prefix.
+fn windows_spellings(path: &str) -> Vec<String> {
+    let mut spellings = vec![path.to_string()];
+    if cfg!(windows)
+        && let Some(plain) = crate::verbatim::without_verbatim_prefix(path)
+    {
+        spellings.push(plain);
+    }
+    spellings
 }
 
 /// True when no `mayWrite` pattern matches every path.
@@ -3172,6 +3244,25 @@ fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
             format!("{error}."),
             "Name the path without a part made only of dots and spaces.".into(),
         ),
+        ResolveError::Path(
+            error @ (PathError::ShortName { .. } | PathError::NetworkPath { .. }),
+        ) => deny(
+            format!(
+                "{error}, so it is not known to be inside the repository {}.",
+                ctx.root
+            ),
+            format!(
+                "Write the path with its long folder names, as `dir` shows them, inside {}.",
+                ctx.root
+            ),
+        ),
+        ResolveError::Path(error @ PathError::GitBashDrive { .. }) => deny(
+            format!("{error}."),
+            format!(
+                "Write the path with its drive letter, such as `C:/...`, inside {}.",
+                ctx.root
+            ),
+        ),
         ResolveError::Path(error @ PathError::DriveRelative { .. }) => deny(
             format!("{error}."),
             format!(
@@ -3809,5 +3900,71 @@ mod git_dir_tests {
                 Decision::Allow => panic!("the .git folder was opened"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod windows_home_tests {
+    use super::*;
+
+    #[test]
+    fn only_windows_adds_the_plain_spelling() {
+        let spellings = windows_spellings(r"\\?\C:\Users\x");
+        if cfg!(windows) {
+            assert_eq!(spellings, [r"\\?\C:\Users\x", r"C:\Users\x"]);
+        } else {
+            assert_eq!(spellings, [r"\\?\C:\Users\x"]);
+        }
+        assert_eq!(windows_spellings("/home/x"), ["/home/x"]);
+    }
+
+    /// The guard reads the home folder as `\\?\C:\Users\x`. The shell writes it as
+    /// `C:/Users/x`. Each home spelling still names the same protected file.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_home_names_the_same_protected_writes() {
+        let root = std::path::Path::new(r"C:\adlc-test-missing\repo");
+        let home = std::path::Path::new(r"\\?\C:\adlc-test-missing\home");
+        let settings = home.join(r".config\adlc\settings.json");
+        let hooks = home.join(r".claude\adlc-next");
+        let file = |command: &str| {
+            protected_file_write_with_home(
+                root,
+                Some(home),
+                &settings,
+                "bash",
+                &serde_json::json!({ "command": command }),
+            )
+        };
+        let folder = |command: &str| {
+            protected_folder_write_with_home(
+                root,
+                Some(home),
+                &hooks,
+                "bash",
+                &serde_json::json!({ "command": command }),
+            )
+        };
+        for form in ["~/", "$HOME/", "${HOME}/", "\"$HOME\"/"] {
+            for command in [
+                format!("echo '{{}}' > {form}.config/adlc/settings.json"),
+                format!("cp /tmp/x {form}.config/adlc/settings.json"),
+                format!("mv /tmp/x {form}.config/adlc/settings.json"),
+                format!("rm -rf {form}.config/adlc"),
+            ] {
+                assert_eq!(file(&command), Some(ProtectedWrite::Named), "{command}");
+            }
+            let command = format!("echo x > {form}.claude/adlc-next/hook.mjs");
+            assert_eq!(folder(&command), Some(ProtectedWrite::Named), "{command}");
+            for command in [
+                format!("echo x > {form}notes/a.txt"),
+                format!("cat {form}.config/adlc/settings.json"),
+            ] {
+                assert_eq!(file(&command), None, "{command}");
+            }
+        }
+        // The guard's own spelling of the home folder names it too.
+        let command = format!("echo x > '{}'", settings.display());
+        assert_eq!(file(&command), Some(ProtectedWrite::Named), "{command}");
     }
 }

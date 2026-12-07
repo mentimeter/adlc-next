@@ -52,6 +52,8 @@ png = "=0.18.1"
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
 # Enable fixture step tables for tests, not normal builds.
 adlc-core = { path = ".", features = ["fixture-tables"] }
+# The model disk for Windows long names; never enabled in normal builds.
+adlc-paths = { path = "../adlc-paths", features = ["model-disk"] }
 # Loopback HTTP fixture for the provider command; never enabled in normal builds.
 adlc-models = { path = "../adlc-models", features = ["stub"] }
 # `core::Serve` and `core::run_jsonl` drive the binary in the integration tests.

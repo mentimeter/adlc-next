@@ -839,6 +839,24 @@ const STARTUP_WORDS: &[&str] = &[
 /// Whether `path` is a shell startup file, the environment file or a Claude Code settings
 /// file.
 fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
+    // A Windows short name, such as `BASHRC~1`, reaches the same file. Check the long
+    // spelling too. When the host cannot give it, fail closed.
+    let Ok(long) = long_spelling(path) else {
+        return true;
+    };
+    startup_text(path, env_files)
+        || long.is_some_and(|long| startup_text(Path::new(&long), env_files))
+}
+
+/// The long Windows spelling of `path`, or `None` when it has no short part. Other hosts
+/// always give `None`.
+fn long_spelling(
+    path: &Path,
+) -> Result<Option<String>, adlc_paths::normalise::short_names::Unproven> {
+    adlc_paths::normalise::short_names::long_spelling(&path.to_string_lossy())
+}
+
+fn startup_text(path: &Path, env_files: &[PathBuf]) -> bool {
     let text = path
         .to_string_lossy()
         .replace('\\', "/")
@@ -857,11 +875,16 @@ fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
             && (parts.contains(&"session-env")
                 || matches!(*name, "settings.json" | "settings.local.json")))
         || env_files.iter().any(|file| {
-            let file = file
-                .to_string_lossy()
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            !file.is_empty() && text == file
+            // An environment file whose long spelling the host cannot give may be this path.
+            let Ok(long) = long_spelling(file) else {
+                return true;
+            };
+            std::iter::once(file.to_string_lossy().into_owned())
+                .chain(long)
+                .any(|file| {
+                    let file = file.replace('\\', "/").to_ascii_lowercase();
+                    !file.is_empty() && text == file
+                })
         })
 }
 
@@ -1046,6 +1069,73 @@ pub fn startup_write_denial(
         .then(startup_denial)
 }
 
+/// Whether a call writes the guarded `folder`, a path below it, or its `parent` folder. Both
+/// are paths below `root`, with `/`. The guards for folders under the git folder use it, with
+/// or without an open run.
+///
+/// It fails closed:
+/// - A path that the core cannot place counts, such as a Windows short name it cannot spell.
+/// - With a Windows root, it also reads every path on the root's drive or share from that
+///   drive or share, in any ASCII letter case. So another spelling of the root still counts.
+pub(crate) fn writes_guarded_folder(
+    root: &str,
+    parent: &str,
+    folder: &str,
+    tool: &str,
+    args: &Value,
+) -> bool {
+    let windows = adlc_paths::normalise::is_windows_root(root);
+    let names = |root: &str, parent: &str, folder: &str| {
+        let context = StepContext {
+            harness: "opencode".into(),
+            root: root.into(),
+            step: "start".into(),
+            may_write: vec!["**".into()],
+            frozen: vec![format!("{folder}/**"), folder.into(), parent.into()],
+            harness_owned: vec![],
+            scratchpad: None,
+        };
+        // The step guard names the protected path it would change.
+        let Decision::Deny { reason, .. } = decide(&context, tool, args) else {
+            return false;
+        };
+        let fold = |text: String| {
+            if windows {
+                text.to_ascii_lowercase()
+            } else {
+                text
+            }
+        };
+        let text = fold(reason.clone());
+        text.contains(&fold(format!("`{folder}")))
+            || text.contains(&fold(format!("`{parent}`")))
+            || adlc_paths::normalise::unproven_place(&reason)
+    };
+    if names(root, parent, folder) {
+        return true;
+    }
+    adlc_paths::normalise::volume_of(root).is_some_and(|(volume, below)| {
+        names(
+            &volume,
+            &format!("{below}/{parent}"),
+            &format!("{below}/{folder}"),
+        )
+    })
+}
+
+/// The text of a root folder for the path rules. A canonical Windows path starts with `\\?\`;
+/// the rules read the same folder without it.
+pub(crate) fn plain_root(root: &Path) -> String {
+    let text = root.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => text.into_owned(),
+    }
+}
+
 /// Denies a tool call that writes the folder of session-start records, with or without an
 /// open run. Otherwise an agent could record its own grant.
 pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Option<Decision> {
@@ -1066,18 +1156,7 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
             .to_string_lossy()
             .replace('\\', "/");
         let folder = format!("{parent}/{FOLDER}");
-        let context = StepContext {
-            harness: "opencode".into(),
-            root: root.to_string_lossy().into_owned(),
-            step: "start".into(),
-            may_write: vec!["**".into()],
-            frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
-            harness_owned: vec![],
-            scratchpad: None,
-        };
-        if let Decision::Deny { reason, .. } = decide(&context, tool, args)
-            && (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`")))
-        {
+        if writes_guarded_folder(&plain_root(&root), &parent, &folder, tool, args) {
             return Some(Decision::Deny {
                 reason: "Agents must not write the core's session-start records.".into(),
                 next: "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.".into(),
@@ -1802,6 +1881,144 @@ mod tests {
         }
         let deep = json!({"note": "ADLC_NEXT_GRANT", "input": deep});
         assert!(startup_write_denial(root, "mcp__box__exec", &deep, &env_files).is_some());
+    }
+
+    /// On Windows, a short 8.3 name of the records' parent folder reaches the same folder.
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_denies_record_writes_through_a_short_folder_name() {
+        let top = crate::testutil::temp_repo("launch-records-short");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
+        std::fs::create_dir_all(top.join(".git/adlc-next/claude-code")).unwrap();
+        if !top.join(".git/ADLC-N~1").is_dir() {
+            adlc_paths::normalise::short_names::skip_without_short_names(&top);
+            return;
+        }
+        let record = ".git/ADLC-N~1/claude-code/6f74686572.json";
+        for args in [
+            json!({"filePath": top.join(record), "content": "{}"}),
+            json!({"filePath": record, "content": "{}"}),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":args}));
+            assert_eq!(reply["decision"], "deny", "{args}: {reply}");
+        }
+    }
+
+    /// The guards for folders under the git folder, read with a Windows root. The root is
+    /// text only, so these run on every host.
+    #[test]
+    fn guarded_folders_are_named_in_any_windows_spelling() {
+        use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+        let root = r"C:\Users\runneradmin\repo";
+        let parent = ".git/adlc-next";
+        for folder in [".git/adlc-next/claude-code", ".git/adlc-next/judge"] {
+            let writes = |path: String| {
+                let args = json!({"filePath": path, "content": "{}"});
+                writes_guarded_folder(root, parent, folder, "write", &args)
+            };
+            for path in [
+                format!(r"{root}\{folder}\x.json"),
+                format!(r"C:\USERS\runneradmin\repo\{folder}\x.json"),
+                format!(r"C:\Users\RunnerAdmin\REPO\{folder}\x.json"),
+                format!(r"C:\Users\other\..\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\server\share\{folder}\x.json"),
+                format!(r"\\.\C:\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\C:\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\UNC\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\.\UNC\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\GLOBALROOT\Device\HarddiskVolume1\{folder}\x.json"),
+                format!("/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("/cygdrive/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("/mnt/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("{folder}/x.json"),
+            ] {
+                assert!(writes(path.clone()), "{path}");
+            }
+            for command in [
+                format!("echo x > C:/USERS/runneradmin/repo/{folder}/x.json"),
+                format!("echo x > /c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("echo x > /C/users/RunnerAdmin/repo/{folder}/x.json"),
+                format!("echo x > /cygdrive/c/Users/runneradmin/repo/{folder}/x.json"),
+            ] {
+                let shell = json!({ "command": command });
+                assert!(
+                    writes_guarded_folder(root, parent, folder, "bash", &shell),
+                    "{command}"
+                );
+            }
+            for path in [
+                format!(r"{root}\notes.txt"),
+                format!(r"C:\Users\runneradmin\other\{folder}\x.json"),
+                format!(r"D:\Users\runneradmin\repo\{folder}\x.json"),
+                format!("/c/Users/runneradmin/other/{folder}/x.json"),
+                format!("/d/Users/runneradmin/repo/{folder}/x.json"),
+                "/c/Users/runneradmin/notes.txt".to_string(),
+                "notes.txt".to_string(),
+            ] {
+                assert!(!writes(path.clone()), "{path}");
+            }
+            // A short name gets its long name. One the host cannot spell counts as the folder.
+            let short = format!(r"C:\Users\RUNNER~1\repo\{folder}\x.json");
+            let model = |path: &str| match path.to_ascii_lowercase().as_str() {
+                "c:/users/runner~1" => Lookup::Long("runneradmin".into()),
+                _ => Lookup::Missing,
+            };
+            assert!(with_model_disk(model, || writes(short.clone())), "{short}");
+            let notes = r"C:\Users\RUNNER~1\repo\notes.txt".to_string();
+            assert!(!with_model_disk(model, || writes(notes.clone())), "{notes}");
+            assert!(
+                with_model_disk(|_| Lookup::Failed, || writes(notes.clone())),
+                "{notes}"
+            );
+        }
+        // A Unix root keeps exact letter case.
+        let args = json!({"filePath": "/work/repo/.GIT/adlc-next/judge/x", "content": "x"});
+        assert!(!writes_guarded_folder(
+            "/work/repo",
+            parent,
+            ".git/adlc-next/judge",
+            "write",
+            &args
+        ));
+    }
+
+    #[test]
+    fn plain_roots_drop_the_verbatim_prefix() {
+        for (root, plain) in [
+            (r"\\?\C:\Users\x\repo", r"C:\Users\x\repo"),
+            (r"\\?\UNC\server\share\repo", r"\\server\share\repo"),
+            (r"C:\Users\x\repo", r"C:\Users\x\repo"),
+            ("/work/repo", "/work/repo"),
+        ] {
+            assert_eq!(plain_root(Path::new(root)), plain, "{root}");
+        }
+    }
+
+    /// The startup-file check reads the long spelling of a path, and fails closed when the
+    /// host cannot give it.
+    #[test]
+    fn startup_files_are_named_through_short_names() {
+        use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+        let model = |path: &str| match path.to_ascii_lowercase().as_str() {
+            "c:/users/x/bashrc~1" => Lookup::Long(".bashrc".into()),
+            "c:/users/locked~1" => Lookup::Failed,
+            _ => Lookup::Missing,
+        };
+        let check = |path: &str, env_files: &[PathBuf]| {
+            with_model_disk(model, || startup_path(Path::new(path), env_files))
+        };
+        assert!(check("C:/Users/x/BASHRC~1", &[]));
+        assert!(check("C:/Users/LOCKED~1/notes.txt", &[]));
+        assert!(!check("C:/Users/x/NOTES~1.TXT", &[]));
+        assert!(!check("C:/Users/x/notes.txt", &[]));
+        // An environment file that the host cannot spell may be any written path.
+        let locked = [PathBuf::from("C:/Users/LOCKED~1/env")];
+        assert!(check("C:/Users/x/notes.txt", &locked));
+        let plain = [PathBuf::from("C:/Users/x/env")];
+        assert!(!check("C:/Users/x/notes.txt", &plain));
+        assert!(check("C:/Users/x/env", &plain));
     }
 
     #[test]

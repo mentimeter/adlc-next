@@ -684,7 +684,8 @@ fn adapter_claude_code_tools() {
 }
 
 fn tool_before_check(case: &Case, reply: &Value) -> Option<String> {
-    let want = case.get("expect")["decision"].as_str().unwrap_or("");
+    let expect = case.platform_expect();
+    let want = expect["decision"].as_str().unwrap_or("");
     if reply["decision"].as_str() != Some(want) {
         return Some(format!("decision should be {want:?}"));
     }
@@ -694,14 +695,14 @@ fn tool_before_check(case: &Case, reply: &Value) -> Option<String> {
     {
         return Some("a denial needs a non-empty reason and next".into());
     }
-    if let Some(reason) = case.get("expect")["reasonContains"].as_str()
+    if let Some(reason) = expect["reasonContains"].as_str()
         && !reply["reason"]
             .as_str()
             .is_some_and(|text| text.contains(reason))
     {
         return Some(format!("reason should contain {reason:?}"));
     }
-    if let Some(next) = case.get("expect")["nextContains"].as_str()
+    if let Some(next) = expect["nextContains"].as_str()
         && !reply["next"]
             .as_str()
             .is_some_and(|text| text.contains(next))

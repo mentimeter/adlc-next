@@ -940,7 +940,12 @@ fn plain_path_risk(
         return Some(risk);
     }
     if let Err(error) = normalise(root, cwd, &path) {
-        if matches!(error, PathError::DriveRelative { .. }) {
+        if matches!(
+            error,
+            PathError::DriveRelative { .. }
+                | PathError::ShortName { .. }
+                | PathError::NetworkPath { .. }
+        ) {
             return Some(error.to_string());
         }
         if absolute {
@@ -1473,6 +1478,29 @@ mod tests {
             let why = super::runner_risk("pytest", &words, Some(cwd), "/work/repo").expect(cwd);
             assert_eq!(why, format!("runs from the frozen .git directory `{cwd}`"));
         }
+    }
+
+    #[test]
+    fn windows_paths_that_cannot_be_placed_are_risks() {
+        use crate::normalise::short_names::{Lookup, with_model_disk};
+        let root = r"C:\work\repo";
+        let why = with_model_disk(
+            |_| Lookup::Failed,
+            || {
+                let words = vec!["cargo".into(), "build".into(), "LOCKED~1/x".into()];
+                super::runner_risk("cargo", &words, None, root)
+            },
+        )
+        .expect("a short name that cannot be spelled is a risk");
+        assert!(crate::normalise::unproven_place(&why), "{why}");
+        let words = vec![
+            "cargo".into(),
+            "build".into(),
+            "--target-dir".into(),
+            r"\\localhost\C$\work\repo\x".into(),
+        ];
+        let why = super::runner_risk("cargo", &words, None, root).expect("a local share is a risk");
+        assert!(!why.is_empty(), "{why}");
     }
 
     #[test]

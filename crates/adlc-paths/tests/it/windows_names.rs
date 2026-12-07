@@ -311,3 +311,154 @@ fn physical_resolution_keeps_a_real_trailing_dot_file() {
     }
     assert!(root.join("src").join("a.").is_file());
 }
+
+/// On a Windows host, a short 8.3 spelling of the root reaches the same files as its long
+/// spelling. Both spellings get the same decisions, in both directions.
+#[cfg(windows)]
+#[test]
+fn windows_short_folder_names_get_the_long_name_decision() {
+    let scratch = adlc_conformance::fixture::Scratch::temp("short-names");
+    let base = scratch.path.clone();
+    let long = base.join("a-repository-with-a-long-name");
+    std::fs::create_dir_all(long.join("tests")).unwrap();
+    std::fs::create_dir_all(long.join("src")).unwrap();
+    let short = base.join("A-REPO~1");
+    if !short.is_dir() {
+        normalise::short_names::skip_without_short_names(&base);
+        return;
+    }
+    let (long, short) = (long.to_string_lossy(), short.to_string_lossy());
+    for (root, written) in [(&long, &short), (&short, &long)] {
+        let mut ctx = case_context(root);
+        ctx.frozen = vec!["tests/**".into()];
+        for (path, expected) in [("tests/a.rs", false), ("src/a.rs", true)] {
+            let file = format!(r"{written}\{path}");
+            let decision = decide(&ctx, "write", &json!({"filePath": file, "content": "x"}));
+            assert_eq!(
+                decision == Decision::Allow,
+                expected,
+                "{root} {file}: {decision:?}"
+            );
+        }
+    }
+}
+
+/// The protected-file scan counts a written path that the core cannot place, on a Windows host.
+#[cfg(windows)]
+#[test]
+fn protected_files_count_paths_that_cannot_be_placed() {
+    use adlc_paths::decide::{ProtectedWrite, protected_file_write};
+    use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+    let root = std::path::Path::new(r"C:\work\repo");
+    let protected = std::path::Path::new(r"C:\Users\x\.claude\settings.json");
+    let write = |path: &str| {
+        protected_file_write(
+            root,
+            protected,
+            "write",
+            &json!({"filePath": path, "content": "x"}),
+        )
+    };
+    let failed = with_model_disk(|_| Lookup::Failed, || write(r"C:\Users\LOCKED~1\x.json"));
+    assert_eq!(failed, Some(ProtectedWrite::Named));
+    assert_eq!(
+        write(r"\\localhost\C$\Users\x\.claude\settings.json"),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(
+        write(r"C:\USERS\X\.claude\settings.json"),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(write(r"C:\work\repo\notes.txt"), None);
+}
+
+/// On a Windows host, the protected-file scan reads a Git Bash drive path in a shell line as
+/// the drive path, and a `\\?\` path inside a folder as that folder's path.
+#[cfg(windows)]
+#[test]
+fn protected_files_read_git_bash_and_verbatim_spellings() {
+    use adlc_paths::decide::{ProtectedWrite, protected_file_write};
+    let root = std::path::Path::new(r"C:\work\repo");
+    let protected = std::path::Path::new(r"C:\Users\x\.claude\settings.json");
+    let shell = |command: &str, workdir: Option<&str>| {
+        let mut args = json!({ "command": command });
+        if let Some(workdir) = workdir {
+            args["workdir"] = json!(workdir);
+        }
+        protected_file_write(root, protected, "bash", &args)
+    };
+    for command in [
+        "echo x > /c/Users/x/.claude/settings.json",
+        "echo x > /C/users/X/.claude/settings.json",
+        "echo x > /cygdrive/c/Users/x/.claude/settings.json",
+        "echo x > /proc/cygdrive/c/Users/x/.claude/settings.json",
+        "echo x > /mnt/c/Users/x/.claude/settings.json",
+    ] {
+        assert_eq!(
+            shell(command, None),
+            Some(ProtectedWrite::Named),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        shell("echo x > settings.json", Some("/c/Users/x/.claude")),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(shell("echo x > /c/work/repo/notes.txt", None), None);
+    assert_eq!(
+        shell("echo x > /d/Users/x/.claude/settings.json", None),
+        None
+    );
+    let write = |path: &str| {
+        protected_file_write(
+            root,
+            protected,
+            "write",
+            &json!({"filePath": path, "content": "x"}),
+        )
+    };
+    assert_eq!(
+        write(r"\\?\C:\Users\x\.claude\settings.json"),
+        Some(ProtectedWrite::Named)
+    );
+    assert_eq!(write(r"\\?\C:\work\repo\notes.txt"), None);
+    // A `\\?\` path on another drive is placed by its plain spelling, so it is no match.
+    assert_eq!(write(r"\\?\D:\x\settings.json"), None);
+}
+
+/// On a Windows host, a Git Bash path in a shell line whose drive reading cannot be placed
+/// counts as a protected write, even when its `Path::join` reading is placed.
+#[cfg(windows)]
+#[test]
+fn protected_files_count_git_bash_paths_that_cannot_be_placed() {
+    use adlc_paths::decide::{ProtectedWrite, protected_file_write};
+    use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+    let root = std::path::Path::new(r"C:\work\repo");
+    let protected = std::path::Path::new(r"C:\Users\x\.claude\settings.json");
+    let shell = |command: &str| {
+        protected_file_write(root, protected, "bash", &json!({ "command": command }))
+    };
+    let model = |path: &str| {
+        if path.to_ascii_lowercase().ends_with("/locked~1") {
+            Lookup::Failed
+        } else {
+            Lookup::Missing
+        }
+    };
+    for command in [
+        "echo x > /c/Users/LOCKED~1/.claude/settings.json",
+        "echo x > /cygdrive/c/Users/LOCKED~1/x.txt",
+        "echo x > C:/Users/LOCKED~1/.claude/settings.json",
+    ] {
+        assert_eq!(
+            with_model_disk(model, || shell(command)),
+            Some(ProtectedWrite::Named),
+            "{command}"
+        );
+    }
+    // A path that every reading places stays no match.
+    assert_eq!(
+        with_model_disk(model, || shell("echo x > /c/work/repo/NEW~1.txt")),
+        None
+    );
+}
