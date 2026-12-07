@@ -60,6 +60,24 @@ const fetchesPullCode = [
   /\bpull\/[^\s/]+\//,
   /\b(?:tarball|zipball)\b/,
 ];
+// A privileged script may not apply a diff to the files. git apply is refused by the git rule above,
+// and patch by this rule. A command word is also compared without case, because a macOS file system
+// finds PATCH as patch.
+const appliesDiff = /\bpatch\b/;
+// The only lines of a privileged script that may name gh or curl, as the test reads a line: line
+// continuations joined, the ends trimmed and runs of blanks made one space. Any other form, such as
+// a pull request downloaded as a .diff file or with a diff media type, is refused. A new form needs
+// the owner's review of this list.
+const allowedNetworkLines = [
+  // review-eval.yml: finds, edits or posts the report comment on the pull request.
+  `id="$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" --jq '[.[] | select(.body | startswith("<!-- adlc-next:review-eval -->"))][0].id // empty')"`,
+  `gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null`,
+  `gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null`,
+  // actions/rust-setup: downloads the pinned cargo-nextest release. The next lines check its sha256.
+  `curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output "$archive" ` +
+    `"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-\${NEXTEST_VERSION}/\${archive}"`,
+];
+const namesNetworkTool = /\b(?:gh|curl)\b/;
 // A command word that the shell builds at run time can name any program, so it is refused.
 // These exact words are the only ones a privileged script may start with an expansion.
 const allowedCommandExpansions = ["$RUNNER_TEMP/adlc-next"];
@@ -343,10 +361,11 @@ function checkNoPullFetch(steps: Step[]) {
   for (const script of scripts(steps)) {
     const message = `${script.where} must not fetch or check out pull request code in a privileged workflow`;
     const words = shellWords(script.text);
-    for (const pattern of fetchesPullCode) {
+    for (const pattern of [...fetchesPullCode, appliesDiff]) {
       assert.doesNotMatch(script.text, pattern, message);
       assert.doesNotMatch(words, pattern, message);
     }
+    checkNetworkLines(script.text, message);
     if (!script.shell) {
       assert.doesNotMatch(script.text, startsProcess, `${message}: it may not start a process or load code`);
       continue;
@@ -360,7 +379,21 @@ function checkNoPullFetch(steps: Step[]) {
       assert.ok(!/^[$`]/.test(word), `${message}: the command word ${word} is built at run time`);
       assert.ok(!/[{}?*[\]]/.test(word), `${message}: the command word ${word} is a glob or a brace expansion`);
       assert.notEqual(word, "eval", `${message}: eval runs text as a command`);
+      assert.doesNotMatch(word, /(?:^|\/)patch$/i, `${message}: patch applies a diff`);
     }
+  }
+}
+
+// Each line that names gh or curl, as written or with its quotes and escapes removed, must be a
+// line from the privileged list. So a form that this test cannot read is refused, not passed.
+function checkNetworkLines(text: string, message: string) {
+  for (const line of text.replace(/\\\r?\n/g, "").split(/\r?\n/)) {
+    const form = line.trim().replace(/[ \t]+/g, " ");
+    if (!namesNetworkTool.test(form) && !namesNetworkTool.test(shellWords(form))) continue;
+    assert.ok(
+      allowedNetworkLines.includes(form),
+      `${message}: ${JSON.stringify(form)} must be a gh or curl line from the privileged list in workflow-security.test.ts`,
+    );
   }
 }
 
@@ -618,12 +651,36 @@ test("self-test: a privileged script may not fetch or check out pull request cod
     // A pull request ref without refs/, and a source archive.
     "curl -L https://example.invalid/x/pull/1/head",
     "gh api repos/x/y/tarball/main > code.tgz",
+    // A pull request downloaded as a diff over HTTP and applied with patch or git apply.
+    "curl -L https://github.com/x/y/pull/1.diff -o p\npatch -p1 < p",
+    "gh api repos/x/y/pulls/1 -H 'Accept: application/vnd.github.v3.diff' > p\npatch -p1 < p",
+    "git apply p",
+    // Each half alone: the download, and the apply.
+    "curl -L https://github.com/x/y/pull/1.diff -o p",
+    "gh api repos/x/y/pulls/1 -H 'Accept: application/vnd.github.v3.diff' > p",
+    "patch -p1 < p",
+    "/usr/bin/patch -p1 < p",
+    "pa'tch' -p1 < p",
+    "PATCH -p1 < p",
+    // gh api or curl in a form that is not on the list, or a listed form with more on the line.
+    "c'u'rl -sL https://github.com/x/y/pull/1.diff -o p",
+    "cu\\\nrl -sL https://github.com/x/y/pull/1.diff -o p",
+    "env curl -sL https://github.com/x/y/pull/1.diff -o p",
+    'id="$(gh api "repos/$REPO/issues/$PR/comments" --jq \'.[0].id\')"',
+    'gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body"',
+    'gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null; curl -o p https://x.invalid/p',
   ]) {
     assert.throws(() => checkPrivilegedAllowlists(run(script)), /pull request code/, script);
   }
-  // The forms the privileged workflows use pass: gh api, and the base build of adlc-next.
-  checkPrivilegedAllowlists(run('id="$(gh api "repos/$REPO/issues/$PR/comments" --jq \'.[0].id\')"\n"$RUNNER_TEMP/adlc-next" review-eval > out'));
-  checkPrivilegedAllowlists(run('if [ -n "$id" ]; then\n  gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body"\nfi'));
+  // The forms the privileged workflows use pass: the listed gh api and curl lines, and the base
+  // build of adlc-next.
+  for (const line of allowedNetworkLines) checkPrivilegedAllowlists(run(`  ${line}\n`));
+  checkPrivilegedAllowlists(run(`${allowedNetworkLines[0]}\n"$RUNNER_TEMP/adlc-next" review-eval > out`));
+  checkPrivilegedAllowlists(run(`if [ -n "$id" ]; then\n  ${allowedNetworkLines[1]}\nfi`));
+  checkPrivilegedAllowlists(
+    run('curl --fail --silent --show-error --location --proto \'=https\' --tlsv1.2 \\\n  --output "$archive" \\\n' +
+      '  "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/${archive}"'),
+  );
   checkPrivilegedAllowlists(run('case "$OS" in\n  Linux) t=x ;;\n  *)\n    exit 1 ;;\nesac'));
   // A github-script step may not start a process under any name.
   const process = workflow(
