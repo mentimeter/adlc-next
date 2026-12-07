@@ -2320,6 +2320,19 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
+/// Doctor's `proxy-answers` or `chat-approval` line when it cannot read the base (contract
+/// §7.1, "Check the setup"): `reference` is `None` when no default branch ref is found, and
+/// the ref when it is found but cannot be read. The line says that the base was not read and
+/// that the setting counts as off. It never says that the setting is allowed.
+pub(crate) fn unread_base_line(label: &str, reference: Option<&str>) -> String {
+    match reference {
+        None => {
+            format!("{label}: cannot read the base (no default branch ref), so it counts as off")
+        }
+        Some(reference) => format!("{label}: cannot read {reference}, so it counts as off"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2335,6 +2348,28 @@ mod tests {
         };
         crate::testutil::write_executable(&path, &contents, 0o700);
         (root, path)
+    }
+
+    #[test]
+    fn unread_base_line_says_cannot_read_and_never_allowed() {
+        for label in ["proxy-answers", "chat-approval"] {
+            let missing = unread_base_line(label, None);
+            assert_eq!(
+                missing,
+                format!(
+                    "{label}: cannot read the base (no default branch ref), so it counts as off"
+                )
+            );
+            let unread = unread_base_line(label, Some("refs/remotes/origin/HEAD"));
+            assert_eq!(
+                unread,
+                format!("{label}: cannot read refs/remotes/origin/HEAD, so it counts as off")
+            );
+            for line in [missing, unread] {
+                assert!(!line.contains("allowed"), "{line}");
+                assert!(!line.contains(": ok"), "{line}");
+            }
+        }
     }
 
     #[test]

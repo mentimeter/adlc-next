@@ -68,6 +68,8 @@ fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
         "doctor prints one `proxy-answers:` line after the human gate lines. It reads\n`humanGates.proxyAnswers` from the local default branch ref, as a run reads its trusted base, and never from the working\ntree",
         "| `proxy-answers: allowed on <ref>; a proxy answer never approves, stops, grants, waives or delegates` |",
         "| `proxy-answers: off on <ref>` | The base sets `off`, or does not set the key. |",
+        "| `proxy-answers: cannot read the base (no default branch ref), so it counts as off` | No single default branch ref is found, or the refs cannot be read. |",
+        "| `proxy-answers: cannot read <ref>, so it counts as off` | The default branch ref is found, but it cannot be read. |",
         "| `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |",
         "An off line suggests nothing.",
         "When this line and the working-tree `human-gates proxyAnswers` line disagree, this line decides",
@@ -76,6 +78,14 @@ fn contract_states_the_proxy_answer_opt_in_limits_and_marks() {
             contract.contains(text),
             "The doctor section must say {text}"
         );
+    }
+    // A base that cannot be read is never shown as allowed.
+    for row in contract
+        .lines()
+        .filter(|line| line.starts_with("| `proxy-answers: cannot read"))
+    {
+        assert!(row.contains("so it counts as off"), "{row}");
+        assert!(!row.contains("allowed"), "{row}");
     }
     // A proxy answer never counts as a person's at the gate.
     assert!(contract.contains("`proxy` counts proxy answers (§12, \"Proxy answers\")."));

@@ -2192,6 +2192,47 @@ fn synthetic_grant_key() -> String {
     format!("ssh-ed25519 {} synthetic", "A".repeat(68))
 }
 
+#[test]
+fn doctor_says_it_cannot_read_the_base_when_there_is_no_default_branch_ref() {
+    let repo = scratch_repo("doctor-unread-base");
+    let home = support::tool_dir("doctor-unread-base-home");
+    // A working tree that allows both settings does not change a base that cannot be read.
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"proxyAnswers":"allowed","chatApproval":"allowed"}}"#,
+    )
+    .unwrap();
+    for cloud in [false, true] {
+        let mut command = support::command();
+        command
+            .arg("doctor")
+            .current_dir(&repo.path)
+            .env("HOME", &home.path)
+            .env_remove("USERPROFILE")
+            .env_remove("CLAUDE_CODE_REMOTE")
+            .env("XDG_CONFIG_HOME", home.path.join("config"));
+        if cloud {
+            command
+                .env("CLAUDECODE", "1")
+                .env("CLAUDE_CODE_REMOTE", "true");
+        }
+        let text = String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned();
+        for label in ["proxy-answers", "chat-approval"] {
+            let line = line_with(&text, &format!("{label}:"));
+            assert_eq!(
+                line,
+                format!(
+                    "{label}: cannot read the base (no default branch ref), so it counts as off"
+                ),
+                "{text}"
+            );
+            assert!(!line.contains("allowed"), "{line}");
+            assert_eq!(text.matches(&format!("\n{label}:")).count(), 1, "{text}");
+        }
+    }
+}
+
 fn commit_config(repo: &Path, config: &str) {
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(repo.join(".adlc/config.json"), config).unwrap();

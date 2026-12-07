@@ -5191,7 +5191,8 @@ tree (§12, "Proxy answers").
 |---|---|
 | `proxy-answers: allowed on <ref>; a proxy answer never approves, stops, grants, waives or delegates` | The base allows proxy answers. |
 | `proxy-answers: off on <ref>` | The base sets `off`, or does not set the key. |
-| `proxy-answers: off (no default branch ref to read)` | No default branch ref is found. |
+| `proxy-answers: cannot read the base (no default branch ref), so it counts as off` | No single default branch ref is found, or the refs cannot be read. |
+| `proxy-answers: cannot read <ref>, so it counts as off` | The default branch ref is found, but it cannot be read. |
 | `proxy-answers: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |
 
 - When this line and the working-tree `human-gates proxyAnswers` line disagree, this line decides: the core reads
@@ -5208,7 +5209,8 @@ working tree (§8, "Plan approval in the chat under Claude Code").
 | `chat-approval: ok (humanGates.chatApproval on <ref> allows it: ...)` | The same, in a Claude Code cloud session whose adapter reports `nativeQuestion` (§7.1, "When only a remote approval is left"). |
 | `chat-approval: off on <ref>` | The base sets `off`, or does not set the key. |
 | `chat-approval: off on <ref>: humanGates.chatApproval is allowed, but <setting> is required there, so the core refuses a chat approval` | The base allows it, but `humanGates.remoteApproval` or `humanGates.ownerCountersign` is `required`. The line names each such setting. |
-| `chat-approval: off (no default branch ref to read)` | No default branch ref is found. |
+| `chat-approval: cannot read the base (no default branch ref), so it counts as off` | No single default branch ref is found, or the refs cannot be read. |
+| `chat-approval: cannot read <ref>, so it counts as off` | The default branch ref is found, but it cannot be read. |
 | `chat-approval: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |
 
 - When this line and the working-tree `human-gates chatApproval` line disagree, this line decides: the core reads the

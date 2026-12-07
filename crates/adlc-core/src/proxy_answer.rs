@@ -47,13 +47,13 @@ pub(crate) fn doctor_line(top: &std::path::Path, claude_code: bool) -> String {
     let adlc_evidence::DefaultBase::Found(reference) =
         adlc_evidence::default_base(top).unwrap_or(adlc_evidence::DefaultBase::Missing)
     else {
-        return "proxy-answers: off (no default branch ref to read)".into();
+        return crate::doctor::unread_base_line("proxy-answers", None);
     };
     let Ok(commit) = crate::git::git(
         top,
         &["rev-parse", "--verify", "--end-of-options", reference],
     ) else {
-        return format!("proxy-answers: off ({reference} cannot be read)");
+        return crate::doctor::unread_base_line("proxy-answers", Some(reference));
     };
     match adlc_gate::policy::BasePolicy::read(top, commit.trim(), None) {
         Ok(policy)

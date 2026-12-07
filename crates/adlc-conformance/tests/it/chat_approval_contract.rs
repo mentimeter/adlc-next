@@ -79,9 +79,19 @@ fn contract_states_the_chat_approval_opt_in_limits_and_routes() {
         "| `chat-approval: off on <ref>` | The base sets `off`, or does not set the key. |",
         "| `chat-approval: off on <ref>: humanGates.chatApproval is allowed, but <setting> is required there, so the core refuses a chat approval` |",
         "The line names each such setting.",
+        "| `chat-approval: cannot read the base (no default branch ref), so it counts as off` | No single default branch ref is found, or the refs cannot be read. |",
+        "| `chat-approval: cannot read <ref>, so it counts as off` | The default branch ref is found, but it cannot be read. |",
         "| `chat-approval: config error on <ref>: <what> Fix: <fix>` | The base config is invalid. |",
     ] {
         assert!(doctor.contains(text), "§7.1 must say {text}");
+    }
+    // A base that cannot be read is never shown as allowed.
+    for row in doctor
+        .lines()
+        .filter(|line| line.starts_with("| `chat-approval: cannot read"))
+    {
+        assert!(row.contains("so it counts as off"), "{row}");
+        assert!(!row.contains("allowed"), "{row}");
     }
     // A cloud owner with the opt-in has a route, so start and doctor say so.
     let route = section(
