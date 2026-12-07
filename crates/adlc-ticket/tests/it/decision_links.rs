@@ -12,7 +12,7 @@ const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 const BEHAVIOR: &str = "- Rows export as plain text.";
 
 fn spec(behavior: &str) -> String {
-    let text = include_str!("fixtures/specs/listed.md");
+    let text = include_str!("../fixtures/specs/listed.md");
     assert!(text.contains(BEHAVIOR), "restore {BEHAVIOR} in listed.md");
     text.replace(BEHAVIOR, behavior)
 }
@@ -31,7 +31,7 @@ fn decision_link_vectors() {
         std::fs::create_dir_all(&state).unwrap();
         let answer = v["answer"].as_str().unwrap();
         let mut ticket: Value =
-            serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+            serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
         let mut decision =
             json!({"id":"D1","question":"Which format?","answer":answer,"by":"owner"});
         for (key, value) in v["link"].as_object().unwrap() {
@@ -108,7 +108,7 @@ fn unchanged_link_refusal(behavior: &str) -> adlc_ticket::Problem {
     std::fs::create_dir_all(&change).unwrap();
     std::fs::create_dir_all(&state).unwrap();
     let mut ticket: Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = json!([{"id":"D1","question":"Which format?","answer":"CSV","by":"owner","specSection":"Behavior choices"}]);
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(change.join("spec.md"), spec(behavior)).unwrap();

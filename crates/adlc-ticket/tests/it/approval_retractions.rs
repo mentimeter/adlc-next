@@ -2,7 +2,7 @@
 use adlc_ticket::{approval, spec};
 use serde_json::json;
 
-const SPEC: &str = include_str!("fixtures/specs/good.md");
+const SPEC: &str = include_str!("../fixtures/specs/good.md");
 
 fn covered(retractions: serde_json::Value) -> approval::Covered {
     let mut ticket = json!({"decisions": [], "tests": {"required": true, "skipReason": null}});

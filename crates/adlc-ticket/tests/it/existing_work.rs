@@ -6,7 +6,7 @@ fn record() -> Value {
 }
 fn ticket() -> Value {
     let mut value: Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     value["existingWork"] = record();
     value["request"]["source"]["kind"] = json!("existing-work");
     value["signals"] = json!([{"id":"existing-work","from":"branch","reason":"Commits ahead"}]);
@@ -121,7 +121,8 @@ fn approval_request(value: &Value) -> (String, String) {
     std::fs::write(change.join("ticket.json"), value.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("fixtures/specs/listed.md").replace("\n---", "\n## Known gaps\nNone.\n\n---"),
+        include_str!("../fixtures/specs/listed.md")
+            .replace("\n---", "\n## Known gaps\nNone.\n\n---"),
     )
     .unwrap();
     match plan::check_step(

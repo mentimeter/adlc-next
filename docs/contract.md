@@ -189,7 +189,7 @@ Rules for these fields:
 - The published ticket schema defines the shape.
 - The planner cannot add, change or remove `existingWork`. The core restores its own value before it checks the draft.
 
-The [ticket scenarios](../crates/adlc-ticket/tests/existing_work.rs) pin its shape and approval binding.
+The [ticket scenarios](../crates/adlc-ticket/tests/it/existing_work.rs) pin its shape and approval binding.
 
 #### The ticket seal
 
@@ -305,7 +305,7 @@ could approve text that they did not see.
 - One problem names each such line and the characters on it as `U+XXXX`.
 - The pull request gate applies the same rule to the spec that the plan approval covers (§10).
 
-The [spec test](../crates/adlc-ticket/tests/spec.rs) `every_group_of_hidden_characters_is_refused_above_the_line`
+The [spec test](../crates/adlc-ticket/tests/it/spec.rs) `every_group_of_hidden_characters_is_refused_above_the_line`
 covers each group.
 
 #### Docs changes
@@ -533,7 +533,7 @@ change under `Tests`.
 - Mutation verifies that seal before it reads `tests.required`.
 - Verified run evidence may add a later test requirement. It never waives the sealed one.
 - The conformance checks are `tests_fields_are_covered_by_the_approval_digest` and
-  `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/approval.rs),
+  `tests_fields_show_in_the_approval_request` in [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs),
   `chat_prompt_shows_the_tests_fields` in [`approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs),
   `a_tests_change_after_approval_fails_the_gate_contract` in [`gate.rs`](../crates/adlc-gate/tests/gate.rs), and
   `mutation_requires_the_sealed_ticket_and_cannot_waive_its_tests` in
@@ -562,7 +562,7 @@ How the tool treats an approval with a schema 2 digest:
 - [The approval digest vectors](../conformance/vectors/signing/approval-digest.jsonl) pin both schemas. The checks are
   `approval_digest_vectors_contract`, `older_approval_digests_are_unchanged` and
   `a_schema_2_request_approves_nothing_and_shows_what_changed` in
-  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
+  [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs).
 
 #### Checks freeze at approval
 
@@ -620,7 +620,7 @@ If the plan changes the expected behavior of an existing test, the planner lists
 - This section requires plan approval, even if no other rule asks for it. The approval covers the nested items too.
 - The approval covers each test file named on an entry's first line, and no other test file.
 
-The checks in [`spec.rs`](../crates/adlc-ticket/tests/spec.rs) cover the entry and sub-list rules.
+The checks in [`spec.rs`](../crates/adlc-ticket/tests/it/spec.rs) cover the entry and sub-list rules.
 
 The planner predicts these changes instead of leaving them for `build` to find:
 
@@ -17082,7 +17082,7 @@ Approval schema adlc.approval/4 is newer than this gate; update adlc-next on the
 - The rules are [`plan_verdict`](../crates/adlc-ticket/src/approval.rs).
   [The approval evidence vectors](../conformance/vectors/signing/approval-evidence.jsonl) pin the old and the new
   evidence shapes. The check is `approval_evidence_vectors_contract` in
-  [`approval.rs`](../crates/adlc-ticket/tests/approval.rs).
+  [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs).
 - The conformance checks are `a_schema_2_plan_digest_passes_only_before_the_cutoff_contract`,
   `a_tests_change_after_approval_fails_the_gate_contract`,
   `approval_evidence_that_names_its_schema_passes_contract`,

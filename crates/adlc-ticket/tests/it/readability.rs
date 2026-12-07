@@ -8,7 +8,7 @@ use adlc_ticket::{
 
 fn check(intent: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
     let mut text =
-        include_str!("fixtures/specs/listed.md").replace("Keep exported rows readable.", intent);
+        include_str!("../fixtures/specs/listed.md").replace("Keep exported rows readable.", intent);
     if existing {
         text = text.replace("\n---", "\n## Known gaps\nNone.\n\n---");
     }
@@ -18,7 +18,7 @@ fn check(intent: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
 fn check_document(text: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
     let top = Scratch::temp("readability");
     let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
     if existing {
         ticket["existingWork"] = serde_json::json!({
@@ -63,7 +63,7 @@ fn words(n: usize) -> String {
 
 #[test]
 fn each_covered_section_reports_its_own_line() {
-    let base = include_str!("fixtures/specs/listed.md");
+    let base = include_str!("../fixtures/specs/listed.md");
     let long = format!("{}.", words(28));
     let cases = [
         (
@@ -242,7 +242,7 @@ fn parenthetical_list_requires_sublist() {
 
 #[test]
 fn changed_tests_sublist_follows_parenthetical_advice() {
-    let base = include_str!("fixtures/specs/listed.md");
+    let base = include_str!("../fixtures/specs/listed.md");
     let before = base.replace(
         "\n---",
         "\n## Changed tests\n- `tests/rows.rs`: Cover rows (empty, long, escaped).\n\n---",
@@ -282,13 +282,13 @@ fn code_spans_and_links_count_as_words_while_fences_and_tables_are_skipped() {
 fn stale_approved_digest_does_not_exempt_changed_spec() {
     let top = Scratch::temp("readability-stale");
     let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
     let run = ticket["id"].as_str().unwrap();
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let original = include_str!("fixtures/specs/listed.md");
+    let original = include_str!("../fixtures/specs/listed.md");
     let digest = approval::covered_ticket(&spec::parse(original).unwrap(), &ticket).hash();
     let changed = original.replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), changed).unwrap();
@@ -314,13 +314,13 @@ fn stale_approved_digest_does_not_exempt_changed_spec() {
 fn answer_recording_revokes_readability_exemption_when_digest_changes() {
     let top = Scratch::temp("readability-answer");
     let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
     let run = ticket["id"].as_str().unwrap();
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("fixtures/specs/listed.md")
+    let text = include_str!("../fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     std::fs::write(dir.join("questions.json"), r#"[{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Portable."}]"#).unwrap();
@@ -348,13 +348,13 @@ fn all_planning_stages_refuse_long_text() {
     // The stage-specific entry point, not the covered-plan check, owns this rule.
     let top = Scratch::temp("readability-stages");
     let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
     let run = ticket["id"].as_str().unwrap();
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("fixtures/specs/listed.md")
+    let text = include_str!("../fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(28)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     assert!(plan::check_plan(&top, run, &Lookup::from_env(&top)).is_ok());
@@ -376,13 +376,13 @@ fn all_planning_stages_refuse_long_text() {
 fn one_refusal_lists_ticket_structure_and_readability_problems() {
     let top = Scratch::temp("readability-all");
     let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     let run = ticket["id"].as_str().unwrap().to_string();
     ticket["links"]["pr"] = serde_json::json!(null);
     let dir = top.join(".adlc/changes").join(&run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("fixtures/specs/listed.md")
+    let text = include_str!("../fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(28)))
         .replace("## Out of scope", "## Bogus\n\n## Out of scope");
     std::fs::write(dir.join("spec.md"), &text).unwrap();
@@ -521,7 +521,7 @@ fn outcomes_and_the_whole_approved_text_have_limits() {
 
 #[test]
 fn choices_and_exclusions_are_one_list_item_each() {
-    let base = include_str!("fixtures/specs/listed.md");
+    let base = include_str!("../fixtures/specs/listed.md");
     let choices = "## Behavior choices\n- Rows export as plain text.\n";
     let scope = "## Out of scope\n- Remote storage.\n";
     let cases = [
@@ -588,13 +588,13 @@ fn choices_and_exclusions_are_one_list_item_each() {
 fn a_covered_plan_keeps_its_sentence_out_of_scope() {
     let top = Scratch::temp("readability-covered");
     let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
     let run = ticket["id"].as_str().unwrap();
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-    let text = include_str!("fixtures/specs/good.md");
+    let text = include_str!("../fixtures/specs/good.md");
     std::fs::write(dir.join("spec.md"), text).unwrap();
     let digest = approval::covered_ticket(&spec::parse(text).unwrap(), &ticket).hash();
     let check = |digest: Option<&str>| {

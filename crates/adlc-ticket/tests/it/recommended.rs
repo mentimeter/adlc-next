@@ -9,12 +9,12 @@ fn check(question: Value) -> Result<plan::Progress, plan::CheckError> {
     std::fs::create_dir_all(&change).unwrap();
     std::fs::create_dir_all(&state).unwrap();
     let mut ticket: Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = json!([]);
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("fixtures/specs/listed.md"),
+        include_str!("../fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(change.join("questions.json"), json!([question]).to_string()).unwrap();

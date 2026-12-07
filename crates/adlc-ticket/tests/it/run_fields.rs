@@ -7,7 +7,7 @@ fn ticket() -> (Scratch, PathBuf) {
     let dir = adlc_conformance::target_scratch!("run-fields");
     let path = dir.join("ticket.json");
     let mut value: Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     value["steps"] = json!(["plan", "test-first", "build", "static-checks", "mutation"]);
     std::fs::write(&path, value.to_string()).unwrap();
     (dir, path)
@@ -404,7 +404,7 @@ fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
     std::fs::write(&path, value.to_string()).unwrap();
     std::fs::write(
         change.join("spec.md"),
-        include_str!("fixtures/specs/listed.md"),
+        include_str!("../fixtures/specs/listed.md"),
     )
     .unwrap();
     std::fs::write(
@@ -453,7 +453,7 @@ fn an_answer_can_link_to_a_new_changed_tests_section() {
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
     std::fs::write(&path, ticket.to_string()).unwrap();
-    let spec = include_str!("fixtures/specs/listed.md");
+    let spec = include_str!("../fixtures/specs/listed.md");
     std::fs::write(change.join("spec.md"), spec).unwrap();
     std::fs::write(change.join("questions.json"), json!([{"id":"D1","text":"Change the expected count?","options":[],"recommended":"Yes","reason":"Count all rows."}]).to_string()).unwrap();
     let lookup = adlc_ticket::program::Lookup::from_env(top);

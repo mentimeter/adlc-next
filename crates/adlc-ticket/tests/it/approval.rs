@@ -3,7 +3,7 @@ use adlc_ticket::{
     spec,
     ticket::Decision,
 };
-const SPEC: &str = include_str!("fixtures/specs/good.md");
+const SPEC: &str = include_str!("../fixtures/specs/good.md");
 
 fn gaps_covered(gaps: &str, appendix: &str) -> Covered {
     let text = SPEC
@@ -429,7 +429,7 @@ fn a_schema_2_request_approves_nothing_and_shows_what_changed() {
 /// vector's ticket `tests` field.
 #[test]
 fn approval_digest_vectors_contract() {
-    let text = include_str!("../../../conformance/vectors/signing/approval-digest.jsonl");
+    let text = include_str!("../../../../conformance/vectors/signing/approval-digest.jsonl");
     let mut seen = 0;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let case: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -467,7 +467,7 @@ fn approval_digest_vectors_contract() {
 #[test]
 fn approval_evidence_vectors_contract() {
     use approval::PlanVerdict;
-    let text = include_str!("../../../conformance/vectors/signing/approval-evidence.jsonl");
+    let text = include_str!("../../../../conformance/vectors/signing/approval-evidence.jsonl");
     let covered = Covered {
         intent: "Export rows.".into(),
         done_when: "Rows work.".into(),

@@ -99,7 +99,7 @@ fn missing_check_refusal_shows_the_form_for_each_outcome() {
 fn invalid_decision_section_suggests_changed_tests() {
     let top = scratch();
     let ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     let run = ticket["id"].as_str().unwrap();
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
@@ -379,7 +379,7 @@ fn outside_states_changes_only_the_digest_of_specs_that_have_it() {
 fn check_run_spec(text: &str, existing_work: bool) -> Vec<adlc_ticket::Problem> {
     let top = scratch();
     let mut ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     if existing_work {
         ticket["existingWork"] = serde_json::json!({
             "base":"a".repeat(40), "baseRef":"refs/remotes/origin/HEAD",
@@ -1240,7 +1240,7 @@ fn every_group_of_hidden_characters_is_refused_above_the_line() {
 fn plan_check_refuses_hidden_characters_in_the_covered_text() {
     let top = scratch();
     let ticket: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/tickets/good/basic.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     let run = ticket["id"].as_str().unwrap();
     let dir = top.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&dir).unwrap();
