@@ -14114,7 +14114,7 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
 - Its arguments still pass the launch-variable checks ("The launch environment under Claude Code").
 - The tool can start a turn in the session that it reaches. A session outside this run's session tree is not
   guarded by the run, even when it runs with the adapter's hooks ("Guarded sessions").
-- The tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's computer.
+- Known limit: the tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's computer.
   A reached session without the hooks is not guarded. The owner controls which sessions run without the hooks.
 - Other session tools are not on the list. Examples are OpenChamber's `session.send` and Claude Code's
   `SendMessage`.
