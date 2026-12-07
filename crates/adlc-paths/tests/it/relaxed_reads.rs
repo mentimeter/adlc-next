@@ -175,3 +175,33 @@ fn a_link_that_leaves_the_repository_gets_no_writes_through_cd() {
         Decision::Deny { .. }
     ));
 }
+
+#[test]
+fn git_c_is_not_read_from_the_folder_of_an_earlier_cd_or_an_earlier_c() {
+    let repo = repository();
+    // A plain folder at the root with the name of the nested repository below `crates`.
+    std::fs::create_dir_all(repo.join("nested")).unwrap();
+    let ctx = step(&repo, "questions", &[".adlc/changes/T-x/**"], &[]);
+    for command in [
+        "cd crates && git -C nested status",
+        "cd crates && git -C nested log -1",
+        "git -C crates -C nested status",
+        "git -C crates -C . -C nested status",
+    ] {
+        assert!(
+            matches!(run(&ctx, command), Decision::Deny { .. }),
+            "{command}"
+        );
+    }
+    for command in [
+        "cd crates && git log -1",
+        "cd crates && git -C . status",
+        "git -C crates -C . status",
+    ] {
+        assert!(
+            allowed(&ctx, command),
+            "{command}: {:?}",
+            run(&ctx, command)
+        );
+    }
+}
