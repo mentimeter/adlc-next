@@ -371,9 +371,7 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
             return Err("git grep with a program to open files".into());
         }
         Ok(Vec::new())
-    } else if (sub == "branch"
-        && rest.len() == 1
-        && matches!(rest[0].literal()?, "--show-current" | "--list"))
+    } else if git_listing(sub, rest)
         || (sub == "worktree"
             && rest
                 .first()
@@ -396,6 +394,53 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
         operands(rest, &[])
     } else {
         Err(format!("git {sub}"))
+    }
+}
+
+/// `git branch` and `git remote` in the forms that only list: `branch` with the flags
+/// `-a`, `-r`, `-v`, `-vv`, `--all`, `--remotes`, `--verbose` and `--show-current`, with
+/// `--list` and patterns, or with `--contains`, `--merged` or `--no-merged` and one
+/// revision; `remote` bare or with `-v`, and `remote get-url NAME`. A branch name without
+/// `--list` would create a branch, so no other operand passes. `--format` and `--sort` can
+/// name signature fields, so they stay out.
+pub(super) fn git_listing(sub: &str, rest: &[Word]) -> bool {
+    let words: Option<Vec<&str>> = rest.iter().map(|word| word.literal().ok()).collect();
+    let Some(words) = words else {
+        return false;
+    };
+    if rest.iter().any(|word| word.ansi_escape) {
+        return false;
+    }
+    match sub {
+        "branch" => {
+            let mut at = 0;
+            let mut listing = false;
+            while let Some(&word) = words.get(at) {
+                match word {
+                    "-a" | "-r" | "-v" | "-vv" | "--all" | "--remotes" | "--verbose"
+                    | "--show-current" | "--no-color" | "--color=never" => {}
+                    "--list" | "-l" => listing = true,
+                    "--contains" | "--merged" | "--no-merged" | "--points-at" => {
+                        listing = true;
+                        match words.get(at + 1) {
+                            Some(revision) if !revision.starts_with('-') => at += 1,
+                            _ => return false,
+                        }
+                    }
+                    option if option.starts_with('-') => return false,
+                    // A pattern after `--list`.
+                    _ if listing => {}
+                    _ => return false,
+                }
+                at += 1;
+            }
+            true
+        }
+        "remote" => {
+            matches!(words.as_slice(), [] | ["-v"] | ["--verbose"])
+                || matches!(words.as_slice(), ["get-url", name] if !name.starts_with('-'))
+        }
+        _ => false,
     }
 }
 

@@ -556,6 +556,11 @@ pub(crate) fn decide_guarded(
         {
             return agent_tool(verb) == Decision::Allow;
         }
+        // A verb that did not pass the check above is not a read part, whatever the
+        // read rules say about `adlc-next status`: it comes once.
+        if agent_verb(part).is_some() {
+            return false;
+        }
         let mut part_args = args.clone();
         part_args["command"] = Value::String(part.clone());
         // A read part writes nothing, not even through a redirect: a written file could
@@ -568,8 +573,12 @@ pub(crate) fn decide_guarded(
                 || crate::shell::cargo_fmt_check(part));
         let kind = crate::shell::planning_commit(part).is_some()
             || (writes_nothing
-                && (crate::shell::read_only_programs(part)
-                    || crate::read_only::proven_without_assignments(part)
+                && (crate::shell::read_only_programs_with(
+                    part,
+                    ctx.scratchpad.as_deref(),
+                    Some(&ctx.root),
+                    false,
+                ) || crate::read_only::proven_without_assignments(part)
                     || bare_json_tool_read(ctx, &part_args)
                     || build_read));
         kind && decide_line(
@@ -881,8 +890,12 @@ fn decide_line_by_rules(
             .get("command")
             .and_then(Value::as_str)
             .is_some_and(|command| {
-                !(crate::shell::read_only_programs(command)
-                    || crate::read_only::proven_without_assignments(command)
+                !(crate::shell::read_only_programs_with(
+                    command,
+                    ctx.scratchpad.as_deref(),
+                    Some(&ctx.root),
+                    matches!(ctx.step.as_str(), "questions" | "plan-approval"),
+                ) || crate::read_only::proven_without_assignments(command)
                     || bare_json_tool_read(ctx, args))
                     || !root_workdir(&ctx.root, args)
             })
@@ -1247,8 +1260,18 @@ fn check_line_writes(
             }
         }
     }
+    // A plain removal of build output that git ignores and does not track passes the
+    // step's write list. Frozen files are still checked below.
+    let ignored = line.map_or_else(Vec::new, |line| ignored_removals(ctx, line));
     for target in &targets {
-        if let Some(denial) = check_write_target(ctx, target, false, test_config_repair, true) {
+        if let Some(denial) = check_write_target_of(
+            ctx,
+            target,
+            false,
+            test_config_repair,
+            true,
+            ignored.contains(target),
+        ) {
             return Some(denial);
         }
     }
@@ -1265,6 +1288,9 @@ fn check_line_writes(
         }
         for cmd in &line.commands {
             for removed in &cmd.removed {
+                if ignored.contains(removed) {
+                    continue;
+                }
                 if let Some(denial) = check_subtree(ctx, removed, SubtreeAction::Remove) {
                     return Some(denial);
                 }
@@ -1336,6 +1362,74 @@ fn check_line_writes(
         }
     }
     None
+}
+
+/// The operands of the plain `rm` commands of `line` whose every operand is build output:
+/// ignored by git, holding no tracked file, and inside the repository. A command with any
+/// other operand contributes none.
+fn ignored_removals(ctx: &StepContext, line: &shell::Line) -> Vec<Target> {
+    let mut found = Vec::new();
+    // Git must read the root as the top of its own worktree, so a parent repository's
+    // ignore rules never decide for a folder that is not a repository.
+    if !line.commands.iter().any(|cmd| cmd.plain_removal)
+        || !git_top_is(std::path::Path::new(&ctx.root), &ctx.root)
+    {
+        return found;
+    }
+    for cmd in &line.commands {
+        if !cmd.plain_removal
+            || cmd.targets.is_empty()
+            || cmd.targets.iter().any(|target| target.raw.is_empty())
+        {
+            continue;
+        }
+        let all = cmd.targets.iter().all(|target| {
+            resolve(&ctx.root, target.cwd.as_deref(), &target.raw).is_ok_and(|paths| {
+                !paths.written.is_empty()
+                    && paths
+                        .written
+                        .iter()
+                        .all(|path| ignored_untracked(&ctx.root, path))
+            })
+        });
+        if all {
+            found.extend(cmd.targets.iter().cloned());
+            found.extend(cmd.removed.iter().cloned());
+        }
+    }
+    found
+}
+
+/// Whether `path`, relative to the repository `root`, is ignored by git and neither it
+/// nor anything below it is tracked. The root itself, `.git` and an unreadable answer give
+/// `false`.
+fn ignored_untracked(root: &str, path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    if path.is_empty()
+        || path == "."
+        || path
+            .split('/')
+            .any(|part| part.eq_ignore_ascii_case(".git") || part == "..")
+    {
+        return false;
+    }
+    let git = || {
+        let mut command = std::process::Command::new("git");
+        command.args(["-C", root]);
+        command
+    };
+    // `check-ignore` takes paths, and refuses pathspec magic such as a leading `:`.
+    let ignored = git()
+        .args(["check-ignore", "-q", "--"])
+        .arg(path)
+        .output()
+        .is_ok_and(|output| output.status.code() == Some(0));
+    ignored
+        && git()
+            .args(["--literal-pathspecs", "ls-files", "-z", "--cached", "--"])
+            .arg(path)
+            .output()
+            .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
 }
 
 /// Whether `target` is an existing folder that this command puts an entry into.
@@ -2248,9 +2342,14 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
 
 /// The steps where a plain call to an unlisted program gets the broad-step scan,
 /// even when the step is narrow or has frozen files. The core checks their
-/// result again at `done`.
+/// result again at `done`. `pull-request` is one of them: it waits for CI with
+/// `scripts/wait-checks.sh`, `sleep` and `make`, and its write list still applies to the
+/// writes that the reader finds.
 fn runs_unlisted_programs(step: &str) -> bool {
-    matches!(step, "test-first" | "build" | "static-checks" | "mutation")
+    matches!(
+        step,
+        "test-first" | "build" | "static-checks" | "mutation" | "pull-request"
+    )
 }
 
 /// The denial of the broad-step scan for a shell command with unknown writes.
@@ -2835,6 +2934,27 @@ fn check_write_target(
     test_config_repair: TestConfigRepair,
     scratchpad: bool,
 ) -> Option<Decision> {
+    check_write_target_of(
+        ctx,
+        target,
+        directory,
+        test_config_repair,
+        scratchpad,
+        false,
+    )
+}
+
+/// [`check_write_target`]. With `ignored_output`, the path is build output that git ignores
+/// and does not track, so the step's write list does not apply. The frozen, git folder and
+/// Cargo config checks still do.
+fn check_write_target_of(
+    ctx: &StepContext,
+    target: &Target,
+    directory: bool,
+    test_config_repair: TestConfigRepair,
+    scratchpad: bool,
+    ignored_output: bool,
+) -> Option<Decision> {
     let paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
         Err(ResolveError::Path(PathError::OutsideRoot { .. }))
@@ -2871,6 +2991,9 @@ fn check_write_target(
         Ok(true) => return None,
         Ok(false) => {}
         Err(denial) => return Some(denial),
+    }
+    if ignored_output {
+        return None;
     }
     for path in &paths.written {
         let allowed = |patterns: &[String]| {

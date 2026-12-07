@@ -627,6 +627,18 @@ impl Engine {
             .with_eval(self.eval.as_ref())
             .with_harness(harness)
             .with_scratchpad(scratchpad);
+        // A harness that names no scratchpad gets the core's folder for the session, but
+        // only when a run governs the session (contract section 8, "Agent notes").
+        let core_pad = if scratchpad.is_none() && !runs.governing_runs().is_empty() {
+            crate::core_scratch::folder(session)
+        } else {
+            None
+        };
+        let runs = if core_pad.is_some() {
+            runs.with_scratchpad(core_pad.as_deref())
+        } else {
+            runs
+        };
         if let Err(refusal) = runs.check_table_binding() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),

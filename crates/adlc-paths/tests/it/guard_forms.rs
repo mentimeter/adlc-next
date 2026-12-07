@@ -182,7 +182,7 @@ fn planning_git_reads_keep_program_and_directory_guards() {
         for command in [
             "HOME=. git status",
             "git -c core.pager=helper status",
-            "git -C .adlc/changes/T-x status",
+            "git -C ../T-x status",
             "git grep -Ohelper pattern",
             "git grep -nOhelper pattern",
             "git grep -e -- -Ohelper pattern",
@@ -262,7 +262,7 @@ fn other_cli_and_ref_forms_stay_guarded() {
     let ctx = context("plan");
     for command in [
         "adlc-next stop",
-        "adlc-next status",
+        "adlc-next doctor",
         "adlc-next help \"$X\"",
         "adlc-next --session x --help",
         "git for-each-ref refs/adlc/ > out.txt",

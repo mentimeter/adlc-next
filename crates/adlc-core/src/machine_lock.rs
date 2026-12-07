@@ -26,7 +26,7 @@ fn user() -> String {
 /// the operating system; the standard library has no safe form of it.
 #[cfg(unix)]
 #[allow(unsafe_code)]
-fn euid() -> u32 {
+pub(crate) fn euid() -> u32 {
     // SAFETY: `geteuid` takes no arguments, cannot fail and touches no memory.
     unsafe { libc::geteuid() }
 }

@@ -12711,7 +12711,8 @@ except the harness's scratchpad (below). An agent keeps notes, such as a frictio
 
 - its reply in the chat;
 - a path that the open step may write;
-- the harness's scratchpad, when the harness names one. Every step may write it;
+- the session's scratch folder: the harness's scratchpad when the harness names one, and otherwise a folder that the
+  core names (below). Every step may write it;
 - a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
 
 The guard reads the `harnessOwned` list as the run started:
@@ -12726,8 +12727,18 @@ The owner adds a `harnessOwned` folder to the committed `.gitignore` too, so not
 or a link that leads out of the folder gets the normal rules for its real place. The denial of a write outside the
 repository names these places in its next action.
 
-The scratchpad is a per-session folder outside the repository. Only the harness names it, in the `scratchpad` field
+The scratchpad is a per-session folder outside the repository. The harness names it, in the `scratchpad` field
 of `tool-before`. No config file, tool argument or environment variable names it.
+
+When the request names none, as OpenCode's does, the core names a folder for the session, but only for a session that
+an open run governs:
+
+- It is `adlc-next-scratch-<uid>/<session>-<hash>` inside the system temp folder, where `<uid>` is the effective user id
+  and `<session>` holds the safe characters of the session id. The core creates both folders with mode `0700`.
+- The core uses the folder only when both folders are real folders, not links, owned by the user, and closed to the
+  group and to others. Otherwise the session has no scratch folder. On Windows it has none.
+- The next action of a denial for a path outside the repository names the folder, as it does for a harness's scratchpad.
+  The folder is kept after the run. It holds no run state.
 
 The Claude Code adapter fills the field from the `scratchpad_dir` field of its hook input. The guard uses the folder
 only when all of these hold:
@@ -12748,11 +12759,14 @@ real place on disk must also be inside the folder. These writes keep the denial 
 - a link or hard link made in the folder, and a removal or move of a path in it;
 - any write during the test config repair, as for `harnessOwned`.
 
-A shell line whose writes the guard cannot find stays denied when it saves its output in the scratchpad, such as
+Plain writes in the scratch folder also pass in the planning steps: a redirect, `tee` and the file tools. A shell line
+whose writes the guard cannot find stays denied when it saves its output in the scratchpad, such as
 `adlc-next next > <scratchpad>/next.txt`. The next action of that denial names the scratchpad folder and the file tools.
 The agent runs the command without saving its output, then writes the output to the scratchpad with a file tool.
 
-The `tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
+Nothing in the folder is run by the guard's permission: a program that a line starts from it, in a step that runs
+unlisted programs, gets the rules of "Unlisted programs in build steps". The `tool-before.relax-scratch-*` and
+`tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
 device or a folder at that path is refused before a read can wait on it. Then the guard holds no `harnessOwned`
@@ -13397,7 +13411,10 @@ still apply.
 
 These verbs are not on the read-only list:
 
-- `status` and `why` can write run state.
+- `status` and `why` can write run state. The literal lines `adlc-next status` and `adlc-next status --json` are read
+  forms in every step all the same: they do what the `adlc_next` tool's `status` does, which every guarded step
+  allows. `adlc-next runs` and the help and version forms are read forms too. `doctor` installs the plugin, so only
+  `doctor --help` is a read form; the planning steps also allow the exact line `adlc-next doctor` ("Planning steps").
 - `dashboard`, `dash` and `version` pass through eval setup. Eval setup can create a temporary signing file.
 - `report` bypasses eval setup, but it launches programs through PATH. So it is not proven read-only.
 - The `--run` option of `report` may appear before or after the verb. A variable in either position is denied.
@@ -13549,7 +13566,8 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 - commands joined by `;`, newlines, `&&`, `||`, `|` and `|&`;
 - a command whose program is a literal, unquoted name from the read-only list: `cat`, `grep`, `ls`, `head`, `tail`,
   `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
-- a read form of `date`, `sed`, `awk`, `jq` or `python3 -I -m json.tool` ("Read forms"), with literal arguments;
+- a read form of `date`, `sed`, `awk`, `jq`, `rg`, `find`, `tree`, `python3 -I` or `node` ("Read forms"), with literal
+  arguments. `rg` may also take expansions after a literal `--`, such as `rg -n foo -- $f`;
 - a command made only of assignments, such as `f=$(ls)`;
 - a process substitution `<(LIST)` as a word, such as `diff <(ls src) <(ls tests)`. No text may join the `)`. The
   `tool-before.*-process-substitution-*` vectors pin this form;
@@ -13574,7 +13592,8 @@ The same rules apply to the commands inside each substitution and loop body. The
   working folder passes.
 
 A line that the proof refuses keeps the rule for unknown commands. The signing check runs before the proof. The
-planning steps accept a proven line only when it has no assignment and no `for` loop ("Planning steps"). The
+planning steps accept a proven line only when it has no plain assignment such as `x=1`. A `for` loop passes: its name is a
+plain lower-case name and its body passes the same proof ("Planning steps"). The
 `tool-before.read-only-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
 this rule.
 
@@ -13644,12 +13663,19 @@ Some programs only read in some forms. The guard treats these forms like the rea
 | `awk` | `awk [OPTIONS] [--] PROGRAM FILE…`, with a proven program. The options may be `-F SEP`, `-FSEP`, `-v NAME=VALUE` and `-vNAME=VALUE`. No file may start with `-`, except a bare `-`. |
 | `jq` | A filter, then input files. The options may be `-r`, `-j`, `-c`, `-e`, `-s`, `-n`, `-R`, `-S`, `-C`, `-M` and `-a`, alone or joined (such as `-rc`), their long forms, `--tab`, `--indent N`, and `--arg` or `--argjson` with a name and a value. No file may start with `-`. `jq --version` alone is a read form too. |
 | `git` | `git --version`, with `--version` as the last word. It reads no repository. |
-| `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. |
+| `python3`, `python` | `python3 -I [-B] -m json.tool [OPTIONS] [FILE]`. The options may be `--sort-keys`, `--no-ensure-ascii`, `--json-lines`, `--tab`, `--no-indent`, `--compact` and `--indent N`, in full. Also `python3 -I [-B] -c CODE` with code that passes "Read-only inline code". |
+| `node` | `node -e CODE`, `--eval`, `-p` or `--print`, with code that passes "Read-only inline code". |
+| `rg` | Any `rg` call without an option that starts with `--pre` or `--hostname-bin`. Those options run a program. |
+| `find` | Any `find` call without `-delete`, `-exec`, `-execdir`, `-ok`, `-okdir`, `-fprint`, `-fprint0`, `-fprintf` or `-fls`. |
+| `tree` | Any `tree` call without `-o`, alone or in a cluster of short options, and without `--output`. |
 
 - Every argument must be literal.
 - `date -s`, `date --set` and a bare `date` operand set the clock. They are not read forms.
 - Other `sed` scripts, such as `w`, `e` and `s///`, are not read forms. Outside the planning steps, `sed` keeps its
   own rule.
+  - For `sed -i`, the guard takes an empty word right after a bare `-i` as the backup suffix of BSD sed, so
+    `sed -i '' 's/a/b/' file` writes only `file`. GNU forms such as `-i`, `-i.bak`, `-i -e …` and `--in-place` keep
+    their reading. The `tool-before.relax-sed-*` vectors pin this.
 - An `awk` program is proven when its raw text has no `system`, no `getline`, no `extension`, no `@`, no `|` other
   than `||`, and no `>` after the first `{`. Output redirection is only in `print` and `printf`, which are only in
   an action. So `NR>1 {print $1}` is a read form, and `{ if ($2 > 3) print }` and `/a|b/` are not. The check
@@ -13671,6 +13697,22 @@ Some programs only read in some forms. The guard treats these forms like the rea
 - A form that is not a read form keeps the rule for unknown commands.
 - The `tool-before.read-form-*` vectors pin these forms.
 
+#### `xargs` and a reader
+
+`xargs` runs in every step when it only starts a reader. The words after `xargs` hold only these options, then a
+program with its own words, all literal:
+
+- the options `-0`, `--null`, `-r`, `--no-run-if-empty`, `-n N` and `-P N`, with a number; every other option is
+  denied, `-I`, `-i`, `-a` and `-o` among them, so a name from standard input is never put into a command;
+- a program from `cat`, `grep`, `egrep`, `fgrep`, `head`, `tail`, `wc` and `ls`, or `rg`. A name that arrives on
+  standard input and starts with `-` becomes an option of the program, and none of these options writes a file or
+  runs a program. `rg` has `--pre`, so `rg` runs only when its own words hold a literal `--`, and the names from
+  standard input follow it as operands, such as `find . -print0 | xargs -0 rg -l foo --`.
+
+So `find crates -name '*.rs' | xargs grep -l foo` runs. `xargs rm`, `xargs sh -c …`, `xargs sed -i …`, `xargs -I{} …`
+and `xargs rg foo` without `--` stay denied. Redirects around the line keep the normal write checks. The
+`tool-before.relax-xargs-*` vectors pin this rule.
+
 #### Commands under `timeout`
 
 The guard judges `timeout <duration> <command>` by `<command>`. It drops the `timeout` words, and then reads the rest
@@ -13690,11 +13732,53 @@ steps: command position and wrapped copies". The `tool-before.timeout-*` vectors
 #### Inline interpreter writes
 
 The guard does not read inline interpreter code for the files it writes, such as `python3 -c '…'` or `node -e '…'`.
-So such a command has unknown writes, in every step and with every option, `-I` included. Where a step denies unknown
-writes, the reason says "the core does not read inline `<interpreter>` code". The next action names write, edit or
-apply_patch for that path instead of inline code. For Python, it also names the fixed read forms `jq` and
-`python3 -I -m json.tool` ("Read forms"). Shell code in `bash -c` is read as shell, and keeps its own rules. The
-`tool-before.inline-*` and `tool-before.*-inline-python-*` vectors pin this rule.
+So such a command has unknown writes, in every step and with every option, `-I` included, unless the code passes
+"Read-only inline code". Where a step denies unknown writes, the reason says "the core does not read inline
+`<interpreter>` code". The next action names write, edit or apply_patch for that path instead of inline code. For
+Python, it also names the fixed read forms `jq` and `python3 -I -m json.tool` ("Read forms"). Shell code in `bash -c`
+is read as shell, and keeps its own rules. The `tool-before.inline-*` and `tool-before.*-inline-python-*` vectors pin
+this rule.
+
+#### Read-only inline code
+
+`python3 -I [-B] -c CODE` and `node -e CODE` (also `--eval`, `-p` and `--print`) are read forms in every step when the
+text of the code holds no token that writes a file, runs a program, loads another module or reaches the interpreter's
+internals. This is a heuristic, not a proof. The guard reads the text of the code. A deliberate evasion can pass, and
+a harmless use of a refused word, such as the module name `os` in a string, is refused. Redirects around the call, and
+every other word of the line, keep the normal checks. The output goes to standard output, or to a path that those
+checks allow.
+
+Python code is refused when it holds any of these:
+
+- no `-I`. Without it, Python imports modules from the working folder first;
+- a name that starts with `_`, other than `_` alone, so no dunder name and no private module alias;
+- an `import` other than `import A, B` or `from A import …` at the start of a statement, with every module from this
+  list: `json`, `sys`, `re`, `collections`, `itertools`, `math`, `string`, `textwrap`, `csv`, `statistics`,
+  `datetime`, `time`, `functools`, `operator`, `base64`, `hashlib`, `difflib`, `fnmatch`, `shlex`, `html`,
+  `unicodedata`, `typing`, `decimal`, `fractions`, `heapq`, `bisect`, `copy`, `enum`, `dataclasses` and `glob`;
+- a use of `sys` other than `sys.argv`, `sys.stdin`, `sys.stdout`, `sys.stderr`, `sys.exit`, `sys.version` and
+  `sys.maxsize`;
+- `open` other than a call with one positional argument, which opens a file to read. A mode, a keyword, an
+  alias, `io.open` and `codecs.open` are refused;
+- a word for a module or call that writes, runs or loads: `os`, `subprocess`, `shutil`, `pathlib`, `Path`,
+  `socket`, `exec`, `eval`, `compile`, `getattr`, `setattr`, `globals`, `locals`, `vars`, `importlib`, `ctypes`,
+  `io`, `codecs`, `tempfile`, `pickle`, `logging`, `urllib`, `http` and the write methods of `Path`, among others;
+- outside a plain string: `type`, `match` as a statement, `case`, `raw`, `buffer`, `fileno`, `detach`, `super`,
+  `mro` and `bases`. They reach other classes and raw file objects. An f-string holds code, so it is read as code.
+
+Node code is refused when it holds any of these:
+
+- `require` other than `require('NAME')` with `NAME` one of `util`, `path`, `url`, `querystring`, `assert`,
+  `string_decoder`, `buffer` or `events`, also with `node:`;
+- `import`, a backtick, or a name that starts with `__`;
+- `process` other than `process.argv`, `.stdin`, `.stdout`, `.stderr`, `.exit`, `.exitCode`, `.version` or
+  `.platform`. So `process.env` and `process.binding` are refused;
+- one of these words: `fs`, `child_process`, `cluster`, `worker_threads`, `vm`, `os`, `net`, `http`, `https`, `eval`,
+  `Function`, `constructor`, `prototype`, `global`, `globalThis`, `this`, `Reflect`, `Proxy`, `WebAssembly`, `fetch`
+  and `env`, among others.
+
+Code longer than 8000 characters is refused. Node code cannot read a file, since `fs` is refused. It reads standard
+input. The `tool-before.relax-py-*` vectors pin these forms.
 
 #### File tools for a refused shell write
 
@@ -13847,26 +13931,47 @@ and at `certificate` (§7.2).
 
 #### Planning steps
 
-In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list. The scoped
-commit forms are the exception.
+In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list and the read forms
+below. The scoped commit forms are the exception.
 
 - Programs from the read-only list and the read forms ("Read forms") may run. `printf` runs only when its first
   argument is literal and is `--` or does not start with `-`. So `printf -v NAME`, which assigns a variable such as
   `HOME`, is denied. So may a line that "Read-only
-  substitutions and loops" proves, when it has no assignment and no `for` loop.
-- Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch --show-current`
-  and `git branch --list` are read-only too. Git can run configured helpers even for inspection, so this is not a
-  sandbox.
-- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks`, `-C .` or `-C ''`, and `-c` with a
-  display key ("`git -c` display keys").
+  substitutions and loops" proves, when it has no plain assignment. A `for` loop whose body only reads passes.
+- Known read-only Git commands may run. For `git worktree`, only `list` is read-only. `git branch` and `git remote`
+  may run in their listing forms only:
+  - `git branch` with `-a`, `-r`, `-v`, `-vv`, `--all`, `--remotes`, `--verbose`, `--show-current`, `--list` and
+    patterns after it, or `--contains`, `--merged`, `--no-merged` or `--points-at` and one revision. A branch name
+    without `--list` makes a branch, so it is denied. `--format` and `--sort` can name signature fields, so they stay out;
+  - `git remote`, `git remote -v` and `git remote get-url NAME`.
+
+  Git can run configured helpers even for inspection, so this is not a sandbox.
+- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks`, `-C <folder>`, and `-c` with a display
+  key ("`git -c` display keys"). The `-C` folder is `.`, `''`, or a literal relative folder inside the repository.
+- A line may start with `cd <folder> &&`, where the folder follows the same rule as `git -C`: literal, relative, with
+  no `..` part. The `cd` must be the first command and be joined by `&&`. The later commands run in that folder with the
+  same rules, and their writes are judged from it. A folder that does not exist, a folder that a link leads out of the
+  repository, and a folder that is, or lies below, a repository of its own are denied: a repository of its own can set
+  `core.fsmonitor` or a diff driver in its own config, and git then runs it. The same holds for `git -C`.
 - Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
   later argument that looks like an option can be denied when the core cannot prove that it is data.
-- No leading `NAME=value` assignments.
-- The working directory must resolve to the repository root.
+- `rg`, `find` and `tree` run in the forms of "Read forms". `gh` runs the read commands of "`gh` read commands and
+  `gh pr`": `gh issue view`, `list` and `status`, `gh pr view`, `list`, `status`, `diff` and `checks`, `gh run view`,
+  `list` and `watch`, `gh repo view`, and a `gh api` read of a `repos/…` path. `gh` takes no leading assignment.
+- `adlc-next runs`, `adlc-next status [--json]`, and the help and version forms. Only `adlc-next doctor --help` and
+  the exact line below run `doctor`. Every other verb is denied.
+- `xargs` runs a reader, as in "`xargs` and a reader".
+- `tee` runs only when every operand is a literal path inside the session's scratch folder ("Agent notes").
+- `python3 -I -c` and `node -e` run in the form of "Read-only inline code".
+- The only leading assignments are these, each with a literal value of letters, digits and `_.@-`: `LC_*`, `LANG`,
+  `LANGUAGE`, `NO_COLOR`, `TERM`, `COLUMNS`, `LINES`, `CLICOLOR`, `FORCE_COLOR` and `TZ`, such as `LC_ALL=C` or
+  `NO_COLOR=1`. They go before a read-only program, a read form or `git`. Every other name is denied, `PATH`,
+  `LD_*`, `DYLD_*`, `GIT_*` and `ADLC_*` among them.
+- The working directory of the call must resolve to the repository root.
 - The exact line `adlc-next doctor` may run, so the waiting agent can check its setup and tell the owner what to fix.
   Only spaces may separate or surround the two words. A flag, an assignment, a redirect or another command on the
-  line is denied: `--run-base-tests` and `--run-static-checks` run repository commands. `git fetch` stays denied
-  ("`git fetch`").
+  line is denied: `--run-base-tests` and `--run-static-checks` run repository commands. `adlc-next doctor` also
+  installs the plugin and reports skills, so no other form of it runs. `git fetch` stays denied ("`git fetch`").
 - Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
 - The normal path rules still apply to writes and redirects.
 - Only the known read, write and shell tools, `adlc_next` and the message tools of the harness in use ("Message
@@ -13879,6 +13984,9 @@ commit forms are the exception.
 - The denial's next action names only tools of the harness in use. Under Claude Code it names `Read`, `Glob`,
   `Grep`, `AskUserQuestion`, the Claude Code message tools and the Claude Code harness read tools. Under OpenCode it names the OpenChamber forms of
   "Session discovery in planning steps".
+
+The `tool-before.relax-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin these
+forms, and the forms that stay denied.
 
 `questions` and `plan-approval` wait for the owner, so the agent does not push in them.
 
@@ -14283,14 +14391,17 @@ The signing check accepts these limits. The limit vectors live in
 #### `gh` read commands and `gh pr`
 
 `gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
-and `status` have none either. A `gh api` read of one issue or pull request has none either.
+and `status` have none either. `gh run view`, `list` and `watch` have none, and neither has `gh repo view`. The
+planning steps allow all of them ("Planning steps"). A `gh api` read of a repository path has none either.
 
-- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO/issues/N` or `repos/OWNER/REPO/pulls/N`. One of
-  these parts may follow: `/comments`, `/events` or `/timeline`, and for a pull request also `/files` or
-  `/commits`.
+- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO`, with any number of plain parts after it, such as
+  `repos/OWNER/REPO/issues/N/comments`, `repos/OWNER/REPO/actions/runs` or `repos/OWNER/REPO/pulls/N/files`.
   - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
-    placeholders. `N` is digits. One leading `/` is accepted.
-  - A query, a fragment, an escape such as `%2F`, a dot segment, a full URL and `graphql` stay unknown.
+    placeholders. Each later part is a plain name or a number. One leading `/` is accepted.
+  - A query of letters, digits and `._-=&,:%+` may follow, such as `?per_page=5&status=completed`. Quote the word, so
+    the shell does not read `?` and `{` as a glob.
+  - A fragment, an escape such as `%2F` in a path, a dot segment, an empty segment, a full URL, `graphql` and every
+    path that does not start with `repos/` stay unknown. A `GET` of a repository path changes nothing on the server.
 - A `gh api` read accepts only these options:
 
   | Option | Accepted value |
@@ -14310,17 +14421,18 @@ and `status` have none either. A `gh api` read of one issue or pull request has 
 - `create` accepts only `--head`, `--base`, `--title`, `--body`, `--body-file` and `--draft`, and no operand. So
   `-R`, `--repo` and the reviewer options stay unknown.
 - `reopen` accepts at most one operand, a pull request number, and no option. So `--comment` and a URL stay unknown.
-- `pr`, `issue` or `api` must be the first argument.
+- `pr`, `issue`, `run`, `repo` or `api` must be the first argument.
 - These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
   `-w` and `--web`.
 - `gh` also stays unknown after an earlier command on the same line sets a variable. That command is an assignment
   alone, such as `PAGER=x;`, or `export`, `declare`, `typeset`, `local`, `readonly` or `read`.
-- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `close`, every other
-  `gh api` form and every other `gh issue` command.
+- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `close`, `gh run rerun`,
+  `cancel`, `delete` and `download`, `gh repo` commands other than `view`, every other `gh api` form and every other
+  `gh issue` command.
 - Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
   rule stays the same.
 - Redirects still get the normal path checks.
-- The separate shell restriction of the planning steps still applies, apart from the scoped commit forms.
+- The planning steps allow the read commands above, and nothing else of `gh`.
 
 #### Broad steps
 
@@ -14645,9 +14757,11 @@ A **listed program** has a rule in the guard: `cd`, `pushd`, `popd`, the link co
 `gh`, `adlc-next`, the known runners and the read-only programs. An **unlisted program** has no rule, such as `node`,
 `make` or a repository script.
 
-`test-first`, `build`, `static-checks` and `mutation` are narrow or have frozen files. The core checks their result
-again at `done`, from git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in these four steps a
-shell line with unlisted programs passes when all of these hold:
+`test-first`, `build`, `static-checks`, `mutation` and `pull-request` are narrow or have frozen files. The core checks their result
+again at `done`, from git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in these steps a
+shell line with unlisted programs passes when all of these hold. `pull-request` follows the same rule, so it can wait for
+CI with `scripts/wait-checks.sh`, `sleep` or `make`. Its write list is empty, so a write that the guard finds still
+denies, and `git push` and `gh pr merge` keep their own rules:
 
 - The core can read the whole line.
 - Each unlisted program is a **plain call**: a literal name or a literal path, with its arguments.
@@ -14666,7 +14780,8 @@ These are not plain calls. They stay unknown:
   `local`, `readonly`, `unset`, `trap`, `enable` and `hash`;
 - a shell control word, such as `if`, `for` or `while`;
 - an interpreter with inline code or code from standard input, such as `bash -c`, `python3 -c`, `node -e`, an
-  `awk` program, or `sh` after a pipe. An interpreter with a script file is a plain call.
+  `awk` program, or `sh` after a pipe, unless the code is a read form ("Read-only inline code"). An interpreter with a
+  script file is a plain call.
 
 Other rules:
 
@@ -15127,6 +15242,24 @@ of "`git restore` and `git checkout`" count it.
 
 The core denies Git commands with `GIT_*` assignments. This includes assignments through `env`, and an earlier export
 or assignment in the same line.
+
+#### Build output that git ignores
+
+A plain `rm` or `rm -r` of build output, such as `target/debug` or `node_modules/.cache`, passes the step's write list
+when git proves that every operand is that kind of output. The call may only have:
+
+- the options `-r`, `-R`, `-f`, `-v`, `--recursive`, `--force` and `--verbose`, alone or in one cluster, and `--`;
+- literal operands, at least one, and no redirect.
+
+For every operand, the core runs `git check-ignore` and `git ls-files` in the repository root. The operand must be
+ignored, and it and everything below it must be untracked. The root must be the top of its own git worktree, so a
+parent repository never decides. An operand that is the root, a `.git` path or a path with `..`, a path that git does
+not ignore, and a folder that holds one tracked file keep the denial of "Recursive removals and restore places". A
+tracked file inside an ignored folder is one such file.
+
+The frozen, git folder and Cargo config rules still apply to each operand, and a folder that holds a frozen file stays
+frozen ("Folders that hold frozen paths"). Only the write list does not apply. The planning steps never run `rm`. The tests in
+[relaxed_reads.rs](../crates/adlc-paths/tests/it/relaxed_reads.rs) pin this rule.
 
 #### Path spelling and Windows
 
