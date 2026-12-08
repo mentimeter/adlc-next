@@ -410,7 +410,8 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             "session.titleRule 'It'\\''s {repo}'",
             "allow",
         ),
-        ("child", Some("free"), exe, "branch.nameRule ''", "deny"),
+        // A session outside the run, and its child, may change any setting (#1588).
+        ("child", Some("free"), exe, "branch.nameRule ''", "allow"),
         (
             "owner",
             None,
@@ -418,7 +419,7 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             "branch.nameRule 'short'; touch src/lib.rs; 'rest'",
             "deny",
         ),
-        ("free", None, exe, "owner.away 10m", "deny"),
+        ("free", None, exe, "owner.away 10m", "allow"),
         ("free", None, exe, "owner.away off", "allow"),
         (
             "free",
@@ -427,7 +428,7 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             "pullRequest.hold 'HOLD PULL REQUEST'",
             "allow",
         ),
-        ("child", Some("free"), exe, "worktree.mode new", "deny"),
+        ("child", Some("free"), exe, "worktree.mode new", "allow"),
         (
             "descendant",
             Some("owner"),
