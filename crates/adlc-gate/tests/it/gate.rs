@@ -2850,24 +2850,55 @@ fn superseded_statement_identity_is_still_checked() {
 }
 
 #[test]
-fn clean_rebase_preserves_all_statements() {
-    let mut f = Fixture::standard();
-    f.chain(None, None, true);
-    let old_head = f.head.clone();
-    f.rebase();
-    assert_ne!(f.head, old_head);
-    assert_eq!(
-        repo::output(
-            &f.repo.0,
-            &["merge-base", "--is-ancestor", &old_head, &f.head],
-            &[]
-        )
-        .status
-        .code(),
-        Some(1)
-    );
-    let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+fn rebased_statement_subjects_are_checked() {
+    for (name, approval, expected) in [
+        ("no approval", None, Verdict::Pass),
+        ("patch-bound approval", Some(true), Verdict::Pass),
+        ("approval without patch id", Some(false), Verdict::Fail),
+    ] {
+        let mut f = Fixture::standard();
+        if let Some(patch_bound) = approval {
+            f.head = f
+                .repo
+                .commit(&format!(".adlc/changes/{ID}/spec.md"), CHECKS_SPEC);
+            let covered = head_covered(&f.repo.0, CHECKS_SPEC);
+            let mut steps = vec!["plan-approval"];
+            steps.extend_from_slice(STEPS);
+            f.chain_steps(&steps, true, |_, statement| {
+                if statement.predicate.step == "plan-approval" {
+                    if !patch_bound {
+                        statement.subject[0].digest = subject(&f.repo.0, &f.head, None).unwrap();
+                    }
+                    statement.predicate.evidence = vec![entry("approved-plan", covered.hash())];
+                }
+            });
+        } else {
+            f.chain(None, None, true);
+        }
+        let old_head = f.head.clone();
+        f.rebase();
+        assert_ne!(f.head, old_head, "{name}");
+        assert_eq!(
+            repo::output(
+                &f.repo.0,
+                &["merge-base", "--is-ancestor", &old_head, &f.head],
+                &[]
+            )
+            .status
+            .code(),
+            Some(1),
+            "{name}"
+        );
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, expected, "{name}: {}", r.text);
+        if approval == Some(false) {
+            assert!(
+                r.text.contains("Wrong subject for `plan-approval`"),
+                "{}",
+                r.text
+            );
+        }
+    }
 }
 
 #[test]
