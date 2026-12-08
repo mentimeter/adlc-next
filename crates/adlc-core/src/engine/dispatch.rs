@@ -522,6 +522,11 @@ impl Engine {
         self.table.check_binding(&dir).map_err(logged)?;
         crate::signals::ids(&dir, &self.table).map_err(logged)?;
         crate::signals::check_existing_work(&repo.top, &dir, &st).map_err(logged)?;
+        // A moved run continues only in its new worktree, and a rebase by hand refuses with
+        // its recovery (contract 7.1, "Move an approved run onto a newer base").
+        if matches!(op, "next" | "done" | "answer" | "rebase") {
+            crate::base_move::check_run(&repo, &dir, &st).map_err(logged)?;
+        }
         if op == "rebase" {
             // The move checks, fetches and saves under this lock, before any other op work.
             return crate::rebase::rebase(

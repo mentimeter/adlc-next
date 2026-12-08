@@ -990,6 +990,13 @@ impl Engine {
                     st.planning_dirty = None;
                 }
                 st.open += 1;
+                // After a move onto a newer base, test-first proved the frozen tests without
+                // the build work. Put the work back now (contract 7.1).
+                let restored = if open.id == "test-first" {
+                    crate::base_move::restore_work(repo, st)
+                } else {
+                    None
+                };
                 self.probe(st, repo);
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
@@ -1013,6 +1020,13 @@ impl Engine {
                             format!("{earlier} {}", crate::premortem_step::OPENED_NOTICE)
                         }
                         _ => crate::premortem_step::OPENED_NOTICE.to_string(),
+                    };
+                    reply["notice"] = json!(notice);
+                }
+                if let Some(text) = restored {
+                    let notice = match reply["notice"].as_str() {
+                        Some(earlier) if !earlier.is_empty() => format!("{earlier} {text}"),
+                        _ => text,
                     };
                     reply["notice"] = json!(notice);
                 }

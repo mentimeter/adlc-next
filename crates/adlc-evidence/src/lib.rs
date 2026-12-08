@@ -1,5 +1,6 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
 mod atomic;
+mod base_move;
 mod batch;
 mod chain;
 mod close;
@@ -35,17 +36,22 @@ mod unproven;
 pub mod visual;
 mod waiver;
 pub use atomic::{sync_dir, write_atomic};
+pub use base_move::{
+    BASE_MOVE_COMMIT_LIMIT, BASE_MOVE_EVIDENCE, BASE_MOVE_FROZEN_LIMIT, BASE_MOVE_SCHEMA,
+    BASE_MOVE_STEP, BaseMoveRecord, FrozenFile, ReplayedCommit, after_base_move,
+    base_move_evidence,
+};
 pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
-    append, append_express, append_feedback_round, append_local, append_person, append_person_from,
-    append_person_local, append_policy, append_waiver, chain_signals, check_chain,
-    check_chain_entries_allowed, check_chain_entries_delegated, check_chain_entries_with_approvals,
-    check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
-    closed_tip, closing, entry_signals, eval_tip, read_chain,
+    append, append_base_move, append_express, append_feedback_round, append_local, append_person,
+    append_person_from, append_person_local, append_policy, append_waiver, chain_signals,
+    check_chain, check_chain_entries_allowed, check_chain_entries_delegated,
+    check_chain_entries_with_approvals, check_chain_entries_with_express, check_chain_with_express,
+    check_statements, checked_chain, closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
 pub use close::{
     RULE_OFF_PREFIX, RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,

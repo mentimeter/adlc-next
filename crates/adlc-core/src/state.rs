@@ -121,6 +121,10 @@ pub struct Rebase {
     pub step: String,
     /// The move time, in Unix milliseconds.
     pub at: u64,
+    /// `owner` for a move of an approved run that the owner confirmed (`adlc-next move`).
+    /// Absent for the agent's `rebase` of a run with no commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// The route values of a refused call that the owner may accept as the run's new pin. Only
@@ -423,6 +427,10 @@ pub struct RunState {
     /// Moves of the run onto a newer base, in order. Older runs and runs that never moved have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rebases: Vec<Rebase>,
+    /// The last move of the approved run onto a newer base by the owner (contract 7.1, "Move an
+    /// approved run onto a newer base"). Runs that never moved after approval have none.
+    #[serde(default, rename = "baseMove", skip_serializing_if = "Option::is_none")]
+    pub base_move: Option<crate::base_move::Moved>,
     /// The owner's confirmed change to frozen tests at build, until the core freezes them again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refreeze: Option<crate::refreeze::Refreeze>,
@@ -1432,6 +1440,7 @@ mod tests {
             decision_record: None,
             team_review_skip: None,
             rebases: Vec::new(),
+            base_move: None,
             refreeze: None,
             asked: BTreeMap::new(),
             planning_questions: BTreeMap::new(),

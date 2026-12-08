@@ -31,6 +31,7 @@ fn statement_kind(step: &str) -> bool {
                 | "certificate"
                 | adlc_evidence::WAIVER_STEP
                 | adlc_evidence::FEEDBACK_ROUND_STEP
+                | adlc_evidence::BASE_MOVE_STEP
         )
 }
 
@@ -520,8 +521,15 @@ pub(crate) fn check(
         ));
     }
     // Keep authentication and add-only signals for the whole history above.
-    // Verdict and code-state checks share one last-statement-per-step view.
-    let latest: BTreeMap<_, _> = statements
+    // Verdict and code-state checks share one last-statement-per-step view. After a move
+    // onto a newer base, that view holds only the statements after the move (§10).
+    let moved =
+        adlc_evidence::after_base_move(statements.iter().map(|s| s.predicate.step.as_str()));
+    let current = &statements[moved..];
+    if moved > 0 && existing {
+        findings.push("A run for existing work cannot move onto a newer base; stop the run and start a new one on the current default branch.".into());
+    }
+    let latest: BTreeMap<_, _> = current
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
@@ -617,9 +625,19 @@ pub(crate) fn check(
             )),
         }
     }
+    // A waiver before a move onto a newer base waived a statement of the old base.
+    let waived_after_move: Vec<String> = current
+        .iter()
+        .filter(|s| s.predicate.step == adlc_evidence::WAIVER_STEP)
+        .filter_map(|s| {
+            adlc_evidence::waived(&s.predicate.evidence).map(|(step, _)| step.to_owned())
+        })
+        .collect();
     let waived: Vec<_> = waived
         .into_iter()
-        .filter(|w| required.contains(&w.step))
+        .filter(|w| {
+            required.contains(&w.step) && (moved == 0 || waived_after_move.contains(&w.step))
+        })
         .collect();
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     let mut express_approved = false;
@@ -800,12 +818,23 @@ pub(crate) fn check(
             }
         }
     }
-    let refrozen = crate::refreeze::check(
+    crate::base_move::check(
         reader,
         top,
         change_context,
         head,
         &statements,
+        moved,
+        &policy.test_data,
+        &mut findings,
+    )?;
+    // The first freeze after a move onto a newer base is a new freeze, not a re-freeze.
+    let refrozen = crate::refreeze::check(
+        reader,
+        top,
+        change_context,
+        head,
+        current,
         &policy.test_data,
         &mut findings,
         &mut violations,

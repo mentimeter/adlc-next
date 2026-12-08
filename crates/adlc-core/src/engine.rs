@@ -949,6 +949,9 @@ impl Engine {
             }
         }
         let Some(branch) = &repo.branch else {
+            if let Some(refusal) = crate::base_move::moved_from(repo) {
+                return Err(refusal);
+            }
             return Err(Refusal::new(
                 "detached-head",
                 "HEAD is detached, so the run of this branch cannot be found.",

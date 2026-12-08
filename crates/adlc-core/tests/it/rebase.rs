@@ -290,43 +290,49 @@ fn a_dirty_tree_outside_the_run_folder_refuses() {
 
 #[test]
 fn a_run_past_the_planning_steps_refuses() {
-    let repo = Repo::new();
-    let remote = repo.bare();
-    git(
-        &repo.0,
-        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
-    );
-    git(&repo.0, &["switch", "--quiet", "-c", "try"]);
-    let base = git(&repo.0, &["rev-parse", "HEAD"]);
-    let steps = ["build", "finish"]
-        .into_iter()
-        .map(|id| Step {
-            id,
-            instruction: "Call done.",
-            may_write: &[],
-            why: "A run whose open step comes after the planning steps.",
-            check: |_| Outcome::Pass,
-            dispatch: None,
-        })
-        .collect();
-    let engine = Engine::new(repo.0.clone(), StepTable::new(steps).unwrap());
-    let started = call(&engine, "start");
-    assert_eq!(started["step"], "build", "{started}");
-    advance_origin(&remote, &[("merged.md", "Merged\n")]);
-    let reply = call(&engine, "rebase");
-    assert_eq!(refusal(&reply), "rebase-too-late", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("`build`"),
-        "{reply}"
-    );
-    assert_eq!(git(&repo.0, &["rev-parse", "HEAD"]), base);
-    assert_eq!(
-        git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]),
-        base
-    );
+    // At build the agent's rebase defers to the owner's `adlc-next move`, whose checks run
+    // first; a run without a plan approval has nothing to carry. Later steps are too late.
+    for (steps, code, named) in [
+        (&["build", "finish"][..], "move-not-approved", "approval"),
+        (&["finish"][..], "rebase-too-late", "`finish`"),
+    ] {
+        let repo = Repo::new();
+        let remote = repo.bare();
+        git(
+            &repo.0,
+            &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+        );
+        git(&repo.0, &["switch", "--quiet", "-c", "try"]);
+        let base = git(&repo.0, &["rev-parse", "HEAD"]);
+        let steps = steps
+            .iter()
+            .map(|&id| Step {
+                id,
+                instruction: "Call done.",
+                may_write: &[],
+                why: "A run whose open step comes after the planning steps.",
+                check: |_| Outcome::Pass,
+                dispatch: None,
+            })
+            .collect();
+        let engine = Engine::new(repo.0.clone(), StepTable::new(steps).unwrap());
+        call(&engine, "start");
+        advance_origin(&remote, &[("merged.md", "Merged\n")]);
+        let reply = call(&engine, "rebase");
+        assert_eq!(refusal(&reply), code, "{reply}");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(named),
+            "{reply}"
+        );
+        assert_eq!(git(&repo.0, &["rev-parse", "HEAD"]), base);
+        assert_eq!(
+            git(&repo.0, &["rev-parse", "refs/remotes/origin/main"]),
+            base
+        );
+    }
 }
 
 #[test]

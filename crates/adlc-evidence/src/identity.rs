@@ -94,6 +94,8 @@ pub(crate) fn approval_refusal(step: &str, actor: &str, allowed: Allowed) -> Opt
         // A policy waiver needs a waiver gate that a person's grant opens (contract §10).
         (crate::WAIVER_STEP, "policy") if allowed.policy_waiver => return None,
         (crate::WAIVER_STEP, _) => "waiver-not-by-person",
+        (crate::BASE_MOVE_STEP, "person") => return None,
+        (crate::BASE_MOVE_STEP, _) => "base-move-not-by-person",
         (crate::FEEDBACK_ROUND_STEP, "person") => return None,
         (crate::FEEDBACK_ROUND_STEP, _) => "feedback-round-not-by-person",
         _ => return None,

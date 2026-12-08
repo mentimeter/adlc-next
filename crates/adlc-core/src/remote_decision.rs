@@ -1887,6 +1887,7 @@ mod tests {
             to: "b".repeat(40),
             step: "plan-approval".into(),
             at: at + 1,
+            by: None,
         });
         assert!(signed_before_rebase(&st, issued));
         assert!(signed_before_rebase(&st, "not a time"));

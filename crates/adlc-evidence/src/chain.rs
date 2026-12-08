@@ -312,6 +312,8 @@ pub fn check_statements(
     let mut eval = None;
     // The step and stored-bytes digest of each earlier not-run statement.
     let mut not_run: Vec<(String, String)> = Vec::new();
+    // Whether a passing plan approval came earlier in the chain.
+    let mut approved = false;
     for (i, bytes) in statements.iter().enumerate() {
         let invalid = |outcome: &str, reason: &str| {
             Error::new(
@@ -420,6 +422,21 @@ pub fn check_statements(
                 "bad-feedback-round",
                 "a feedback-round must pass, directly follow a certificate and carry one feedback-round evidence entry",
             ));
+        }
+        // A move onto a newer base follows a plan approval and opens no closed chain.
+        if st.predicate.step == crate::BASE_MOVE_STEP
+            && (st.predicate.result != crate::StepResult::Pass
+                || !crate::base_move_evidence(&st.predicate.evidence)
+                || !approved
+                || previous_step.as_deref().is_some_and(closing))
+        {
+            return Err(invalid(
+                "bad-base-move",
+                "a base-move must pass, follow a passing plan-approval, precede no closed chain and carry one base-move evidence entry",
+            ));
+        }
+        if st.predicate.step == "plan-approval" && st.predicate.result == crate::StepResult::Pass {
+            approved = true;
         }
         // Only a feedback round reopens a certificate; it must follow it directly.
         if closing(&st.predicate.step)
@@ -573,6 +590,35 @@ pub fn append_feedback_round(
     append_actor(repo, ticket, st, signer, "person", Some(source), false)
 }
 
+/// Appends a person's `base-move` statement from the terminal (contract 7.1, "Move an
+/// approved run onto a newer base"). It stays local until the run publishes its refs.
+pub fn append_base_move(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    if st.predicate.step != crate::BASE_MOVE_STEP
+        || st.predicate.result != crate::StepResult::Pass
+        || st.predicate.eval
+        || matches!(signer, Signer::Eval { .. })
+    {
+        return Err(Error::new(
+            "Base-move statements are only passing real base-move statements.",
+            "Ask the owner to run adlc-next move in a terminal.",
+        ));
+    }
+    append_actor(
+        repo,
+        ticket,
+        st,
+        signer,
+        "person",
+        Some(ApprovalSource::Terminal),
+        false,
+    )
+}
+
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
 pub fn append_person(
     repo: &Path,
@@ -716,6 +762,13 @@ fn append_statement(
         return Err(Error::new(
             "Only a person can waive a not-run step.",
             "Ask the owner to run adlc-next approve --waive <step> in a terminal.",
+        ));
+    }
+    // Only a person moves an approved run onto a newer base.
+    if st.predicate.step == crate::BASE_MOVE_STEP && actor != "person" {
+        return Err(Error::new(
+            "Only a person can move an approved run onto a newer base.",
+            "Ask the owner to run adlc-next move in a terminal.",
         ));
     }
     // Only a person reopens a certified run for a feedback round.

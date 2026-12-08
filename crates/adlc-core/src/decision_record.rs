@@ -156,7 +156,7 @@ fn rebase_entry(rebase: &crate::state::Rebase) -> Value {
     json!({
         "id": "rebase",
         "kind": "rebase",
-        "source": "agent",
+        "source": rebase.by.as_deref().unwrap_or("agent"),
         "step": rebase.step,
         "from": rebase.from,
         "to": rebase.to,

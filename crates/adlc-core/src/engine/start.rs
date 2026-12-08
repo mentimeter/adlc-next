@@ -770,6 +770,7 @@ impl Engine {
                 decision_record: None,
                 team_review_skip: None,
                 rebases: Vec::new(),
+                base_move: None,
                 refreeze: None,
                 asked: BTreeMap::new(),
                 planning_questions: BTreeMap::new(),
