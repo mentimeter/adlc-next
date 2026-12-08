@@ -129,11 +129,29 @@ pub(crate) fn log_fields(request: &Value, reply: &Value) -> Map<String, Value> {
     fields
 }
 
+/// One visit of a step: from the accepted reply that opens the step to the first accepted reply
+/// that names another step, or that finishes or stops the run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Visit {
+    /// `None` when the opening line has no `ts`.
+    since: Option<u64>,
+    /// `None` while the visit is open. `Some(None)` when the closing line has no `ts`.
+    until: Option<Option<u64>>,
+}
+
+impl Visit {
+    /// The closed visit's length. `None` while it is open, or when an anchor has no `ts`.
+    fn wall(&self) -> Option<u64> {
+        Some(self.until??.saturating_sub(self.since?))
+    }
+}
+
 #[derive(Default)]
 struct StepTiming {
     entered: bool,
     since: Option<u64>,
     until: Option<Option<u64>>,
+    visits: Vec<Visit>,
     core: u64,
     core_unknown: bool,
     machine_wait: u64,
@@ -141,14 +159,40 @@ struct StepTiming {
     done: u64,
     refused: u64,
     causes: BTreeMap<String, u64>,
-    causes_unknown: bool,
+    /// Refusals whose line names no cause.
+    uncaused: u64,
     commands: BTreeMap<String, u64>,
     commands_unknown: bool,
 }
 
+impl StepTiming {
+    /// Ends the first window, once, and the open visit.
+    fn close(&mut self, ts: Option<u64>) {
+        self.until.get_or_insert(ts);
+        if let Some(visit) = self.visits.last_mut() {
+            visit.until.get_or_insert(ts);
+        }
+    }
+}
+
+/// What one pass over a run's log finds.
+struct RunTiming {
+    steps: BTreeMap<String, StepTiming>,
+    /// The `ts` of the first accepted `start`. `Some(None)` when that line has no `ts`.
+    started: Option<Option<u64>>,
+    /// The `ts` of the reply that finished the run, when no later reply opens a step or stops it.
+    finished: Option<Option<u64>>,
+}
+
 fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
+    run_timing(entries).steps
+}
+
+fn run_timing(entries: &[Value]) -> RunTiming {
     let mut steps = BTreeMap::<String, StepTiming>::new();
     let mut current: Option<String> = None;
+    let mut started = None;
+    let mut finished = None;
     for entry in entries {
         let Some(op) = entry["request"]["op"].as_str() else {
             continue;
@@ -161,6 +205,9 @@ fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
         let accepted_step = (counted && reply["ok"] == true)
             .then(|| reply["step"].as_str())
             .flatten();
+        if op == "start" && reply["ok"] == true && started.is_none() {
+            started = Some(entry["ts"].as_u64());
+        }
         let step = current.as_deref().or(accepted_step);
         if let Some(step) = step {
             let timing = steps.entry(step.into()).or_default();
@@ -202,32 +249,31 @@ fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
                 } else if let Some(cause) = entry["cause"].as_str() {
                     *timing.causes.entry(cause.into()).or_default() += 1;
                 } else {
-                    timing.causes_unknown = true;
+                    timing.uncaused += 1;
                 }
             }
         }
+        let ts = entry["ts"].as_u64();
         if op == "stop" && reply["status"] == "stopped" {
+            finished = None;
             if let Some(previous) = current.take() {
-                steps
-                    .entry(previous)
-                    .or_default()
-                    .until
-                    .get_or_insert(entry["ts"].as_u64());
+                steps.entry(previous).or_default().close(ts);
             }
         } else if let Some(step) = accepted_step {
             if current.as_deref() != Some(step) {
+                finished = None;
                 if let Some(previous) = current.as_deref() {
-                    steps
-                        .entry(previous.into())
-                        .or_default()
-                        .until
-                        .get_or_insert(entry["ts"].as_u64());
+                    steps.entry(previous.into()).or_default().close(ts);
                 }
                 let timing = steps.entry(step.into()).or_default();
                 if !timing.entered {
                     timing.entered = true;
-                    timing.since = entry["ts"].as_u64();
+                    timing.since = ts;
                 }
+                timing.visits.push(Visit {
+                    since: ts,
+                    until: None,
+                });
                 current = Some(step.into());
             }
         } else if counted
@@ -238,16 +284,19 @@ fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
                     && reply["position"]
                         .as_array()
                         .is_some_and(|p| p.len() == 2 && p[0] == p[1])))
-            && let Some(previous) = current.take()
         {
-            steps
-                .entry(previous)
-                .or_default()
-                .until
-                .get_or_insert(entry["ts"].as_u64());
+            // A later reply that repeats the finish does not move it.
+            finished.get_or_insert(ts);
+            if let Some(previous) = current.take() {
+                steps.entry(previous).or_default().close(ts);
+            }
         }
     }
-    steps
+    RunTiming {
+        steps,
+        started,
+        finished,
+    }
 }
 
 /// The closing boundary of a run, if one was recorded.
@@ -295,10 +344,67 @@ pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
             "coreMs": if timing.core_unknown { None } else { Some(timing.core) },
             "machineWaitMs": if timing.machine_wait_unknown { None } else { Some(timing.machine_wait) },
             "done": timing.done, "refused": timing.refused,
-            "causes": if timing.causes_unknown { Value::Null } else { json!(timing.causes) },
+            "causes": if timing.uncaused > 0 { Value::Null } else { json!(timing.causes) },
             "commands": if timing.commands_unknown { Value::Null } else { json!(timing.commands) },
         }))
     }).collect())
+}
+
+/// One step's visits and time in one run, for `stats` (contract §7.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepVisits {
+    pub visits: u64,
+    /// The sum of the visits' wall time. `None` when a visit is open or an anchor has no `ts`.
+    pub wall_ms: Option<u64>,
+    /// The sum of the known `ms`, without the machine-lock wait.
+    pub core_ms: u64,
+    /// False when a line of the step has no `ms`.
+    pub core_complete: bool,
+    pub refused: u64,
+    pub causes: BTreeMap<String, u64>,
+    /// Refusals whose line names no cause.
+    pub uncaused: u64,
+}
+
+/// One run's steps and its time from `start` to finish, as `stats` reads them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunVisits {
+    pub steps: BTreeMap<String, StepVisits>,
+    /// `None` while the run is not finished. `Some(None)` when it finished and the `start` or
+    /// the finishing line has no `ts`.
+    pub run_ms: Option<Option<u64>>,
+}
+
+/// Every visit of every step of one run's log, with the anchors of [`summary`].
+pub fn visits(entries: &[Value]) -> RunVisits {
+    let run = run_timing(entries);
+    let steps = run
+        .steps
+        .into_iter()
+        .filter(|(_, timing)| !timing.visits.is_empty())
+        .map(|(step, timing)| {
+            let wall_ms = timing
+                .visits
+                .iter()
+                .map(Visit::wall)
+                .try_fold(0u64, |sum, wall| Some(sum.saturating_add(wall?)));
+            let visits = StepVisits {
+                visits: timing.visits.len() as u64,
+                wall_ms,
+                core_ms: timing.core,
+                core_complete: !timing.core_unknown,
+                refused: timing.refused,
+                causes: timing.causes,
+                uncaused: timing.uncaused,
+            };
+            (step, visits)
+        })
+        .collect();
+    let run_ms = run.finished.map(|finished| {
+        let (since, until) = (run.started.flatten()?, finished?);
+        Some(until.saturating_sub(since))
+    });
+    RunVisits { steps, run_ms }
 }
 
 #[cfg(test)]

@@ -1,8 +1,9 @@
-//! The read-only `adlc-next stats` (contract §7.1): cost and yield per judgment check.
+//! The read-only `adlc-next stats` (contract §7.1): cost and yield per judgment check, and
+//! time and repeats per step.
 //!
-//! It reads the spend lines (§7.4) of every run folder under `<git common dir>/adlc-next/runs`
-//! and `<git common dir>/adlc-next/archive`, and each run's premortem cover record. It writes
-//! nothing and calls no model.
+//! It reads the spend lines (§7.4) and `log.jsonl` of every run folder under
+//! `<git common dir>/adlc-next/runs` and `<git common dir>/adlc-next/archive`, and each run's
+//! premortem cover record. It writes nothing and calls no model.
 
 use crate::refusal::Refusal;
 use serde_json::{Value, json};
@@ -212,11 +213,12 @@ fn unreadable(path: &Path, why: &str) -> Refusal {
     )
 }
 
-/// Reads the spend file of each run folder. A missing root or spend file adds nothing. A
-/// link refuses: `stats` reads only real folders and files under the adlc-next folder.
-pub fn read_spends(common_dir: &Path) -> Result<Vec<RunSpend>, Refusal> {
+/// The run folders under the adlc-next folder, sorted by root and name: a label such as
+/// `runs/T-1`, and the folder. A missing root adds nothing. A link refuses: `stats` reads only
+/// real folders and files under the adlc-next folder.
+fn run_folders(common_dir: &Path) -> Result<Vec<(String, PathBuf)>, Refusal> {
     let base = common_dir.join("adlc-next");
-    let mut spends = Vec::new();
+    let mut folders = Vec::new();
     for root in RUN_ROOTS {
         let dir = base.join(root);
         match std::fs::symlink_metadata(&dir) {
@@ -242,38 +244,239 @@ pub fn read_spends(common_dir: &Path) -> Result<Vec<RunSpend>, Refusal> {
         }
         names.sort();
         for name in names {
-            let file = dir.join(&name).join("spend.jsonl");
-            match std::fs::symlink_metadata(&file) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(unreadable(&file, &e.to_string())),
-                Ok(meta) if !meta.is_file() => {
-                    return Err(unreadable(&file, "not a regular file"));
-                }
-                Ok(_) => {}
-            }
-            let bytes = std::fs::read(&file).map_err(|e| unreadable(&file, &e.to_string()))?;
-            let text = String::from_utf8(bytes).map_err(|_| bad_line(&file, 1))?;
-            spends.push(RunSpend {
-                run: format!("{root}/{}", name.to_string_lossy()),
-                cover: Cover::of(&dir.join(&name)),
-                file,
-                text,
-            });
+            folders.push((
+                format!("{root}/{}", name.to_string_lossy()),
+                dir.join(&name),
+            ));
         }
+    }
+    Ok(folders)
+}
+
+/// The bytes of one file of a run folder. `None` when it is missing. Anything but a regular
+/// file refuses, so a link or a FIFO is never read.
+fn read_run_file(file: &Path) -> Result<Option<Vec<u8>>, Refusal> {
+    match std::fs::symlink_metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(unreadable(file, &e.to_string())),
+        Ok(meta) if !meta.is_file() => return Err(unreadable(file, "not a regular file")),
+        Ok(_) => {}
+    }
+    std::fs::read(file)
+        .map(Some)
+        .map_err(|e| unreadable(file, &e.to_string()))
+}
+
+/// Reads the spend file of each run folder. A missing root or spend file adds nothing. A
+/// link refuses: `stats` reads only real folders and files under the adlc-next folder.
+pub fn read_spends(common_dir: &Path) -> Result<Vec<RunSpend>, Refusal> {
+    let mut spends = Vec::new();
+    for (run, dir) in run_folders(common_dir)? {
+        let file = dir.join("spend.jsonl");
+        let Some(bytes) = read_run_file(&file)? else {
+            continue;
+        };
+        let text = String::from_utf8(bytes).map_err(|_| bad_line(&file, 1))?;
+        spends.push(RunSpend {
+            run,
+            cover: Cover::of(&dir),
+            file,
+            text,
+        });
     }
     Ok(spends)
 }
 
-/// The `stats` reply: one row per check, the number of run folders read, and the counts of
-/// `learn report`.
+/// Reads the `log.jsonl` of each run folder, as `status` reads it: a line that is not a JSON
+/// object counts as no line. A missing log adds nothing. A link or a log that cannot be read
+/// refuses `stats-unreadable` and names the path.
+pub fn read_logs(common_dir: &Path) -> Result<Vec<Vec<Value>>, Refusal> {
+    let mut logs = Vec::new();
+    for (_, dir) in run_folders(common_dir)? {
+        let file = dir.join("log.jsonl");
+        let Some(bytes) = read_run_file(&file)? else {
+            continue;
+        };
+        logs.push(log_entries(&String::from_utf8_lossy(&bytes)));
+    }
+    Ok(logs)
+}
+
+/// The entries of a log's text. A line that is not a JSON object counts as no line.
+pub fn log_entries(text: &str) -> Vec<Value> {
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(Value::is_object)
+        .collect()
+}
+
+/// Time and repeats of one step across runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepRow {
+    pub step: String,
+    /// Runs with at least one visit of the step.
+    pub runs: u64,
+    /// All visits of the step.
+    pub visits: u64,
+    /// The median and the 90th percentile of the step's total wall time per run, over the
+    /// runs where it is known. `None` without such a run.
+    pub wall_p50_ms: Option<u64>,
+    pub wall_p90_ms: Option<u64>,
+    /// Runs of the step whose wall time is not known: a visit is open, or an anchor has no `ts`.
+    pub wall_unknown: u64,
+    /// The sum of the known core time, without the machine-lock wait.
+    pub core_ms: u64,
+    /// False when a line of the step has no `ms`.
+    pub core_complete: bool,
+    /// Refused calls while the step was open.
+    pub refused: u64,
+    /// The refusal causes, with their counts.
+    pub causes: BTreeMap<String, u64>,
+    /// Refusals whose line names no cause.
+    pub causes_unknown: u64,
+}
+
+impl StepRow {
+    fn to_json(&self) -> Value {
+        json!({
+            "step": self.step,
+            "runs": self.runs,
+            "visits": self.visits,
+            "wallP50Ms": self.wall_p50_ms,
+            "wallP90Ms": self.wall_p90_ms,
+            "wallUnknown": self.wall_unknown,
+            "coreMs": self.core_ms,
+            "coreComplete": self.core_complete,
+            "refused": self.refused,
+            "causes": self.causes,
+            "causesUnknown": self.causes_unknown,
+        })
+    }
+}
+
+/// The time from `start` to finish of the runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunTime {
+    /// Runs with a log.
+    pub runs: u64,
+    /// Runs whose log shows them finished.
+    pub finished: u64,
+    /// The median and the 90th percentile over the finished runs with a known time.
+    pub p50_ms: Option<u64>,
+    pub p90_ms: Option<u64>,
+    /// Finished runs whose `start` or finishing line has no `ts`.
+    pub unknown: u64,
+}
+
+impl RunTime {
+    fn to_json(&self) -> Value {
+        json!({
+            "runs": self.runs,
+            "finished": self.finished,
+            "p50Ms": self.p50_ms,
+            "p90Ms": self.p90_ms,
+            "unknown": self.unknown,
+        })
+    }
+}
+
+/// The value at percentile `p` of sorted values, by nearest rank. `None` without values.
+fn percentile(sorted: &[u64], p: u64) -> Option<u64> {
+    let rank = (sorted.len() as u64 * p).div_ceil(100).max(1);
+    sorted.get(usize::try_from(rank).ok()? - 1).copied()
+}
+
+/// The step table and the run line of the logs: one row per step id, in the order of the
+/// built-in step table, then other ids sorted by id.
+pub fn step_times(logs: &[Vec<Value>]) -> (Vec<StepRow>, RunTime) {
+    let mut walls: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    let mut rows: BTreeMap<String, StepRow> = BTreeMap::new();
+    let mut run_times = Vec::new();
+    let mut run_time = RunTime {
+        runs: logs.len() as u64,
+        finished: 0,
+        p50_ms: None,
+        p90_ms: None,
+        unknown: 0,
+    };
+    for entries in logs {
+        let run = crate::timing::visits(entries);
+        match run.run_ms {
+            None => {}
+            Some(Some(ms)) => {
+                run_time.finished += 1;
+                run_times.push(ms);
+            }
+            Some(None) => {
+                run_time.finished += 1;
+                run_time.unknown += 1;
+            }
+        }
+        for (step, visits) in run.steps {
+            let row = rows.entry(step.clone()).or_insert_with(|| StepRow {
+                step: step.clone(),
+                runs: 0,
+                visits: 0,
+                wall_p50_ms: None,
+                wall_p90_ms: None,
+                wall_unknown: 0,
+                core_ms: 0,
+                core_complete: true,
+                refused: 0,
+                causes: BTreeMap::new(),
+                causes_unknown: 0,
+            });
+            row.runs += 1;
+            row.visits = row.visits.saturating_add(visits.visits);
+            match visits.wall_ms {
+                Some(ms) => walls.entry(step).or_default().push(ms),
+                None => row.wall_unknown += 1,
+            }
+            row.core_ms = row.core_ms.saturating_add(visits.core_ms);
+            row.core_complete &= visits.core_complete;
+            row.refused = row.refused.saturating_add(visits.refused);
+            for (cause, count) in visits.causes {
+                let sum = row.causes.entry(cause).or_default();
+                *sum = sum.saturating_add(count);
+            }
+            row.causes_unknown = row.causes_unknown.saturating_add(visits.uncaused);
+        }
+    }
+    for (step, mut values) in walls {
+        values.sort_unstable();
+        if let Some(row) = rows.get_mut(&step) {
+            row.wall_p50_ms = percentile(&values, 50);
+            row.wall_p90_ms = percentile(&values, 90);
+        }
+    }
+    run_times.sort_unstable();
+    run_time.p50_ms = percentile(&run_times, 50);
+    run_time.p90_ms = percentile(&run_times, 90);
+    let order = crate::steps::builtin().ids();
+    let mut rows: Vec<StepRow> = rows.into_values().collect();
+    rows.sort_by(|a, b| {
+        let rank = |id: &str| order.iter().position(|o| *o == id).unwrap_or(order.len());
+        rank(&a.step)
+            .cmp(&rank(&b.step))
+            .then_with(|| a.step.cmp(&b.step))
+    });
+    (rows, run_time)
+}
+
+/// The `stats` reply: one row per check, one row per step, the run line, the number of run
+/// folders read, and the counts of `learn report`.
 pub fn stats(cwd: &Path) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let spends = read_spends(&repo.common_dir)?;
     let rows = tally(&spends)?;
+    let logs = read_logs(&repo.common_dir)?;
+    let (steps, run_time) = step_times(&logs);
     Ok(json!({
         "ok": true,
         "runsRead": spends.len(),
         "checks": rows.iter().map(Row::to_json).collect::<Vec<_>>(),
+        "steps": steps.iter().map(StepRow::to_json).collect::<Vec<_>>(),
+        "runTime": run_time.to_json(),
         "findings": crate::learn::learned::stats_findings(&repo.top),
     }))
 }
@@ -341,6 +544,7 @@ pub fn render(reply: &Value) -> String {
             ));
         }
     }
+    render_steps(reply, &mut out);
     let findings = &reply["findings"];
     if let Some(code) = findings["unavailable"].as_str() {
         out.push_str(&format!(
@@ -381,6 +585,116 @@ pub fn render(reply: &Value) -> String {
         }
     }
     out
+}
+
+/// The most frequent refusal causes that a row of the step table shows.
+const TOP_CAUSES: usize = 3;
+
+/// Appends the step table and the run line.
+fn render_steps(reply: &Value, out: &mut String) {
+    let rows = reply["steps"].as_array().cloned().unwrap_or_default();
+    if rows.is_empty() {
+        out.push_str("no step has run\n");
+    } else {
+        let mut table = vec![[
+            "step".to_string(),
+            "runs".into(),
+            "visits".into(),
+            "wall_p50".into(),
+            "wall_p90".into(),
+            "core".into(),
+            "refused".into(),
+            "top causes".into(),
+        ]];
+        let mut wall_unknown = 0;
+        let mut core_partial = false;
+        for row in &rows {
+            wall_unknown += row["wallUnknown"].as_u64().unwrap_or(0);
+            let complete = row["coreComplete"] == true;
+            core_partial |= !complete;
+            let mut causes: Vec<(String, u64)> = row["causes"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(cause, n)| (cause.clone(), n.as_u64().unwrap_or(0)))
+                .collect();
+            if let Some(n) = row["causesUnknown"].as_u64().filter(|n| *n > 0) {
+                causes.push(("unknown".into(), n));
+            }
+            causes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let top: Vec<String> = causes
+                .iter()
+                .take(TOP_CAUSES)
+                .map(|(cause, n)| format!("{cause} {n}"))
+                .collect();
+            table.push([
+                row["step"].as_str().unwrap_or_default().to_string(),
+                row["runs"].to_string(),
+                row["visits"].to_string(),
+                duration(&row["wallP50Ms"]),
+                duration(&row["wallP90Ms"]),
+                format!(
+                    "{}{}",
+                    duration(&row["coreMs"]),
+                    if complete { "" } else { "+" }
+                ),
+                row["refused"].to_string(),
+                top.join(", "),
+            ]);
+        }
+        let widths: Vec<usize> = (0..8)
+            .map(|col| table.iter().map(|row| row[col].len()).max().unwrap_or(0))
+            .collect();
+        for row in &table {
+            let mut line = format!("{:<w$}", row[0], w = widths[0]);
+            for col in 1..7 {
+                line.push_str(&format!("  {:>w$}", row[col], w = widths[col]));
+            }
+            line.push_str(&format!("  {}", row[7]));
+            out.push_str(line.trim_end());
+            out.push('\n');
+        }
+        if wall_unknown > 0 {
+            out.push_str(&format!(
+                "wall: {wall_unknown} step runs have an open visit or a line without a time, and count in no percentile.\n"
+            ));
+        }
+        if core_partial {
+            out.push_str("+ Some lines have no core time. The core time is a lower bound.\n");
+        }
+    }
+    let run_time = &reply["runTime"];
+    let mut line = format!(
+        "runs: {} of {} finished",
+        run_time["finished"], run_time["runs"]
+    );
+    if run_time["p50Ms"].is_u64() {
+        line.push_str(&format!(
+            ", start to finish median {}, p90 {}",
+            duration(&run_time["p50Ms"]),
+            duration(&run_time["p90Ms"])
+        ));
+    }
+    if let Some(n) = run_time["unknown"].as_u64().filter(|n| *n > 0) {
+        line.push_str(&format!(" ({n} without a known time)"));
+    }
+    out.push_str(&line);
+    out.push('\n');
+}
+
+/// A length of time in milliseconds, such as `850ms`, `12s`, `4m05s` or `2h03m`. `-` when
+/// it is not known.
+fn duration(ms: &Value) -> String {
+    let Some(ms) = ms.as_u64() else {
+        return "-".to_string();
+    };
+    let seconds = ms / 1000;
+    match seconds {
+        0 => format!("{ms}ms"),
+        1..60 => format!("{seconds}s"),
+        60..3600 => format!("{}m{:02}s", seconds / 60, seconds % 60),
+        _ => format!("{}h{:02}m", seconds / 3600, seconds % 3600 / 60),
+    }
 }
 
 /// A rate per 10 runs, or `-` without runs.
