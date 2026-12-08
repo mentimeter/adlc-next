@@ -567,6 +567,9 @@ pub(crate) fn classify_for_step(
             None => unreadable(&name, "patchText"),
         },
         "bash" | "shell" => shell_access(&name, args, pull_request),
+        // The adapter's own entry point. Its arguments go to the core, which checks each
+        // action itself; they are never a command or a write target.
+        "adlc_next" => Access::Read,
         _ => guess_by_argument_names(args, root),
     }
 }
