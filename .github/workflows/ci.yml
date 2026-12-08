@@ -144,17 +144,13 @@ jobs:
         with:
           cache: 'false'
 
-      # Many tests copy the debug binary into scratch folders under target/tmp and do not
-      # remove them. The hosted image leaves too little free disk for one shard of them,
-      # so remove large toolchains that no step here uses. The removal runs in the background
-      # while the archive downloads. The barrier step before the tests waits for it, and
-      # fails the job when it failed or did not write its exit status.
-      - name: Free runner disk (start)
+      # A shard compiles nothing, so the free disk of the hosted image holds the archive and the
+      # scratch folders of the tests. Record the free disk every 5 s in the background, so the
+      # step after the tests shows the lowest value of the run.
+      - name: Watch the free disk
         run: |
           df -h /
-          rm -f "$RUNNER_TEMP/free-disk.status"
-          nohup bash -c 'sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; echo $? > "$1.tmp" && mv "$1.tmp" "$1"' \
-            free-disk "$RUNNER_TEMP/free-disk.status" > "$RUNNER_TEMP/free-disk.log" 2>&1 &
+          nohup bash -c 'while :; do df --output=avail -B1M / | tail -n 1; sleep 5; done' > "$RUNNER_TEMP/free-disk.log" 2>&1 &
 
       # A test must not read the runner's git config. This global config breaks a fixture that does:
       # a failing hooks path, signing on, an identity only from config, and a global ignore and
@@ -177,19 +173,6 @@ jobs:
       - name: Make the scratch folder
         run: mkdir -p target/tmp
 
-      # The barrier: no test starts before the disk cleanup has finished and passed.
-      - name: Free runner disk (wait)
-        timeout-minutes: 10
-        run: |
-          status="$RUNNER_TEMP/free-disk.status"
-          until [ -f "$status" ]; do sleep 2; done
-          cat "$RUNNER_TEMP/free-disk.log"
-          df -h /
-          if [ "$(cat "$status")" != 0 ]; then
-            echo "The disk cleanup failed with exit status $(cat "$status"). Read its output above." >&2
-            exit 1
-          fi
-
       # The setup script in .config/nextest.toml isolates git in every test process. This makes its
       # guard test fail, not skip, when the script did not run. The archive goes into target/ of
       # this checkout, the path that the build job had. Paths that the tests read at compile time,
@@ -199,12 +182,14 @@ jobs:
           ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
         run: cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
 
-      # Record the disk use after the tests, so a log shows how close a shard is to full.
+      # Record the disk use after the tests and the lowest free disk during them, so a log shows
+      # how close a shard came to full.
       - name: Disk use after the tests
         if: always()
         run: |
           df -h /
           du -sh target target/tmp 2>/dev/null || true
+          echo "Lowest free disk during the run: $(sort -n "$RUNNER_TEMP/free-disk.log" | head -n 1) MiB"
 
       # A failed run already fails the result job; only successful runs need coverage artifacts.
       - name: List the full suite

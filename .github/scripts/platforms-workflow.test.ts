@@ -153,9 +153,10 @@ test("the Linux tests run in 8 shards", () => {
   assert.deepEqual(matrix[1].split(",").map((value) => Number(value.trim())), [1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
-// The disk cleanup runs in the background while the archive downloads. A barrier step waits for it
-// before any test starts, and fails the job when the cleanup failed or wrote no exit status.
-test("the test shards free disk in the background and wait for it before the tests", () => {
+// A shard compiles nothing, so it frees no disk and its tests start as soon as the archive is
+// in place. A background watcher records the free disk, and the step after the tests prints the
+// lowest value, so a log shows how close a shard came to full.
+test("the test shards watch the free disk and start the tests without a cleanup", () => {
   const shards = job(ci, "rust-tests");
   const names = [...shards.matchAll(/^ {6}- (?:name|uses): (.+)$/gm)].map((match) => match[1]);
   const at = (name: string) => {
@@ -163,7 +164,7 @@ test("the test shards free disk in the background and wait for it before the tes
     assert.notEqual(index, -1, `missing step ${name}`);
     return index;
   };
-  const order = ["Free runner disk (start)", "Hostile global git config", "Download the test archive", "Make the scratch folder", "Free runner disk (wait)", "cargo nextest"];
+  const order = ["Watch the free disk", "Hostile global git config", "Download the test archive", "Make the scratch folder", "cargo nextest", "Disk use after the tests"];
   for (let index = 1; index < order.length; index++) {
     assert.equal(at(order[index]), at(order[index - 1]) + 1, `${order[index]} must follow ${order[index - 1]}`);
   }
@@ -172,19 +173,14 @@ test("the test shards free disk in the background and wait for it before the tes
     const end = shards.indexOf("\n      - ", start + 1);
     return shards.slice(start, end === -1 ? undefined : end);
   };
-  const start = step("Free runner disk (start)");
-  assert.match(start, /sudo rm -rf \/usr\/share\/dotnet \/usr\/local\/lib\/android \/opt\/ghc \/opt\/hostedtoolcache\/CodeQL; echo \$\? > /);
-  assert.match(start, /rm -f "\$RUNNER_TEMP\/free-disk\.status"/);
-  assert.match(start, /^ {12}free-disk "\$RUNNER_TEMP\/free-disk\.status" > "\$RUNNER_TEMP\/free-disk\.log" 2>&1 &$/m);
-  assert.doesNotMatch(start, /continue-on-error|\|\| true/);
   // A shard compiles nothing: it runs the archive of the build job.
   assert.doesNotMatch(shards, /cargo (?:build|test|nextest run --no-run)|--locked|--workspace /);
+  assert.doesNotMatch(shards, /sudo rm/);
   assert.match(step("Make the scratch folder"), /^ {8}run: mkdir -p target\/tmp$/m);
-  const wait = step("Free runner disk (wait)");
-  assert.doesNotMatch(wait, /continue-on-error|^ {8}if:|\|\| true/m);
-  assert.match(wait, /^ {8}timeout-minutes: \d+$/m);
-  assert.match(wait, /until \[ -f "\$status" \]; do sleep \d+; done/);
-  assert.match(wait, /if \[ "\$\(cat "\$status"\)" != 0 \]; then\n\s+echo [^\n]+\n\s+exit 1\n\s+fi/);
+  assert.match(step("Watch the free disk"), /^ {10}nohup bash -c '[^'\n]*df [^'\n]*' > "\$RUNNER_TEMP\/free-disk\.log" 2>&1 &$/m);
+  const after = step("Disk use after the tests");
+  assert.match(after, /^ {8}if: always\(\)$/m);
+  assert.match(after, /sort -n "\$RUNNER_TEMP\/free-disk\.log" \| head -n 1/);
 });
 
 // The macOS job runs every step in one job. Nextest took 23 to 26 minutes there, and
