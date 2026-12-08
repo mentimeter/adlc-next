@@ -88,6 +88,38 @@ jobs:
       - name: cargo test --doc
         run: cargo test --locked --workspace --doc
 
+  # One job builds the test binaries once and saves them as a nextest archive. Each shard runs
+  # its slice of that archive, so no shard compiles the workspace again.
+  rust-build:
+    name: rust (ubuntu-latest, build tests)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # This job builds the test binaries, which the checks job does not, so it keeps its own
+      # cache; otherwise the checks job, finishing first, saves a cache without them.
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-key: rust-tests
+
+      # The same build options as a test run, with the binaries that the tests start.
+      - name: Archive the tests
+        run: cargo nextest archive --locked --workspace --profile ci --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}/nextest-archive.tar.zst
+          if-no-files-found: error
+          # A re-run must replace the archive of the earlier attempt.
+          overwrite: true
+          retention-days: 1
+
   rust-tests:
     name: rust (ubuntu-latest, tests ${{ matrix.shard }}/${{ strategy.job-total }})
     strategy:
@@ -95,7 +127,7 @@ jobs:
       matrix:
         # This list is the single source for the number of shards.
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
-    needs: changes
+    needs: [changes, rust-build]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -106,16 +138,16 @@ jobs:
         with:
           persist-credentials: false
 
-      # The shards build the test binaries, which the checks job does not, so they keep
-      # their own cache; otherwise the checks job, finishing first, saves a cache without them.
+      # The tests still run cargo, rustc and node in their fixtures, but the shards compile
+      # nothing of the workspace, so they restore no cargo cache.
       - uses: ./.github/actions/rust-setup
         with:
-          cache-key: rust-tests
+          cache: 'false'
 
       # Many tests copy the debug binary into scratch folders under target/tmp and do not
       # remove them. The hosted image leaves too little free disk for one shard of them,
       # so remove large toolchains that no step here uses. The removal runs in the background
-      # while the test binaries compile. The barrier step before the tests waits for it, and
+      # while the archive downloads. The barrier step before the tests waits for it, and
       # fails the job when it failed or did not write its exit status.
       - name: Free runner disk (start)
         run: |
@@ -134,9 +166,16 @@ jobs:
           config=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git" "$HOME/.config")
           echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
 
-      # The same build options as the test run below, so that run compiles nothing again.
-      - name: Compile the tests
-        run: cargo nextest run --no-run --locked --workspace --profile ci
+      - name: Download the test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+
+      # Tests make their scratch folders under CARGO_TARGET_TMPDIR, which cargo makes at build
+      # time. The archive does not hold it.
+      - name: Make the scratch folder
+        run: mkdir -p target/tmp
 
       # The barrier: no test starts before the disk cleanup has finished and passed.
       - name: Free runner disk (wait)
@@ -152,11 +191,13 @@ jobs:
           fi
 
       # The setup script in .config/nextest.toml isolates git in every test process. This makes its
-      # guard test fail, not skip, when the script did not run.
+      # guard test fail, not skip, when the script did not run. The archive goes into target/ of
+      # this checkout, the path that the build job had. Paths that the tests read at compile time,
+      # such as CARGO_BIN_EXE_adlc-next, then hold here too.
       - name: cargo nextest
         env:
           ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
-        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
 
       # Record the disk use after the tests, so a log shows how close a shard is to full.
       - name: Disk use after the tests
@@ -167,7 +208,7 @@ jobs:
 
       # A failed run already fails the result job; only successful runs need coverage artifacts.
       - name: List the full suite
-        run: cargo nextest list --locked --workspace --profile ci --message-format json > target/nextest/ci/list.json
+        run: cargo nextest list --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --workspace-remap . --profile ci --message-format json > target/nextest/ci/list.json
 
       - name: Save the shard count
         id: count

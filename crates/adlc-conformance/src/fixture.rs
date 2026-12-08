@@ -29,6 +29,48 @@ fn identity(metadata: &fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
+/// The manifest that [`fence_cargo`] writes: an empty workspace with no members.
+const CARGO_FENCE: &str = "# Written by the adlc-next test fixtures. A cargo command in a scratch folder below\n\
+# stops at this empty workspace and fails at once. Without it, cargo finds the\n\
+# workspace that holds this target folder, then builds and runs its tests.\n\
+[workspace]\n";
+
+/// Writes [`CARGO_FENCE`] as `Cargo.toml` into `base` when `base` is Cargo's
+/// scratch folder (`CARGO_TARGET_TMPDIR`): `tmp` in a folder named `target`, or
+/// in a folder that Cargo marked with `CACHEDIR.TAG`.
+///
+/// A fixture repository there with no `Cargo.toml` of its own sits inside the
+/// checkout under test. Without the fence, a `cargo test` in the fixture runs
+/// the tests of that checkout: it builds every crate that is not built yet, and
+/// waits for the build lock of every other test that does the same. A test
+/// archive holds no build state, so there it builds the whole workspace.
+fn fence_cargo(base: &Path) -> io::Result<()> {
+    let target = base
+        .parent()
+        .filter(|_| base.file_name() == Some("tmp".as_ref()));
+    if !target.is_some_and(|target| {
+        target.file_name() == Some("target".as_ref()) || target.join("CACHEDIR.TAG").is_file()
+    }) {
+        return Ok(());
+    }
+    let path = base.join("Cargo.toml");
+    if fs::read_to_string(&path).is_ok_and(|found| found == CARGO_FENCE) {
+        return Ok(());
+    }
+    // Write through a rename, so another test never reads half of the file.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let partial = base.join(format!(
+        "Cargo.toml.{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&partial, CARGO_FENCE)
+        .and_then(|()| fs::rename(&partial, &path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&partial);
+        })
+}
+
 impl Scratch {
     /// Makes a new empty folder under `base`, named after `label`.
     pub fn new(base: &Path, label: &str) -> io::Result<Self> {
@@ -49,6 +91,7 @@ impl Scratch {
             ));
         }
         fs::create_dir_all(base)?;
+        fence_cargo(base)?;
         // Strip trailing `.` and separators before checking the base itself.
         let checked_base: PathBuf = base.components().collect();
         let base_metadata = fs::symlink_metadata(&checked_base)?;

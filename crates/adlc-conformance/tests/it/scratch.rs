@@ -484,3 +484,28 @@ fn outside_git_scratch_has_no_enclosing_checkout_and_is_removed() {
         assert!(!path.exists());
     }
 }
+
+// A fixture in Cargo's target folder sits inside the checkout under test. A cargo command there
+// must not find the workspace of that checkout, or a `cargo test` check builds and runs its tests.
+#[test]
+fn cargo_in_a_target_scratch_folder_does_not_find_the_enclosing_workspace() {
+    let scratch = adlc_conformance::target_scratch!("cargo-fence");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = std::process::Command::new(cargo)
+        .args([
+            "locate-project",
+            "--workspace",
+            "--message-format",
+            "plain",
+            "--offline",
+        ])
+        .current_dir(&scratch)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let found = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    // scratch: allow: this names Cargo's folder to compare with, and makes no folder.
+    let fence = Path::new(env!("CARGO_TARGET_TMPDIR")).join("Cargo.toml");
+    assert_eq!(plain_canonical(&found), plain_canonical(&fence));
+}
