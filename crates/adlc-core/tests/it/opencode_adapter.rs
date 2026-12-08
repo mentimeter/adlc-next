@@ -1869,7 +1869,7 @@ fn slow_preflight_git(
     let marker = dir.join("delay-once");
     std::fs::write(&marker, []).unwrap();
     let script = format!(
-        "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*|*\" symbolic-ref \"*) ;; *)\n  if rm \"{}\" 2>/dev/null; then sleep {delay}; fi ;;\nesac\nexec \"{real}\" \"$@\"\n",
+        "#!/bin/sh\ncase \" $* \" in *\" rev-parse \"*|*\" symbolic-ref \"*) ;; *)\n  if /bin/rm \"{}\" 2>/dev/null; then /bin/sleep {delay}; fi ;;\nesac\nexec \"{real}\" \"$@\"\n",
         marker.display()
     );
     let git = dir.join("git");
@@ -1939,9 +1939,10 @@ impl StuckGit {
         let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
         let trigger = if discovery {
             // The plugin first sends tool-before, which discovers the repo too.
-            // Stall the following discovery, belonging to start itself.
+            // Stall the following discovery, belonging to start itself. Trusted git runs with
+            // only the PATH folders that hold git, which on macOS do not hold rm or sleep.
             format!(
-                "*\" rev-parse --show-toplevel --git-common-dir \"*)\n if test ! -e \"{}\"; then : > \"{}\"; else if rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; exec sleep 20; fi; fi ;;",
+                "*\" rev-parse --show-toplevel --git-common-dir \"*)\n if test ! -e \"{}\"; then : > \"{}\"; else if /bin/rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; exec /bin/sleep 20; fi; fi ;;",
                 dir.join("seen").display(),
                 dir.join("seen").display(),
                 marker.display(),
@@ -1949,7 +1950,7 @@ impl StuckGit {
             )
         } else {
             format!(
-                "*\" rev-parse \"*|*\" symbolic-ref \"*) ;; *)\n if rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; exec sleep 20; fi ;;",
+                "*\" rev-parse \"*|*\" symbolic-ref \"*) ;; *)\n if /bin/rm \"{}\" 2>/dev/null; then echo $$ > \"{}\"; exec /bin/sleep 20; fi ;;",
                 marker.display(),
                 dir.join("pid").display()
             )
