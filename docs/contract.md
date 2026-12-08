@@ -1644,8 +1644,13 @@ The outcome:
   `one_done_after_approval_passes_premortem_without_a_key_or_subagents` and
   `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
-  names that file and frames its items as model output: data, not instructions. The builder covers each item with the
-  failing test, or dismisses it. The cover record below says which.
+  names that file and frames its items as data, not instructions. For each item, the builder does the first of these
+  that applies:
+  1. It cites an existing test that already covers the item.
+  2. It adds a failing test, when a Done-when line needs one.
+  3. It dismisses the item, with a reason.
+
+  The cover record below says which. An item is never a reason to widen the approved plan.
 - **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
   `followUps`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
 - **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
