@@ -57,6 +57,47 @@ fn base_proof_evidence_write_failure_stays_not_ready() {
 }
 
 #[test]
+fn existing_work_build_names_the_premortem_cover_record() {
+    if fixture::isolated(
+        "existing_work_regressions::existing_work_build_names_the_premortem_cover_record",
+    ) {
+        return;
+    }
+    let run = existing_steps::Run::open(true, false, false, false);
+    // The fixture's premortem accepts no item; give the run two accepted items, as an
+    // accepted answer leaves them in the run folder.
+    std::fs::write(
+        run.dir().join("premortem.json"),
+        serde_json::json!({"schema": "adlc.premortem/1", "source": "provider", "items": [
+            {"kind": "ambiguity", "text": "The spec does not say what an empty answer returns."},
+            {"kind": "failure-cause", "text": "A caller could read the old answer."}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let packet = run.prove();
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert!(instruction.contains("premortem-cover.json"), "{packet}");
+    assert!(instruction.contains("premortem.json`"), "{packet}");
+    assert!(!instruction.contains("{premortemFile}"), "{packet}");
+    let reply = run.call(&["done"]);
+    assert_eq!(reply["refusal"]["code"], "premortem-cover", "{reply}");
+    let reply = run.call(&["next"]);
+    let brief = reply["dispatch"]["brief"].as_str().unwrap_or_default();
+    assert!(brief.contains("premortem-cover.json"), "{reply}");
+    assert!(!brief.contains("{premortemFile}"), "{reply}");
+    run.repo.commit(
+        &format!(".adlc/changes/{}/premortem-cover.json", run.id),
+        &serde_json::json!({"schema": "adlc.premortem-cover/1", "items": [
+            {"item": 1, "status": "covered", "by": "tests/expected.rs: expected"},
+            {"item": 2, "status": "dismissed", "reason": "The change keeps one answer."}
+        ]})
+        .to_string(),
+    );
+    assert_eq!(run.call(&["done"])["step"], "static-checks");
+}
+
+#[test]
 fn planner_question_with_the_reserved_intent_id_is_refused() {
     if fixture::isolated(
         "existing_work_regressions::planner_question_with_the_reserved_intent_id_is_refused",

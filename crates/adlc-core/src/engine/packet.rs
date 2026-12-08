@@ -242,14 +242,17 @@ impl Engine {
             .existing_work
             .as_ref()
             .is_some_and(|work| work["intent"]["source"] == "request");
-        let existing_build_brief = if existing_request {
-            crate::build_steps::EXISTING_REQUEST_BUILD_BRIEF
-        } else {
-            crate::build_steps::EXISTING_BUILD_BRIEF
-        };
         let existing_build = step == "build" && st.existing_work.is_some();
+        let existing_build_brief = crate::build_steps::existing_build_brief(
+            existing_request,
+            existing_build && crate::premortem_step::has_items(&state_dir),
+        );
         if existing_build {
-            instruction = existing_build_brief.replace("{run}", &st.run);
+            let items = state_dir.join(crate::premortem_step::ITEMS_FILE);
+            instruction = existing_build_brief.replace("{run}", &st.run).replace(
+                "{premortemFile}",
+                &crate::path_text::run_path(&items).to_string_lossy(),
+            );
         }
         let review_rebuild =
             step == "build" && crate::build_steps::reopened_after_review(&state_dir, st.open);

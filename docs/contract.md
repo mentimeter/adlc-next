@@ -1656,6 +1656,8 @@ The cover record says, for each premortem item, what the builder did with it. It
 least one item.
 
 - **File.** The builder commits `.adlc/changes/<run>/premortem-cover.json`, at most 16 KiB. The build brief names it.
+  A run for existing work has no `test-first`. When it has items, its build instruction and build brief name the
+  items file and the cover record. Without items, they do not change.
 - **Shape.** `{"schema": "adlc.premortem-cover/1", "items": [...]}` with exactly these two fields. The list has one
   entry for each accepted item, in the order of `premortem.json`.
 
