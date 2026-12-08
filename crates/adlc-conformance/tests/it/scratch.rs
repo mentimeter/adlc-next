@@ -490,8 +490,7 @@ fn outside_git_scratch_has_no_enclosing_checkout_and_is_removed() {
 #[test]
 fn cargo_in_a_target_scratch_folder_does_not_find_the_enclosing_workspace() {
     let scratch = adlc_conformance::target_scratch!("cargo-fence");
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = std::process::Command::new(cargo)
+    let output = std::process::Command::new("cargo")
         .args([
             "locate-project",
             "--workspace",
