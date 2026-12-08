@@ -467,11 +467,11 @@ test("CI runs this check, and runs the test shards with a hostile global git con
       '          echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"\n',
   );
   assert.doesNotMatch(ci, /echo "[^"\n]*\$\(bash scripts\/hostile-git-config\.sh/, "echo must not hide the exit status of the script");
-  const nextest = ci.indexOf("run: cargo nextest run --locked --workspace --profile ci --partition");
+  const nextest = ci.indexOf("run: cargo nextest run --archive-file");
   assert.ok(hostile !== -1 && nextest !== -1 && hostile < nextest, "the hostile config step must come before cargo nextest");
   assert.match(
     ci,
-    /^ {10}ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n {8}run: cargo nextest run --locked --workspace --profile ci --partition/m,
+    /^ {10}ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n {8}run: cargo nextest run --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst" [^\n]* --profile ci --partition/m,
     "the test shards must require the git-isolation setup script",
   );
   const platforms = readFileSync(new URL("../workflows/platforms.yml", import.meta.url), "utf8");

@@ -7,6 +7,9 @@ inputs:
   tests:
     description: Install cargo-nextest and the fixture tools. A lint-only job sets false.
     default: 'true'
+  cache:
+    description: Restore and save the cargo cache. A job that compiles nothing of the workspace sets false.
+    default: 'true'
   cache-key:
     description: >-
       The shared cache key. Jobs that build different targets need different keys,
@@ -28,6 +31,7 @@ runs:
         cargo fmt --version
 
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: inputs.cache == 'true'
       with:
         # Jobs on one system that build the same targets share one cache.
         shared-key: ${{ inputs.cache-key }}
