@@ -6538,3 +6538,395 @@ fn chat_reopen_needs_the_requesting_chats_page_and_binds_the_round() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// A verifier workflow of the newer base that runs a gate that knows moves.
+const MOVE_VERIFIER: &str = "name: verify\non: pull_request\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    env:\n      ADLC_NEXT_VERSION: '0.1.0-alpha.7'\n    steps:\n      - run: adlc-next verify --base \"$BASE\" --head \"$HEAD\"\n";
+
+struct MoveYes;
+impl adlc_core::base_move::Confirm for MoveYes {
+    fn confirm(&mut self, text: &str) -> bool {
+        assert!(text.contains("Before you confirm"), "{text}");
+        true
+    }
+}
+
+/// The owner's `adlc-next move` from the checkout `dir`, as a JSON reply.
+fn move_run(dir: &std::path::Path) -> Value {
+    adlc_core::base_move::run(dir, None, &mut MoveYes).unwrap_or_else(|refusal| refusal.to_json())
+}
+
+/// Commits `files` on origin's `main` from a separate clone. Returns the new tip.
+fn advance_main(run: &Run, files: &[(&str, &str)]) -> String {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut name = run.repo.0.file_name().unwrap().to_owned();
+    name.push(format!(
+        "-upstream-{}",
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let upstream = Repo(run.repo.0.with_file_name(name));
+    git(
+        &run.repo.0,
+        &[
+            "clone",
+            "--quiet",
+            run.remote.to_str().unwrap(),
+            upstream.0.to_str().unwrap(),
+        ],
+    );
+    for (path, text) in files {
+        let path = upstream.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(&upstream.0, &["add", "--all"]);
+    git(
+        &upstream.0,
+        &[
+            "-c",
+            "user.name=Upstream Author",
+            "-c",
+            "user.email=upstream@example.org",
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Upstream change",
+        ],
+    );
+    git(&upstream.0, &["push", "--quiet", "origin", "HEAD:main"]);
+    git(&upstream.0, &["rev-parse", "HEAD"])
+}
+
+/// A behaviour change at build with its build work committed, whose base gate enforces.
+fn move_at_build() -> Run {
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("gate".into(), json!({"mode":"enforce"}))
+    });
+    let run = Run::behavior_change_open();
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    run.repo.commit("tests/expected.rs", MINIMAL_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    run
+}
+
+fn on_branch(dir: &std::path::Path) -> bool {
+    adlc_conformance::test_env::git()
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+#[test]
+fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
+    if fixture::isolated(
+        "run_passes_gate::a_moved_run_proves_again_on_the_newer_base_and_passes_gate",
+    ) {
+        return;
+    }
+    let mut run = move_at_build();
+    let head = run.repo.head();
+    let to = advance_main(
+        &run,
+        &[
+            (".github/workflows/verify.yml", MOVE_VERIFIER),
+            ("merged.md", "Merged upstream\n"),
+        ],
+    );
+    // The agent's own rebase at build defers to the owner.
+    let rebase = run.call(&["rebase"]);
+    assert_eq!(rebase["refusal"]["code"], "rebase-needs-owner", "{rebase}");
+    assert!(
+        rebase["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("adlc-next move"),
+        "{rebase}"
+    );
+    assert_eq!(run.repo.head(), head);
+
+    let moved = move_run(&run.repo.0);
+    assert_eq!(moved["moved"], true, "{moved}");
+    assert_eq!(moved["to"], to.as_str(), "{moved}");
+    let worktree = std::path::PathBuf::from(moved["worktree"].as_str().unwrap());
+    let boundary = moved["boundary"].as_str().unwrap().to_owned();
+    // The source checkout keeps its files; only its HEAD left the branch.
+    assert_eq!(
+        std::fs::read_to_string(run.repo.0.join("src/lib.rs")).unwrap(),
+        "pub fn answer() -> u32 { 42 }\n"
+    );
+    assert!(!on_branch(&run.repo.0));
+    assert_eq!(git(&run.repo.0, &["rev-parse", "HEAD"]), head);
+    // The branch waits at the replayed freeze, on the newer base, in the new worktree.
+    assert_eq!(
+        git(&run.repo.0, &["rev-parse", "refs/heads/change"]),
+        boundary
+    );
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), boundary);
+    assert!(on_branch(&worktree));
+    assert_eq!(
+        git(
+            &run.repo.0,
+            &["merge-base", "--is-ancestor", &to, &boundary]
+        ),
+        ""
+    );
+    assert_eq!(
+        std::fs::read_to_string(worktree.join("src/lib.rs")).unwrap(),
+        "pub fn answer() -> u32 { 0 }\n",
+        "the build work waits until test-first passes again"
+    );
+    // The core never forces origin's branch; it names the owner's push.
+    let published = git(&run.repo.0, &["rev-parse", "refs/remotes/origin/change"]);
+    assert!(
+        moved["push"].as_str().is_some_and(
+            |push| push.contains(&format!("--force-with-lease=refs/heads/change:{published}"))
+        ),
+        "{moved}"
+    );
+    assert_eq!(
+        git(&run.remote, &["rev-parse", "refs/heads/change"]),
+        published
+    );
+    let state = run.state();
+    let held = state["baseMove"]["held"].as_str().unwrap().to_owned();
+    assert_eq!(
+        state["rebases"].as_array().unwrap().last().unwrap()["by"],
+        "owner"
+    );
+    let chain = run.chain();
+    assert_eq!(chain.last().unwrap().1.predicate.step, "base-move");
+    assert!(run.dir().join("signals.json").exists());
+
+    // The run refuses agent operations in the source checkout.
+    let wrong = run.call(&["next"]);
+    assert_eq!(wrong["refusal"]["code"], "move-wrong-checkout", "{wrong}");
+    // A second move refuses: the run is no longer at build.
+    let again = move_run(&worktree);
+    assert_eq!(again["refusal"]["code"], "move-step", "{again}");
+
+    // The run continues in the new worktree: approval, test-first and every later check again.
+    let source = std::mem::replace(&mut run.repo, Repo(worktree.clone()));
+    let parent = worktree.parent().unwrap().to_path_buf();
+    run.models = Stub::start(vec![
+        Response::json(
+            200,
+            json!({
+                "model":"synthetic/reviewer",
+                "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
+                "usage":{"prompt_tokens":1,"completion_tokens":1}
+            }),
+        ),
+        Response::json(
+            200,
+            json!({
+                "model":"synthetic/reviewer",
+                "choices":[{"message":{"content":json!({"findings":[]}).to_string()}}],
+                "usage":{"prompt_tokens":1,"completion_tokens":1}
+            }),
+        ),
+    ]);
+    // The approval before the move does not count again.
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "plan-approval", "{packet}");
+    support::signing::approve_signal_plan(&run.repo.0, &run.id);
+    let mut packet = run.call(&["done"]);
+    if packet["step"] == "premortem" {
+        packet = run.call(&["done"]);
+    }
+    assert_eq!(packet["step"], "test-first", "{packet}");
+    // Until test-first passes again, the tests stay the ones that the move kept.
+    let kept = run.repo.head();
+    run.repo
+        .commit("tests/expected.rs", &format!("{MINIMAL_TEST}// changed\n"));
+    let changed = run.call(&["done"]);
+    assert_eq!(
+        changed["refusal"]["code"], "move-frozen-changed",
+        "{changed}"
+    );
+    git(&run.repo.0, &["reset", "--quiet", "--keep", &kept]);
+    let proved = run.call(&["done"]);
+    assert_eq!(proved["step"], "build", "{proved}");
+    assert!(
+        proved["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains("put back the run's build work")),
+        "{proved}"
+    );
+    assert_eq!(run.repo.head(), held);
+    git(
+        &run.repo.0,
+        &[
+            "push",
+            "--quiet",
+            &format!("--force-with-lease=refs/heads/change:{published}"),
+            "origin",
+            "refs/heads/change",
+        ],
+    );
+    run.finish(true);
+    run.base = to;
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    drop(run);
+    drop(source);
+    let _ = std::fs::remove_dir_all(parent);
+}
+
+/// What a refused move must leave as it was: the branch, the checkout, the chain and the state.
+fn unmoved(run: &Run, head: &str, chain: usize, state: &Value) {
+    assert_eq!(git(&run.repo.0, &["rev-parse", "refs/heads/change"]), head);
+    assert!(on_branch(&run.repo.0));
+    assert_eq!(run.chain().len(), chain);
+    assert_eq!(&run.state(), state);
+    assert!(!run.dir().join(adlc_core::base_move::JOURNAL).exists());
+    let worktrees = git(&run.repo.0, &["worktree", "list", "--porcelain"]);
+    assert_eq!(worktrees.matches("worktree ").count(), 1, "{worktrees}");
+}
+
+#[test]
+fn a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing() {
+    if fixture::isolated(
+        "run_passes_gate::a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing",
+    ) {
+        return;
+    }
+    let run = move_at_build();
+    let at_build = Snapshot::take(&run);
+    let verifier = (".github/workflows/verify.yml", MOVE_VERIFIER);
+    type Setup = fn(&Run, (&str, &str));
+    let cases: [(&str, Setup, &str); 5] = [
+        (
+            "no verifier on the newer base",
+            |run, _| {
+                advance_main(run, &[("merged.md", "Merged upstream\n")]);
+            },
+            "move-verifier",
+        ),
+        (
+            "an older verifier",
+            |run, _| {
+                advance_main(
+                    run,
+                    &[(
+                        ".github/workflows/verify.yml",
+                        &MOVE_VERIFIER.replace("0.1.0-alpha.7", "0.1.0-alpha.6"),
+                    )],
+                );
+            },
+            "move-verifier",
+        ),
+        (
+            "changed rules",
+            |run, verifier| {
+                advance_main(
+                    run,
+                    &[verifier, (".adlc/rules/style.md", "# Synthetic rule\n")],
+                );
+            },
+            "rebase-rules-changed",
+        ),
+        (
+            "a conflict with the build work",
+            |run, verifier| {
+                advance_main(
+                    run,
+                    &[verifier, ("src/lib.rs", "pub fn answer() -> u32 { 7 }\n")],
+                );
+            },
+            "move-conflict",
+        ),
+        (
+            "a frozen test changed at build",
+            |run, verifier| {
+                advance_main(run, &[verifier]);
+                run.repo
+                    .commit("tests/expected.rs", &format!("{MINIMAL_TEST}// changed\n"));
+            },
+            "move-refrozen",
+        ),
+    ];
+    for (name, setup, code) in cases {
+        at_build.restore(&run);
+        setup(&run, verifier);
+        let head = run.repo.head();
+        let chain = run.chain().len();
+        let state = run.state();
+        let reply = move_run(&run.repo.0);
+        assert_eq!(reply["refusal"]["code"], code, "{name}: {reply}");
+        assert_eq!(reply["refusal"]["audience"], "owner", "{name}: {reply}");
+        unmoved(&run, &head, chain, &state);
+    }
+
+    // A rebase by hand: the run refuses and names the commit that puts the branch back.
+    at_build.restore(&run);
+    advance_main(&run, &[verifier]);
+    let head = run.repo.head();
+    git(&run.repo.0, &["fetch", "--quiet", "origin"]);
+    git(
+        &run.repo.0,
+        &[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "rebase",
+            "--quiet",
+            "--no-gpg-sign",
+            "origin/main",
+        ],
+    );
+    assert_ne!(run.repo.head(), head);
+    let refused = run.call(&["next"]);
+    assert_eq!(refused["refusal"]["code"], "rebase-by-hand", "{refused}");
+    let back = format!("git reset --keep {head}");
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .is_some_and(|next| next.contains(&back)),
+        "{refused}"
+    );
+    let reply = move_run(&run.repo.0);
+    assert_eq!(reply["refusal"]["code"], "rebase-by-hand", "{reply}");
+    git(&run.repo.0, &["reset", "--quiet", "--keep", &head]);
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+
+    // An interrupted move that signed nothing: the run refuses until the owner undoes it.
+    at_build.restore(&run);
+    advance_main(&run, &[verifier]);
+    let head = run.repo.head();
+    let chain = run.chain().len();
+    let state = run.state();
+    let journal = json!({
+        "phase": "replaying",
+        "run": run.id,
+        "branch": "change",
+        "worktree": run.repo.0.with_file_name("interrupted-move"),
+        "source": run.repo.0,
+        "record": null,
+        "statement": null,
+    });
+    std::fs::write(
+        run.dir().join(adlc_core::base_move::JOURNAL),
+        journal.to_string(),
+    )
+    .unwrap();
+    let refused = run.call(&["next"]);
+    assert_eq!(refused["refusal"]["code"], "move-interrupted", "{refused}");
+    let undone = move_run(&run.repo.0);
+    assert_eq!(undone["recovered"], "undone", "{undone}");
+    assert_eq!(undone["moved"], false, "{undone}");
+    unmoved(&run, &head, chain, &state);
+    let packet = run.call(&["next"]);
+    assert_eq!(packet["step"], "build", "{packet}");
+}

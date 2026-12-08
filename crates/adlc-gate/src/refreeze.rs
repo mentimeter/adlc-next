@@ -65,6 +65,32 @@ fn commit(statement: &Statement) -> Option<&adlc_evidence::Digest> {
     }
 }
 
+/// The tests that a `test-first` statement at `commit` froze, as the gate derives them for
+/// any freeze: the test and test data files that the change adds or edits from `merge`.
+pub(crate) fn frozen_paths(
+    top: &Path,
+    merge: &str,
+    commit: &str,
+    test_data: &adlc_packs::test_data::TestData,
+) -> Result<Vec<String>, Error> {
+    let diff = adlc_signals::diff_between(top, merge, commit).map_err(|_| {
+        git::error(
+            "Cannot read frozen test objects; fetch the test-first commits.",
+            git::HISTORY_NEXT,
+        )
+    })?;
+    let globs = adlc_packs::steps::may_write_test_first();
+    Ok(diff
+        .files
+        .iter()
+        .filter(|f| f.status != adlc_signals::Status::Deleted)
+        .filter(|f| {
+            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)) || test_data.covers(&f.path)
+        })
+        .map(|f| f.path.clone())
+        .collect())
+}
+
 /// `Ok(Ok(refrozen))` for valid evidence; `Ok(Err(why))` names the problem.
 fn evidence(
     reader: &dyn git::GitRead,
@@ -98,22 +124,7 @@ fn evidence(
     };
     // The tests frozen at the earlier statement, as the gate derives them for any freeze.
     let merge = git::merge_base(top, change.base, &before)?;
-    let diff = adlc_signals::diff_between(top, &merge, &before).map_err(|_| {
-        git::error(
-            "Cannot read frozen test objects; fetch the test-first commits.",
-            git::HISTORY_NEXT,
-        )
-    })?;
-    let globs = adlc_packs::steps::may_write_test_first();
-    let paths: Vec<String> = diff
-        .files
-        .iter()
-        .filter(|f| f.status != adlc_signals::Status::Deleted)
-        .filter(|f| {
-            globs.iter().any(|g| adlc_paths::glob::matches(g, &f.path)) || test_data.covers(&f.path)
-        })
-        .map(|f| f.path.clone())
-        .collect();
+    let paths = frozen_paths(top, &merge, &before, test_data)?;
     let old = adlc_evidence::regular_blobs(top, &before, &paths)?;
     let new = adlc_evidence::regular_blobs(top, &after, &paths)?;
     let mut changed = Vec::new();

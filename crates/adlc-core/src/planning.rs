@@ -1086,7 +1086,18 @@ pub(crate) fn approval_coverage(
     check_chain(top, run, &verify).map_err(crate::signing::evidence_error)?;
     let mut coverage = ApprovalCoverage::Missing;
     let mut current_digest = None;
-    for (commit, bytes) in read_chain(top, run).map_err(crate::signing::evidence_error)? {
+    let entries = read_chain(top, run).map_err(crate::signing::evidence_error)?;
+    // An approval before a move onto a newer base covers the old base only (contract 7.1).
+    let steps: Vec<String> = entries
+        .iter()
+        .map(|(_, bytes)| {
+            serde_json::from_slice::<Statement>(bytes)
+                .map(|st| st.predicate.step)
+                .unwrap_or_default()
+        })
+        .collect();
+    let moved = after_base_move(steps.iter().map(String::as_str));
+    for (commit, bytes) in entries.into_iter().skip(moved) {
         let st: Statement =
             serde_json::from_slice(&bytes).expect("check_chain decoded canonical statements");
         if st.predicate.step != "plan-approval"

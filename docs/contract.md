@@ -7192,6 +7192,134 @@ owner signs a remote stop ("Act on a run from another machine" below). Under Cla
 a relayed chat approval, the agent relays the owner's word to stop with the `adlc_next` tool's `chat-stop` action (§8,
 "Stop in the chat under Claude Code").
 
+#### Move an approved run onto a newer base: `adlc-next move`
+
+The default branch can move on while a run builds. `rebase` (§7.2) moves only a run that has no approval and no
+commits. `adlc-next move` moves an approved run at `build` onto the newest commit of origin's default branch. Only the
+owner runs it, in a terminal: both stdin and stdout must be terminals.
+
+- It selects the run of this branch. `--run ID` selects a run from any branch or worktree in the clone. It takes no
+  `--session`.
+- It never carries evidence to the newer base. The run goes back to `plan-approval`. The owner approves again,
+  `test-first` proves the frozen tests on the newer base, and every later step runs again.
+- It replays the run's commits in a new worktree. The **source checkout**, where the run was before the move, keeps
+  its files.
+
+The core checks every input before it asks the owner and before its first write. It refuses, in this order:
+
+| Refusal | Cause |
+|---|---|
+| `run-closed` | The run is not open. |
+| `move-eval` | The run is an eval run (§7.5). |
+| `rebase-existing-work` | The run is an existing-work run. |
+| `move-step` | The open step is not `build`. |
+| `move-pending` | The last move of the run still holds its build work (see step 7 below). |
+| `move-branch` | The checkout is not on the run's branch. |
+| `move-interrupted` | A move of the run stopped before it finished (see "Interrupted moves" below). |
+| `move-closed` | The chain after the last `base-move` statement holds a closing or `feedback-round` statement. |
+| `move-not-approved` | The chain after the last `base-move` statement holds no passing `plan-approval`. |
+| `move-no-freeze` | That part of the chain holds no passing `test-first`, or its freeze holds no test file, or more than 2000. |
+| `move-refrozen` | That part of the chain holds more than one passing `test-first`, a re-freeze is open, or a frozen test differs at HEAD from the freeze. |
+| `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. |
+| `rebase-by-hand` | The branch no longer holds the commit of the last freeze, or that commit is not past the run base. See "A rebase by hand" below. |
+| `move-merge` | The branch holds a merge commit past the run base. |
+| `move-too-many` | The branch has no commit past the run base, or more than 200. |
+| `rebase-no-default` | The run has no recorded base, no origin, or a base that does not come from origin's default branch. |
+| `rebase-fetch` | The fetch of origin's default branch failed. |
+| `move-current` | The run base is already the tip of origin's default branch. |
+| `rebase-not-forward` | The tip of origin's default branch does not contain the run base. |
+| `rebase-rules-changed` | A path under a `.adlc` folder differs between the two bases, other than the folders of other runs under `.adlc/changes/`. An approved run keeps its config, rules and proof inputs. |
+| `move-verifier` | The newer base cannot check a moved run (see "The verifier" below). |
+| `move-cancelled` | The owner did not type `move`. |
+| `move-stale` | The run, its branch or origin's default branch changed between the confirmation and the run lock. |
+| `person-move-required` | The call did not come from a terminal. |
+
+The fetch uses the refspec, the options and the trusted git of `rebase` (§7.2). Every refusal before step 4 below
+leaves the branch, the source checkout and the run state as they were. A refusal can leave the tracking ref at the
+newer tip.
+
+The verifier: the newer base must run a gate that knows the `base-move` boundary (§10, "A move onto a newer base"),
+and it must fail a pull request that it cannot check.
+
+- The newer base's `.adlc/config.json` sets `"gate": {"mode": "enforce"}`.
+- At least one workflow under `.github/workflows/` runs `adlc-next verify --base`.
+- Each such workflow pins `ADLC_NEXT_VERSION` to `0.1.0-alpha.7` or later, or builds `adlc-next` with `cargo build`
+  from a base that holds `crates/adlc-gate/src/base_move.rs`.
+- The core reads these files at the newer base. It cannot read the branch rules of the host. The confirmation asks the
+  owner to keep the verifier a required check.
+
+The confirmation shows the run, the branch, the two bases, the number of commits, the new worktree and the verifier.
+Before the owner types `move`, the owner must:
+
+1. Stop every agent, editor and older `adlc-next` process that writes to the source checkout. An older core must
+   never act on the run again.
+2. Accept that a later write in the source checkout stays there. The owner reconciles it by hand.
+3. Accept that the owner's git signer signs each replayed commit when a run commit is signed or `commit.gpgSign` is
+   true. A signing failure refuses `move-signing`. The core never replays signed work unsigned.
+
+Then the core moves the run under the run lock:
+
+1. It reloads the run and checks again. A difference refuses `move-stale`.
+2. It writes the journal `<run dir>/move.json` with the phase `replaying`.
+3. It adds a worktree at the newer tip, detached, in `<main checkout>.worktrees/move-<n>`, beside the main checkout. It
+   replays each commit past the run base, oldest first, with `cherry-pick` and trusted git, with rerere turned off. A
+   conflict refuses `move-conflict`.
+4. It checks the replay: the patch id of the whole change, the run's folder `.adlc/changes/<run>/` and the blob of each
+   frozen test at the replayed freeze must be the same. A difference refuses `move-conflict`. Each refusal from step 3
+   on removes the worktree and the journal.
+5. It saves the move record in the journal. It signs a `base-move` statement with the owner's signer (§9.2, "Kinds of
+   statement"). The statement's evidence entry `base-move` holds the move record. The journal phase becomes `signed`.
+6. It keeps the replayed tip in the local ref `refs/adlc-next/moved/<run>`. It detaches the source checkout's HEAD at
+   the old tip, with no change to its files or index.
+7. It moves the run branch to the replayed freeze, the **boundary**, with a compare-and-swap ref update, and checks
+   the branch out in the new worktree. The build work waits in the held ref.
+8. It records the newer base as the run base, as `rebase` does. It lifts the freeze of `test-first` from the run
+   folder, so that the next `test-first` freezes the tests again. It opens `plan-approval` and clears open questions,
+   the team-review skip, the re-freeze, the minimal head, the builder and the waits.
+9. It saves `baseMove` in the run state (§13), adds a `rebases` entry with `"by":"owner"`, logs a `base-move` event
+   and removes the journal.
+
+When `test-first` passes on the newer base, the core puts the held build work back on the branch: with
+`git reset --keep` when HEAD is still the boundary, else with a replay. It then deletes the held ref. When it cannot,
+the `done` reply's `notice` names the held commit and the range to cherry-pick.
+
+Until `test-first` passes, the run's tests must stay the frozen tests of the move record. `next`, `done`, `answer` and
+`rebase` refuse `move-frozen-changed` otherwise.
+
+The reply is
+`{"ok":true,"run":"T-…","moved":true,"from":"…","to":"…","worktree":"…","boundary":"…","commits":N,"signed":false,"statement":"…","command":"…","push":"…","next":"…"}`.
+
+- `command` opens a harness in the new worktree, as `adlc-next worktree` does (§7.1, "New work in a worktree"). It is
+  null without one.
+- `push` is set when origin has the run branch. The core never forces a remote branch. `push` names the owner's
+  `git push --force-with-lease=refs/heads/<branch>:<old remote tip> origin refs/heads/<branch>`. Until origin's branch
+  holds the new commits, publication refuses as for any remote branch that the certified commit does not contain
+  (§9.3).
+
+The handoff: after a move, `next`, `done`, `answer` and `rebase` from any checkout other than the new worktree refuse
+`move-wrong-checkout`. In the source checkout, whose HEAD is detached, every run operation that finds the run by its
+branch refuses `move-wrong-checkout`. Both name the new worktree.
+
+Interrupted moves: a journal at `<run dir>/move.json` means that a move stopped before it finished. `next`, `done`,
+`answer` and `rebase` refuse `move-interrupted`. The owner runs `adlc-next move` again:
+
+- With the phase `replaying`, nothing was signed. The core removes the worktree and the journal. The reply has
+  `"moved":false` and `"recovered":"undone"`. The run, its branch and its chain are as before the move.
+- With the phase `signed`, the core continues at step 6. Each step checks what it finds, so it is safe to repeat. The
+  reply has `"recovered":"finished"`.
+
+A rebase by hand: the run's statements bind its commits. A `git rebase` or `git reset` by hand moves the branch away
+from the commit of the last freeze. `next`, `done`, `answer`, `rebase` and `adlc-next move` then refuse
+`rebase-by-hand`. The refusal changes neither the branch nor the recorded evidence.
+
+- When the branch's reflog holds a commit that contains the freeze, the refusal names `git reset --keep <commit>`. The
+  owner puts the branch back, then runs `adlc-next move`.
+- Otherwise the next action is to stop the run and start a new one.
+
+The tests are `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` and
+`a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
 #### Act on a run from another machine
 
 When the run state lives on another machine, such as a cloud agent's container, the owner signs a **remote
@@ -7767,7 +7895,8 @@ The core refuses before it fetches, in this order:
 | `run-closed` | The run is not open. |
 | `rebase-not-holder` | The calling session does not hold the run. |
 | `rebase-existing-work` | The run is an existing-work run. Its commits are measured against their recorded merge-base. |
-| `rebase-too-late` | The open step is not `plan`, `questions` or `plan-approval`. |
+| `rebase-needs-owner` | The open step is `build`. Only the owner moves an approved run (§7.1, "Move an approved run onto a newer base: `adlc-next move`"). The core first runs the checks of `adlc-next move` and returns the first refusal among them. When they pass, the refusal names the bases and asks the owner to run `adlc-next move`. |
+| `rebase-too-late` | The open step is not `plan`, `questions`, `plan-approval` or `build`. |
 | `rebase-branch` | The checkout is not on the run's branch. |
 | `rebase-approved` | The run's chain holds a statement whose result is not `not-run`, for example a signed `plan-approval`. The chain only grows, so that statement cannot move to a different base. |
 | `rebase-has-commits` | HEAD, the run base, the starting commit and `<run dir>/base` are not all the same commit. So the branch has a commit past its base. |
@@ -7831,7 +7960,8 @@ A move never carries a plan approval to a different base:
 
 The record of a move:
 
-- Run state `rebases` lists each move in order, with `from`, `to`, `step` and `at` (Unix milliseconds).
+- Run state `rebases` lists each move in order, with `from`, `to`, `step` and `at` (Unix milliseconds). An owner's
+  `adlc-next move` adds `"by":"owner"` (§7.1).
 - The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
 - The decision record gets a `rebase` entry for each move (see "The decision record").
 
@@ -8702,7 +8832,7 @@ has these fields:
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
-| `source` | `owner`, `away`, `express`, `policy` or `proxy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry. Always `owner` for a `repin` entry |
+| `source` | `owner`, `away`, `express`, `policy` or `proxy`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
@@ -15631,6 +15761,16 @@ The chain has one statement for each checked step that the gate needs:
 
 A change with no signal gets one statement of step `minimal`.
 
+A person's `adlc-next move` (§7.1) adds a `base-move` statement. It marks a boundary in the chain:
+
+- Its result is `pass`. Its subject is the newer base, with no patch id. Its only evidence entry is `base-move`, which
+  holds the move record (schema `adlc.base-move/1`).
+- It follows a passing `plan-approval` and opens no closed chain.
+- The statements before it stay in the chain, signed as they were. No check counts them for the moved change.
+- The chain check refuses any other shape as `bad-base-move`. The `statements.base-move*` vectors pin it.
+- Only a person writes a `base-move` statement. Another actor's is evidence only, with the reason
+  `base-move-not-by-person` (§9.3). The `signing.identity.*-base-move` vectors pin it.
+
 A person's feedback round (§6) adds a `feedback-round` statement after the certificate. Its evidence entry
 `feedback-round` names the round record. The round's checked steps follow it, and a new `certificate` closes the
 chain again. Only a person writes a `feedback-round` statement: another actor's is evidence only, with the reason
@@ -16305,6 +16445,10 @@ for plan approval.
 A `feedback-round` statement also carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`, `chat` or
 `remote`. `chat` is a click on the core's page (§7.2, "Feedback rounds from chat"). The owner's signer signs it. The core refuses to write one with any other actor. One with another actor is evidence only
 (`feedback-round-not-by-person`).
+
+A `base-move` statement (§7.1, "Move an approved run onto a newer base: `adlc-next move`") carries
+`Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it. The core refuses to write one
+with any other actor. One with another actor is evidence only (`base-move-not-by-person`).
 
 A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
 `Adlc-Signer`. It has no approval source. The run's signer signs it.
@@ -17472,6 +17616,26 @@ The reason is scrubbed and cut at 200 characters. The pinning tests are `only_la
 
 The evidence is local run data, like other statement evidence. It shows that the core recorded the owner's
 confirmation, not that a person signed it.
+
+#### A move onto a newer base
+
+A `base-move` statement (§9.2, "Kinds of statement") is a boundary in the chain. Every check reads only the statements
+after the last one: the latest statement of each step, the required steps, the waivers and the re-freeze rule. A
+statement before the boundary is no evidence for the moved change. An existing-work run with a `base-move` statement
+is a finding.
+
+The gate also checks the move record that the statement's `base-move` evidence entry holds. It reads the bytes from the
+run's evidence ref and checks them against the statement digest. Each failed check is one finding, which asks to stop
+the run and start a new one on the current default branch:
+
+- The record has the right shape (schema `adlc.base-move/1`).
+- `to` is the statement's subject commit, and it is in the pull request's history.
+- `testFirst` is the subject commit of the last passing `test-first` before the boundary.
+- The first passing `test-first` after the boundary freezes the same tests as the record's `frozen` list, as the gate
+  derives them for any freeze, each with the same blob.
+
+The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### Tests added during mutation
 
@@ -21113,6 +21277,20 @@ people, not statement evidence, and no check reads it.
 Local run files and the local statement chain are not authentication. Check code can forge them together. Only the
 gate decides.
 
+#### A move onto a newer base
+
+`baseMove` records the last owner's move of §7.1. It is absent for a run that never moved.
+
+- `worktree`: the checkout where the run continues. `source`: the checkout that held the run before the move.
+- `from`, `to`: the run base before and after the move. `head`: the branch tip before the move.
+- `boundary`: the replayed commit of the last freeze, where the branch stays until `test-first` passes again.
+- `held`: the replayed tip, kept in `refs/adlc-next/moved/<run>` until the core puts the build work back. It is absent
+  after that.
+- `signed`: whether the owner's signer signed the replayed commits. `statement`: the `base-move` statement commit.
+- `frozen`: the frozen tests that the move kept, with their blob ids. `at`: the move time in Unix milliseconds.
+
+`<run dir>/move.json` is the journal of a move in progress. Its presence means an interrupted move.
+
 #### Ticket seal
 
 `ticket-seal.json` (`adlc.ticket-seal/1`) records the relative `path`, the whole-file `sha256`, the `frozen` flag and
@@ -21138,6 +21316,9 @@ the last core-owned `runFields`.
 - Before the boundary, an authorized planning step may initialize a seal.
 - Before the boundary, a non-planning step with an unsealed ticket must first finish planning and approval.
 - After the boundary, no core write and no planner write may re-seal the ticket.
+- An owner's `adlc-next move` (§7.1) is the only exception. It takes the run back before `test-first`, so it removes
+  `ticket-lock.json`, `frozen.json` and the frozen test copies, and marks the seal as not frozen. The gate still checks
+  that the next freeze keeps the move record's tests (§10, "A move onto a newer base").
 
 `current-approval.json` records the approval request and its phase.
 

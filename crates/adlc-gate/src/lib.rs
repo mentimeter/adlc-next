@@ -1,5 +1,6 @@
 //! Pull request verification using only trusted-base policy and git objects.
 use adlc_evidence::{HostVerifier, Secret};
+mod base_move;
 pub mod bots;
 mod checks;
 pub mod cli;

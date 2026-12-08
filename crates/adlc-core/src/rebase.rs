@@ -213,6 +213,11 @@ pub(crate) fn rebase(
         ));
     }
     let step = state::step_id(dir, st.open).unwrap_or_default();
+    // An approved run with committed work moves only with the owner (contract 7.1, "Move an
+    // approved run onto a newer base"). The checks run here, so the agent learns early.
+    if step == crate::base_move::STEP {
+        return Err(crate::base_move::agent_rebase(repo, dir, st));
+    }
     if !STEPS.contains(&step.as_str()) {
         return Err(Refusal::new(
             "rebase-too-late",
@@ -427,6 +432,7 @@ pub(crate) fn rebase(
         to: to.clone(),
         step: step.clone(),
         at,
+        by: None,
     });
     reply["moved"] = json!(true);
     reply["stepsChanged"] = json!(steps_changed);

@@ -176,6 +176,14 @@ pub const VERBS: &[Verb] = &[
         help: "  rebase                  move a run with no commits onto the newest default branch",
     },
     Verb {
+        name: "move",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  move [--run ID]         move an approved run at build onto the newest default branch,
+                          in a separate worktree, in a person's terminal",
+    },
+    Verb {
         name: "dashboard",
         aliases: &["dash"],
         flags: &[

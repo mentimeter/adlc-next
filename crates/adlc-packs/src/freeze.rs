@@ -789,6 +789,37 @@ pub fn accept_planner_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<()
     adlc_ticket::ticket::check_json(&bytes).map_err(|p| PackError::new(p.message, p.next))?;
     save_ticket_seal(run_dir, &path, &bytes, false, None)
 }
+/// Lifts the freeze of `test-first` from the run folder, for a run that moved onto a newer base
+/// and goes back to `plan-approval`. The ticket keeps its seal, unfrozen, so the next approval
+/// writes it as a first approval does. The next `test-first` freezes the tests again; the gate
+/// checks that it keeps the tests that the move recorded. Each part is safe to repeat.
+pub fn thaw(run_dir: &Path) -> Result<(), PackError> {
+    let remove = |name: &str| match std::fs::remove_file(run_dir.join(name)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(fs_error(format!("Cannot remove {name}: {e}."), &e)),
+    };
+    if let Some(mut seal) = load_ticket_seal(run_dir)?
+        && seal["frozen"] == true
+    {
+        seal["frozen"] = json!(false);
+        adlc_evidence::write_atomic(
+            &run_dir.join("ticket-seal.json"),
+            format!("{seal}\n").as_bytes(),
+        )
+        .map_err(|e| fs_error(format!("Cannot record the core's ticket digest: {e}."), &e))?;
+    }
+    remove("ticket-lock.json")?;
+    remove("frozen.json")?;
+    match std::fs::remove_dir_all(run_dir.join(COPIES)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(fs_error(
+            format!("Cannot remove the frozen test copies: {e}."),
+            &e,
+        )),
+    }
+}
 pub fn sealed_ticket_digest(run_dir: &Path) -> Result<Option<String>, PackError> {
     Ok(load_ticket_seal(run_dir)?.map(|seal| seal["sha256"].as_str().unwrap().into()))
 }

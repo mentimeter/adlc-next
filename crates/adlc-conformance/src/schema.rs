@@ -2193,6 +2193,7 @@ pub const SPECS: &[Spec] = &[
                     "mixed-eval-chain",
                     "bad-waiver",
                     "bad-feedback-round",
+                    "bad-base-move",
                 ]),
             ),
         ],

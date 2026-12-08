@@ -758,6 +758,46 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             print_reply(&verb, &reply, force_json);
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
+        "move" => {
+            if explicit_session {
+                return Err(usage(
+                    "move takes no --session. Run adlc-next move without --session; use --run ID to select a run.",
+                ));
+            }
+            match rest.as_slice() {
+                [] => {}
+                [flag, id] if flag == "--run" && run_id.is_none() => run_id = Some(id.clone()),
+                _ => return Err(usage("move takes only --run ID.")),
+            }
+            let result = (|| {
+                if eval.is_some() {
+                    return Err(crate::refusal::Refusal::new(
+                        "move-eval",
+                        "An eval run cannot move onto a newer base.",
+                        "Stop the eval run and start a new one on the current default branch.",
+                    ));
+                }
+                if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                    // Only a person confirms the handoff and the signing of replayed commits.
+                    return Err(crate::refusal::Refusal::new(
+                        "person-move-required",
+                        "Only a person can move an approved run onto a newer base.",
+                        "Ask the owner to run adlc-next move in a terminal.",
+                    ));
+                }
+                let cwd = std::env::current_dir().map_err(|_| {
+                    crate::refusal::Refusal::new(
+                        "no-repo",
+                        "Cannot read the current folder.",
+                        "Run adlc-next move from a git repository.",
+                    )
+                })?;
+                crate::base_move::run(&cwd, run_id.as_deref(), &mut TerminalMove)
+            })();
+            let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+            println!("{reply}");
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
         "grant" => {
             if eval.is_some() {
                 eprintln!(
@@ -1326,6 +1366,22 @@ impl crate::remote_decision::Ask for TerminalAsk {
         }
         let mut line = String::new();
         io::stdin().read_line(&mut line).is_ok() && line.trim() == word
+    }
+}
+
+struct TerminalMove;
+impl crate::base_move::Confirm for TerminalMove {
+    fn confirm(&mut self, text: &str) -> bool {
+        // Keep stdout for the JSON reply.
+        eprintln!(
+            "{text}\n\nType {} to move this run:",
+            crate::base_move::CONFIRM_WORD
+        );
+        if io::stderr().flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == crate::base_move::CONFIRM_WORD
     }
 }
 
