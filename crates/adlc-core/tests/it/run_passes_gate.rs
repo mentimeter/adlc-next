@@ -6614,7 +6614,7 @@ fn move_at_build() -> Run {
 }
 
 fn on_branch(dir: &std::path::Path) -> bool {
-    std::process::Command::new("git")
+    adlc_conformance::test_env::git()
         .args(["symbolic-ref", "-q", "HEAD"])
         .current_dir(dir)
         .output()
