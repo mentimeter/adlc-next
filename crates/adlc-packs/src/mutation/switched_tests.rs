@@ -92,9 +92,11 @@ case " $* " in *" --rest "*) one=0; two=0; whole=0; rest=1 ;; esac
 case " $* " in *" --unit one "*) one=1 ;; esac
 case " $* " in *" --unit two "*) two=1 ;; esac
 exact=""; filter=""
-case " $* " in
-  *" --exact "*) exact="${*##*--exact }" ;;
-  *" -- "*) filter="${*##*-- }" ;;
+# Join the words first: bash, the macOS `sh`, strips `${*##...}` from each word on its own.
+words="$*"
+case " $words " in
+  *" --exact "*) exact="${words##*--exact }" ;;
+  *" -- "*) filter="${words##*-- }" ;;
 esac
 failed=0
 t() {
