@@ -130,7 +130,7 @@ exit 1
 FIX='{fix}'
 if [ "$1" = --version ]; then exit 0; fi
 echo "$*" > "$FIX/cargo.args"
-{{ echo "pwd=$(pwd)"; echo "wrapper=${{RUSTC_WRAPPER:-none}}"; echo "home=$CARGO_HOME"; echo "toolchain=$RUSTUP_TOOLCHAIN"; }} > "$FIX/cargo.env"
+{{ echo "pwd=$(pwd -P)"; echo "wrapper=${{RUSTC_WRAPPER:-none}}"; echo "home=$(cd "$CARGO_HOME" && pwd -P)"; echo "toolchain=$RUSTUP_TOOLCHAIN"; }} > "$FIX/cargo.env"
 if [ -e "$FIX/build-fail" ]; then echo "error: could not compile adlc-core"; exit 101; fi
 root=
 while [ $# -gt 0 ]; do if [ "$1" = --root ]; then root=$2; fi; shift; done
@@ -700,7 +700,12 @@ fn a_main_build_runs_away_from_the_worktree_and_user_cargo_settings() {
         .lines()
         .find_map(|line| line.strip_prefix("pwd="))
         .unwrap();
-    assert!(!Path::new(pwd).starts_with(&f.top), "{env}");
+    // The fake cargo reports physical paths, so compare with the worktree's physical path: on macOS
+    // the temporary folder is reached through the /var -> /private/var link.
+    assert!(
+        !Path::new(pwd).starts_with(f.top.canonicalize().unwrap()),
+        "{env}"
+    );
     assert!(env.contains("wrapper=none"), "{env}");
     assert!(env.contains("toolchain=stable"), "{env}");
     let home = env
