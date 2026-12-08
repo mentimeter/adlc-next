@@ -12591,6 +12591,8 @@ carries the question's arguments and answers. The adapter replaces the tool resu
   the first column reads as a header after leading blanks and invisible characters are trimmed.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
+- The `adlc_next` tool writes nothing itself. The core checks each of its actions. So the guard never reads its
+  arguments, such as `params`, `run` or `step`, as paths or commands, also in a step with frozen files.
 
 An unmapped tool is a tool that [tools.rs](../crates/adlc-paths/src/tools.rs) does not map, such as an MCP tool. The
 guard reads its path-like values as write targets and judges them by the normal rules. It fails closed:
