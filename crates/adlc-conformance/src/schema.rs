@@ -404,7 +404,10 @@ pub const SPECS: &[Spec] = &[
             // The cover record of each run, in order: its covered items, or null when the run
             // has items without a valid record. Without it, each run has no item.
             opt("covers", Ty::List),
-            // `rows` for a tally, or `bad` for a refusal.
+            // The `log.jsonl` of each run with a log: each is a list of lines, as text.
+            opt("logs", Ty::List),
+            // `rows` for a tally, or `bad` for a refusal. With `rows`, `steps` and `runTime`
+            // for the logs.
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -413,6 +416,64 @@ pub const SPECS: &[Spec] = &[
                 if !lines.iter().all(Value::is_string) {
                     return Err("each spend line is a string".into());
                 }
+            }
+            for log in v["logs"].as_array().into_iter().flatten() {
+                let lines = log.as_array().ok_or("each log is a list of lines")?;
+                if !lines.iter().all(Value::is_string) {
+                    return Err("each log line is a string".into());
+                }
+            }
+            if v["expect"].get("steps").is_some() != v["expect"].get("runTime").is_some() {
+                return Err("expect holds steps and runTime, or neither".into());
+            }
+            if v["expect"].get("steps").is_some() && v.get("logs").is_none() {
+                return Err("expect.steps needs logs".into());
+            }
+            for step in v["expect"]["steps"].as_array().into_iter().flatten() {
+                check_fields(
+                    step,
+                    &[
+                        // One row per step id, in the order of the built-in step table.
+                        req("step", Ty::NonEmptyStr),
+                        req("runs", Ty::Count),
+                        req("visits", Ty::Count),
+                        // Over the runs with a known wall time, or null without one.
+                        req("wallP50Ms", Ty::CountOrNull),
+                        req("wallP90Ms", Ty::CountOrNull),
+                        // Runs of the step with an open visit or an anchor without `ts`.
+                        req("wallUnknown", Ty::Count),
+                        req("coreMs", Ty::Count),
+                        req("coreComplete", Ty::Bool),
+                        req("refused", Ty::Count),
+                        // Each cause and its count.
+                        req("causes", Ty::Obj),
+                        // Refusals whose line names no cause.
+                        req("causesUnknown", Ty::Count),
+                    ],
+                    "expect.steps[]",
+                )?;
+                if !step["causes"]
+                    .as_object()
+                    .is_some_and(|causes| causes.values().all(Value::is_u64))
+                {
+                    return Err("expect.steps[].causes maps each cause to a count".into());
+                }
+            }
+            if let Some(run_time) = v["expect"].get("runTime") {
+                check_fields(
+                    run_time,
+                    &[
+                        // Runs with a log, and those that finished.
+                        req("runs", Ty::Count),
+                        req("finished", Ty::Count),
+                        // Over the finished runs with a known time, or null without one.
+                        req("p50Ms", Ty::CountOrNull),
+                        req("p90Ms", Ty::CountOrNull),
+                        // Finished runs without a known time.
+                        req("unknown", Ty::Count),
+                    ],
+                    "expect.runTime",
+                )?;
             }
             if let Some(covers) = v.get("covers") {
                 let covers = covers.as_array().ok_or("covers is a list")?;
@@ -430,6 +491,8 @@ pub const SPECS: &[Spec] = &[
                     opt("rows", Ty::List),
                     // The run, from 1, and its line, from 1, that refuses.
                     opt("bad", Ty::Obj),
+                    opt("steps", Ty::List),
+                    opt("runTime", Ty::Obj),
                 ],
                 "expect",
             )?;

@@ -6185,7 +6185,8 @@ A missing flag, a repeated flag or any other argument exits 2.
 #### Check yield: `adlc-next stats`
 
 `adlc-next stats [--json]` shows the cost and the yield of each judgment check, such as `premortem`, in this
-repository's runs. It writes nothing, calls no model and sends nothing off the machine.
+repository's runs. It also shows how long each step takes and how often it repeats. It writes nothing, calls no model
+and sends nothing off the machine.
 
 It reads the spend lines (§7.4) in `spend.jsonl` of each run folder under `<git common dir>/adlc-next/runs/` and
 `<git common dir>/adlc-next/archive/`. A line with a `check` field counts for that check. Other lines count in no row.
@@ -6219,6 +6220,48 @@ run folder. It does not follow a link.
 
 The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 decimals. It is `null` without runs.
 
+##### Step times
+
+`stats` also reads `log.jsonl` of each run folder, as `status` reads it (see "`status`: timing"). A line that is not
+a JSON object counts as no line.
+
+A visit of a step is one window of the log:
+
+- A visit starts at an accepted packet that names the step, when the step before it was another step or none.
+- A visit ends at the first accepted reply that names another step, or that finishes or stops the run. These are the
+  anchors of `wallMs` in `status`. `wallMs` keeps only the first visit.
+- A visit that has not ended is open. An open visit has no wall time: `stats` does not run it to now.
+- A line counts for the step that is open when the line is written, as in `status`.
+
+The step table has one row for each step id. The rows follow the order of the built-in step table. Other ids follow,
+sorted by id.
+
+| Column | Value |
+|---|---|
+| `step` | The step id |
+| `runs` | The runs with at least one visit of the step |
+| `visits` | All visits of the step |
+| `wall_p50`, `wall_p90` | The median and the 90th percentile of the step's total wall time per run. The total of a run is the sum of its visits |
+| `core` | The total core time: the sum of `ms` of the step's lines, without the machine-lock wait (`machine-wait`). A `+` marks a lower bound: some lines have no `ms` |
+| `refused` | The refused calls while the step was open |
+| `top causes` | The 3 most frequent refusal causes, with their counts. `unknown` counts the refusals whose line names no cause |
+
+- A percentile is the nearest-rank value over the runs whose total is known. A run's total is unknown when a visit
+  is open, or when a line that starts or ends a visit has no `ts`. `-` shows a percentile without such a run.
+- After the table, a line says how many step runs have an unknown total, when any have. Another line says that the
+  core time is a lower bound, when it is.
+- With no visit in any log, it prints `no step has run` in place of the table.
+- A run line follows: the number of finished runs, of the runs with a log, and the median and the 90th percentile of
+  the time from `start` to finish.
+- A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. Its time
+  runs from the first accepted `start` to the first such reply. A stopped run is not finished.
+- The run line counts a finished run whose `start` or finishing line has no `ts` as unknown. It counts in no
+  percentile.
+- `--json` adds `steps` and `runTime`. Each step has `step`, `runs`, `visits`, `wallP50Ms`, `wallP90Ms`,
+  `wallUnknown`, `coreMs`, `coreComplete`, `refused`, `causes` (each cause and its count) and `causesUnknown`.
+  `runTime` has `runs`, `finished`, `p50Ms`, `p90Ms` and `unknown`. A percentile without a known value is `null`, not
+  0.
+
 | Field | Value |
 |---|---|
 | `recurrence` | `{runs, recurringRuns, per10}`. `runs` are the merged, certified runs of the window. A recurring run has a `confirmed` or `survived` entry for a shown cluster |
@@ -6235,7 +6278,8 @@ The recurrence rate is the number of recurring runs per 10 runs, rounded to 2 de
 Refusals exit 1:
 
 - A line that is not a valid spend line refuses `stats-bad-spend`. The message names the file and the line.
-- A link, or a folder or file that cannot be read, refuses `stats-unreadable` and names the path.
+- A link, or a folder or file that cannot be read, refuses `stats-unreadable` and names the path. This includes a
+  `log.jsonl`.
 
 A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin the rows and the refusals.
 

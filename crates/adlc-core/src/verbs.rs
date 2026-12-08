@@ -380,7 +380,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[flag("--json")],
         args: &[],
-        help: "  stats [--json]          show cost and items raised per judgment check in this repository's runs (read-only)",
+        help: "  stats [--json]          show cost and items per judgment check, and time and repeats per step, in this repository's runs (read-only)",
     },
     Verb {
         name: "verify",

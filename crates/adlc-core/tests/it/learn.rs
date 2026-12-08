@@ -431,6 +431,38 @@ fn stats_vectors_pass() {
                 .collect();
             assert_eq!(json!(rows), v["expect"]["rows"], "{}", case.at());
         }
+        // The step table and the run line are checked where the vector states them.
+        if let Some(want) = v["expect"].get("steps") {
+            let logs: Vec<Vec<Value>> = v["logs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|lines| {
+                    let text: String = lines
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|line| format!("{}\n", line.as_str().unwrap()))
+                        .collect();
+                    adlc_core::stats::log_entries(&text)
+                })
+                .collect();
+            let (steps, run_time) = adlc_core::stats::step_times(&logs);
+            let steps: Vec<Value> = steps
+                .iter()
+                .map(|row| {
+                    json!({"step": row.step, "runs": row.runs, "visits": row.visits,
+                        "wallP50Ms": row.wall_p50_ms, "wallP90Ms": row.wall_p90_ms,
+                        "wallUnknown": row.wall_unknown, "coreMs": row.core_ms,
+                        "coreComplete": row.core_complete, "refused": row.refused,
+                        "causes": row.causes, "causesUnknown": row.causes_unknown})
+                })
+                .collect();
+            assert_eq!(json!(steps), *want, "{}", case.at());
+            let run_time = json!({"runs": run_time.runs, "finished": run_time.finished,
+                "p50Ms": run_time.p50_ms, "p90Ms": run_time.p90_ms, "unknown": run_time.unknown});
+            assert_eq!(run_time, v["expect"]["runTime"], "{}", case.at());
+        }
     }
 }
 
@@ -530,6 +562,17 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     // A run folder without a spend file and a loose lock file add nothing.
     std::fs::create_dir_all(base.join("runs/T-4")).unwrap();
     std::fs::write(base.join("runs/T-4.lock"), "").unwrap();
+    // T-1's log visits build twice, around one visit of review.
+    let log: String = [
+        json!({"ts":0,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":1000}),
+        json!({"ts":4000,"request":{"op":"done"},"reply":{"ok":true,"step":"review"},"ms":1000}),
+        json!({"ts":6000,"request":{"op":"done"},"reply":{"ok":true,"step":"build"},"ms":1000}),
+        json!({"ts":12000,"request":{"op":"done"},"reply":{"ok":true,"step":null,"finished":true},"ms":1000}),
+    ]
+    .iter()
+    .map(|entry| format!("{entry}\n"))
+    .collect();
+    std::fs::write(base.join("runs/T-1/log.jsonl"), log).unwrap();
     let before = tree(&dir.join(".git"));
 
     let (code, out, err) = stats(dir, &[]);
@@ -547,6 +590,25 @@ fn stats_sums_runs_and_archive_and_only_reads() {
         out.contains("recurring findings: 0 clusters, 0 below the threshold, 0 noisy, in 0 merged certified runs"),
         "{out}"
     );
+    let words = |line: &str| {
+        line.split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let table: Vec<_> = out.lines().map(words).collect();
+    for row in [
+        &[
+            "step", "runs", "visits", "wall_p50", "wall_p90", "core", "refused", "top", "causes",
+        ][..],
+        &["build", "1", "2", "10s", "10s", "3s", "0"],
+        &["review", "1", "1", "2s", "2s", "1s", "0"],
+    ] {
+        assert!(table.iter().any(|line| line == row), "{row:?}: {out}");
+    }
+    assert!(
+        out.contains("runs: 1 of 1 finished, start to finish median 12s, p90 12s"),
+        "{out}"
+    );
 
     let (code, out, _) = stats(dir, &["--json"]);
     assert_eq!(code, 0);
@@ -558,6 +620,16 @@ fn stats_sums_runs_and_archive_and_only_reads() {
             "items":3,"unusable":1,"actedOn":null,"unrecorded":2}])
     );
     assert_eq!(reply["findings"]["runs"]["scanned"], 0);
+    assert_eq!(
+        reply["steps"][0],
+        json!({"step":"build","runs":1,"visits":2,"wallP50Ms":10000,"wallP90Ms":10000,
+            "wallUnknown":0,"coreMs":3000,"coreComplete":true,"refused":0,"causes":{},
+            "causesUnknown":0})
+    );
+    assert_eq!(
+        reply["runTime"],
+        json!({"runs":1,"finished":1,"p50Ms":12000,"p90Ms":12000,"unknown":0})
+    );
     // Read-only: no file under the git folder changed.
     assert_eq!(tree(&dir.join(".git")), before);
 }
@@ -687,6 +759,17 @@ fn stats_refuses_a_bad_line_a_link_and_bad_flags() {
         let (code, _, err) = stats(dir, &[]);
         assert_eq!(code, 1);
         assert!(err.contains("a link, not a real folder"), "{err}");
+
+        // A log that is a link is not followed either.
+        std::fs::remove_file(&run).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(elsewhere.join("log.jsonl"), "").unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("log.jsonl"), run.join("log.jsonl")).unwrap();
+        let (code, out, _) = stats(dir, &["--json"]);
+        assert_eq!(code, 1);
+        let reply: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(reply["refusal"]["code"], "stats-unreadable", "{reply}");
+        assert!(out.contains("log.jsonl"), "{out}");
     }
 }
 
