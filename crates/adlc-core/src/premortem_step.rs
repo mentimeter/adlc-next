@@ -409,6 +409,11 @@ pub(crate) fn list(dir: &Path) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// True when the run accepted at least one premortem item.
+pub(crate) fn has_items(dir: &Path) -> bool {
+    !list(dir).is_empty()
+}
+
 /// The items as one numbered sentence for an instruction, after `lead`.
 /// `None` when the run has none.
 pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
