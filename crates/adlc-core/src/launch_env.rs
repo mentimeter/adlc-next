@@ -348,10 +348,9 @@ pub fn adapter_paths(
 }
 
 /// Denies a tool call that names a write to an adapter file, below an adapter folder, or to
-/// a folder that holds one, with or without an open run. An agent could otherwise replace
-/// the hook script, the plugin or the core binary that it runs, or the config that loads it.
-/// A shell line whose write target the guard cannot resolve, such as `$DEST`, is denied too.
-/// `home` is the folder that `~` and `$HOME` name in a shell line.
+/// a folder that holds one, for a session that an open run governs. An agent could otherwise
+/// replace the hook script, the plugin or the core binary that it runs, or the config that
+/// loads it. `home` is the folder that `~` and `$HOME` name in a shell line.
 pub(crate) fn adapter_write_denial(
     root: &Path,
     home: Option<&Path>,
@@ -373,16 +372,14 @@ pub(crate) fn adapter_write_denial(
         )
         .flatten()
         .collect::<Vec<_>>();
-    if writes.contains(&ProtectedWrite::Named) {
-        return Some(Decision::Deny {
+    // A write the scan cannot place, such as one to `$DEST`, passes: the guard is not a trust
+    // boundary, and refusing every unread target blocked ordinary work (#1588).
+    writes
+        .contains(&ProtectedWrite::Named)
+        .then(|| Decision::Deny {
             reason: "Agents must not write the adlc-next adapter files or the harness config that loads them. They hold the hook script, the plugin and the core binary that guard the session.".into(),
             next: "Leave the files as they are. Ask the person to run adlc-next enable or adlc-next doctor outside the agent, or to change the config themselves.".into(),
-        });
-    }
-    writes.contains(&ProtectedWrite::Unproven).then(|| Decision::Deny {
-        reason: "The guard cannot prove that this command leaves the adlc-next adapter files and the harness config that loads them alone, so it did not run the command.".into(),
-        next: "Write each target as a literal path and run the command again. Do not retry it in another form to reach those files. To change them, ask the person to run adlc-next enable or adlc-next doctor outside the agent.".into(),
-    })
+        })
 }
 
 /// The transcript that the session-start hook of `session` recorded. `Err` says why there is

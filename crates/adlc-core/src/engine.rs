@@ -155,6 +155,19 @@ fn unrelated_existing_work() -> Refusal {
     )
 }
 
+/// Whether a command holds the `settings set` verb, in any quoting or wrapper. Only such a
+/// command can change a setting by its name; a search that names a key is data.
+fn runs_settings_set(command: &str) -> bool {
+    let words: Vec<String> = command
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    words
+        .windows(2)
+        .any(|pair| pair[0] == "settings" && pair[1] == "set")
+}
+
 fn holds_explicit_run(repo: &Repo, session: &str, obj: &Map<String, Value>) -> bool {
     obj.get("run")
         .and_then(Value::as_str)
@@ -706,48 +719,21 @@ impl Engine {
             reply["ok"] = json!(true);
             return Ok(reply);
         }
-        match crate::settings::configured_path()
-            .and_then(|path| std::path::absolute(path).ok())
-            .and_then(|path| adlc_paths::decide::protected_file_write(&repo.top, &path, tool, args))
+        // The guard keeps a run's records, not the person's machine (#1588). A session that no
+        // open run governs may change the person's settings and config files, as they ask.
+        let governed = runs.may_govern();
+        if governed
+            && crate::settings::configured_path()
+                .and_then(|path| std::path::absolute(path).ok())
+                .and_then(|path| {
+                    adlc_paths::decide::protected_file_write(&repo.top, &path, tool, args)
+                })
+                == Some(adlc_paths::decide::ProtectedWrite::Named)
         {
-            Some(adlc_paths::decide::ProtectedWrite::Named) => {
-                return Ok(
-                    json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action with kind `setting`, or ask the owner to change it in a terminal."}),
-                );
-            }
-            Some(adlc_paths::decide::ProtectedWrite::Unproven) => {
-                return Ok(
-                    json!({"ok":true,"decision":"deny","reason":"The guard cannot prove that this command leaves the personal settings file alone, so it did not run the command.","next":"Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action with kind `setting`."}),
-                );
-            }
-            None => {}
-        }
-        let project = std::env::var_os("CLAUDE_PROJECT_DIR").map(std::path::PathBuf::from);
-        let projects: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
-            .chain(project.as_deref().filter(|dir| dir.is_absolute()))
-            .collect();
-        let claude_files =
-            crate::launch_env::claude_config_files(|name| std::env::var(name).ok(), &projects);
-        if let Some(denial) =
-            crate::launch_env::claude_config_write_denial(&repo.top, &claude_files, tool, args)
-        {
-            let mut reply = denial.to_json();
-            reply["ok"] = json!(true);
-            return Ok(reply);
-        }
-        let (adapter_files, adapter_folders) =
-            crate::launch_env::adapter_paths(|name| std::env::var(name).ok(), &projects);
-        if let Some(denial) = crate::launch_env::adapter_write_denial(
-            &repo.top,
-            adlc_paths::decide::home_folder().as_deref(),
-            &adapter_files,
-            &adapter_folders,
-            tool,
-            args,
-        ) {
-            let mut reply = denial.to_json();
-            reply["ok"] = json!(true);
-            return Ok(reply);
+            // A write the scan cannot place, such as one to `$DEST`, passes.
+            return Ok(
+                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action with kind `setting`, or ask the owner to change it in a terminal."}),
+            );
         }
         let main_tree = repo
             .common_dir
@@ -758,10 +744,33 @@ impl Engine {
         let roots: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
             .chain(main_tree)
             .collect();
-        if let Some(denial) = crate::core_update::tool_denial(tool, args, &roots, harness) {
-            let mut reply = denial.to_json();
-            reply["ok"] = json!(true);
-            return Ok(reply);
+        if governed {
+            let project = std::env::var_os("CLAUDE_PROJECT_DIR").map(std::path::PathBuf::from);
+            let projects: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
+                .chain(project.as_deref().filter(|dir| dir.is_absolute()))
+                .collect();
+            let claude_files =
+                crate::launch_env::claude_config_files(|name| std::env::var(name).ok(), &projects);
+            let (adapter_files, adapter_folders) =
+                crate::launch_env::adapter_paths(|name| std::env::var(name).ok(), &projects);
+            if let Some(denial) =
+                crate::launch_env::claude_config_write_denial(&repo.top, &claude_files, tool, args)
+                    .or_else(|| {
+                        crate::launch_env::adapter_write_denial(
+                            &repo.top,
+                            adlc_paths::decide::home_folder().as_deref(),
+                            &adapter_files,
+                            &adapter_folders,
+                            tool,
+                            args,
+                        )
+                    })
+                    .or_else(|| crate::core_update::tool_denial(tool, args, &roots, harness))
+            {
+                let mut reply = denial.to_json();
+                reply["ok"] = json!(true);
+                return Ok(reply);
+            }
         }
         let setting = match crate::settings::literal_command(tool, args, &roots) {
             Some(crate::settings::LiteralCommand::List) => {
@@ -787,7 +796,8 @@ impl Engine {
                         .iter()
                         .all(|command| adlc_paths::shell::names_setting_only_as_data(command))
             });
-        let guarded_setting = if !planning_session_read
+        let guarded_setting = if governed
+            && !planning_session_read
             && !setting_is_data
             && (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 || !adlc_paths::tools::known_tool(tool))
@@ -816,10 +826,12 @@ impl Engine {
             .into_iter()
             .find(|(key, spelling, _, _)| {
                 setting.as_ref().map_or_else(
+                    // A key named only as data, such as in a search, is not a change (#1588).
                     || {
-                        commands
-                            .iter()
-                            .any(|command| adlc_paths::shell::mentions_setting(command, spelling))
+                        commands.iter().any(|command| {
+                            runs_settings_set(command)
+                                && adlc_paths::shell::mentions_setting(command, spelling)
+                        })
                     },
                     |(setting, _)| setting == key,
                 )
@@ -836,7 +848,8 @@ impl Engine {
                 |(key, value)| crate::settings::terminal_set_command(key, value),
             )
         };
-        let mut reply = if (setting.is_some() || guarded_setting.is_some())
+        let mut reply = if governed
+            && (setting.is_some() || guarded_setting.is_some())
             && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
         {
             let command = terminal_command();

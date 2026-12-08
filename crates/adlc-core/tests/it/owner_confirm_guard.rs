@@ -83,61 +83,71 @@ fn acting_cli_variables_are_denied_in_a_broad_step() {
 }
 
 #[test]
-fn guarded_setting_names_are_allowed_only_in_proven_reads() {
+fn a_guarded_setting_name_refuses_only_in_a_settings_change() {
     let mut model = Model::new("owner-confirm-guard").with_personal_settings();
     assert_eq!(
         model.one(Call::send_with("start", json!({"request":"Add a note"})))["ok"],
         true
     );
     let settings = model.repo.join(".git/personal/settings.json");
-    let cases = [
-        ("git diff | grep planReview.team".to_string(), "allow"),
-        (
-            "gh issue list --search approval.express".to_string(),
-            "allow",
-        ),
-        (
-            "gh issue list --search approval.express --web".to_string(),
-            "deny",
-        ),
+    let decide = |model: &mut Model, command: &str| {
+        model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":"bash","args":{"command":command}}),
+        ))
+    };
+    // A key named as data does not change the decision: the open step decides the command
+    // as it decides the same command with another word there (#1588).
+    for command in [
+        "git diff | grep planReview.team",
+        "gh issue list --search approval.express",
+        "gh issue list --search approval.express --web",
+        "eval 'echo approval.express'",
+        "sh -c 'echo approval.express'",
+        "xargs echo approval.express",
+        "env echo approval.express",
+        "grep approval.express $F",
+        "git grep -Oecho approval.express",
+        "git diff --stat | grep planReview.team",
+        "git diff --ext-diff | grep planReview.team",
+        "git -c diff.external=other diff | grep planReview.team",
+        "git diff --output=out | grep planReview.team",
+    ] {
+        let named = decide(&mut model, command);
+        let plain = command
+            .replace("approval.express", "some.word")
+            .replace("planReview.team", "some.word");
+        let other = decide(&mut model, &plain);
+        assert_eq!(
+            named["decision"], other["decision"],
+            "{command}: {named} / {other}"
+        );
+        assert_eq!(
+            named["reason"], other["reason"],
+            "{command}: {named} / {other}"
+        );
+    }
+    // A real settings change, or a write to the settings file, keeps its refusal in a run.
+    for (command, reason) in [
         (
             "gh issue list --search approval.express && adlc-next settings set approval.express true"
                 .to_string(),
-            "deny",
+            "Only the owner can",
+        ),
+        (
+            "echo $(adlc-next settings set approval.express true)".to_string(),
+            "Only the owner can",
         ),
         (
             format!("echo approval.express > {}", settings.display()),
-            "deny",
+            "Agents must not write the personal settings file",
         ),
-        ("eval 'echo approval.express'".to_string(), "deny"),
-        ("sh -c 'echo approval.express'".to_string(), "deny"),
-        ("xargs echo approval.express".to_string(), "deny"),
-        ("env echo approval.express".to_string(), "deny"),
-        (
-            "echo $(adlc-next settings set approval.express true)".to_string(),
-            "deny",
-        ),
-        ("grep approval.express $F".to_string(), "deny"),
-        ("git grep -Oecho approval.express".to_string(), "deny"),
-        ("git diff --stat | grep planReview.team".to_string(), "deny"),
-        (
-            "git diff --ext-diff | grep planReview.team".to_string(),
-            "deny",
-        ),
-        (
-            "git -c diff.external=other diff | grep planReview.team".to_string(),
-            "deny",
-        ),
-        (
-            "git diff --output=out | grep planReview.team".to_string(),
-            "deny",
-        ),
-    ];
-    for (command, expected) in cases {
-        let reply = model.one(Call::send_with(
-            "tool-before",
-            json!({"tool":"bash","args":{"command":command}}),
-        ));
-        assert_eq!(reply["decision"], expected, "{command}: {reply}");
+    ] {
+        let reply = decide(&mut model, &command);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert!(
+            reply["reason"].as_str().unwrap().starts_with(reason),
+            "{command}: {reply}"
+        );
     }
 }

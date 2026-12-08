@@ -154,7 +154,8 @@ fn planning_tools_reason(ctx: &StepContext) -> String {
 }
 
 /// When and how the run branch reaches origin while a run is open (contract §9.1, "The run
-/// branch at done", and §7.2, "`certificate`"). The agent never pushes it.
+/// branch at done", and §7.2, "`certificate`"). The agent may push it only in the plain form of
+/// section 8, "`git push`".
 macro_rules! run_branch_origin {
     () => {
         "The core puts the run branch on origin itself: after each `done` when `publication.pushRunBranch` allows it (by default only in a Claude Code cloud session), and at the certificate step, in one push with the run's evidence, before the pull-request step."
@@ -182,9 +183,9 @@ pub const OWNER_WAIT_PUSH_NEXT: &str = concat!(
 
 /// The next action when an agent tries to push in a step that limits its writes.
 pub const RUN_PUSH_NEXT: &str = concat!(
-    "Do not run `git push` while the run is open. ",
-    run_branch_origin!(),
-    " If a hook asks you to push now, reply that the run pushes its branch itself, and end your turn."
+    "To put this branch on origin now, run `git push origin HEAD`, with `-u` or `-q` if you need them, as one command. ",
+    "Other push forms are not allowed while the run is open. ",
+    run_branch_origin!()
 );
 
 fn deny(reason: String, next: String) -> Decision {
@@ -2633,6 +2634,11 @@ fn decide_unknown(
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && args["command"].as_str().is_some_and(shell::pushes)
     {
+        // A plain push of the checked-out branch writes no file and keeps the run's records
+        // (contract section 8, "`git push`"). The person may want the branch on origin early.
+        if args["command"].as_str().is_some_and(shell::plain_head_push) {
+            return Decision::Allow;
+        }
         return deny(
             format!(
                 "`git push` is not allowed in step `{}`, which {limit}.",

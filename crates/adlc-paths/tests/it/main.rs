@@ -38,6 +38,7 @@ mod rereview_scans;
 mod resolve;
 mod restored;
 mod review_scans;
+mod run_branch_push;
 mod runners;
 mod separate_repository_settings_scan;
 mod shell;

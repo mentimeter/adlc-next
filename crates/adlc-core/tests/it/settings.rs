@@ -697,7 +697,7 @@ fn missing_file_uses_defaults() {
 }
 
 #[test]
-fn agents_can_only_strengthen_approval_settings() {
+fn agents_in_a_run_can_only_strengthen_approval_settings() {
     let exe = std::env::current_exe().unwrap();
     let exe = exe.display();
     for open in [false, true] {
@@ -723,6 +723,8 @@ fn agents_can_only_strengthen_approval_settings() {
             let reply = engine.handle(&json!({
                 "op":"tool-before","session":"cli","tool":"bash","args":{"command":shell},
             }));
+            // No run governs the session, so the person's chat may set it (#1588).
+            let allowed = allowed || !open;
             assert_eq!(
                 reply["decision"],
                 if allowed { "allow" } else { "deny" },
@@ -741,6 +743,10 @@ fn agents_can_only_strengthen_approval_settings() {
             let reply = engine.handle(&json!({
                 "op":"tool-before","session":"cli","tool":"bash","args":{"command":shell},
             }));
+            if !open {
+                assert_eq!(reply["decision"], "allow", "{reply}");
+                continue;
+            }
             assert_eq!(reply["decision"], "deny", "{reply}");
             assert!(
                 reply["next"]
@@ -776,6 +782,8 @@ fn approval_settings_guard_checks_shell_words() {
             let reply = engine.handle(&json!({
                 "op":"tool-before","session":"cli","tool":"bash","args":{"command":command},
             }));
+            // No run governs the session, so the person's chat may set it (#1588).
+            let decision = if open { decision } else { "allow" };
             assert_eq!(reply["decision"], decision, "{command}: {reply}");
         }
         let command = format!(
@@ -785,12 +793,16 @@ fn approval_settings_guard_checks_shell_words() {
         let reply = engine.handle(&json!({
             "op":"tool-before","session":"cli","tool":"bash","args":{"command":command},
         }));
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert_eq!(
+            reply["decision"],
+            if open { "deny" } else { "allow" },
+            "{command}: {reply}"
+        );
     }
 }
 
 #[test]
-fn agents_cannot_write_the_personal_settings_file() {
+fn agents_in_a_run_cannot_write_the_personal_settings_file() {
     use support::model::{Call, Model};
 
     let mut model = Model::new("guard-personal-settings").with_personal_settings();
@@ -830,6 +842,11 @@ fn agents_cannot_write_the_personal_settings_file() {
                 "tool-before",
                 json!({"tool":tool,"args":args}),
             ));
+            if !open {
+                // No run governs the session, so the person's chat may change the file (#1588).
+                assert_eq!(reply["decision"], "allow", "{tool}: {reply}");
+                continue;
+            }
             assert_eq!(reply["decision"], "deny", "{tool}: {reply}");
             assert!(
                 reply["reason"]

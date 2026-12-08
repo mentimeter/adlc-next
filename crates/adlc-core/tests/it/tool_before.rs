@@ -270,7 +270,7 @@ fn a_finished_run_no_longer_guards_its_tree() {
 }
 
 #[test]
-fn session_search_does_not_exempt_other_steps_or_sessions() {
+fn a_session_search_that_names_a_setting_is_not_a_settings_change() {
     let mut model = Model::new("session-search-settings-scope");
     let args = json!({"code":r#"return await tools.openchamber({"action":"session.list","parameters":{"query":"approval.express"}})"#});
     for start in [false, true] {
@@ -285,7 +285,17 @@ fn session_search_does_not_exempt_other_steps_or_sessions() {
                     "session":session, "parentSession":parent, "tool":"execute", "args":args
                 }),
             ));
-            assert_eq!(reply["decision"], "deny", "{session}: {reply}");
+            if !start {
+                // No run governs the session (#1588).
+                assert_eq!(reply["decision"], "allow", "{session}: {reply}");
+            }
+            // A key named as search data never gets a settings refusal; the open step decides.
+            let reason = reply["reason"].as_str().unwrap_or_default();
+            assert!(
+                !reason.starts_with("Only the owner can")
+                    && !reason.starts_with("Child sessions cannot change"),
+                "{session}: {reply}"
+            );
         }
     }
 }
@@ -419,34 +429,74 @@ fn shell_before(model: &mut Model, command: &str, workdir: &std::path::Path) -> 
 const SETTINGS_DIRECT_REASON: &str = "Agents must not write the personal settings file directly.";
 const SETTINGS_DIRECT_NEXT: &str =
     "Use the `confirm` action with kind `setting`, or ask the owner to change it in a terminal.";
-const SETTINGS_UNPROVEN_REASON: &str = "The guard cannot prove that this command leaves the personal settings file alone, so it did not run the command.";
-const SETTINGS_UNPROVEN_NEXT: &str = "Do not retry it in another form to get past the guard. Ask the owner to run it in a terminal. To change a setting, use the `confirm` action with kind `setting`.";
+fn start_run(model: &mut Model) {
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    assert_eq!(started["ok"], true, "{started}");
+}
+
+/// Whether a reply is a refusal of the personal-settings guard.
+fn settings_refusal(reply: &Value) -> bool {
+    reply["reason"]
+        .as_str()
+        .is_some_and(|reason| reason.contains("personal settings file"))
+}
 
 #[test]
-fn an_unproven_command_is_refused_without_claiming_a_settings_write() {
+fn an_unproven_command_passes_the_settings_guard() {
     let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-unproven");
     let work = support::scratch_repo("tool-before-settings-unproven-work");
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let clone_and_checkout = format!(
         "git clone --quiet --local example-source isolated-copy && git -C isolated-copy checkout --quiet --detach {sha}"
     );
-    // The second case has a folder the guard cannot read, so not every unproven cause is a clone or a Git checkout.
-    for command in [
+    let commands = [
         clone_and_checkout.as_str(),
         "git -C \"$COPY\" rm unrelated.txt",
-    ] {
+        "L=logs; mkdir -p $L/x && echo hi > $L/x/out.log",
+    ];
+    // The scan still cannot place these writes, but that alone no longer refuses them (#1588).
+    for command in &commands[..2] {
         let args = json!({ "command": command, "workdir": work.to_str().unwrap() });
         assert!(
             adlc_paths::decide::writes_protected_file(&model.repo, &settings, "bash", &args),
             "the scan answer must stay yes: {command}"
         );
+    }
+    for command in commands {
         let reply = shell_before(&mut model, command, &work);
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-        assert_eq!(
-            reply["reason"], SETTINGS_UNPROVEN_REASON,
-            "{command}: {reply}"
-        );
-        assert_eq!(reply["next"], SETTINGS_UNPROVEN_NEXT, "{command}: {reply}");
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+    start_run(&mut model);
+    for command in commands {
+        let reply = shell_before(&mut model, command, &work);
+        assert!(!settings_refusal(&reply), "{command}: {reply}");
+    }
+}
+
+#[test]
+fn a_session_outside_a_run_may_rewrite_tracked_harness_config() {
+    let mut model = Model::new("tool-before-outside-run-config");
+    let repo = model.repo.clone();
+    for (path, text) in [
+        (".claude/settings.json", "{}\n"),
+        (".opencode/opencode.json", "{}\n"),
+        (".opencode/plugins/guard.ts", "export default {}\n"),
+    ] {
+        let file = repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    // A branch switch or stash can rewrite tracked config. No run governs the session, so the
+    // guard leaves the person's chat alone (#1588).
+    for command in [
+        "git switch -c topic",
+        "git stash push",
+        "git checkout -b other",
+        "echo '{}' > .claude/settings.json",
+        "echo x > .opencode/plugins/guard.ts",
+    ] {
+        let reply = shell_before(&mut model, command, &repo);
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
 }
 
@@ -470,36 +520,54 @@ fn a_git_writer_in_a_plain_scratch_repository_passes_the_settings_guard() {
         .parent()
         .unwrap();
     let command = format!("git -C '{}' checkout master", home.display());
+    // No run governs the session, so the person's chat may do it (#1588).
+    let reply = shell_before(&mut model, &command, &work);
+    assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    start_run(&mut model);
     let reply = shell_before(&mut model, &command, &work);
     assert_eq!(reply["decision"], "deny", "{command}: {reply}");
     assert_eq!(
         reply["reason"], SETTINGS_DIRECT_REASON,
         "{command}: {reply}"
     );
-    // A filter in the repository config could run a program, so the guard cannot prove the checkout.
+    // A filter in the repository config could run a program. The guard cannot place the
+    // checkout's writes, and that alone is not a settings refusal.
     let config = work.join(".git/config");
     let mut text = std::fs::read_to_string(&config).unwrap();
     text.push_str("[filter \"x\"]\n\tsmudge = some-program\n");
     std::fs::write(&config, text).unwrap();
     let reply = shell_before(&mut model, "git -C . checkout --quiet -b other", &work);
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    assert_eq!(reply["reason"], SETTINGS_UNPROVEN_REASON, "{reply}");
+    assert!(!settings_refusal(&reply), "{reply}");
 }
 
 #[test]
-fn a_direct_settings_write_keeps_its_refusal() {
+fn a_direct_settings_write_keeps_its_refusal_inside_a_run() {
     let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-direct");
     let work = support::scratch_repo("tool-before-settings-direct-work");
     let path = settings.display();
-    for command in [
+    let commands = [
         format!("echo x > '{path}'"),
         format!("cp seed '{path}'"),
         format!(
             "git -C '{}' rm settings.json",
             settings.parent().unwrap().display()
         ),
-    ] {
-        let reply = shell_before(&mut model, &command, &work);
+    ];
+    let write = json!({
+        "session": "s-1",
+        "tool": "write",
+        "args": { "filePath": settings.to_str().unwrap(), "content": "{}" },
+    });
+    // No run governs the session, so the person's chat may change their own file (#1588).
+    for command in &commands {
+        let reply = shell_before(&mut model, command, &work);
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+    let reply = model.one(Call::send_with("tool-before", write.clone()));
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    start_run(&mut model);
+    for command in &commands {
+        let reply = shell_before(&mut model, command, &work);
         assert_eq!(reply["decision"], "deny", "{command}: {reply}");
         assert_eq!(
             reply["reason"], SETTINGS_DIRECT_REASON,
@@ -507,14 +575,7 @@ fn a_direct_settings_write_keeps_its_refusal() {
         );
         assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{command}: {reply}");
     }
-    let reply = model.one(Call::send_with(
-        "tool-before",
-        json!({
-            "session": "s-1",
-            "tool": "write",
-            "args": { "filePath": settings.to_str().unwrap(), "content": "{}" },
-        }),
-    ));
+    let reply = model.one(Call::send_with("tool-before", write));
     assert_eq!(reply["reason"], SETTINGS_DIRECT_REASON, "{reply}");
     assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{reply}");
 }
@@ -523,6 +584,7 @@ fn a_direct_settings_write_keeps_its_refusal() {
 fn an_unproven_part_never_hides_a_direct_settings_write() {
     let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-combined");
     let work = support::scratch_repo("tool-before-settings-combined-work");
+    start_run(&mut model);
     let path = settings.display();
     let sha = "0123456789abcdef0123456789abcdef01234567";
     let unproven = format!(

@@ -99,7 +99,7 @@ repository's `.mcp.json`, which a cloud session always loads:
 
 1. In a terminal in the repository, run `adlc-next enable --only claude-code --project`. It adds the `adlc-next`
    entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root, and keeps the other
-   servers. The guard denies an agent write to this file, so a person runs the command.
+   servers. While a run is open, the guard denies an agent write to this file, so a person runs the command.
 2. Commit `.mcp.json`, and start a new session.
 3. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-mcp` says `ok`.
 
@@ -140,8 +140,9 @@ In `questions` and `plan-approval`, the run waits for the owner. In these steps:
   [resuming the run's subagent](../../docs/contract.md#resuming-the-runs-subagent).
 - The agent can load a deferred tool with `ToolSearch` and read queued messages with `ReadNotifications`. See
   [harness read tools](../../docs/contract.md#harness-read-tools).
-- The agent does not push. The guard denies `git push` and says that pushing waits until a later step. The core
-  pushes the run branch itself when the owner needs it. In a cloud session, it also pushes the run branch after each
+- The agent may push the checked-out branch with `git push origin HEAD`, for example when you want it on origin as
+  the run builds. The guard denies every other push form during a run. The core pushes the run branch itself when the
+  owner needs it. In a cloud session, it also pushes the run branch after each
   `done`, so commits survive when the container is reclaimed. See
   [the run branch at done](../../docs/contract.md#the-run-branch-at-done).
 - A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the
@@ -355,8 +356,8 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
 - An agent command that starts `adlc-next mcp` itself is denied.
 - The server starts only with `ADLC_NEXT_HARNESS=claude-code`, which the server entry sets. Each call needs the
   session-start record of its session, or of the parent session for a subagent.
-- The agent cannot write Claude Code's settings files, `.claude.json` or a project `.mcp.json`, with or without a run.
-  Change them yourself, then restart Claude Code.
+- While a run governs the session, the agent cannot write Claude Code's settings files, `.claude.json` or a project
+  `.mcp.json`. Outside a run, it may change them when you ask. Restart Claude Code after a change.
 
 Without the tool, the agent runs the same verbs in the shell. The core treats a plain `adlc-next <verb>` command, with
 plain or single-quoted words only, as the agent's tool call. Other shell forms stay under the shell guard.

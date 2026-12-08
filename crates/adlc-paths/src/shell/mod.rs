@@ -2738,6 +2738,45 @@ pub(crate) fn pushes(command: &str) -> bool {
     runs_git(command, &["push"])
 }
 
+/// Whether the line is one plain push of the checked-out branch to the branch of the same
+/// name on origin: `git push [-u | --set-upstream | -q | --quiet]... origin HEAD`. The form
+/// cannot force, delete or name another ref (contract section 8, "`git push`").
+pub(crate) fn plain_head_push(command: &str) -> bool {
+    if command.contains(['$', '`', '<', '>', '\0', '\r', '\n']) {
+        return false;
+    }
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    let [cmd] = commands.as_slice() else {
+        return false;
+    };
+    if !cmd.redirects.is_empty()
+        || cmd
+            .words
+            .iter()
+            .any(|word| word.assignment || word.literal().is_err())
+    {
+        return false;
+    }
+    let Some((first, rest)) = cmd.words.split_first() else {
+        return false;
+    };
+    if program_name(first) != Ok("git") {
+        return false;
+    }
+    let words: Vec<&str> = rest.iter().map(|word| word.text.as_str()).collect();
+    let Some((&"push", rest)) = words.split_first() else {
+        return false;
+    };
+    let (options, operands): (Vec<&str>, Vec<&str>) =
+        rest.iter().partition(|word| word.starts_with('-'));
+    options
+        .iter()
+        .all(|option| matches!(*option, "-u" | "--set-upstream" | "-q" | "--quiet"))
+        && operands == ["origin", "HEAD"]
+}
+
 /// Whether a command on the line runs one of the Git subcommands `subcommands`.
 fn runs_git(command: &str, subcommands: &[&str]) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {

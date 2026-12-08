@@ -1372,16 +1372,15 @@ fn turn_ended_keeps_old_behaviour_when_away_is_off_or_irrelevant() {
 }
 
 #[test]
-fn an_agent_cannot_enable_away_without_an_open_run() {
+fn an_agent_outside_a_run_may_set_away_answers_when_asked() {
     let (_repo, engine) = engine();
     let exe = std::env::current_exe().unwrap();
-    for (command, args) in [
-        (
-            format!("'{}' settings set owner.away 10m", exe.display()),
-            "'10m'",
-        ),
-        ("adlc-next settings set owner.away 10m".into(), "<value>"),
-        ("env adlc-next settings set owner.away 5m".into(), "<value>"),
+    // No run governs the session, so the person's chat does what they ask (#1588). The
+    // approval request still marks every away answer `by: away`.
+    for command in [
+        format!("'{}' settings set owner.away 10m", exe.display()),
+        "adlc-next settings set owner.away 10m".into(),
+        "env adlc-next settings set owner.away 5m".into(),
     ] {
         let reply = ask(
             &engine,
@@ -1389,14 +1388,7 @@ fn an_agent_cannot_enable_away_without_an_open_run() {
             "tool-before",
             json!({"tool":"bash","args":{"command":command}}),
         );
-        assert_eq!(reply["decision"], "deny", "{reply}");
-        assert!(reply["next"].as_str().unwrap().contains("terminal"));
-        assert_eq!(
-            reply["next"],
-            format!(
-                "Ask the owner with the `confirm` action and kind `setting`, or to run `adlc-next settings set owner.away {args}` in their terminal. An agent may only set owner.away to off."
-            )
-        );
+        assert_eq!(reply["decision"], "allow", "{reply}");
     }
     let reply = ask(
         &engine,
@@ -1404,7 +1396,7 @@ fn an_agent_cannot_enable_away_without_an_open_run() {
         "tool-before",
         json!({"tool":"execute","args":{"code":format!("shell({{command: {:?}}})", format!("'{}' settings set owner.away 10m", exe.display()))}}),
     );
-    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert_eq!(reply["decision"], "allow", "{reply}");
 }
 
 #[test]
@@ -1457,26 +1449,33 @@ fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes()
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
     }
-    for (key, expected) in [
-        ("worktree.mode new", "allow"),
-        ("pullRequest.hold true", "allow"),
-        ("owner.away 5m", "deny"),
-        ("owner.away '5 minutes'", "deny"),
-        ("owner.away off", "allow"),
+    // A session outside the run, and its child, may change any setting (#1588).
+    for key in [
+        "worktree.mode new",
+        "pullRequest.hold true",
+        "owner.away 5m",
+        "owner.away '5 minutes'",
+        "owner.away off",
     ] {
         let command = format!("'{exe}' settings set {key}");
-        let reply = ask(
-            &e,
-            "unbound",
-            "tool-before",
-            json!({"tool":"bash", "args":{"command":command}}),
-        );
-        assert_eq!(reply["decision"], expected, "{reply}");
+        for (session, parent) in [("unbound", None), ("unbound-child", Some("unbound"))] {
+            let reply = ask(
+                &e,
+                session,
+                "tool-before",
+                json!({"parentSession":parent, "tool":"bash", "args":{"command":command}}),
+            );
+            assert_eq!(reply["decision"], "allow", "{session}: {reply}");
+        }
+    }
+    // A child of the run's session cannot change a setting.
+    for key in ["worktree.mode new", "owner.away off"] {
+        let command = format!("'{exe}' settings set {key}");
         let reply = ask(
             &e,
             "child",
             "tool-before",
-            json!({"parentSession":"unbound", "tool":"bash", "args":{"command":command}}),
+            json!({"parentSession":"s-1", "tool":"bash", "args":{"command":command}}),
         );
         assert_eq!(reply["decision"], "deny", "{reply}");
         assert_eq!(
@@ -1553,7 +1552,7 @@ fn settings_guard_and_cli_share_every_value_and_label() {
                         &e,
                         "child-matcher",
                         "tool-before",
-                        json!({"parentSession":"no-run", "tool":"shell", "args":{"command":command}}),
+                        json!({"parentSession":"s-1", "tool":"shell", "args":{"command":command}}),
                     );
                     assert_eq!(reply["decision"], "deny", "{command}: {reply}");
                     assert!(

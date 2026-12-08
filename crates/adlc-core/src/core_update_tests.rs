@@ -493,12 +493,22 @@ fn an_npm_install_keeps_its_refusal() {
     );
 }
 
+impl Fixture {
+    /// Starts a run held by `session`, so the guard governs that session's calls.
+    fn start_run(&self, session: &str) {
+        let started = self
+            .engine()
+            .handle(&json!({"op":"start","session":session,"request":"Add a note"}));
+        assert_eq!(started["ok"], true, "{started}");
+    }
+}
+
 #[test]
-fn agent_shell_calls_cannot_update_the_core_without_a_run() {
+fn agent_shell_calls_update_the_core_only_outside_a_run() {
     let Some(f) = fixture("core-update-guard") else {
         return;
     };
-    for command in [
+    let commands = [
         "adlc-next update".to_owned(),
         "adlc-next update v0.2.0".to_owned(),
         "sh -c 'adlc-next update main'".to_owned(),
@@ -506,17 +516,24 @@ fn agent_shell_calls_cannot_update_the_core_without_a_run() {
         format!("mv /tmp/other {}", f.exe.display()),
         format!("echo x > {}", f.exe.display()),
         "npm install -g @mentimeter/adlc-next".to_owned(),
-    ] {
+    ];
+    // No run governs the session, so the person's chat does what they ask (#1588).
+    for command in commands
+        .iter()
+        .map(String::as_str)
+        .chain(["adlc-next update --help", "adlc-next help update"])
+    {
         let reply = f.tool("owner", "bash", json!({"command":command}));
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
+    }
+    f.start_run("run");
+    for command in &commands {
+        let reply = f.tool("run", "bash", json!({"command":command}));
         assert_eq!(reply["decision"], "deny", "{command}: {reply}");
         assert!(
             reply["next"].as_str().unwrap().contains("update-core"),
             "{command}: {reply}"
         );
-    }
-    for command in ["adlc-next update --help", "adlc-next help update"] {
-        let reply = f.tool("owner", "bash", json!({"command":command}));
-        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
 }
 
@@ -840,6 +857,8 @@ fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refus
     );
     let reply = f.tool("owner", "bash", json!({"command": allowed}));
     assert_eq!(reply["decision"], "allow", "{allowed}: {reply}");
+    // The refusals below hold for a session that a run governs (#1588).
+    f.start_run("run");
     for (command, part) in [
         (
             format!("{folder}/node --version; cp x {}", f.exe.display()),
@@ -853,7 +872,7 @@ fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refus
             format!("It names `{folder}/` with the writing program `cp`."),
         ),
     ] {
-        let reply = f.tool("owner", "bash", json!({"command": command}));
+        let reply = f.tool("run", "bash", json!({"command": command}));
         assert_eq!(reply["decision"], "deny", "{command}: {reply}");
         assert_eq!(
             reply["reason"],
@@ -874,7 +893,7 @@ fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refus
         "env CARGO_HOME=/tmp cargo install --path crates/adlc-core --force",
         "sh -c 'cargo install adlc-core'",
     ] {
-        let reply = f.tool("owner", "bash", json!({"command": command}));
+        let reply = f.tool("run", "bash", json!({"command": command}));
         assert_eq!(reply["decision"], "deny", "{command}: {reply}");
         assert!(
             reply["reason"]
