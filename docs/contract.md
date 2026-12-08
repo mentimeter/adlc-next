@@ -6470,23 +6470,28 @@ The guard reads the unquoted shell words of a `settings set` command. Bare binar
 chained commands keep the usual guard. The same check covers shell wrappers and command-like arguments of unmapped
 tools.
 
+The guard keeps a run's records, not the person's machine. A session that no open run governs (§8) may change any
+personal setting and write the personal settings file, as the person asks. The rules below hold for a session that
+an open run governs, and for every session while a run's state does not load.
+
 When the agent may change a setting:
 
 | Setting | Rule for the agent |
 |---|---|
-| `worktree.mode` | Allowed with or without an open run. |
-| `pullRequest.hold`, `owner.away off`, text settings | Allowed only with no open run in the session or an ancestor. |
-| `settings set owner.away` | Denied for any value but `off`, with or without an open run. |
-| `settings set approval.express` | Denied for any value but `false`, with or without an open run. |
-| `settings set planReview.team` | Denied for any value but `true`, with or without an open run. |
+| `worktree.mode` | Allowed. |
+| `pullRequest.hold`, `owner.away off`, text settings | Denied. |
+| `settings set owner.away` | Denied for any value but `off`. |
+| `settings set approval.express` | Denied for any value but `false`. |
+| `settings set planReview.team` | Denied for any value but `true`. |
 
 More rules:
 
-- A session with a parent cannot change any personal setting. This holds when no run is open too.
-- The guard denies agent writes to the resolved personal settings file, with or without an open run. It reads the
-  home folder in a shell line as for [the adapter files](#the-adapter-files), and it denies an unproven write too.
-- At `questions` and `plan-approval`, a recognized read-only session call (§8) can name a setting in its search data.
-  That is not a settings change. The call still passes all other checks.
+- A session with a parent cannot change any personal setting.
+- The guard denies a named agent write to the resolved personal settings file. It reads the home folder in a shell
+  line as for [the adapter files](#the-adapter-files). A write whose target the guard cannot place, such as one to
+  `$DEST`, is left to the open step.
+- A setting name counts only in a command that holds the `settings set` verb. A search or another read that names a
+  key is data, so the open step decides it as it decides the same command with another word.
 - Settings that weaken a check belong to the owner, like `owner.away`. Their denials name the `confirm` action and
   the owner's terminal command.
 - Other denials name `confirm`, the terminal command, or retrying without an open run.
@@ -13232,9 +13237,10 @@ pin. A later change refuses again, and a decision covers only the offer that it 
 
 #### Claude Code's config files
 
-With or without an open run, the guard denies a tool call that names a write to a file that sets Claude Code's hooks,
-MCP servers or launch environment. An agent could otherwise rewire the hooks or the `adlc-next` MCP server. The files
-are:
+For a session that an open run governs, the guard denies a tool call that names a write to a file that sets Claude
+Code's hooks, MCP servers or launch environment. An agent could otherwise rewire the hooks or the `adlc-next` MCP
+server during the run. A session that no open run governs may change these files, as the person asks: the guard keeps
+a run's records, not the person's machine. The files are:
 
 - each settings file that doctor reads: the user's `settings.json`, the project's `.claude/settings.json` and
   `.claude/settings.local.json`, and the managed settings file;
@@ -13254,9 +13260,10 @@ The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude
 
 #### The adapter files
 
-With or without an open run, and under both harnesses, the guard also denies a tool call that names a write to the
-installed adapter files or to the OpenCode config that loads them. An agent could otherwise replace the hook script,
-the plugin or the core binary that it runs. The guard reads a write as above. The protected paths are:
+For a session that an open run governs, and under both harnesses, the guard also denies a tool call that names a
+write to the installed adapter files or to the OpenCode config that loads them. An agent could otherwise replace the
+hook script, the plugin or the core binary that it runs. A session that no open run governs may change them. The guard
+reads a write as above. The protected paths are:
 
 | Kind | Paths |
 |---|---|
@@ -13277,13 +13284,13 @@ The guard reads the home folder in a shell line as the shell does:
 - On Windows, the guard writes the home folder as a shell does, without a `\\?\` prefix and with `/`, such as
   `C:/Users/x`. It compares each path in both forms, so `\\?\C:\x` and `C:\x` name the same file.
 - A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.
-- A write target with an unresolved expansion is unproven. Examples are `$DEST`, `${DEST:-x}` and `~user`. The guard
-  denies an unproven write, and the denial says "The guard cannot prove that this command leaves the adlc-next adapter
-  files and the harness config that loads them alone".
+- A write target with an unresolved expansion, such as `$DEST`, `${DEST:-x}` or `~user`, is unproven. The guard does
+  not deny an unproven write: it is not a trust boundary, and refusing every unread target blocked ordinary work. The
+  open step still decides the call.
 - A read with an expansion, or an expansion outside the write targets, stays allowed.
 
 The `claude-code.config-write-adapter-files` and `claude-code.config-write-adapter-home-spellings`
-[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
+[vectors](../conformance/vectors/adapter/claude-code.jsonl), and their `-in-run` forms, pin this rule.
 
 #### Stopping a run and the dashboard
 
@@ -13304,8 +13311,9 @@ The run list only reads, so agent tool calls can run `adlc-next runs` with liter
 #### Updating the core
 
 Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2), in
-their terminal, or with a signed remote decision from another machine (§7.2, "Remote decisions"). So the core denies agent tool calls that update it. This holds with or without an open run, for
-shell calls and for command-like arguments of unmapped tools.
+their terminal, or with a signed remote decision from another machine (§7.2, "Remote decisions"). So the core denies agent tool calls that update it in a session that an open run governs, for
+shell calls and for command-like arguments of unmapped tools. A session that no open run governs may update the core,
+as the person asks.
 
 The core denies these forms:
 
@@ -13968,16 +13976,20 @@ The `tool-before.git-switch-*` and `tool-before.git-stash-*` vectors pin these r
 
 #### `git push`
 
-The agent never pushes the run branch. The core puts it on origin after each `done` (§9.1, "The run branch at done")
-and at `certificate` (§7.2).
+The core puts the run branch on origin after each `done` (§9.1, "The run branch at done") and at `certificate`
+(§7.2). The agent may also push the checked-out branch earlier, for example when the person wants it on origin as the
+run builds. A plain push writes no file and keeps the run's records.
 
-- A narrow step, or a step with frozen files, denies `git push` in any form. The reason says "`git push` is not
-  allowed in step", and names the step's write limit.
-- The next action says when and how the run branch reaches origin: after each `done` when
-  `publication.pushRunBranch` allows it, and at the certificate step, before `pull-request`.
-- The next action asks the agent to end its turn when a hook asks for a push.
+- A narrow step, or a step with frozen files, allows exactly one push form, as one command with literal words:
+  `git push origin HEAD`, with any of `-u`, `--set-upstream`, `-q` and `--quiet`. It cannot force, delete or name
+  another ref.
+- Such a step denies every other form of `git push`. The reason says "`git push` is not allowed in step", and names
+  the step's write limit.
+- The next action names the allowed form and says when and how the core puts the run branch on origin: after each
+  `done` when `publication.pushRunBranch` allows it, and at the certificate step, before `pull-request`.
+- A push that names `refs/adlc/` is denied in every step (see "The signing check").
 - In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
-- The `tool-before.*-git-push-names-run-branch` vectors pin this rule.
+- The `tool-before.*-git-push-names-run-branch` and `tool-before.*-plain-head-push-allowed` vectors pin this rule.
 
 #### Planning steps
 
@@ -15466,8 +15478,8 @@ remote, run the agent where origin accepts `refs/adlc/*` or `refs/heads/adlc/*`.
 
 #### The run branch at done
 
-The agent never pushes (§8). So the core pushes the run branch after `done`, and the commits survive when a cloud
-container is reclaimed.
+The agent pushes only in the plain form of §8, "`git push`". So the core pushes the run branch after `done`, and the
+commits survive when a cloud container is reclaimed.
 
 - **When.** After each `done` reply of an open run, whatever its result: a pass, a refusal or a wait. Eval runs do
   not push. Other verbs and the turn end do not push.

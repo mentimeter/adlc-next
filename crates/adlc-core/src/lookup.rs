@@ -187,6 +187,12 @@ impl<'a> StoreLookup<'a> {
         self.runs.as_deref().unwrap_or_default()
     }
 
+    /// Whether an open run may govern this session: it is in a run's session tree, or a run
+    /// does not load, so the core cannot tell whom that run covers.
+    pub(crate) fn may_govern(&self) -> bool {
+        !matches!(&self.runs, Ok(runs) if runs.is_empty())
+    }
+
     /// A fresh single-run lookup for callers inspecting one run's current phase.
     pub fn step_of(&self, session: &str) -> Option<StepContext> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
