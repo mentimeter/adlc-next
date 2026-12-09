@@ -310,7 +310,7 @@ fn test_first_check(
             // A later escalation can still have work left for build. If the
             // base is red, the ordinary failure at HEAD can prove that work.
             Err(mut error) if advanced && error.cause == Some("base-proof-base-red") => {
-                match test_first_at_head(ctx, &at_head) {
+                match test_first_at_head(ctx, &at_head, &tests) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
                         error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into();
@@ -321,7 +321,7 @@ fn test_first_check(
             }
             result => result.map(Some),
         },
-        None => test_first_at_head(ctx, &at_head).map(|()| None),
+        None => test_first_at_head(ctx, &at_head, &tests).map(|()| None),
     };
     if !freeze::drift(ctx.top, &frozen).is_empty() {
         return Err(PackError::new(
@@ -451,11 +451,20 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
 }
 
 /// The selected commands count as one: the first command that fails is the proof.
-fn test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<(), PackError> {
-    removing_check_outputs(ctx, || run_test_first_at_head(ctx, selected))
+fn test_first_at_head(
+    ctx: &Ctx,
+    selected: &config::SelectedTest,
+    tests: &[String],
+) -> Result<(), PackError> {
+    let run = setup::RunTests::read(ctx.top, tests);
+    removing_check_outputs(ctx, || run_test_first_at_head(ctx, selected, &run))
 }
 
-fn run_test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<(), PackError> {
+fn run_test_first_at_head(
+    ctx: &Ctx,
+    selected: &config::SelectedTest,
+    run: &setup::RunTests,
+) -> Result<(), PackError> {
     for (index, command) in selected.commands().into_iter().enumerate() {
         let id = command_id("test", index);
         let limits = limits(ctx, "test-first", &id)?;
@@ -463,7 +472,12 @@ fn run_test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<
             .map_err(|error| setup::program(error, None, "Test command", false))?;
         setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
         setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
-        setup::tests_timed_out(&ran, &limits, &format!("The test command `{command}`"))?;
+        setup::tests_timed_out(
+            &ran,
+            &limits,
+            &format!("The test command `{command}`"),
+            Some(run),
+        )?;
         match ran.exit {
             Exit::Code(0) => {}
             Exit::Code(_) => return Ok(()),

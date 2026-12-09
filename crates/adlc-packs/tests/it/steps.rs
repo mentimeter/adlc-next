@@ -817,6 +817,41 @@ fn test_timeout_vectors_pass() {
         if found != expected {
             failures.push(format!("{}: found {found:?}", case.at()));
         }
+        let Some(expect) = case.value.get("expect").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let texts = |field: &str| -> Vec<String> {
+            case.value
+                .get(field)
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .map(|text| text.as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let refusal =
+            adlc_packs::test_first_timeout_refusal(&output.join("\n"), &texts("runTests"));
+        let cause = refusal
+            .as_ref()
+            .map_or("pass", |error| error.cause.unwrap_or("none"));
+        if cause != expect {
+            failures.push(format!("{}: judged {cause}", case.at()));
+            continue;
+        }
+        let Some(refusal) = refusal else { continue };
+        for (field, text, wanted) in [
+            ("messageIncludes", &refusal.message, true),
+            ("nextIncludes", &refusal.next, true),
+            ("nextExcludes", &refusal.next, false),
+        ] {
+            for part in texts(field) {
+                if text.contains(&part) != wanted {
+                    failures.push(format!("{}: {field} {part:?} in {text:?}", case.at()));
+                }
+            }
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -852,6 +887,42 @@ fn test_first_refuses_tests_that_timed_out_without_freezing() {
         "echo 'test slow has been running for over 60 seconds'\necho 'test slow ... ok'\necho 'test missing ... FAILED'\nexit 101",
     );
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    // Only the run's tests are proof (rows: name, script, refusal message or pass).
+    for (name, script, refusal) in [
+        (
+            "unrelated-timeout-fast-run-test",
+            "echo 'test existing_work::carries_evidence has been running for over 60 seconds'\necho 'test new::waits_for_serve ... FAILED'\necho 'test existing_work::carries_evidence ... FAILED'\nexit 101",
+            None,
+        ),
+        (
+            "unrelated-timeout-only",
+            "echo 'test new::waits_for_serve ... ok'\necho 'test existing_work::carries_evidence has been running for over 60 seconds'\necho 'test existing_work::carries_evidence ... FAILED'\nexit 101",
+            Some(
+                "`existing_work::carries_evidence`. The environment, such as a loaded machine, is the likely cause.",
+            ),
+        ),
+    ] {
+        let s = Scenario::new(name, true, "./check");
+        std::fs::write(
+            s.top.join("tests/new.rs"),
+            "#[test]\nfn waits_for_serve() {\n    panic!(\"no answer\");\n}\n",
+        )
+        .unwrap();
+        s.script(script);
+        match (steps::test_first(&s.ctx()), refusal) {
+            (Verdict::Pass, None) => {}
+            (Verdict::NotReady { message, next }, Some(text)) => {
+                assert!(message.contains(text), "{name}: {message}");
+                // The builder cannot change a test outside the run.
+                assert!(
+                    next.contains("Do not change the named tests") && !next.contains("fail fast"),
+                    "{name}: {next}"
+                );
+                assert!(!s.state.join("frozen.json").exists(), "{name}");
+            }
+            (verdict, _) => panic!("{name}: {verdict:?}"),
+        }
+    }
 }
 
 #[test]

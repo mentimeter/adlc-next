@@ -1544,8 +1544,36 @@ pub const SPECS: &[Spec] = &[
             req("output", Ty::StrList),
             // The failed tests that count as timed out, in output order.
             req("timedOut", Ty::StrList),
+            // The function names in the run's changed test files. With them the case
+            // also pins the `test-first` judgment of the output.
+            opt("runTests", Ty::StrList),
+            // The `test-first` judgment: proof, or the cause of the refusal.
+            opt(
+                "expect",
+                Ty::OneOf(&["pass", "test-timed-out", "environment-timed-out"]),
+            ),
+            // Text that the refusal message and next action include, or do not include.
+            opt("messageIncludes", Ty::StrList),
+            opt("nextIncludes", Ty::StrList),
+            opt("nextExcludes", Ty::StrList),
         ],
-        check: |_| Ok(()),
+        check: |v| {
+            let judged = v.get("runTests").is_some();
+            let refusal = matches!(
+                v["expect"].as_str(),
+                Some("test-timed-out" | "environment-timed-out")
+            );
+            let texts = ["messageIncludes", "nextIncludes", "nextExcludes"]
+                .iter()
+                .any(|field| v.get(field).is_some());
+            if judged != v.get("expect").is_some() {
+                Err("runTests and expect go together".into())
+            } else if texts && !refusal {
+                Err("refusal text needs an expect that refuses".into())
+            } else {
+                Ok(())
+            }
+        },
     },
     Spec {
         file: "test-first/test-data.jsonl",
