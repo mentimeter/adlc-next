@@ -4,11 +4,73 @@ use crate::engine::{Engine, ReplyBudget};
 use crate::refusal::Refusal;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// How often serve checks that the process that started it still runs.
+const PARENT_CHECK: Duration = Duration::from_secs(1);
+
+/// The process that started serve, watched from a thread. When that process ends, serve
+/// stops even if another process keeps its input open (contract §8, "The serve verb").
+pub struct ParentWatch {
+    /// Held while serve handles a request, so a request in progress finishes first.
+    busy: Mutex<()>,
+    /// Set when the parent is gone.
+    gone: AtomicBool,
+}
+
+impl ParentWatch {
+    /// Starts the watch thread. Returns `None` when there is no parent to watch: on a
+    /// platform without parent ids, or when the parent already ended before the start.
+    pub fn start() -> Option<&'static ParentWatch> {
+        #[cfg(unix)]
+        {
+            static WATCH: std::sync::OnceLock<ParentWatch> = std::sync::OnceLock::new();
+            let parent = std::os::unix::process::parent_id();
+            // Parent id 1 is init: the parent ended already, or serve was never a child.
+            if parent == 1 {
+                return None;
+            }
+            let watch = WATCH.get_or_init(|| ParentWatch {
+                busy: Mutex::new(()),
+                gone: AtomicBool::new(false),
+            });
+            std::thread::Builder::new()
+                .name("serve-parent-watch".into())
+                .spawn(move || {
+                    // An ended parent hands its children to another process, so the id changes.
+                    while std::os::unix::process::parent_id() == parent {
+                        std::thread::sleep(PARENT_CHECK);
+                    }
+                    watch.gone.store(true, Ordering::SeqCst);
+                    let _idle = watch.busy.lock().unwrap_or_else(|e| e.into_inner());
+                    std::process::exit(0);
+                })
+                .ok()?;
+            Some(watch)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+}
 
 /// Reads requests until the end of `input` and writes each reply, with the
 /// request's `id`, to `out`. A line that is not JSON gets a refusal with a
 /// null `id`, and serving goes on. Blank lines are skipped.
-pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
+pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write) -> io::Result<()> {
+    serve_watched(engine, input, out, None)
+}
+
+/// [`serve`], which also stops after the reply in progress when `watch` finds the parent gone.
+pub fn serve_watched(
+    engine: &Engine,
+    mut input: impl BufRead,
+    mut out: impl Write,
+    watch: Option<&ParentWatch>,
+) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -19,6 +81,7 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
         if text.trim().is_empty() {
             continue;
         }
+        let busy = watch.map(|watch| watch.busy.lock().unwrap_or_else(|e| e.into_inner()));
         let reply = match serde_json::from_str::<Value>(&text) {
             Ok(request) => {
                 let id = request.get("id").cloned().unwrap_or(Value::Null);
@@ -81,6 +144,10 @@ pub fn serve(engine: &Engine, mut input: impl BufRead, mut out: impl Write) -> i
         // Compact JSON has no raw newline, so a reply is always one line.
         writeln!(out, "{reply}")?;
         out.flush()?;
+        drop(busy);
+        if watch.is_some_and(|watch| watch.gone.load(Ordering::SeqCst)) {
+            return Ok(());
+        }
     }
 }
 
