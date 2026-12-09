@@ -98,7 +98,7 @@ pub fn serve_watched(
                     }
                 });
                 written?;
-                let asks = ["approvalPrompt", "approvalPage", "confirmPrompt", "confirmPage"]
+                let asks = ["approvalPrompt", "openSpec", "confirmPrompt", "confirmPage"]
                     .iter()
                     .any(|field| reply.get(*field).is_some());
                 if asks && native_question_reply(engine, &request, &reply) {
@@ -106,7 +106,7 @@ pub fn serve_watched(
                     // serve. A reader of this reply may be the agent, so it gets no nonce and
                     // no prompt that needs one (contract §8, "The serve verb").
                     if let Some(object) = reply.as_object_mut() {
-                        for field in ["approvalPrompt", "approvalPage", "confirmPrompt", "confirmPage"] {
+                        for field in ["approvalPrompt", "openSpec", "confirmPrompt", "confirmPage"] {
                             object.remove(field);
                         }
                     }

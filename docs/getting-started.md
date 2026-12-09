@@ -238,17 +238,18 @@ While the run works:
 
 Some changes need your approval, for example sensitive code, changes to CI or agent instructions, and unclear
 requests.
-For these, OpenCode shows an approval prompt with the plan. Claude Code has no such prompt: approve in a terminal
-with `adlc-next approve`.
+For these, the agent shows the plan once in the chat. Under OpenCode, the full `spec.md` also opens in your editor,
+and a one-line prompt asks `Approve the plan above?`. Claude Code has no such prompt: approve in a terminal with
+`adlc-next approve`.
 
-1. Read the plan. You approve all of `spec.md` above the `---` line:
+1. Read the plan in the chat. You approve all of `spec.md` above the `---` line:
    - **Intent**: why the change is needed.
    - **Done when**: how you will know it is done.
    - **Behavior choices**: the choices you can see, if any.
    - **Out of scope**: what the run does not change.
    - **Known gaps**, **Changed tests** and **Outside states**, when the plan has them.
-2. Pick **Approve** or tell the agent in chat that you approve. The core signs the plan with your git key.
-   Pick **Change** or ask for edits in chat to change the plan.
+2. Pick **Approve** in the prompt, or reply `approve` in chat. The core signs the plan with your git key.
+   Pick **Change** or ask for edits in chat to change the plan. After a change, the chat shows only what changed.
 
 You can also approve in a terminal. The command shows the plan and asks you to type `approve`:
 

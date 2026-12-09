@@ -82,7 +82,7 @@ test("a slow confirmation waits for the core instead of inviting a retry", async
   }
 });
 
-test("forwards OpenChamber answers that arrive as chat messages, with the answered message", async t => {
+test("does not forward OpenChamber page answers that arrive as chat messages: no page approves a plan", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-inbox-forward-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const entry = join(dir, "index.mjs");
@@ -96,38 +96,52 @@ test("forwards OpenChamber answers that arrive as chat messages, with the answer
     return child;
   });
   syncBuiltinESMExports();
-  // Shapes copied from captured OpenChamber messages, with synthetic text.
-  const message = { type: "assistant", id: "msg-form", content: [{ type: "text", text: "Synthetic plan.\n\n```openui-lang\nroot = Stack([plan])\n```" }] };
-  const fake = fakeContext(dir, { messages: [{ type: "assistant", id: "msg-other", content: [] }, message] });
+  const fake = fakeContext(dir);
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
+    // Shapes copied from captured OpenChamber messages, with synthetic text.
     const inline = { type: "synthetic", payload: { text: "The user answered the UI block in your previous reply:\n- Approve", metadata: { openchamberUiBlockAnswer: { messageId: "msg-form", block: "block-1", answer: { picks: [{ button: "Approve" }], values: {}, skipped: [] } } } }, delivery: "steer" };
-    const [shown] = await fake.drive({ kind: "inbox", item: inline, expectPrompt: true });
-    assert.equal(shown.kind, "synthetic");
-    assert.equal(shown.sessionID, "s-1");
-    assert.equal(shown.resume, false);
-    const forwarded = JSON.parse(shown.text);
-    assert.deepEqual(forwarded.inbox, inline);
-    assert.deepEqual(forwarded.message, message);
-    assert.equal(forwarded.session, "s-1");
-    assert.ok(Array.isArray(forwarded.nonces));
-    const later = { type: "synthetic", payload: { text: "<openchamber-page-answer call=\"call-1\" outcome=\"answered\">\n{\"title\":\"Plan approval\",\"page\":\"root = Stack([])\",\"summary\":\"Approve\",\"data\":{\"button\":\"Approve\",\"values\":{}}}\n</openchamber-page-answer>", metadata: { source: "openchamber-page-answer", callId: "call-1", title: "Plan approval", outcome: "answered" } }, delivery: "steer" };
-    const [laterShown] = await fake.drive({ kind: "inbox", item: later, expectPrompt: true });
-    const laterForwarded = JSON.parse(laterShown.text);
-    assert.deepEqual(laterForwarded.inbox, later);
-    assert.equal(laterForwarded.message, undefined);
-    const before = calls.filter(args => args[0] === "approve").length;
-    // A plain synthetic message, such as the adapter's own nudge, is not an answer.
-    assert.deepEqual(await fake.drive({ kind: "inbox", item: { type: "synthetic", payload: { text: "Call next." }, delivery: "steer" } }), []);
+    const later = { type: "synthetic", payload: { text: "<openchamber-page-answer call=\"call-1\" outcome=\"answered\">\n{}\n</openchamber-page-answer>", metadata: { source: "openchamber-page-answer", callId: "call-1", title: "Plan approval", outcome: "answered" } }, delivery: "steer" };
+    for (const item of [inline, later]) assert.deepEqual(await fake.drive({ kind: "inbox", item }), []);
     await new Promise(resolve => setTimeout(resolve, 100));
-    assert.equal(calls.filter(args => args[0] === "approve").length, before);
+    assert.equal(calls.filter(args => args[0] === "approve").length, 0);
   } finally {
     fake.stop();
     await cleanup?.();
     await Promise.all(closed);
     mock.mock.restore();
     syncBuiltinESMExports();
+  }
+});
+
+test("opens the spec once per approval request, only where a person sees it", async () => {
+  const { specOpener } = await import(new URL("../undo.mjs", import.meta.url));
+  const child = () => ({ on() {}, unref() {} });
+  const missing = () => ({ on(event, handler) { if (event === "error") queueMicrotask(handler); }, unref() {} });
+  const context = (tools = [], options = {}) => ({ options, tool: { list: async () => tools.map(id => ({ id })) } });
+  // (row, context, env, platform, spawned commands)
+  for (const [row, ctx, env, platform, expected] of [
+    ["first opener found", context(), {}, "linux", ["cursor"]],
+    ["falls back to the system opener", context(), {}, "linux", ["cursor", "code", "xdg-open"], true],
+    ["macOS opener", context(), {}, "darwin", ["cursor", "code", "open"], true],
+    ["under CI", context(), { CI: "true" }, "linux", []],
+    ["over SSH", context(), { SSH_CONNECTION: "1 2 3 4" }, "linux", []],
+    ["OpenChamber opens it with file.open", context(["openchamber"]), {}, "linux", []],
+    ["turned off", context([], { openSpec: false }), {}, "linux", []],
+  ].map(([row, ctx, env, platform, expected, fail]) => [row, ctx, env, platform, { expected, fail }])) {
+    const spawned = [];
+    const open = specOpener(ctx, env, platform, (command, args) => {
+      spawned.push(command);
+      assert.deepEqual(args, ["/repo/.adlc/changes/T-x/spec.md"], row);
+      return expected.fail ? missing() : child();
+    });
+    await open("/repo/.adlc/changes/T-x/spec.md", "approval-a");
+    // The same request again opens nothing; a relative path never opens.
+    await open("/repo/.adlc/changes/T-x/spec.md", "approval-a");
+    await open("spec.md", "approval-b");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(spawned, expected.expected, row);
   }
 });
 

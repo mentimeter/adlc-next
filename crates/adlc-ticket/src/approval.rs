@@ -145,6 +145,10 @@ pub struct Change {
 /// Ends every approval request, so the owner knows what the approval leaves out.
 pub const APPENDIX_NOTE: &str = "The Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it.";
 
+/// Ends the approval reply text: the parts of the covered plan that the reply leaves out.
+/// The full spec, which the reply links, holds them.
+pub const NOT_SHOWN_NOTE: &str = "Not shown here: Appendix, Tests.";
+
 pub fn change_id(now: &Covered) -> String {
     format!("change-{}", &now.hash()[7..19])
 }
@@ -201,7 +205,7 @@ pub fn active_planner_change(state_dir: &Path, answers: &[(&str, &str)]) -> Opti
 pub enum Origin {
     /// The owner's `adlc-next approve` in a terminal.
     Terminal,
-    /// The owner's click on the chat approval page or prompt.
+    /// The owner's click on the chat approval prompt.
     Chat,
     /// The owner's own words in the chat approval prompt, read by the judge.
     ChatTyped,
@@ -545,6 +549,35 @@ impl Covered {
         text.push_str(APPENDIX_NOTE);
         text
     }
+    /// The covered plan as the approval reply text shows it, once: each covered section
+    /// that holds anything and the decision answers, without the `Tests` section and
+    /// without ids. [`NOT_SHOWN_NOTE`] ends it.
+    pub fn reply_text(&self) -> String {
+        let now = self.normalized();
+        let mut blocks = Vec::new();
+        let existing = now.existing_work_text();
+        if !existing.is_empty() {
+            blocks.push(existing);
+        }
+        for (name, body) in now.sections() {
+            if !body.trim().is_empty() {
+                blocks.push(format!("## {name}\n{}", body.trim()));
+            }
+        }
+        if !now.decisions.is_empty() {
+            let answers: Vec<_> = now
+                .decisions
+                .iter()
+                .map(|(_, answer)| format!("- {answer}"))
+                .collect();
+            blocks.push(format!("## Decisions\n{}", answers.join("\n")));
+        }
+        if !now.retractions.is_empty() {
+            blocks.push(format!("## {RETRACTED}\n{}", now.retractions_text()));
+        }
+        blocks.push(NOT_SHOWN_NOTE.into());
+        blocks.join("\n\n")
+    }
     /// The approval digest under the current schema, [`SCHEMA`].
     pub fn hash(&self) -> String {
         self.digest(SCHEMA)
@@ -881,8 +914,8 @@ pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::
     // A request saved before the covered text changed shape cannot be read.
     // Then show the full text: the owner reads more, never less.
     let text = match previous.map(|previous| request(state_dir, previous)) {
-        Some(Ok(before)) => format!("{}\n{APPENDIX_NOTE}", diff(&before, &now)),
-        _ => now.text(),
+        Some(Ok(before)) => format!("{}\n{NOT_SHOWN_NOTE}", diff(&before, &now)),
+        _ => now.reply_text(),
     };
     let path = request_path(state_dir, &id).expect("hash ids are safe filenames");
     std::fs::create_dir_all(path.parent().unwrap())?;
@@ -900,8 +933,5 @@ pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::
         Err(e) => return Err(e),
     }
     current(state_dir, &id, "ask")?;
-    Ok(State::Ask {
-        id,
-        text: format!("Approve this plan, or choose change.\n\n{text}"),
-    })
+    Ok(State::Ask { id, text })
 }

@@ -7,12 +7,14 @@
 
 use serde_json::Value;
 
-/// Session actions that only read.
+/// Session actions that only read. `file.open` shows a file to the person, such as the
+/// spec that the plan approval links (contract section 7.2, "Packet field: `openSpec`").
 pub const READ_ONLY_ACTIONS: &[&str] = &[
     "session.list",
     "session.status",
     "session.messages",
     "projects.list",
+    "file.open",
 ];
 
 /// A recognized session call or catalog lookup.

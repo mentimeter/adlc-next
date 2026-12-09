@@ -3,8 +3,8 @@
 use super::{
     DISPATCH_DESCRIPTION, DISPATCH_DISCOVERY_BUDGET, EVAL_ANSWERED, EVAL_APPROVED, Engine,
     HANDOVER_PREFIX, NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED, POLICY_APPROVED,
-    QUESTION_SURFACE, adapter, approval_page, approval_prompt, approval_text, now_millis,
-    question_page, question_prompt, team_rules_line,
+    QUESTION_SURFACE, adapter, approval_prompt, approval_text, now_millis, question_page,
+    question_prompt, team_rules_line,
 };
 use crate::git::Repo;
 use crate::refusal::Refusal;
@@ -797,18 +797,25 @@ impl Engine {
                 "Tell the owner: {} Then follow this instruction: {}",
                 refusal.message, refusal.next
             ));
-        } else if st.capabilities.get("approvalPage") == Some(&true) {
-            match approval_page(st, repo, step.as_str()) {
-                Ok(Some(page)) => packet["approvalPage"] = page,
-                Ok(None) => {}
-                // A page that cannot be shown falls back to the question form.
-                Err(refusal) => match approval_prompt(st, repo, step.as_str()) {
-                    Some(prompt) => packet["approvalPrompt"] = prompt,
-                    None => return Err(refusal),
-                },
-            }
         } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
-            packet["approvalPrompt"] = prompt;
+            // Every signing check that does not need the owner runs first, so a plan that
+            // would fail signing gets no prompt (contract §7.1, "Checks before the prompt").
+            match crate::approve::preflight(repo, st) {
+                Ok(()) => {
+                    packet["approvalPrompt"] = prompt;
+                    // The reply text leaves out the Appendix and the tests, so the spec opens
+                    // for the owner, best effort (contract §7.2, "Packet field: `openSpec`").
+                    packet["openSpec"] = json!({
+                        "path": crate::approve::spec_path(repo, &st.run).to_string_lossy()
+                    });
+                }
+                Err(refusal) => {
+                    packet["instruction"] = json!(format!(
+                        "Do not ask the owner to approve yet: the core could not sign this plan. Tell the owner: {} Then follow this instruction: {}",
+                        refusal.message, refusal.next
+                    ));
+                }
+            }
         }
         // Under Claude Code, where the trusted base allows a relayed chat approval, the chat
         // route leads the instruction and the remote commands follow as a fallback (contract
@@ -821,7 +828,6 @@ impl Engine {
         if step == "plan-approval"
             && !st.eval
             && st.status == RunStatus::Open
-            && packet.get("approvalPage").is_none()
             && packet.get("approvalPrompt").is_none()
             && !crate::remote_decision::chat_approval(st)
             && st.questions.iter().any(|q| q.id.starts_with("approval-"))
@@ -881,7 +887,7 @@ impl Engine {
         {
             // The approval was signed outside the agent, for example in the terminal. No form
             // is left to show, so name the one action that moves on (contract §7.2, "Packet
-            // field: `approvalPage`").
+            // field: `approvalPrompt`").
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!(
                 "The owner's plan approval is signed and recorded. Call done to move on. Do not ask the owner again and do not show an approval request. {instruction}"
@@ -894,7 +900,6 @@ impl Engine {
         let attended = crate::native_question::holder_attended(&repo.common_dir, st);
         let step_name = step.as_str().unwrap_or_default();
         let approval_slot = step == "plan-approval"
-            && packet.get("approvalPage").is_none()
             && packet.get("approvalPrompt").is_none()
             && !packet["planReview"]["state"]
                 .as_str()

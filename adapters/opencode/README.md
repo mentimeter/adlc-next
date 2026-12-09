@@ -39,8 +39,9 @@ The agent talks to the core through the `adlc_next` tool. The tool forwards `sta
 - **At the end of each turn**, the plugin tells the core. The core can send a nudge to keep the run moving.
 - **For model dispatch**, the plugin reports the session's provider. The core returns the exact model and agent names
   to use.
-- **At plan approval**, the plugin shows the core's approval prompt. It forwards the answer to
-  `adlc-next approve --chat`. The core decides what the answer means.
+- **At plan approval**, the agent writes the core's plan text once, and the plugin opens the spec. The agent then
+  asks the core's one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the
+  nonces that the core issued before that prompt opened. The core decides what the answer means.
 - **For session titles**, the plugin sets the title that the core supplies. If you rename a session after the first
   30 seconds, the plugin keeps your title.
 
@@ -80,6 +81,7 @@ Run doctor again after you move the binary.
 | Option | What it does |
 |---|---|
 | `modelProvider` | The provider id to report when the session's model has none. |
+| `openSpec` | Opens the spec when the plan approval asks for it. With OpenChamber's own tool, the agent opens it with `file.open`. Otherwise the plugin runs the system opener: `cursor`, `code`, then `open`, `explorer.exe` or `xdg-open`. It never runs under CI or over SSH. The default is on. Set `false` to never open it. |
 | `judgeDispatch` | Lets the signal judge run as a subagent at `start` and `done` when no provider key is set. The plugin forwards the agent's `judgeReplies`. The default is on. Set `false` to add the signals that need a judgment without asking. See [contract §5](../../docs/contract.md#the-judge-through-the-harness). |
 
 ## Known limitation

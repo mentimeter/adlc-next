@@ -146,12 +146,12 @@ pub fn open(repo: &Repo, st: &RunState) -> Option<(Covered, String)> {
         .then_some((covered, id))
 }
 
-/// The prompt's one entry for `covered` with `code`. The text is the chat approval
-/// question's text, so the person reads the same plan, then the plan's short digest and
-/// the code.
+/// The prompt's one entry for `covered` with `code`. The person reads the plan once, in the
+/// approval reply text above the prompt. The entry names the plan's short digest and the
+/// code, which bind the prompt to the plan.
 pub fn entry(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<Value> {
-    // The plan text must still render, so the prompt holds only for the current notices.
-    crate::approve::required_question_body(covered, repo, st).ok()?;
+    // The notices must still render, so the prompt holds only for the current notices.
+    crate::approve::prompt_notices(repo, st).ok()?;
     Some(json!({
         "question": QUESTION,
         "header": HEADER,
@@ -178,19 +178,13 @@ pub fn short_digest(digest: &str) -> String {
     format!("sha256:{}…{}", &hex[..8], &hex[hex.len() - 4..])
 }
 
-/// The core's own text of the plan that the approval prompt approves, for the harness to
-/// show the person beside the prompt. The agent does not write it.
-pub fn plan_message(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<String> {
-    let body = crate::approve::required_question_body(covered, repo, st).ok()?;
-    // The plan sections are the planner's words. Control characters, such as terminal
-    // escapes, could hide or rewrite what the person reads, so they go.
-    let body: String = body
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect();
+/// What the harness shows the person beside the approval prompt. The plan is in the reply
+/// text above the prompt, once, so this names only the spec, not the plan text.
+pub fn plan_message(repo: &Repo, st: &RunState, _covered: &Covered, _code: &str) -> Option<String> {
+    crate::approve::prompt_notices(repo, st).ok()?;
     Some(format!(
-        "adlc-next: the plan that this prompt approves, as the core renders it.\n\n{body}\n\nPlan {} · code {code}.",
-        covered.hash()
+        "adlc-next: this prompt approves the plan above. Full spec: {}",
+        crate::approve::spec_path(repo, &st.run).display()
     ))
 }
 

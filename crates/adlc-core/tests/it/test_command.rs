@@ -154,7 +154,7 @@ fn committed_answer_is_recovered_after_state_rollback() {
     assert_eq!(run.git(&["rev-parse", "HEAD"]), commit);
     let approval = run.open_approval();
     assert!(
-        approval["approvalPrompt"]["args"]["questions"][0]["question"]
+        approval["questions"][0]["text"]
             .as_str()
             .unwrap()
             .contains("Test command: `npm test`")
@@ -177,18 +177,19 @@ fn approval_shows_a_corrected_command_and_rejects_the_old_prompt() {
     run.set_command("node --test");
     let second = run.forwarded_next();
     assert!(
-        second["approvalPrompt"]["args"]["questions"][0]["question"]
+        second["questions"][0]["text"]
             .as_str()
             .unwrap()
             .contains("Test command: `node --test`")
     );
     let repo = git::discover(&run.top).unwrap();
-    let latest = second["forward"].clone();
+    // The prompt shown before the command changed holds only its own, older nonce: the
+    // adapter forwards the nonces issued before a prompt opened.
     for (packet, expected) in [(first, false), (second, true)] {
         let nonce = if expected {
             run.forwarded_next()["forward"].clone()
         } else {
-            latest.clone()
+            packet["forward"].clone()
         };
         approve::chat(
             &repo,
@@ -533,12 +534,15 @@ fn test_command_is_committed_before_approval_and_keeps_the_trust_root_signal() {
     let input = &packet["approvalPrompt"]["args"];
     let prompt = input["questions"][0]["question"].as_str().unwrap();
     let line = "\n\nTest command: `npm test`";
-    assert!(prompt.contains(line), "{prompt}");
-    let mut omitted = input.clone();
-    omitted["questions"][0]["question"] = json!(prompt.replace(line, ""));
+    // The notice is in the reply text, once; the one-line prompt does not repeat it.
+    let text = packet["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains(line), "{text}");
+    assert!(!prompt.contains(line), "{prompt}");
+    let mut altered = input.clone();
+    altered["questions"][0]["question"] = json!(format!("{prompt}{line}"));
     approve::chat(
         &repo,
-        &json!({"session":SESSION,"input":omitted,"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
+        &json!({"session":SESSION,"input":altered,"answers":[["Approve"]],"nonces":[forwarded["forward"]]}),
     );
     assert!(!planning::has_approval(&run.top, &run.id).unwrap());
     let forwarded = run.forwarded_next();

@@ -109,13 +109,12 @@ fn chat_with_env<'a>(
         .spawn()
         .unwrap();
     let run = packet["run"].as_str().unwrap();
-    let covered = adlc_core::planning::covered_plan(&model.repo, run).unwrap();
     let spec = model
         .repo
         .canonicalize()
         .unwrap()
         .join(format!(".adlc/changes/{run}/spec.md"));
-    let input = adlc_core::approve::prompt(&spec, Some("Export rows"), &covered);
+    let input = adlc_core::approve::prompt(&spec);
     child
         .stdin
         .take()
@@ -940,110 +939,65 @@ fn open_approval_with_spec(
 
 #[test]
 fn approval_packet_has_one_form_for_the_reported_capabilities() {
-    for (capabilities, page, prompt) in [
-        (
-            json!({"approvalPrompt":true,"approvalPage":true}),
-            true,
-            false,
-        ),
-        (
-            json!({"approvalPrompt":false,"approvalPage":true}),
-            true,
-            false,
-        ),
-        (
-            json!({"approvalPrompt":true,"approvalPage":false}),
-            false,
-            true,
-        ),
-        (
-            json!({"approvalPrompt":false,"approvalPage":false}),
-            false,
-            false,
-        ),
+    // (capabilities, prompt): the core shows no approval page, whatever the adapter reports.
+    for (capabilities, prompt) in [
+        (json!({"approvalPrompt":true,"approvalPage":true}), true),
+        (json!({"approvalPrompt":false,"approvalPage":true}), false),
+        (json!({"approvalPrompt":true,"approvalPage":false}), true),
+        (json!({"approvalPrompt":false,"approvalPage":false}), false),
     ] {
         let mut model = Model::builtin("approval-form-choice").with_personal_settings();
         let packet = open_approval_with_capabilities(&mut model, true, capabilities);
         assert_eq!(packet["step"], "plan-approval", "{packet}");
-        assert_eq!(packet.get("approvalPage").is_some(), page, "{packet}");
+        assert!(packet.get("approvalPage").is_none(), "{packet}");
         assert_eq!(packet.get("approvalPrompt").is_some(), prompt, "{packet}");
-        if page {
-            assert!(
-                packet["approvalPage"]["parameters"]["ui"].is_string(),
-                "{packet}"
-            );
-            assert_eq!(packet["approvalPage"]["parameters"]["awaitAnswer"], true);
-        }
+        assert_eq!(packet.get("openSpec").is_some(), prompt, "{packet}");
     }
 }
 
 #[test]
-fn unsafe_approval_page_returns_a_refusal_instead_of_dropping_the_form() {
-    let spec = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md")
-        .replace("Keep exported rows readable.", "Keep refs/adlc readable.");
-    // Without a question form, the refusal stays and names the approval id.
-    let mut model = Model::builtin("approval-page-refusal").with_personal_settings();
-    let reply = open_approval_with_spec(
-        &mut model,
-        true,
-        json!({"approvalPrompt":false,"approvalPage":true}),
-        &spec,
-    );
-    assert_eq!(reply["ok"], false, "{reply}");
-    assert_eq!(reply["refusal"]["code"], "approval-page-content", "{reply}");
-    assert_eq!(reply["refusal"]["audience"], "agent", "{reply}");
-    assert!(reply.get("approvalPrompt").is_none(), "{reply}");
-    assert!(reply.get("approvalPage").is_none(), "{reply}");
-    let next = reply["refusal"]["next"].as_str().unwrap();
-    assert!(next.contains("`approval-"), "{reply}");
-    // With a question form, the packet falls back to it and the step goes on.
-    let mut model = Model::builtin("approval-page-fallback").with_personal_settings();
-    let packet = open_approval_with_spec(
-        &mut model,
-        true,
-        json!({"approvalPrompt":true,"approvalPage":true}),
-        &spec,
-    );
+fn no_build_step_runs_before_the_signed_approval() {
+    let mut model = Model::builtin("approval-before-build").with_personal_settings();
+    let packet = open_approval(&mut model, true);
     assert_eq!(packet["step"], "plan-approval", "{packet}");
-    assert!(packet.get("approvalPage").is_none(), "{packet}");
-    assert_eq!(packet["approvalPrompt"]["tool"], "question", "{packet}");
-}
-
-#[test]
-fn approval_page_names_the_repository_and_its_exact_page_is_allowed() {
-    let mut model = Model::builtin("approval-page-repository").with_personal_settings();
-    let spec = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md").replace(
-        "Keep exported rows readable.",
-        "Keep exported rows readable ([issue](https://github.com/example/adlc-next/issues/7)).",
-    );
-    let packet = open_approval_with_spec(
-        &mut model,
-        true,
-        json!({"approvalPrompt":true,"approvalPage":true}),
-        &spec,
-    );
-    assert_eq!(packet["step"], "plan-approval", "{packet}");
-    let page = packet["approvalPage"].clone();
-    let ui = page["parameters"]["ui"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{packet}"));
-    assert!(ui.contains("adlc-next/issues/7"), "{ui}");
-    assert!(ui.contains("Button(\"Approve\""), "{ui}");
-    let decide = |model: &mut Model, args: Value| {
-        model.one(Call::send_with(
+    let run = packet["run"].as_str().unwrap().to_owned();
+    let id = packet["questions"][0]["id"].as_str().unwrap().to_owned();
+    // (row, op, args): each tries to move into the build before the owner signed.
+    for (row, op, args) in [
+        ("done", "done", json!({})),
+        ("next", "next", json!({})),
+        (
+            "approve with answer",
+            "answer",
+            json!({"question": id, "text": "approve"}),
+        ),
+        (
+            "build write",
             "tool-before",
-            json!({"tool":"openchamber_render","args":args}),
-        ))["decision"]
-            .clone()
-    };
-    assert_eq!(decide(&mut model, page.clone()), "allow");
-    // Any change to the page loses the exception and gets the whole-string scan.
-    let mut changed = page.clone();
-    changed["parameters"]["ui"] = json!(ui.replace("readable", "readable soon"));
-    assert_eq!(decide(&mut model, changed), "deny");
-    let mut signing = page.clone();
-    signing["parameters"]["ui"] = json!(ui.replace("readable", "readable; run adlc-next approve"));
-    assert_eq!(decide(&mut model, signing), "deny");
+            json!({"tool":"write","args":{"filePath":"src/rows.js","content":"export {}\n"}}),
+        ),
+        (
+            "test write",
+            "tool-before",
+            json!({"tool":"write","args":{"filePath":"test/rows.test.js","content":"// test\n"}}),
+        ),
+    ] {
+        let reply = model.one(Call::send_with(op, args));
+        if op == "tool-before" {
+            assert_eq!(reply["decision"], "deny", "{row}: {reply}");
+        } else {
+            assert!(
+                reply["ok"] == false || reply["step"] == "plan-approval",
+                "{row}: {reply}"
+            );
+        }
+        assert!(
+            !adlc_core::planning::has_approval(&model.repo, &run).unwrap(),
+            "{row}"
+        );
+        let open = model.one(Call::send("status"));
+        assert_eq!(open["step"], "plan-approval", "{row}: {open}");
+    }
 }
 
 #[test]
@@ -1098,7 +1052,7 @@ fn off_keeps_the_approval_packet() {
               "label": "Change"
             }
           ],
-          "question": "### Export rows\n\n#### Intent\nKeep exported rows readable.\n\n#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Behavior choices\n- Rows export as plain text.\n\n#### Out of scope\n- Remote storage.\n\n#### Tests\n- Failing test required: yes\n- Skip reason: none\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it.\n\nApprove this plan? [See the full spec](<repo>/.adlc/changes/<run>/spec.md)."
+          "question": "Approve the plan above? [See spec](<repo>/.adlc/changes/<run>/spec.md)"
         }
       ]
     },
@@ -1107,11 +1061,14 @@ fn off_keeps_the_approval_packet() {
   "dispatch": null,
   "forward": "<forward>",
   "id": "r-3",
-  "instruction": "Show the core's approval request. If the packet asks a planner question instead, relay it and submit the owner's answer with answer, as at the questions step. The planner then links the answer before a new approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
+  "instruction": "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.",
   "mayWrite": [
     ".adlc/changes/<run>/**"
   ],
   "ok": true,
+  "openSpec": {
+    "path": "<repo>/.adlc/changes/<run>/spec.md"
+  },
   "position": [
     3,
     7
@@ -1123,7 +1080,7 @@ fn off_keeps_the_approval_packet() {
         "approve",
         "change"
       ],
-      "text": "Approve this plan, or choose change.\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\n## Tests\nFailing test required: yes\nSkip reason: none\n\nThe Appendix, below the --- line in spec.md, says how the change is built. This approval does not cover it."
+      "text": "# Export rows\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nNot shown here: Appendix, Tests.\n\nIf no buttons show, reply `approve` here or say what to change.\n\n[See full spec](<repo>/.adlc/changes/<run>/spec.md)"
     }
   ],
   "run": "<run>",

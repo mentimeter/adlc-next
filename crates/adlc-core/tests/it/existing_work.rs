@@ -383,13 +383,11 @@ fn plan_with_known_gaps_is_refused_in_a_normal_run() {
 }
 
 #[test]
-fn known_gaps_shows_in_the_chat_approval_prompt() {
+fn known_gaps_shows_in_the_chat_approval_request() {
     let mut f = Fixture::new("existing-gaps-chat", "Add CSV export for invoices");
     let (_, reply) = f.approval();
-    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
-        .as_str()
-        .unwrap();
-    assert!(prompt.contains("#### Known gaps\n- None."), "{prompt}");
+    let text = reply["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains("## Known gaps\nNone."), "{text}");
 }
 
 #[test]
@@ -674,9 +672,7 @@ fn intent_file_is_quoted_capped_and_scrubbed() {
 fn approval_prompt_shows_owner_and_intent_source() {
     let mut f = Fixture::new("existing-approval-prompt", "Add CSV export for invoices");
     let (run, reply) = f.approval();
-    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
-        .as_str()
-        .unwrap();
+    let prompt = reply["questions"][0]["text"].as_str().unwrap();
     for expected in [
         "Base:",
         "Head:",

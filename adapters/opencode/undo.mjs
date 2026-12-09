@@ -9,6 +9,8 @@ import { createInterface } from "node:readline";
 
 // An OpenChamber tool that shows a page in the chat, with or without a client prefix.
 const RENDER = /^(?:[a-z0-9_-]+_)?openchamber_render$/i;
+// OpenChamber's own action tool. Its `file.open` action opens a file for the person.
+const OPENCHAMBER = /^(?:[a-z0-9_-]+_)?openchamber$/i;
 const INSTALL = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
 // The advice after each cause of a stopped core.
 const RECOVER = " Run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before retrying done, "
@@ -54,15 +56,27 @@ export function plugin(ctx, url) {
   const chat = chatCommand(bin, opts);
   const titles = sessionTitles(ctx, abort.signal);
   const undo = undoReports(ctx, core.ask, titles);
-  const before = guard(ctx, { core, look, calls, undo, notices, cwd });
+  const guarded = guard(ctx, { core, look, calls, undo, notices, cwd });
+  // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
+  // nonce of a later reply, so an old prompt cannot pass for a newer one with the same text.
+  const asked = new Map();
+  const before = e => {
+    if (e.tool === "question") {
+      asked.set(e.id, [...nonces]);
+      if (asked.size > 64) asked.delete(asked.keys().next().value);
+    }
+    return guarded(e);
+  };
   const after = async e => {
     const dispatch = calls.get(e)?.dispatch;
     calls.finish(e);
     const { result, sessionID } = e;
     const child = e.tool === "subagent" && (result?.output?.sessionID ?? result?.metadata?.sessionID);
     if (dispatch && typeof child === "string" && child) void usage.report(child, sessionID, dispatch, []).catch(() => {});
+    const shown = asked.get(e.id) ?? [...nonces];
+    asked.delete(e.id);
     if (e.status !== "completed" || !result || (e.tool !== "question" && !RENDER.test(e.tool))) return;
-    const r = await chat({ ...result.output, ...result, session: sessionID, tool: e.tool, input: e.input, nonces: [...nonces] });
+    const r = await chat({ ...result.output, ...result, session: sessionID, tool: e.tool, input: e.input, nonces: shown });
     if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []), { type: "text", text: r.text }];
   };
   // The capabilities that start reports. approvalPage depends on the tools of the moment.
@@ -71,7 +85,7 @@ export function plugin(ctx, url) {
     commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true,
     judgeDispatch: ctx.options?.judgeDispatch !== false,
   };
-  const tool = () => agentTool(ctx, { ask: core.ask, look, calls, undo, titles, requests, nonces, capabilities });
+  const tool = () => agentTool(ctx, { ask: core.ask, look, calls, undo, titles, requests, nonces, capabilities, openSpec: specOpener(ctx) });
   const command = () => ({
     name: "adlc-next",
     description: "Start or resume a change.",
@@ -86,7 +100,7 @@ export function plugin(ctx, url) {
   const wake = turnEnded(ctx, core.ask, wakes, titles, undo);
   return {
     before, after, tool, command,
-    observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo, chat, nonces),
+    observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo),
     close: () => {
       abort.abort();
       core.stop();
@@ -390,7 +404,7 @@ function chatCommand(bin, opts) {
 
 // The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
 // request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
-function agentTool(ctx, { ask, look, calls, undo, titles, requests, nonces, capabilities }) {
+function agentTool(ctx, { ask, look, calls, undo, titles, requests, nonces, capabilities, openSpec }) {
   const text = () => ({ type: "string" });
   const execute = async ({ action, ...args }, context) => {
     const { sessionID } = context;
@@ -412,6 +426,7 @@ function agentTool(ctx, { ask, look, calls, undo, titles, requests, nonces, capa
           nonces.push(r.forward);
           if (nonces.length > 64) nonces.shift();
         }
+        if (typeof r.openSpec?.path === "string") void openSpec(r.openSpec.path, r.questions?.[0]?.id).catch(() => {});
         if ((action === "start" || resume) && r.ok === true) {
           startedRun = r.run;
           undo.started(sessionID, resume ? { startMessage: true } : captured, r.run);
@@ -500,30 +515,41 @@ function turnEnded(ctx, ask, wakes, titles, undo) {
 }
 
 // Forward OpenCode's revert evidence. The core decides whether it proves an undo.
-// Also forward OpenChamber answers that arrive as messages; the core decides whether one answers its form.
-export function observe(ctx, signal, wake, reportTurn, undo, chat, nonces) {
+export function observe(ctx, signal, wake, reportTurn, undo) {
   void (async () => {
     for await (const event of ctx.event.subscribe({
-      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed", "session.inbox.enqueued"], signal,
+      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed"], signal,
     })) {
       if (event.type === "session.execution.succeeded") {
         await wake(event.data.sessionID, false, event.id);
         reportTurn(event.data.sessionID);
-      } else if (event.type === "session.inbox.enqueued") void answer(ctx, chat, nonces, event.data).catch(() => {});
-      else void undo.event(event).catch(() => {});
+      } else void undo.event(event).catch(() => {});
     }
   })().catch(() => {});
 }
 
-// A synthetic message with metadata may be an inline or later form answer. An inline
-// answer names the assistant message that holds the form, so send that message too.
-async function answer(ctx, chat, nonces, { sessionID, item }) {
-  const metadata = item?.payload?.metadata;
-  if (item?.type !== "synthetic" || !metadata) return;
-  const id = metadata.openchamberUiBlockAnswer?.messageId;
-  const message = id ? (await ctx.session.context({ sessionID })).find(entry => entry.id === id) : undefined;
-  const reply = await chat({ session: sessionID, inbox: item, message, nonces: [...nonces] });
-  if (reply?.text) await ctx.session.synthetic({ sessionID, text: reply.text, resume: false });
+// Opens the spec that the plan approval links, once per approval request, best effort. With
+// OpenChamber's own tool, the agent opens it with `file.open`. Otherwise the system opener runs,
+// but never under CI or over SSH, where no person sees it. A failure is ignored, never retried.
+export function specOpener(ctx, env = process.env, platform = process.platform, run = spawn) {
+  const opened = new Set();
+  return async (path, approval) => {
+    const key = `${approval ?? ""}\n${path}`;
+    if (opened.has(key) || !isAbsolute(path) || ctx.options?.openSpec === false) return;
+    opened.add(key);
+    if (env.CI || env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) return;
+    if ((await ctx.tool.list().catch(() => [])).some(t => OPENCHAMBER.test(t.id))) return;
+    const system = platform === "darwin" ? ["open"] : platform === "win32" ? ["explorer.exe"] : ["xdg-open"];
+    const openers = [["cursor"], ["code"], system];
+    const next = () => {
+      const [command] = openers.shift() ?? [];
+      if (!command) return;
+      const child = run(command, [path], { detached: true, stdio: "ignore" });
+      child.on("error", next);
+      child.unref?.();
+    };
+    next();
+  };
 }
 
 export function sessionTitles(ctx, signal) {

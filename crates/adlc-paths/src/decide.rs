@@ -943,7 +943,7 @@ fn decide_line_by_rules(
         if planning_session == Some(crate::session_tools::SessionCall::Other) {
             return deny(
                 format!(
-                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages and projects.list. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
+                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages, projects.list and file.open. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
                     ctx.step
                 ),
                 format!(

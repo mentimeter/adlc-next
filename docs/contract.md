@@ -502,7 +502,7 @@ Rules for the approval:
 
 - An edit in the Appendix or the title does not void the approval. An edit to a covered section voids it.
 - After such an edit, the next approval request shows only what changed.
-- The request ends by saying that the Appendix is not covered.
+- The request ends with `Not shown here: Appendix, Tests.`
 - A decision's `specSection` names a section above the line. So the owner reads every answer in the part they approve.
 - The approval digest does not cover the checks. The checks freeze at approval instead.
 
@@ -1768,7 +1768,7 @@ A reviewer approves by submitting an approving review of that commit. The review
 
 While no review counts, the approval question stays open, and no approval path signs. Each refuses
 `team-review-pending`. The refusal names the pull request and the option to confirm `skip-team-review` in chat. The
-packet carries `planReview` (§7.2), with neither `approvalPrompt` nor `approvalPage`.
+packet carries `planReview` (§7.2), without `approvalPrompt`.
 
 `next`, `done` and `approve` read the reviews again. A failed read keeps the wait and says why. A failed read is never
 an approval. Once a review counts, the approval paths sign as usual.
@@ -6623,7 +6623,7 @@ log's `plan-approved` event uses the same name.
 | `source` | The approval came from |
 |---|---|
 | `terminal` | The owner's `adlc-next approve` in a terminal |
-| `chat` | The owner's click on the chat approval page or prompt |
+| `chat` | The owner's click on the chat approval prompt |
 | `chat-typed` | The owner's own words in the chat approval prompt, read by the judge |
 | `agent-relayed` | The owner's words in the chat, relayed by the agent |
 | `remote` | The owner's signed remote decision (§7.2) |
@@ -6680,9 +6680,16 @@ sends every answer. Without a waiver, the gate reports the step as not run (§10
 
 #### Plan approval in the chat
 
-The step packet carries one approval form (§7.2). When the adapter reports `approvalPage` (§8), it carries the native
-page. Otherwise, when the adapter reports `approvalPrompt`, it carries the harness's question form. Only the owner's
-client answers either form.
+The owner sees the plan approval in three parts:
+
+1. The approval reply text: the agent posts the approval question's `text` once, as written, and adds nothing (§7.2,
+   "The approval reply text").
+2. The spec opens, best effort (§7.2, "Packet field: `openSpec`").
+3. The one-line approval prompt: when the adapter reports `approvalPrompt` (§8), the packet carries the harness's
+   question form (§7.2). Only the owner's client answers it.
+
+The core shows no approval page. No text that the owner sees holds an approval id, a digest, a nonce or a run id, apart
+from the path in the spec link.
 
 The owner answers in the chat that holds the run, or in an ancestor of it. An ancestor is the chat that started the
 subagent that holds the run.
@@ -6738,17 +6745,26 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 - The adapter keeps the last 64 nonces in memory.
 - It removes `forward` before the agent sees the reply.
 - It keeps the nonce of a reply that arrives after its limit too, such as a late `start` reply.
+- For a `question` call, it forwards only the nonces that it held when the call started. A prompt that opened before a
+  later reply cannot carry that reply's nonce.
 - It forwards the nonces only on stdin.
+
+For an approval prompt, the core stores the nonce's hash with the approval question id and the covered digest. The
+binding is hidden: the prompt shows only its one line.
 
 **When it signs.** `approve --chat` signs only when all of these are true:
 
 - The session holds the run or is an ancestor of the holder, within the same depth limit as the tool guard. A sibling
   or an unrelated session signs nothing.
 - The run's approval question for the current covered plan is open.
-- The prompt has one question with the header `Plan approval`.
-- The prompt shows the core's rendering of the plan that is covered now.
+- The `question` arguments are exactly the packet's `approvalPrompt` arguments: one question, the header
+  `Plan approval`, the one-line question and the two options. A changed question, header or option, or a second
+  question, signs nothing. Its text asks the agent to call the `question` tool with the `approvalPrompt` arguments
+  unchanged, and says that this overrides harness advice to draw a page.
 - The owner picks `Approve` or gives a typed approval inside that prompt.
 - A forwarded nonce matches the stored hash for the current prompt.
+- The stored nonce names the covered digest of the plan that is covered now. A changed plan has a new digest, so an
+  answer to the prompt of the old plan signs nothing.
 
 **Typed answers without a model call.** The core cleans a typed answer first. It trims surrounding whitespace and
 ASCII punctuation, and it ignores ASCII case. The remaining word must match exactly.
@@ -6779,9 +6795,9 @@ or a non-approval. Then the agent:
 The core scrubs and cleans logged `words` and quotes to the agent. It caps them at 300 characters. The cap includes
 an ellipsis when the core shortens the text.
 
-**Old and ambiguous plans.** An answer to an older covered plan signs nothing through `approve --chat`. That path also
-refuses when two covered plans render the same way. The agent can relay a chat approval with the current question id
-when the owner has approved the current plan.
+**Old plans.** An answer to an older covered plan signs nothing through `approve --chat`: its nonce names the old
+digest. A typed `approve` in chat signs through the agent-relayed path above, with the open question id, which names
+the same digest. The agent relays it only when the owner has approved the current plan.
 
 **The record.** A click, a typed prompt answer and an agent-relayed approval sign the same statement. The
 `plan-approved` run log entry differs:
@@ -6805,35 +6821,22 @@ cannot use chat approval or confirmations.
 
 **Rendered pages.** While the approval question of the current covered plan is open, the rules are:
 
-- The harness has not reported `approvalPage`: the tool guard refuses rendered pages that ask for an answer. It points
-  the agent to the packet's `approvalPrompt` or the chat approval path.
-- A page's arguments never count as consent.
-- The harness has reported `approvalPage`: it receives the exact page arguments for the covered plan and its notices.
-- The core accepts `Approve` on the page path only from the completed render-tool result of that current page. It
-  rechecks the result under the run lock. It rejects old or ambiguous pages.
-- The adapter forwards the render result's `output`, `content` and `metadata` to the core unchanged. The core reads the
-  answered button and note from `metadata.openchamber.answer.data`.
-- A nonempty note goes to the judge.
-- `Change` opens the normal change flow.
-- An unrelated page signs nothing. An approval in a chat message outside the current prompt or page signs only when the
-  agent relays it with `approve`.
+- The tool guard refuses every rendered page that asks for an answer. This holds whether or not the harness reported
+  `approvalPage`. The refusal points the agent to the packet's `approvalPrompt`, or to the chat approval path when
+  the packet has none. It says that this overrides harness advice to draw a page.
+- A page's arguments and its answer never count as consent. An answered page signs nothing, whatever its title.
+- An OpenChamber answer that arrives as a chat message, such as a later or inline page answer, is not forwarded and
+  signs nothing. An approval in a chat message outside the current prompt signs only when the agent relays it with
+  `approve`.
 
-**OpenChamber answers that arrive as messages.** OpenChamber delivers two kinds of answers as a synthetic chat message,
-not as a tool result. While the harness has reported `approvalPage`, the core reads them as answers to the native
-approval form:
+**Checks before the prompt.** The core runs every signing check that does not need the owner before it puts
+`approvalPrompt` in the packet: the plan and its answers, the test command and a clean head, the notices and the
+signing settings. A plan that would fail one of them gets no prompt. The instruction then tells the agent not to ask
+for approval yet and names the refusal and its next action.
 
-| Answer | What the message holds | What must match |
-|---|---|---|
-| A later answer, for a page shown with `answerLater` | `metadata.source` is `openchamber-page-answer` and `metadata.outcome` is `answered`. One JSON line in the text holds `title`, `page` and `data`. | `title` is `Plan approval` and `page` is the `ui` program of the current approval page. |
-| An inline answer, for a form in the agent's reply | `metadata.openchamberUiBlockAnswer` holds `messageId` and `answer` with `picks`, `values` and `skipped`. | The answered assistant message holds exactly one `openui-lang` form, and it is the `ui` program of the current approval page. The answer has one pick without a value, no values and nothing skipped. |
-
-- The adapter forwards the message and, for an inline answer, the answered message to `approve --chat`. It shows the
-  returned text to the agent as a synthetic message that does not start a turn.
-- The core then applies every page rule above, including the nonce.
-- Any other message is not an answer and returns `null`. An answer to a form that is shaped as the approval form but
-  shows another plan signs nothing.
-- These messages never confirm an owner action. A later answer holds a confirmation page's text, not its HTML, so the
-  core cannot match it to the exact page. The confirmation page's own render result and the agent relay still apply.
+**Build steps wait for the signed approval.** While `plan-approval` is open without the owner's signed approval, `done`
+and `next` stay at `plan-approval`, `answer` cannot submit `approve`, and the tool guard denies writes outside the run
+folder. No build step opens before the approval is signed.
 
 #### Dashboard
 
@@ -9778,8 +9781,8 @@ to answer it or call `approve` for it. It also asks the agent to tell the owner 
 where the run's signer is outside `signing.emailDomain`, as in a cloud container, the gate records it as evidence-only,
 like the run's other statements.
 
-**The approval notice** is present in `plan-approval` when the approval question is open, the packet has neither
-`approvalPage` nor `approvalPrompt`, team review does not block the approval, and the trusted base does not allow plan
+**The approval notice** is present in `plan-approval` when the approval question is open, the packet has no
+`approvalPrompt`, team review does not block the approval, and the trusted base does not allow plan
 approval through the prompt.
 
 - It has `answeredBy: "agent"`. Its one entry has the header `Plan review`, never `Plan approval`, and the options
@@ -9796,54 +9799,48 @@ approval through the prompt.
 - the step is `plan-approval`;
 - the approval question of the current covered plan is open;
 - the adapter reported `approvalPrompt` at `start`;
-- the adapter did not report `approvalPage` at `start`, or the core cannot show the approval page (see `approvalPage`).
+- the run is not an eval;
+- the checks before the prompt pass (§7.1, "Checks before the prompt").
 
 Its shape is `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`.
 
 - The header is `Plan approval`.
+- The question is one line: `Approve the plan above? [See spec](<path>)`. The path is the absolute path of the run's
+  `spec.md`.
 - The options are `Approve` and `Change`. Each has a description of what happens next.
+- It holds no plan text, no run id, no approval id, no digest and no nonce.
 
-The question is Markdown, in this order:
+The agent calls the tool once with `args` exactly. It never rewords it and never answers it itself. If the owner
+approves in chat, the agent calls `approve` with the open approval question id and the owner's words. If the owner asks
+for changes, it uses the change flow.
+
+#### Packet field: `openSpec`
+
+`openSpec` is present with `approvalPrompt`. It holds `{"path": "<absolute path of the run's spec.md>"}`.
+
+- When an `openchamber` tool exists, the instruction asks the agent to call it with the action `file.open` and
+  `openSpec.path` as `parameters.path`. This action is read-only (§8, "Session discovery").
+- Otherwise the adapter opens the file once per approval request with the system opener: `cursor`, then `code`, then
+  `open`, `explorer.exe` or `xdg-open`. It opens nothing under CI or SSH, nothing for a relative path, and nothing when
+  its `openSpec` option is `false`.
+- A failure is ignored and not tried again. Signing never depends on the file being open.
+
+#### The approval reply text
+
+The approval question's `text` in `questions` is the reply text. The agent posts it once, as written, before the
+prompt. It is Markdown, in this order:
 
 1. The ticket title, as a heading.
 2. The sections above the spec's `---` line, in spec order: `Intent`, `Done when`, `Behavior choices`,
-   `Out of scope`, and `Known gaps` for existing work. Then `Decisions`. Each section appears only when it holds
-   anything.
-3. One line that says the Appendix is not covered.
-4. `Test command: \`…\`` when the core asked and the run has a committed answer. The chat check requires this line.
-   The line is outside the approval digest.
-5. `Approve this plan?`, then a link to the run's `spec.md` by its absolute path.
+   `Out of scope`, and `Known gaps` for existing work. Then `Decisions`, with the answers and without their ids. Each
+   section appears only when it holds anything. After a change, only the change shows.
+3. `Not shown here: Appendix, Tests.`
+4. `Test command: \`…\`` when the core asked and the run has a committed answer. The line is outside the approval
+   digest.
+5. `If no buttons show, reply \`approve\` here or say what to change.`
+6. `[See full spec](<path>)`, with the absolute path of the run's `spec.md`.
 
-The sections follow these rules:
-
-- The Intent stays prose.
-- Every other covered line is a list item.
-- A section that already holds list items or a code fence keeps that structure.
-- Decisions show the answers, without their ids.
-- A wrapped Done-when outcome stays one item.
-
-The question form wraps prose at 120 characters where it can preserve the text. Long code, links and other text that
-cannot be split without changing its meaning stay intact. The prompt shows no run id and no digest. The session that
-holds the run, and the shown text, bind the answer to the plan.
-
-The agent calls the tool once with `args` exactly. It never answers the prompt itself. If the owner approves in chat,
-the agent calls `approve` with the open approval question id and the owner's words. If the owner asks for changes, it
-uses the change flow.
-
-#### Packet field: `approvalPage`
-
-`approvalPage` is present instead of `approvalPrompt` when the adapter reported `approvalPage` at `start`, the current
-covered plan's approval question is open, and the run is not an eval. It holds `render.page` arguments with `ui` and
-`awaitAnswer`. The native form shows the plan as Markdown, offers `Approve` and `Change`, and has its own note field.
-The agent sends the arguments unchanged and never answers the form itself.
-
-The core scans the shown text of the page, line by line, with the markers of the signing scan (§8). The fixed form
-around the text, with its `Approve` button, is not scanned, so a link that names `adlc-next` does not count as a
-signing command. When a line of the text fails the scan:
-
-- the packet carries `approvalPrompt` instead, when the adapter reported `approvalPrompt`;
-- otherwise the core returns the `approval-page-content` refusal instead of silently omitting the form. The refusal
-  names the current approval id.
+The text holds no approval id, digest, nonce or run id.
 
 While the approval question is open, every `next` returns the same form, also from a new session after a restart.
 When the owner has already approved the current covered plan and no approval question is open, `next` closes
@@ -9859,7 +9856,7 @@ This happens, for example, while a handover is open. Its instruction starts with
 - `state` is `waiting`, `approved`, `skipped` or `failed`.
 - When known, it also holds `approvedBy` or `error`.
 
-While `state` is `waiting` or `failed`, `approvalPrompt` and `approvalPage` are absent. The instruction asks the agent to tell the owner:
+While `state` is `waiting` or `failed`, `approvalPrompt` and `openSpec` are absent. The instruction asks the agent to tell the owner:
 
 - where to review;
 - to call `next` to check again;
@@ -9868,7 +9865,7 @@ While `state` is `waiting` or `failed`, `approvalPrompt` and `approvalPage` are 
 #### Packet field: `approveElsewhere`
 
 `approveElsewhere` is present only in `plan-approval`, in a real open run that waits for the owner's approval, when
-the packet has neither `approvalPage` nor `approvalPrompt`, the harness reported neither capability, and the clone has
+the packet has no `approvalPrompt`, the harness reported neither `approvalPage` nor `approvalPrompt`, and the clone has
 origin.
 
 - It holds `approve` and `stop`: the exact commands of §7.1, "Act on a run from another machine", for this run and
@@ -11363,7 +11360,8 @@ Some capabilities need more detail:
   plugin API has no notifications. So the OpenCode adapter reports `false`, and the core notifies.
 - `approvalPrompt`: see "Chat approval" below.
 - `approvalPage`: the OpenCode adapter reports it only when a registered tool name ends in `openchamber_render`. The
-  core then also offers `questionPage` (§7.2).
+  core then offers `questionPage` (§7.2). The core offers no approval page: plan approval always uses
+  `approvalPrompt`.
 - `usage`: see "Usage reports" below.
 - `nativeQuestion`: the harness has a native question tool that notifies the person, and a hook that gives each
   completed call to the core. The core then offers the `nativeQuestion` packet field (§7.2). See "Native owner
@@ -11862,11 +11860,11 @@ questions. The core records them in `allowed` only when the questions are exactl
 every description, the code holds, and the session holds the run. A call with an `answers` field never gets this far:
 the guard denies it.
 
-**The plan beside the prompt.** When the core records the prompt, the hook also returns the core's text of the plan:
-the text of the chat approval question (§7.2, "Packet field: `approvalPrompt`"), then `Plan <the full plan digest> ·
-code <code>.` Under Claude Code this is the hook's `systemMessage`, which Claude Code shows to the person and does not
-give to the agent. The core renders it from the plan that the approval covers, so its sections are the planner's
-words; the core drops control characters from them. The agent cannot change or hide the message. The hook's reply then holds only that message and no permission decision, so Claude Code's own
+**The message beside the prompt.** When the core records the prompt, the hook also returns a short message:
+`adlc-next: this prompt approves the plan above. Full spec: <absolute path of the run's spec.md>`. The plan itself is
+the approval reply text that the agent posted (§7.2, "The approval reply text"). Under Claude Code this message is the
+hook's `systemMessage`, which Claude Code shows to the person and does not give to the agent. The agent cannot change
+or hide it. The hook's reply then holds only that message and no permission decision, so Claude Code's own
 permission check still applies.
 
 **After the call.** The core signs only when all of these hold. It checks them before signing and again under the run
@@ -12685,7 +12683,7 @@ agent command.
 - A run whose adapter reports `nativeQuestion` has no plugin on serve. Through serve, the core refuses `approve` and a
   relayed `confirm` for such a run with `serve-native-question`. A run state that the core cannot read counts as such
   a run.
-- Serve sends such a run no `forward` nonce. It removes `approvalPrompt`, `approvalPage`, `confirmPrompt` and
+- Serve sends such a run no `forward` nonce. It removes `approvalPrompt`, `openSpec`, `confirmPrompt` and
   `confirmPage` from the reply. The run is the one the reply names, or else the one that the session's pending
   confirmation names.
 - Serve stops when its harness session ends, so no serve process outlives its harness:
@@ -14389,9 +14387,7 @@ The page renderer is a read tool in every step. Its name is `openchamber_render`
 
 - The renderer's arguments still pass the signing scan. So do the arguments of every tool whose name ends in
   `openchamber_render`.
-- One exception: while `plan-approval` is open, the guard allows arguments that equal the core's current
-  `approvalPage` exactly (§7.2). The core scanned that page's text when it built the page. Any change to the
-  arguments gets the full scan again.
+- While `plan-approval` is open, the guard denies every page that asks for an answer (§7.1, "Rendered pages").
 - In an eval run, a page that asks for an answer is denied.
 - Rendered arguments are not consent.
 
@@ -14648,7 +14644,8 @@ The Code Mode form is `execute` with only a `code` string. After trimming, the c
 - No object in the JSON may repeat a key, at any depth.
 - The JSON object must pass the same check as the direct form.
 
-The read-only actions are `session.list`, `session.status`, `session.messages` and `projects.list`.
+The read-only actions are `session.list`, `session.status`, `session.messages`, `projects.list` and `file.open`.
+`file.open` opens a file in the client's editor. It changes no file and answers no prompt.
 
 To discover the tool's signature, Code Mode also allows one literal `search({"namespace":"openchamber"})` call. It may
 have an optional `return`, `await` and `;`. Its JSON object must have exactly that one field, without repeated keys.
