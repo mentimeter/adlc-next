@@ -59,9 +59,8 @@ function edge(from: string, to: string): string {
   const cx = (node: Node) => node.x + W / 2;
   const cy = (node: Node) => node.y + H / 2;
   const GAP = 3;
-  if (from === "learn" && to === "plan") {
-    return route([[cx(a), a.y], [cx(a), MIDDLE], [cx(b), MIDDLE], [cx(b), b.y + H + GAP]]);
-  }
+  // The new rules go into the next run, which starts again at /adlc, straight above Learn.
+  if (from === "learn" && to === "ask") return route([[cx(a), a.y], [cx(b), b.y + H + GAP]]);
   if (a.y === b.y) {
     const top = a.y === TOP;
     if (Math.abs(b.x - a.x) < 150) {
@@ -79,11 +78,11 @@ function edge(from: string, to: string): string {
   return route([[startX, a.y + H], [startX, MIDDLE], [cx(b), MIDDLE], [cx(b), b.y - GAP]]);
 }
 const pairs = (ids: string[]) => ids.slice(0, -1).map((id, index) => `${id}>${ids[index + 1]}`);
-// The way back to Plan is the next run, so it stays a quiet dashed line.
-const LATER = ["learn>plan"];
+// The way back to /adlc is the next run, so it stays a quiet dashed line with a label.
+const LATER = ["learn>ask"];
 const edges = [...new Set([...examples.flatMap((example) => pairs(example.nodes)), ...LATER])];
 // The full loop always shows. A shortcut that skips steps shows only when the picked change takes it.
-const LOOP = new Set(pairs(["ask", "plan", "approve", "tests", "build", "attack", "rival", "pr", "merge", "learn", "plan"]));
+const LOOP = new Set(pairs(["ask", "plan", "approve", "tests", "build", "attack", "rival", "pr", "merge", "learn", "ask"]));
 const first = examples.findIndex((example) => example.id === "feature");
 const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes: example.nodes, edges: pairs(example.nodes), why: example.why, models: "models" in example && example.models === true }]));
 ---
@@ -118,6 +117,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
           return <path class:list={["edge", { shortcut: !LOOP.has(id), later: LATER.includes(id) }]} data-edge={id} d={edge(from, to)} pathLength="1" />;
         })
       }
+      <text class="edge-label" x={at("ask").x + W / 2 + 8} y={(TOP + H + BOTTOM) / 2 + 4}>next run</text>
       {
         nodes.map((node) => (
           <g class:list={["node", { person: node.person }]} data-node={node.id}>
@@ -347,6 +347,10 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     to {
       stroke-dashoffset: 0;
     }
+  }
+  .edge-label {
+    font-size: 10px;
+    fill: var(--adlc-color-ink-faint);
   }
   .head-on {
     fill: var(--adlc-color-accent);
