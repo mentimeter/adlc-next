@@ -96,7 +96,28 @@ pub(crate) fn issue_approval(repo: &Repo, reply: &Value, hash: &str) -> Result<(
     {
         return Err(io_error("approval changed"));
     }
-    state::save_json_atomic(&dir, FILE, &json!({"question":id,"hash":hash})).map_err(io_error)
+    // The prompt shows no ids: the record binds its nonce to the approval and to the
+    // covered digest, so a changed plan cannot take an answer to the old prompt.
+    let digest = crate::planning::covered_plan(&repo.top, run)
+        .map_err(|error| io_error(error.message))?
+        .hash();
+    if format!("approval-{}", &digest[7..19]) != id {
+        return Err(io_error("approval changed"));
+    }
+    state::save_json_atomic(
+        &dir,
+        FILE,
+        &json!({"question":id,"digest":digest,"hash":hash}),
+    )
+    .map_err(io_error)
+}
+
+/// Whether the stored nonce record was issued for the covered digest `digest`.
+pub(crate) fn covers(dir: &std::path::Path, digest: &str) -> bool {
+    std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|record| record["digest"] == digest)
 }
 
 /// Drop proof when its question closes, so reopening the same id cannot revive it.

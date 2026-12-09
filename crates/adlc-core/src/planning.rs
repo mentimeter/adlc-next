@@ -325,7 +325,7 @@ pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. When the planner returns, commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/{run} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
         Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
-        Step { id: "plan-approval", instruction: "Show the core's approval request. If the packet asks a planner question instead, relay it and submit the owner's answer with answer, as at the questions step. The planner then links the answer before a new approval request. If the packet has approvalPage, render its arguments exactly. Otherwise, if it has approvalPrompt, call its tool with its args exactly. Never answer either prompt yourself. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan-approval", instruction: "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -571,10 +571,10 @@ fn check_with_ticket_write(
     // A reopened approval names the signals raised after the last one, and an
     // ownership-only run says why a person decides (contract §5).
     let late = if is_approval {
-        late_notice(ctx) + &crate::affected_tests::common_names_notice(ctx.top, ctx.run)
+        approval_notices(ctx) + &crate::affected_tests::common_names_notice(ctx.top, ctx.run)
     } else {
         String::new()
-    } + &why_notice(ctx);
+    };
     // Only a re-plan after the owner's change request may add a planner question at plan
     // approval: outside it, the planner cannot link the answer.
     if is_approval
@@ -604,7 +604,7 @@ fn check_with_ticket_write(
                 .into_iter()
                 .map(|q| Question {
                     text: if q.id.starts_with("approval-") {
-                        q.text + &late
+                        approval_reply_text(ctx, &q.text, &late)
                     } else {
                         q.text
                     },
@@ -882,26 +882,36 @@ pub(crate) fn checked_plan(
     Ok(plan)
 }
 
-fn late_notice(ctx: &CheckCtx) -> String {
+/// The notices of every approval request: the test command, answers given while the owner
+/// was away, the signals raised after the last approval, a lapsed gate and why a person
+/// decides. The approval reply text shows them; the approval prompt does not.
+fn approval_notices(ctx: &CheckCtx) -> String {
     let Ok(repo) = crate::git::discover(ctx.top) else {
         return String::new();
     };
     crate::state::load_from_dir(ctx.state_dir, ctx.run)
-        .and_then(|st| {
-            Ok(crate::signals::late_signal_notice(&repo, &st)?
-                + &crate::human_gates::lapsed_notice(&repo, &st))
-        })
+        .and_then(|st| crate::approve::prompt_notices(&repo, &st))
         .unwrap_or_default()
 }
 
-/// The "Why a person decides" block of every approval request of an ownership-only run.
-fn why_notice(ctx: &CheckCtx) -> String {
-    let Ok(repo) = crate::git::discover(ctx.top) else {
-        return String::new();
-    };
-    crate::state::load_from_dir(ctx.state_dir, ctx.run)
-        .and_then(|st| crate::signals::why_person_notice(&repo, &st))
-        .unwrap_or_default()
+/// What the owner does when the harness shows no buttons for the approval prompt.
+pub(crate) const NO_BUTTONS_LINE: &str =
+    "If no buttons show, reply `approve` here or say what to change.";
+
+/// The approval reply text that the agent shows once, above the one-line prompt: the
+/// ticket title, the covered plan or what changed, the notices, the line for a harness
+/// without buttons and a link to the full spec. It holds no approval id, digest, nonce or
+/// run id (contract §7.2, "The approval reply text").
+fn approval_reply_text(ctx: &CheckCtx, body: &str, notices: &str) -> String {
+    let heading = plan_title(ctx.top, ctx.run)
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())
+        .map_or(String::new(), |title| format!("# {title}\n\n"));
+    let spec = ctx.top.join(format!(".adlc/changes/{}/spec.md", ctx.run));
+    format!(
+        "{heading}{body}{notices}\n\n{NO_BUTTONS_LINE}\n\n{}",
+        crate::approve::link("See full spec", &spec)
+    )
 }
 
 /// The built-in packs' testFiles globs: the only places where test-first may write new tests.

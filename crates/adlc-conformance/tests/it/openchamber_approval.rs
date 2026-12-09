@@ -1,4 +1,5 @@
-//! Contract 7.2: native approval pages and their completed render results.
+//! Contract 7.2: the plan approval in OpenChamber: the plan once in the reply text, the spec
+//! opened, and the one-line approval prompt. No approval page.
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, process::Stdio, time::Duration};
@@ -109,79 +110,69 @@ fn cert_ref(repo: &fixture::Repo, run: &str) -> String {
 }
 
 #[test]
-fn native_page_and_captured_render_envelope_approve_the_plan() {
-    let Some(bin) = core::bin_or_skip("native_page_and_captured_render_envelope_approve_the_plan")
+fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
+    let Some(bin) =
+        core::bin_or_skip("openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves")
     else {
         return;
     };
     let repo = setup_repo();
     let mut serve =
         Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    // OpenCode under OpenChamber reports both capabilities.
     let (run, packet) = approval_packet(
         &repo,
         &mut serve,
         json!({"approvalPage":true,"approvalPrompt":true}),
     );
-    let page = &packet["approvalPage"];
-    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
-    assert_eq!(page["action"], "render.page", "{packet}");
-    assert_eq!(page["parameters"]["title"], "Plan approval", "{packet}");
-    assert_eq!(page["parameters"]["awaitAnswer"], true, "{packet}");
-    assert!(page["parameters"]["ui"].is_string(), "{packet}");
-    assert!(page["parameters"].get("html").is_none(), "{packet}");
+    assert!(packet.get("approvalPage").is_none(), "{packet}");
+    let input = packet["approvalPrompt"]["args"].clone();
+    let question = &input["questions"][0];
+    assert_eq!(question["header"], "Plan approval", "{packet}");
+    let line = question["question"].as_str().unwrap();
     assert!(
-        packet["forward"].as_str().is_some_and(|s| !s.is_empty()),
-        "{packet}"
+        line.starts_with("Approve the plan above? [See spec](") && !line.contains('\n'),
+        "{line}"
     );
+    let spec = packet["openSpec"]["path"].as_str().unwrap();
+    assert!(spec.ends_with(&format!("{run}/spec.md")), "{packet}");
+    assert!(line.contains(spec), "{line}");
+    // The reply text holds the plan once, the spec link and no machine ids.
+    let text = packet["questions"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Keep exported rows readable."), "{text}");
+    assert!(text.contains("Not shown here: Appendix, Tests."), "{text}");
+    assert!(
+        text.contains("If no buttons show, reply `approve` here or say what to change."),
+        "{text}"
+    );
+    let visible = text.replace(spec, "");
+    let nonce = packet["forward"].as_str().unwrap();
+    for id in [
+        packet["questions"][0]["id"].as_str().unwrap(),
+        nonce,
+        run.as_str(),
+        "sha256:",
+    ] {
+        assert!(!visible.contains(id), "{id}: {text}");
+        assert!(!line.replace(spec, "").contains(id), "{id}: {line}");
+    }
 
-    let answer =
-        json!({"answered":true,"summary":"Approve","data":{"button":"Approve","values":{}}});
-    let content = json!({"schemaVersion":1,"ok":true,"action":"render.page","data":{
-        "title":"Plan approval","answer":answer,"note":"The user answered on the page."
-    }});
-    let request = json!({
-        "session":"owner",
-        "tool":"openchamber_render",
-        "input":page,
-        "nonces":[packet["forward"]],
-        "content":[{"type":"text","text":content.to_string()}],
-        "metadata":{"openchamber":{
-            "schemaVersion":1,
-            "action":"render.page",
-            "description":"Show a page",
-            "ok":true,
-            "answer":answer
-        }}
-    });
-    assert!(request.get("output").is_none());
-    assert!(request.get("data").is_none());
+    let request = json!({"session":"owner","input":input,"answers":[["Approve"]],"nonces":[nonce]});
     let before = cert_ref(&repo, &run);
-
     let mut missing_nonce = request.clone();
     missing_nonce["nonces"] = json!([]);
-    let refused = chat(&bin, &repo.0, &missing_nonce);
-    assert_eq!(cert_ref(&repo, &run), before, "{refused}");
-    assert!(
-        refused["text"]
-            .as_str()
-            .is_some_and(|s| s.contains("Nothing was signed")),
-        "{refused}"
-    );
-
-    let mut altered_page = request.clone();
-    let ui = altered_page["input"]["parameters"]["ui"].as_str().unwrap();
-    altered_page["input"]["parameters"]["ui"] = json!(format!("{ui} "));
-    let refused = chat(&bin, &repo.0, &altered_page);
-    assert_eq!(cert_ref(&repo, &run), before, "{refused}");
-    assert!(
-        refused["text"]
-            .as_str()
-            .is_some_and(|s| s.contains("Nothing was signed")),
-        "{refused}"
-    );
+    let mut reworded = request.clone();
+    reworded["input"]["questions"][0]["question"] = json!("Approve this plan?");
+    let mut page = request.clone();
+    page["tool"] = json!("openchamber_render");
+    page["input"] = json!({"action":"render.page","parameters":{"title":"Plan approval","html":"<p>Plan</p>","awaitAnswer":true}});
+    page["data"] = json!({"button":"Approve"});
+    for refused in [missing_nonce, reworded, page] {
+        let reply = chat(&bin, &repo.0, &refused);
+        assert_eq!(cert_ref(&repo, &run), before, "{refused}: {reply}");
+    }
 
     let approved = chat(&bin, &repo.0, &request);
-    assert_eq!(approved["ok"], true, "{approved}");
     assert!(
         approved["text"]
             .as_str()
@@ -194,60 +185,61 @@ fn native_page_and_captured_render_envelope_approve_the_plan() {
     let message = fixture::git(&repo.0, &["show", "-s", "--format=%B", &reference]);
     assert!(message.contains("Adlc-Actor: person"), "{message}");
     assert!(message.contains("Adlc-Approval-Source: chat"), "{message}");
-    let statement: Value = serde_json::from_str(&fixture::git(
-        &repo.0,
-        &["show", &format!("{reference}:statement.json")],
-    ))
-    .unwrap();
-    assert_eq!(
-        statement["predicate"]["step"], "plan-approval",
-        "{statement}"
-    );
 
     let replay = chat(&bin, &repo.0, &request);
     assert_eq!(cert_ref(&repo, &run), signed, "{replay}");
 }
 
 #[test]
-fn inline_form_and_later_page_answers_approve_the_plan() {
-    let Some(bin) = core::bin_or_skip("inline_form_and_later_page_answers_approve_the_plan") else {
+fn a_drawn_page_or_reworded_prompt_is_denied_with_the_next_action() {
+    let Some(bin) =
+        core::bin_or_skip("a_drawn_page_or_reworded_prompt_is_denied_with_the_next_action")
+    else {
         return;
     };
-    for later in [false, true] {
-        let repo = setup_repo();
-        let mut serve =
-            Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
-        let (run, packet) = approval_packet(
-            &repo,
+    let repo = setup_repo();
+    let mut serve =
+        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+    let (_, packet) = approval_packet(
+        &repo,
+        &mut serve,
+        json!({"approvalPage":true,"approvalPrompt":true}),
+    );
+    let exact = packet["approvalPrompt"]["args"].clone();
+    let mut reworded = exact.clone();
+    reworded["questions"][0]["question"] = json!("Do you approve the plan?");
+    let mut options = exact.clone();
+    options["questions"][0]["options"][0]["description"] = json!("Approve it.");
+    let planner = json!({"questions":[{"question":"CSV or TSV?","header":"D1","options":[{"label":"CSV"},{"label":"TSV"}]}]});
+    // (tool, args, decision)
+    for (id, (tool, args, decision)) in [
+        ("question", exact, "allow"),
+        ("question", reworded, "deny"),
+        ("question", options, "deny"),
+        ("question", planner, "allow"),
+        (
+            "openchamber_render",
+            json!({"action":"render.page","parameters":{"title":"Plan approval","html":"<p>Plan</p>","awaitAnswer":true}}),
+            "deny",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = ask(
             &mut serve,
-            json!({"approvalPage":true,"approvalPrompt":true}),
+            10 + id as u32,
+            "tool-before",
+            json!({"tool":tool,"args":args}),
         );
-        let ui = packet["approvalPage"]["parameters"]["ui"].as_str().unwrap();
-        // Shapes copied from captured OpenChamber messages, with synthetic text.
-        let mut request = if later {
-            let line = json!({"title":"Plan approval","page":ui,"summary":"Approve","data":{"button":"Approve","values":{}}});
-            json!({"session":"owner","inbox":{"type":"synthetic","delivery":"steer","payload":{
-                "text":format!("<openchamber-page-answer call=\"call-1\" outcome=\"answered\">\n{line}\n</openchamber-page-answer>"),
-                "metadata":{"source":"openchamber-page-answer","callId":"call-1","title":"Plan approval","outcome":"answered"}}}})
-        } else {
-            json!({"session":"owner","inbox":{"type":"synthetic","delivery":"steer","payload":{
-                "text":"The user answered the UI block in your previous reply:\n- Approve",
-                "metadata":{"openchamberUiBlockAnswer":{"messageId":"msg-form","block":"block-1",
-                    "answer":{"picks":[{"button":"Approve"}],"values":{},"skipped":[]}}}}},
-                "message":{"type":"assistant","id":"msg-form","content":[{"type":"text","text":format!("Review the plan.\n\n```openui-lang\n{ui}\n```")}]}})
-        };
-        let before = cert_ref(&repo, &run);
-        let refused = chat(&bin, &repo.0, &request);
-        assert_eq!(cert_ref(&repo, &run), before, "{refused}");
-        request["nonces"] = json!([packet["forward"]]);
-        let approved = chat(&bin, &repo.0, &request);
-        assert!(
-            approved["text"]
-                .as_str()
-                .is_some_and(|s| s.contains("wrote the signed plan-approval statement")),
-            "{approved}"
-        );
-        assert_ne!(cert_ref(&repo, &run), before, "{approved}");
+        assert_eq!(reply["decision"], decision, "{args}: {reply}");
+        if decision == "deny" {
+            let next = reply["next"].as_str().unwrap();
+            assert!(
+                next.contains("`question` tool") && next.contains("`approvalPrompt` args unchanged"),
+                "{args}: {reply}"
+            );
+        }
     }
 }
 
@@ -280,53 +272,36 @@ fn without_render_capability_only_the_question_prompt_is_returned() {
 }
 
 #[test]
-fn a_plan_that_links_the_repository_keeps_its_page_and_falls_back_when_unsafe() {
-    let Some(bin) = core::bin_or_skip("approval_page_repository_link_and_fallback") else {
+fn a_plan_that_names_signing_words_still_gets_the_one_line_prompt() {
+    let Some(bin) =
+        core::bin_or_skip("a_plan_that_names_signing_words_still_gets_the_one_line_prompt")
+    else {
         return;
     };
     let good = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md");
-    let linked = good.replace(
-        "Keep exported rows readable.",
+    for intent in [
         "Keep exported rows readable ([issue](https://github.com/example/adlc-next/issues/7)).",
-    );
-    let repo = setup_repo();
-    let mut serve =
-        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
-    let (_, packet) = approval_packet_with_spec(
-        &repo,
-        &mut serve,
-        json!({"approvalPage":true,"approvalPrompt":true}),
-        &linked,
-    );
-    let page = packet["approvalPage"].clone();
-    assert!(page["parameters"]["ui"].is_string(), "{packet}");
-    let allowed = ask(
-        &mut serve,
-        5,
-        "tool-before",
-        json!({"tool":"openchamber_render","args":page}),
-    );
-    assert_eq!(allowed["decision"], "allow", "{allowed}");
-    let mut changed = page.clone();
-    changed["parameters"]["title"] = json!("Plan approval (copy)");
-    let denied = ask(
-        &mut serve,
-        6,
-        "tool-before",
-        json!({"tool":"openchamber_render","args":changed}),
-    );
-    assert_eq!(denied["decision"], "deny", "{denied}");
-
-    let unsafe_spec = good.replace("Keep exported rows readable.", "Keep refs/adlc readable.");
-    let repo = setup_repo();
-    let mut serve =
-        Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
-    let (_, packet) = approval_packet_with_spec(
-        &repo,
-        &mut serve,
-        json!({"approvalPage":true,"approvalPrompt":true}),
-        &unsafe_spec,
-    );
-    assert!(packet.get("approvalPage").is_none(), "{packet}");
-    assert_eq!(packet["approvalPrompt"]["tool"], "question", "{packet}");
+        "Keep refs/adlc readable.",
+    ] {
+        let spec = good.replace("Keep exported rows readable.", intent);
+        let repo = setup_repo();
+        let mut serve =
+            Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
+        let (_, packet) = approval_packet_with_spec(
+            &repo,
+            &mut serve,
+            json!({"approvalPage":true,"approvalPrompt":true}),
+            &spec,
+        );
+        assert!(packet.get("approvalPage").is_none(), "{packet}");
+        let prompt = packet["approvalPrompt"].clone();
+        assert_eq!(prompt["tool"], "question", "{packet}");
+        let allowed = ask(
+            &mut serve,
+            5,
+            "tool-before",
+            json!({"tool":"question","args":prompt["args"]}),
+        );
+        assert_eq!(allowed["decision"], "allow", "{intent}: {allowed}");
+    }
 }

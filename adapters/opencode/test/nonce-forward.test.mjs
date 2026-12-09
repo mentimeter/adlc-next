@@ -49,6 +49,40 @@ test("keeps serve nonces out of agent-visible results and forwards the last 64 o
   }
 });
 
+test("forwards only the nonces issued before the prompt opened", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-nonce-snapshot-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const entry = join(dir, "index.mjs");
+  await copyFile(new URL("../index.ts", import.meta.url), entry);
+  await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  const closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
+    const child = spawn(process.execPath, [fixture, "forward-test", ...args], opts);
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const fake = fakeContext(dir);
+  let cleanup;
+  try {
+    cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
+    const first = await fake.drive({ args: { action: "next" } });
+    // A reply that arrives while the prompt is open is newer than the prompt: its nonce stays out.
+    const result = await fake.drive({
+      kind: "while-open",
+      open: { tool: "question", args: { questions: [{ header: "Plan approval" }] }, result: { content: [], output: { answers: [["Approve"]] } } },
+      during: { args: { action: "next" } },
+    });
+    assert.deepEqual(JSON.parse(result.result.content[0].text), [`forward-${first.result.id}`]);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("keeps the forward nonce of a start reply that arrives after the time limit", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-nonce-late-start-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

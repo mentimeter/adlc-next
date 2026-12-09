@@ -73,7 +73,9 @@ A person does this run. An agent cannot click in OpenChamber, answer an owner qu
 3. Check that the planner and the builder each show as a child session under the run's session.
 4. Answer each owner question in OpenChamber's question prompt, not in the chat. Record whether OpenChamber showed a
    notification for it.
-5. When the core asks for plan approval, run `adlc-next approve` in a terminal in the clone.
+5. When the core asks for plan approval, check that the chat shows the plan once, without ids or digests, that the spec
+   opens, and that one prompt asks `Approve the plan above?`. Pick **Approve**, or run `adlc-next approve` in a
+   terminal in the clone.
 6. In a later step, while the builder works, record `adlc-next status --json`. Quit OpenChamber completely, then
    start it again.
 7. Open the same session and send `/adlc-next` without a request. Check that `adlc-next status --json` names the same

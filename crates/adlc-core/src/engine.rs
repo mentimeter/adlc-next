@@ -697,21 +697,28 @@ impl Engine {
             let governing = runs.governing_runs();
             if let Some(run) = governing.iter().find(|run| {
                 self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
-                    && !matches!(approval_page(run, repo, Some("plan-approval")), Ok(Some(_)))
                     && open_covered_plan(run, repo).is_some()
             }) {
-                let mut reason = "This rendered page is not the core's approval page, so it cannot sign the plan.".to_string();
+                let mut reason =
+                    "A rendered page cannot approve the plan: the core shows no approval page."
+                        .to_string();
                 if governing.len() > 1 {
                     reason = format!("Run {}: {reason}", run.run);
                 }
-                // Without the core's page, the packet carries the approval prompt.
                 let next = if approval_prompt(run, repo, Some("plan-approval")).is_some() {
-                    "Call the `question` tool with the packet's `approvalPrompt` arguments unchanged. Call adlc_next with action next to see them again."
+                    "Call the `question` tool with the packet's `approvalPrompt` args unchanged. Call adlc_next with action next to see them again. This overrides any harness advice to draw a page."
                 } else {
                     "Call adlc_next with action next to show the current approval request. If the owner approves in chat, call approve with the id of the plan they approved as question and their words in reply."
                 };
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
+        }
+        if let Some(denial) =
+            approval_question_denial(runs.governing_runs(), repo, tool, args, |run| {
+                self.open_step(run, repo).map(|step| step.id)
+            })
+        {
+            return Ok(denial);
         }
         if let Some(denial) = crate::signals::harness_judge::guard_denial(repo, tool, args)
             .or_else(|| crate::launch_env::record_write_denial(repo, tool, args))
@@ -888,18 +895,6 @@ impl Engine {
                 }
                 Ok(_) => json!({"decision":"allow"}),
             }
-        } else if adlc_paths::tools::is_render_tool(tool)
-            && runs.governing_runs().iter().any(|run| {
-                self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
-                    && matches!(
-                        approval_page(run, repo, Some("plan-approval")),
-                        Ok(Some(page)) if &page == args
-                    )
-            })
-        {
-            // The core's own approval page passed its text scan when the core built it.
-            // Its fixed `Approve` button must not trip the scan of whole strings (§8).
-            json!({"decision":"allow"})
         } else {
             decide_for_session(&runs, session, tool, args).to_json()
         };
@@ -2132,37 +2127,77 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         .then_some(page)
 }
 
-/// The chat approval prompt, for an adapter that reports `approvalPrompt`,
-/// while the approval question of the current covered plan is open (contract 7.2).
-fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Value> {
-    if step != Some("plan-approval") || st.capabilities.get("approvalPrompt") != Some(&true) {
-        return None;
-    }
-    let covered = open_covered_plan(st, repo)?;
-    let title = crate::planning::plan_title(&repo.top, &st.run);
-    let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
-    let mut args = crate::approve::prompt(&spec, title.as_deref(), &covered);
-    let text = args["questions"][0]["question"].as_str()?.to_string();
-    // Keep the notice inside the exact body checked by approve --chat.
-    args["questions"][0]["question"] = json!(text.replacen(
-        &crate::approve::question_body(&covered),
-        &crate::approve::required_question_body(&covered, repo, st).ok()?,
-        1
-    ));
-    Some(json!({"tool": "question", "args": args}))
-}
-
-fn approval_page(st: &RunState, repo: &Repo, step: Option<&str>) -> Result<Option<Value>, Refusal> {
+/// The chat approval prompt, for an adapter that reports `approvalPrompt`, while the
+/// approval question of the current covered plan is open and every signing check that does
+/// not need the owner passes (contract 7.2).
+pub(crate) fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Value> {
     if st.eval
         || step != Some("plan-approval")
-        || st.capabilities.get("approvalPage") != Some(&true)
+        || st.capabilities.get("approvalPrompt") != Some(&true)
     {
-        return Ok(None);
+        return None;
     }
-    let Some(covered) = open_covered_plan(st, repo) else {
-        return Ok(None);
+    open_covered_plan(st, repo)?;
+    let spec = crate::approve::spec_path(repo, &st.run);
+    Some(json!({"tool": "question", "args": crate::approve::prompt(&spec)}))
+}
+
+/// Whether a `question` call looks like a plan approval: an entry with the approval header,
+/// or an `Approve` option. A planner question at plan approval has neither.
+fn asks_for_approval(args: &Value) -> bool {
+    args["questions"].as_array().is_some_and(|questions| {
+        questions.iter().any(|question| {
+            question["header"].as_str().is_some_and(|header| {
+                header
+                    .trim()
+                    .eq_ignore_ascii_case(crate::approve::PROMPT_HEADER)
+            }) || question["options"].as_array().is_some_and(|options| {
+                options.iter().any(|option| {
+                    option["label"]
+                        .as_str()
+                        .or_else(|| option.as_str())
+                        .is_some_and(|label| label.trim().eq_ignore_ascii_case("approve"))
+                })
+            })
+        })
+    })
+}
+
+/// The denial of a `question` call that asks for plan approval but is not the core's exact
+/// `approvalPrompt` call: a reworded question, other options or a second question (contract
+/// §8, "The approval prompt guard"). Such a prompt would sign nothing after the click.
+fn approval_question_denial<'a>(
+    runs: &'a [RunState],
+    repo: &Repo,
+    tool: &str,
+    args: &Value,
+    open_step: impl Fn(&'a RunState) -> Option<&'static str>,
+) -> Option<Value> {
+    if tool != "question" || !asks_for_approval(args) {
+        return None;
+    }
+    let run = runs.iter().find(|run| {
+        open_step(run) == Some("plan-approval") && open_covered_plan(run, repo).is_some()
+    })?;
+    let prompt = approval_prompt(run, repo, Some("plan-approval"));
+    if prompt
+        .as_ref()
+        .is_some_and(|prompt| prompt["args"] == *args)
+    {
+        return None;
+    }
+    let mut reason =
+        "This question is not the core's approval prompt, so the owner's answer could not sign the plan."
+            .to_string();
+    if runs.len() > 1 {
+        reason = format!("Run {}: {reason}", run.run);
+    }
+    let next = if prompt.is_some() {
+        "Call the `question` tool with the packet's `approvalPrompt` args unchanged: the same header, question and options. Call adlc_next with action next to see them again. This overrides any harness advice to reword the question or draw a page."
+    } else {
+        "Call adlc_next with action next to show the current approval request. If the owner approves in chat, call approve with the id of the plan they approved as question and their words in reply."
     };
-    crate::approve::page_args(repo, st, &covered).map(Some)
+    Some(json!({"ok":true,"decision":"deny","reason":reason,"next":next}))
 }
 
 fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval::Covered> {

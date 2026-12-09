@@ -376,9 +376,7 @@ fn start_without_request_on_default_branch_is_refused_with_switch_command() {
 fn intent_source_request_is_bound_by_approval() {
     let mut f = Fixture::new("existing-request-approval");
     let (run, reply) = f.approval();
-    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
-        .as_str()
-        .unwrap();
+    let prompt = reply["questions"][0]["text"].as_str().unwrap();
     assert!(prompt.contains("Intent: from your request."), "{prompt}");
     let ticket: Value = serde_json::from_slice(
         &std::fs::read(f.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),

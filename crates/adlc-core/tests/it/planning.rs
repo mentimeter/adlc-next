@@ -1728,9 +1728,6 @@ fn approval_request_lists_away_answers() {
             .unwrap()
             .contains("Answered while you were away")
     );
-    let prompt = reply["approvalPrompt"]["args"]["questions"][0]["question"]
-        .as_str()
-        .unwrap();
     struct Read;
     impl adlc_core::approve::Confirm for Read {
         fn confirm(&mut self, _text: &str, _: &str) -> bool {
@@ -1741,21 +1738,7 @@ fn approval_request_lists_away_answers() {
     let cancelled = adlc_core::approve::approve(&repo, &run, &mut Read).unwrap_err();
     assert_eq!(cancelled.code, "approval-cancelled");
     assert_eq!(cancelled.to_json()["refusal"]["audience"], "owner");
-    let stripped = prompt.replace(
-        &adlc_core::away::notice(&adlc_core::state::load(&repo.common_dir, &run).unwrap()),
-        "",
-    );
-    let mut input = reply["approvalPrompt"]["args"].clone();
-    input["questions"][0]["question"] = json!(stripped);
-    let result = adlc_core::approve::chat(
-        &repo,
-        &json!({"session":"s-1","input":input,"answers":[["Approve"]],"nonces":[reply["forward"]]}),
-    );
-    assert!(
-        result["text"].as_str().unwrap().contains("did not show"),
-        "{result}"
-    );
-    // A prompt with the notice signs and then a late answer is refused.
+    // The prompt signs and then a late answer is refused.
     let forwarded = model.one(Call::send("next"));
     let result = adlc_core::approve::chat(
         &repo,
@@ -2890,7 +2873,7 @@ fn done_when_edit_voids_approval_and_shows_only_its_diff() {
         "- Rows are exported.",
         "+ Rows are saved.",
         "Unchanged: Intent, Behavior choices, Out of scope, Decision D1, Tests.",
-        adlc_ticket::approval::APPENDIX_NOTE,
+        adlc_ticket::approval::NOT_SHOWN_NOTE,
     ] {
         assert!(text.contains(included), "{text}");
     }
@@ -3347,7 +3330,10 @@ fn an_approval_prompt_that_no_person_may_have_answered_signs_nothing() {
     );
     let questions = reply["nativeQuestion"]["args"]["questions"].clone();
     let output = model.hook("pre-tool-use", &pre_tool_use("call-1", &questions));
-    assert!(hook_message(&output).contains("Plan sha256:"), "{output}");
+    assert!(
+        hook_message(&output).contains("this prompt approves the plan above"),
+        "{output}"
+    );
     let mut unattended = post_tool_use("call-1", &questions, "Approve plan");
     unattended["permission_mode"] = json!("bypassPermissions");
     let output = model.hook("post-tool-use", &unattended);
@@ -3417,17 +3403,18 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
         "post-tool-use",
         &post_tool_use("call-1", &questions, "Approve plan"),
     ));
-    // The guard lets the exact prompt through and the core records it. The hook shows the
-    // person the core's own plan text, with the full digest, beside the prompt.
+    // The guard lets the exact prompt through and the core records it. The hook points the
+    // person at the plan above and the spec; the plan text is shown once, in the reply.
     let shown: Value =
         serde_json::from_str(&model.hook("pre-tool-use", &pre_tool_use("call-1", &questions)))
             .unwrap();
     let message = shown["systemMessage"].as_str().unwrap();
     assert!(
-        message.starts_with("adlc-next: the plan that this prompt approves"),
+        message.starts_with("adlc-next: this prompt approves the plan above. Full spec: ")
+            && message.ends_with(&format!("{run}/spec.md")),
         "{message}"
     );
-    assert!(message.contains("sha256:"), "{message}");
+    assert!(!message.contains("## Intent"), "{message}");
     assert_eq!(shown.as_object().unwrap().len(), 1, "{shown}");
     // Another call id, a changed prompt, or another answer signs nothing.
     let _context = hook_context(&model.hook(
@@ -4591,14 +4578,21 @@ fn an_unanswered_question_added_after_the_approval_request_blocks_the_approval()
 
 #[test]
 fn a_restarted_session_gets_the_approval_request_until_the_plan_is_signed() {
+    // (capabilities, form): an adapter that also reports approvalPage gets the same prompt.
     for (capability, form) in [
-        ("approvalPage", "approvalPage"),
-        ("approvalPrompt", "approvalPrompt"),
+        (json!({"approvalPrompt":true}), "approvalPrompt"),
+        (
+            json!({"approvalPrompt":true,"approvalPage":true}),
+            "approvalPrompt",
+        ),
     ] {
-        let mut model = Model::builtin(&format!("restart-{capability}"));
+        let mut model = Model::builtin(&format!(
+            "restart-{}",
+            capability.as_object().unwrap().len()
+        ));
         let started = model.one(Call::send_with(
             "start",
-            json!({"request":"Export rows as text","capabilities":{capability:true}}),
+            json!({"request":"Export rows as text","capabilities":capability}),
         ));
         let run = started["run"].as_str().unwrap().to_owned();
         let first = approval(&mut model, &run);

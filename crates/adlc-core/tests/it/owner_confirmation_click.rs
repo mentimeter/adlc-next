@@ -299,7 +299,8 @@ fn eval_process_preserves_non_confirmation_page_routing() {
         replies[0],
         json!([
             {"ok":true,"text":null},
-            {"ok":true,"text":"This chat has no open run. Nothing was signed. Call next for the current approval request."}
+            // The core shows no approval page, so a page titled `Plan approval` is unrelated.
+            {"ok":true,"text":null}
         ])
     );
     assert_eq!(replies[1], replies[0]);
