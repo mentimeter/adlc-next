@@ -165,6 +165,8 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     // Each arrow starts this many milliseconds after the one before it. Its line takes 520 ms to draw.
     const STEP = 280;
     let current = "";
+    let labelRun = 0;
+    const label = root.querySelector<SVGElement>(".edge-label")!;
 
     const show = (id: string) => {
       if (id === current) return;
@@ -177,6 +179,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       root.querySelectorAll<SVGPathElement>("[data-edge]").forEach((edge) => {
         const order = path.edges.indexOf(edge.dataset.edge!);
         edge.classList.remove("on", "draw", "drawn");
+        label.classList.remove("on");
         if (order === -1) return;
         edge.style.animationDelay = `${order * STEP}ms`;
         edge.classList.add("on");
@@ -188,6 +191,9 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
           if (motion) {
             void line.getBoundingClientRect();
             line.classList.add("draw");
+            // The label shows when its arrow has drawn in. A later pick of another example cancels this one.
+            const run = ++labelRun;
+            line.addEventListener("animationend", () => run === labelRun && label.classList.add("on"), { once: true });
           }
         } else if (motion) {
           void edge.getBoundingClientRect();
@@ -201,12 +207,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       void stamp.getBoundingClientRect();
       stamp.style.animationDelay = motion ? `${(path.edges.indexOf("pr>merge") + 0.6) * STEP}ms` : "0ms";
       stamp.classList.add("on");
-      // The way back to the next change comes last, after its arrow from Learn.
-      const label = root.querySelector<SVGElement>(".edge-label")!;
-      label.classList.remove("on");
-      void label.getBoundingClientRect();
-      label.style.transitionDelay = motion ? `${path.edges.length * STEP}ms` : "0ms";
-      label.classList.add("on");
+      if (!motion) label.classList.add("on");
       why.textContent = path.why;
       root.classList.toggle("models", path.models);
     };
