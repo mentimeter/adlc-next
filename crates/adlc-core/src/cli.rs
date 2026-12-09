@@ -7,7 +7,7 @@
 //! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
-use crate::serve::serve;
+use crate::serve::{ParentWatch, serve_watched};
 use crate::steps;
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
@@ -2093,7 +2093,7 @@ fn serve_stdio(
     };
     let stdin = io::stdin();
     let stdout = io::stdout();
-    match serve(&engine, stdin.lock(), stdout.lock()) {
+    match serve_watched(&engine, stdin.lock(), stdout.lock(), ParentWatch::start()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("adlc-next: serve stopped: {e}. Restart `adlc-next serve`.");

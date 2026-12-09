@@ -12598,6 +12598,13 @@ agent command.
 - Serve sends such a run no `forward` nonce. It removes `approvalPrompt`, `approvalPage`, `confirmPrompt` and
   `confirmPage` from the reply. The run is the one the reply names, or else the one that the session's pending
   confirmation names.
+- Serve stops when its harness session ends, so no serve process outlives its harness:
+  - It stops at the end of its input.
+  - On Unix, it also stops when the process that started it ends, even when another process keeps its input open.
+    It checks once a second. A request in progress finishes first.
+  - Windows has only the first rule.
+- The `serve_exits_when_its_harness_session_ends` test in [serve.rs](../crates/adlc-core/tests/it/serve.rs) pins
+  these stop rules.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and
   [serve_native_question.rs](../crates/adlc-core/tests/it/serve_native_question.rs) pin these rules.
 

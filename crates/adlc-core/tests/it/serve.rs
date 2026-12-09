@@ -116,3 +116,91 @@ fn missing_session_is_refused() {
             .contains("session")
     );
 }
+
+/// Serve stops when its harness session ends: when its input closes, and when the process
+/// that started it ends while another process keeps the input open. Each row starts serve,
+/// waits for one reply, ends the session, and waits for serve to close its output.
+#[test]
+fn serve_exits_when_its_harness_session_ends() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let repo = scratch_repo("serve-session-ends");
+    let rows: &[(&str, bool)] = &[("input closes", false), ("parent ends", true)];
+    for &(name, parent_ends) in rows {
+        if parent_ends && cfg!(not(unix)) {
+            continue;
+        }
+        let serve = support::command();
+        let mut command = if parent_ends {
+            // The parent shell gives serve its own input. The test keeps the write end open,
+            // so only the end of the parent can stop serve.
+            let mut shell = std::process::Command::new("sh");
+            shell.args([
+                "-c",
+                r#"exec 3<&0; "$0" serve <&3 3<&- & echo "$!"; wait"#,
+                BIN,
+            ]);
+            for (key, value) in serve.get_envs() {
+                match value {
+                    Some(value) => shell.env(key, value),
+                    None => shell.env_remove(key),
+                };
+            }
+            shell
+        } else {
+            let mut serve = serve;
+            serve.arg("serve");
+            serve
+        };
+        let mut child = command
+            .current_dir(&repo)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let serve_pid = if parent_ends {
+            output.read_line(&mut line).unwrap();
+            line.trim().to_owned()
+        } else {
+            child.id().to_string()
+        };
+        // One reply shows that serve runs, so it watches the right parent.
+        writeln!(input, r#"{{"id":"up","session":"s-1","op":"status"}}"#).unwrap();
+        line.clear();
+        output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], "up", "{name}: {reply}");
+
+        let kept_input = if parent_ends {
+            child.kill().unwrap();
+            Some(input)
+        } else {
+            drop(input);
+            None
+        };
+        let (done, closed) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut rest = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut output, &mut rest);
+            let _ = done.send(rest);
+        });
+        let closed = closed.recv_timeout(TIMEOUT);
+        if closed.is_err() {
+            let _ = std::process::Command::new("kill").arg(&serve_pid).status();
+        }
+        drop(kept_input);
+        let _ = child.wait();
+        let rest = closed.unwrap_or_else(|_| {
+            panic!("{name}: serve {serve_pid} still ran {TIMEOUT:?} after its session ended")
+        });
+        assert!(
+            rest.is_empty(),
+            "{name}: {}",
+            String::from_utf8_lossy(&rest)
+        );
+    }
+}
