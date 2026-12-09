@@ -198,6 +198,7 @@ fn line(out: &mut String, indent: usize, label: &str, value: &str, style: Style)
         "wallMs" => "Wall time (ms)",
         "coreMs" => "Core time (ms)",
         "machineWaitMs" => "Machine lock wait (ms)",
+        "startCoreMs" => "Start core time (ms)",
         "done" => "Done calls",
         "refused" => "Refused calls",
         "causes" => "Causes",

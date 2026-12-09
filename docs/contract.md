@@ -6232,6 +6232,8 @@ A visit of a step is one window of the log:
   anchors of `wallMs` in `status`. `wallMs` keeps only the first visit.
 - A visit that has not ended is open. An open visit has no wall time: `stats` does not run it to now.
 - A line counts for the step that is open when the line is written, as in `status`.
+- The `start` line that opens the first step is written while no step is open. Its core time counts in no step. The
+  run line shows it.
 
 The step table has one row for each step id. The rows follow the order of the built-in step table. Other ids follow,
 sorted by id.
@@ -6253,14 +6255,16 @@ sorted by id.
 - With no visit in any log, it prints `no step has run` in place of the table.
 - A run line follows: the number of finished runs, of the runs with a log, and the median and the 90th percentile of
   the time from `start` to finish.
+- When a run has a log, the run line ends with `start core` and the total core time of those `start` lines, without
+  the machine-lock wait. A `+` marks a lower bound: such a line has no `ms`.
 - A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. Its time
   runs from the first accepted `start` to the first such reply. A stopped run is not finished.
 - The run line counts a finished run whose `start` or finishing line has no `ts` as unknown. It counts in no
   percentile.
 - `--json` adds `steps` and `runTime`. Each step has `step`, `runs`, `visits`, `wallP50Ms`, `wallP90Ms`,
   `wallUnknown`, `coreMs`, `coreComplete`, `refused`, `causes` (each cause and its count) and `causesUnknown`.
-  `runTime` has `runs`, `finished`, `p50Ms`, `p90Ms` and `unknown`. A percentile without a known value is `null`, not
-  0.
+  `runTime` has `runs`, `finished`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and `startCoreComplete`. A percentile
+  without a known value is `null`, not 0.
 
 | Field | Value |
 |---|---|
@@ -7710,6 +7714,10 @@ Each reason has a `by` field:
 - `machineWaitMs` is the time that the step's `done` calls waited for the machine-wide lock (§13). `coreMs` does
   not include it.
 - `machineWaitMs` is `null` when a `done` line of the step has no `phases`.
+- A step's `coreMs` counts the lines that are written while the step is open. The `start` line that opens the first
+  step is written before that step's `wallMs` starts. `status` shows its core time, without the machine-lock wait, as
+  `startCoreMs`, next to `timing`. It is `null` when the log has no such line, when that line has no `ms`, or when the
+  log cannot be read.
 
 - `wallMs` starts at the first accepted packet that names the step.
 - `wallMs` ends at the first accepted reply that names a later step, or that finishes or stops the run.
