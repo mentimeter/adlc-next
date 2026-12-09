@@ -853,19 +853,21 @@ impl Engine {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(approval_text(repo, st, instruction));
         }
-        let approval_closed = step == "plan-approval"
+        // The owner's own approval closed the approval question. A policy or away approval
+        // carries its own instruction.
+        let owner_signed = step == "plan-approval"
             && st.status == RunStatus::Open
             && !st.eval
-            && !st.questions.iter().any(|q| q.id.starts_with("approval-"));
-        // A signed plan approval whose push failed: say so, so the agent calls done, which
-        // publishes it again (contract §8, "Plan approval through the prompt").
-        if approval_closed
+            && !st.questions.iter().any(|q| q.id.starts_with("approval-"))
             && st
                 .answers
                 .iter()
                 .rev()
                 .find(|a| a.question.starts_with("approval-"))
-                .is_some_and(|a| a.by == state::AnswerBy::Owner && a.text == "approve")
+                .is_some_and(|a| a.by == state::AnswerBy::Owner && a.text == "approve");
+        // A signed plan approval whose push failed: say so, so the agent calls done, which
+        // publishes it again (contract §8, "Plan approval through the prompt").
+        if owner_signed
             && crate::publication::has_origin(repo).unwrap_or(false)
             && adlc_evidence::local_refs(&repo.top, &st.run)
                 .is_ok_and(|local| local != st.published_refs)
@@ -874,7 +876,7 @@ impl Engine {
             packet["instruction"] = json!(format!(
                 "The owner's plan approval is signed and recorded, but origin has not taken it yet. Do not ask the owner again. Call done: done publishes it again through the run's own publication route. {instruction}"
             ));
-        } else if approval_closed
+        } else if owner_signed
             && matches!(crate::planning::has_approval(&repo.top, &st.run), Ok(true))
         {
             // The approval was signed outside the agent, for example in the terminal. No form

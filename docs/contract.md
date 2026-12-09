@@ -9762,7 +9762,7 @@ signing command. When a line of the text fails the scan:
   names the current approval id.
 
 While the approval question is open, every `next` returns the same form, also from a new session after a restart.
-When the current covered plan already has a valid approval and no approval question is open, the packet carries
+When the owner has already approved the current covered plan and no approval question is open, the packet carries
 neither form. Its instruction starts with `The owner's plan approval is signed and recorded. Call done`, and tells the
 agent not to ask the owner again.
 
