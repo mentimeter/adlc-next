@@ -540,6 +540,18 @@ fn unattended(repo: &Repo, st: &RunState, reason: &str) -> HookText {
 /// and, when the person's answer acted on nothing, the text for the person.
 pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> HookText {
     let Some((covered, id)) = open(repo, st) else {
+        if crate::approve::already_signed(repo, st) {
+            return HookText {
+                agent: Some(format!(
+                    "adlc-next: {} {}",
+                    crate::approve::ALREADY_APPROVED,
+                    crate::approve::ALREADY_APPROVED_NEXT
+                )),
+                person: Some(
+                    "adlc-next: your earlier approval of this plan is already signed and counts. The run moves on to the next step.".into(),
+                ),
+            };
+        }
         return HookText {
             agent: Some(format!(
                 "adlc-next signed nothing from this prompt: the run has no open plan approval. {AGAIN}"

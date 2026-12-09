@@ -2137,12 +2137,12 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
     );
     assert_refusal(&refused, "person-approval-required");
     approve(&mut model, &reply);
-    let reply = model.one(Call::send("next"));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_packet(&reply, "plan-approval", [3, 7]);
-    assert!(reply["dispatch"].is_null(), "{reply}");
 
-    // Approval needs no dispatch, but advancing now needs the builder's model.
+    // Approval needs no dispatch, but advancing now needs the builder's model. `next` closes
+    // the signed step, so it refuses as `done` does.
+    let reply = model.one(Call::send("next"));
+    assert_refusal(&reply, "config");
+    assert!(reply["dispatch"].is_null(), "{reply}");
     let state_path = model
         .repo
         .join(format!(".git/adlc-next/runs/{run}/state.json"));
@@ -2158,7 +2158,19 @@ fn broken_models_config_is_not_needed_for_approval_or_finished_packets() {
 
     model.replay(vec![Call::write(".adlc/config.json", r#"{"test":{"command":"git --version"},"models":{"roles":{"builder":{"model":"acme/builder","effort":"high"}}}}"#)]);
     for (step, position) in [("test-first", [4, 7]), ("build", [5, 7])] {
-        let reply = model.one(Call::send("done"));
+        let mut reply = model.one(Call::send("done"));
+        if step == "test-first" {
+            // The refused `next` told nothing, so the first reply that moves on names the
+            // approval (contract §8, "Approval source").
+            let notice = reply.as_object_mut().unwrap().remove("notice");
+            assert!(
+                notice
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .is_some_and(|notice| notice.starts_with("The plan was approved by")),
+                "{reply}"
+            );
+        }
         assert_packet(&reply, step, position);
         assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
         assert_eq!(reply["dispatch"]["gatewayModel"], "acme/builder", "{reply}");
@@ -2458,7 +2470,8 @@ fn approve(model: &mut Model, reply: &Value) {
         &mut Yes,
     );
     assert!(result.is_ok(), "{result:?}");
-    model.one(Call::send("next"));
+    // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
+    // approval is signed").
 }
 
 #[test]
@@ -4599,17 +4612,17 @@ fn a_restarted_session_gets_the_approval_request_until_the_plan_is_signed() {
         assert_eq!(again["step"], "plan-approval", "{capability}: {again}");
         assert_eq!(again[form], first[form], "{capability}: {again}");
 
-        // The owner signs outside the agent. The packet then names done.
+        // The owner signs outside the agent. The next `next` closes the step.
         approve(&mut model, &first);
         let signed = model.one(Call::send("next"));
-        assert_eq!(signed["step"], "plan-approval", "{capability}: {signed}");
+        assert_ne!(signed["step"], "plan-approval", "{capability}: {signed}");
         assert!(signed.get(form).is_none(), "{capability}: {signed}");
         let instruction = signed["instruction"].as_str().unwrap();
         assert!(
-            instruction.starts_with("The owner's plan approval is signed and recorded. Call done"),
+            instruction.starts_with(
+                "The owner's plan approval is signed, so the core closed `plan-approval`."
+            ),
             "{capability}: {instruction}"
         );
-        let next = model.one(Call::send("done"));
-        assert_ne!(next["step"], "plan-approval", "{capability}: {next}");
     }
 }
