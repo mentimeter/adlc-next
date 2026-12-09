@@ -101,7 +101,10 @@ impl Run {
                 adlc_core::state::find_run(&repo.common_dir, repo.branch.as_deref().unwrap())
                     .unwrap();
             support::signing::approve_signal_plan(&self.repo, &state.run);
-            return self.call(&["next"]);
+            // `plan-approval` stays open until the next `next` or `done`, so the test's own
+            // `done` closes it. A `next` here would close it first (contract §7.1, "After the
+            // approval is signed").
+            return self.call(&["status"]);
         }
         let mut command = support::command();
         if let Some(path) = path {

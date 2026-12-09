@@ -522,7 +522,10 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
     assert_eq!(signed["ok"], true, "{signed}");
     let reply = model.one(Call::send("next"));
     assert_eq!(outcomes(&reply), ["applied"], "{reply}");
-    // As after a terminal approval, the agent calls done next.
+    // The signed approval needs nothing more from the agent, so the same `next` closes
+    // `plan-approval` (contract §7.1, "After the approval is signed").
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_ne!(reply["step"], "plan-approval", "{reply}");
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
     let (commit, statement) = approval(&model.repo, &run).unwrap();
     assert_eq!(
@@ -543,9 +546,6 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
             .any(|event| event["event"] == "plan-approved"
                 && event["decision"] == signed["decision"])
     );
-    let reply = model.one(Call::send("done"));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_ne!(reply["step"], "plan-approval", "{reply}");
 }
 
 #[test]
