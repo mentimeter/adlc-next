@@ -117,7 +117,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
           return <path class:list={["edge", { shortcut: !LOOP.has(id), later: LATER.includes(id) }]} data-edge={id} d={edge(from, to)} pathLength="1" />;
         })
       }
-      <text class="edge-label" x={at("ask").x + W / 2 + 8} y={(TOP + H + BOTTOM) / 2 + 4}>feeds the next change</text>
+      <text class="edge-label" x={at("ask").x + W / 2 + 8} y={(TOP + H + BOTTOM) / 2 + 4}>improves the next change</text>
       {
         nodes.map((node) => (
           <g class:list={["node", { person: node.person }]} data-node={node.id}>
