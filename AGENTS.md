@@ -40,6 +40,9 @@ Everyone can read every file, commit message, issue and pull request, and the wh
 ## Rust
 
 - Stable Rust. Format with `cargo fmt`; lint with `cargo clippy -- -D warnings`.
+- Run only the tests that your change touches, with `cargo nextest run` and a filter. An example is
+  `cargo nextest run -p adlc-core -E 'test(/^approval_signing::/)'`. CI runs the whole suite, so run it locally only
+  when the owner asks. Plain `cargo test` does not isolate tests; see [writing tests](CONTRIBUTING.md#writing-tests).
 - No `unsafe` outside a boundary with another system; say why in a comment where it is used.
 - Prefer the standard library. Add a dependency only when it removes real work, and say why in the pull request.
 - Errors name the next action for the reader.
