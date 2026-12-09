@@ -913,12 +913,20 @@ fn spent_away_binding_error_names_the_owner_repair_step() {
         answer["refusal"]["message"], "This run's step-table.json names no known step table.",
         "{answer}"
     );
-    assert_eq!(
-        answer["refusal"]["next"],
-        format!(
-            "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
+    // The repair step comes first. The two binaries follow (contract §13).
+    let next = answer["refusal"]["next"].as_str().unwrap();
+    let binary = std::path::Path::new(support::BIN).canonicalize().unwrap();
+    let binary = format!("at `{}`.", binary.display());
+    let rest = next
+        .strip_prefix(&format!(
+            "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table. ",
             dir.display()
-        ),
+        ))
+        .unwrap_or_else(|| panic!("{answer}"));
+    assert!(
+        rest.starts_with("The run's step table was bound by adlc-next ")
+            && rest.contains(&format!("{binary} This binary is adlc-next "))
+            && rest.ends_with(&binary),
         "{answer}"
     );
 
