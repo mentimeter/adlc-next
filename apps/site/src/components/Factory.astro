@@ -131,7 +131,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       </g>
     </svg>
     <ol class="list" aria-label="The steps of this change">
-      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b class:list={{ code: node.code }}>{node.title}</b><span>{node.text}</span><em>{OPTIONAL.includes(node.id) ? "opt-in" : "skipped"}</em></li>)}
+      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b class:list={{ code: node.code }}>{node.title}</b><span class="desc">{node.text}</span>{OPTIONAL.includes(node.id) ? <em>opt-in</em> : <i class="skip">, skipped</i>}</li>)}
     </ol>
     <div class="progress" aria-hidden="true"><i></i></div>
   </div>
@@ -452,7 +452,19 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     color: var(--adlc-color-ink-faint);
     opacity: 0.7;
   }
-  .list li span {
+  /* Screen readers still hear that a struck-out step is skipped. */
+  .list li .skip {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .list li.on .skip {
+    display: none;
+  }
+  .list li .desc {
     grid-column: 1 / -1;
     font-size: var(--adlc-text-sm);
   }
@@ -468,7 +480,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     display: inline;
   }
   .list li.on em,
-  .list li:not(.on) span {
+  .list li:not(.on) .desc {
     display: none;
   }
   .list li.on {
