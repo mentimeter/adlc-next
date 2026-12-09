@@ -884,6 +884,53 @@ fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path(
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn doctor_warns_when_a_plugin_binary_record_names_another_binary_than_path() {
+    let root = adlc_conformance::target_scratch!("doctor-other-plugin-binary");
+    let repo = root.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    support::init_repo(&repo);
+    // Doctor runs `--version` only for a binary outside the repository.
+    let other = root.join("worktree/target/debug/adlc-next");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    support::write_executable(&other, "#!/bin/sh\necho 'adlc-next 0.0.1-other'\n", 0o700);
+    let record = root.join(".claude/adlc-next/binary.json");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, serde_json::to_string(&other).unwrap()).unwrap();
+    let mut command = support::command();
+    command
+        .arg("doctor")
+        .current_dir(&repo)
+        .env("HOME", &root)
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("ADLC_NEXT_BIN")
+        .env("PATH", binary_dir());
+    let output = command.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let on_path = binary_dir().join(Path::new(BIN).file_name().unwrap());
+    let own = support::command().arg("--version").output().unwrap();
+    let own = String::from_utf8_lossy(&own.stdout);
+    let warning = format!(
+        "plugin-binary: warning: {} pins {} (adlc-next 0.0.1-other), not {} ({}), which doctor pins.",
+        record.display(),
+        other.display(),
+        on_path.display(),
+        own.trim()
+    );
+    assert!(
+        text.lines().any(|line| line.starts_with(&warning)),
+        "{warning}\n{text}"
+    );
+
+    std::fs::write(&record, serde_json::to_string(&on_path).unwrap()).unwrap();
+    let output = command.output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(!text.contains("plugin-binary: warning:"), "{text}");
+}
+
 fn assert_binary_pin(pin: &Path, expected: &Path, text: &str) {
     let installed: String = serde_json::from_slice(&std::fs::read(pin).unwrap()).unwrap();
     assert_eq!(Path::new(&installed), expected);

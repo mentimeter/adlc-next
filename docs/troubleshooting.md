@@ -40,6 +40,7 @@ every line.
 | `opencode: note:` | `opencode` is not on `PATH`. Doctor did not install the plugin. | Install OpenCode and run doctor again, or ignore the line when you use only the command line. |
 | `binary:` | The binary that this shell finds. | Check that it is the version you expect. `adlc-next --version` also names the branch and commit of a branch build. Run `adlc-next update` to change it. |
 | `plugin-binary:` | The binary path that the plugin is pinned to. | Nothing. |
+| `plugin-binary: warning:` | A plugin binary record names another binary than the one doctor pins. The two binaries can refuse each other's runs with `table-mismatch`. | Follow the printed fix, then restart the harness. |
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
 | `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |

@@ -5282,6 +5282,18 @@ Then doctor prints:
 Other desktop launches can also have a shorter PATH. The pin covers them too. This line does not fail doctor. It does
 not change the separate check of the PATH that doctor inherited.
 
+Doctor also reads the binary records that it does not write. Each record can select another core than the shell runs.
+
+- The records are `binary.json` of the OpenCode plugin in the config folder that OpenCode reads instead, and
+  `adlc-next/binary.json` of the Claude Code adapter.
+- When a record names a file other than the pinned binary, doctor prints
+  `plugin-binary: warning: <record> pins <path> (<version>), not <pin> (<version>), which doctor pins.` The line then
+  names the fix.
+- Each version is the first line of `--version`. Doctor does not run a binary inside the repository or by a relative
+  path, and says so in place of the version.
+- Two cores can have different step tables. One core then refuses the runs of the other with `table-mismatch` (§13).
+- This line does not fail doctor.
+
 **Report skill.** When enabled, doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a
 `skill:` line. In that state it prints `OK` only when the plugin and both skills are current.
 
@@ -20999,6 +21011,9 @@ build can select a fixture step table with `ADLC_NEXT_STEP_TABLE`. A release bui
   - `steps`: the step ids in order.
   - `binds`: for each step id, a text that names the evidence a pass of that step binds.
 - An example: `{"name":"builtin","steps":["plan",…],"binds":{"plan":"ticket.json and spec.md under the plan rules",…}}`.
+- Beside it, the core writes `binary.json`. It names the binary that bound the step table: `build`, the build identity
+  as in `writer`, and `path`, the canonical path of the executable when the core can read it. A move to a newer step
+  table writes it again.
 - Each binary declares the `binds` texts in [`steps.rs`](../crates/adlc-core/src/steps.rs) (`binds`). A step changes
   its text when it starts to bind other evidence, or the same evidence with another meaning.
 - Before the core uses a run for a request, it compares `step-table.json` with the binary's own step table as JSON
@@ -21046,6 +21061,11 @@ place up to the open step differs.
 
 - So a binary whose `builtin` steps differ, and that cannot move the run, refuses it. The next action names the
   binary with the run's original steps, or a stop and an archive of the run.
+- Each `table-mismatch` next action that this check gives ends with the two binaries. It names the build and path of
+  the binary in `binary.json`, then the build and path of this binary. A missing path reads `at an unknown path`.
+- `binary.json` is saved run data. A `build` that is not letters, digits and `.-+_`, or a `path` that is not absolute
+  or holds a control character or a backtick, counts as missing. When both are missing, the next action says that the
+  run does not record the binary.
 - [`step-table.jsonl`](../conformance/vectors/run-state/step-table.jsonl) holds the cases. The `open` field of a case
   is the run's open step; a case without it has no `state.json`.
 
