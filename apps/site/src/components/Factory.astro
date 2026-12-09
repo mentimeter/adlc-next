@@ -276,6 +276,17 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     cursor: pointer;
     transition: background 150ms var(--adlc-ease-snap), color 150ms var(--adlc-ease-snap);
   }
+  /* On phones the four examples form an even two-by-two grid. */
+  @media (max-width: 40rem) {
+    .chips {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    .chips button {
+      text-align: start;
+      white-space: nowrap;
+    }
+  }
   .chips button[aria-pressed="true"] {
     background: var(--adlc-color-ink);
     border-color: var(--adlc-color-ink);
