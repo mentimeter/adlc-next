@@ -85,6 +85,7 @@ pub mod run_usage;
 pub mod runs;
 pub mod second_opinion_step;
 pub mod serve;
+pub mod serve_orphans;
 pub mod session_learnings;
 mod session_title;
 pub mod settings;
