@@ -6697,7 +6697,7 @@ The action signs the same statement as a prompt click only for the open approval
 plan. A stale question id signs nothing; the refusal names the current id. A call without `question` signs nothing
 either; its refusal names the open approval id. The agent must use the id for the plan the
 owner approved, not treat an answer to an old plan as approval of a new one. The call must come from the session that
-holds the run or an ancestor of it. After approval, the agent calls `done` to move on.
+holds the run or an ancestor of it. After approval, the agent calls `done` or `next` to move on.
 
 This path makes no judge call and uses no nonce. It does not sign a chat message by itself: the agent must relay the
 owner's approval. The core trusts the agent to relay the owner's words and does not independently verify that they
@@ -6707,6 +6707,22 @@ The approval question shows the current test-command and away-answer notices, ev
 question id binds the covered plan, not these notices. If the notices change, or the agent cannot identify which plan
 the owner approved, the agent shows the current request and asks for approval again. The core cannot verify that the
 owner saw those notices on the relay path.
+
+**After the approval is signed.** The owner's signed approval of the current plan is all that `plan-approval` needs.
+The agent may never read the reply that says so, for example when the harness restarts while a form waits. So the core
+moves on without it:
+
+- `next` at an open `plan-approval` closes the step as `done` would. This holds when the owner's approval of the
+  current plan is signed, origin took it, and no question is open. A signed approval that origin refused keeps its own
+  packet, which asks for `done` (§8, "Plan approval through the prompt"). The reply is the next step's packet. Its
+  instruction starts with ``The owner's plan approval is signed, so the core closed `plan-approval`.`` When that
+  `done` refuses, the reply is its refusal.
+- A turn end at that point does not repeat the step's instruction. Its nudge says that the approval is signed, that the
+  agent must not ask again, and that it calls `next`.
+- A page, chat prompt or approval prompt answered after that point signs nothing new. Its text says that the owner's
+  earlier approval is already signed and counts, and asks the agent to call `next`. It does not say that no approval is
+  open.
+- An eval run keeps its own approval policy (§7.5).
 
 **The `approve --chat` call.** The adapter gives the answered prompt to `adlc-next approve --chat`. It reads one JSON
 object on stdin: `{"session": S, "input": <question arguments>, "answers": [[label]], "nonces": [N]}`.
@@ -9830,9 +9846,10 @@ signing command. When a line of the text fails the scan:
   names the current approval id.
 
 While the approval question is open, every `next` returns the same form, also from a new session after a restart.
-When the owner has already approved the current covered plan and no approval question is open, the packet carries
-neither form. Its instruction starts with `The owner's plan approval is signed and recorded. Call done`, and tells the
-agent not to ask the owner again.
+When the owner has already approved the current covered plan and no approval question is open, `next` closes
+`plan-approval` (§7.1, "After the approval is signed"). A packet that still shows the step then carries neither form.
+This happens, for example, while a handover is open. Its instruction starts with
+`The owner's plan approval is signed and recorded. Call done`, and tells the agent not to ask the owner again.
 
 #### Packet field: `planReview`
 

@@ -1083,7 +1083,7 @@ fn provenance_failed_judge_keeps_nonce_until_approval() {
         replay["text"]
             .as_str()
             .unwrap()
-            .contains("no open plan approval"),
+            .contains("earlier approval of this plan is already signed"),
         "{replay}"
     );
     assert_eq!(chain_len(&repo, &run), before);
@@ -1127,6 +1127,49 @@ fn chat_approval_names_its_source_in_the_next_packet() {
             .contains("The plan was approved"),
         "{again}"
     );
+}
+
+/// The agent may never read the reply to the owner's approval, as when the harness restarts
+/// while the form waits. Every later route then says that the approval counts, and `next`
+/// closes `plan-approval` (contract §7.1, "After the approval is signed").
+#[test]
+fn signed_approval_moves_on_when_the_agent_missed_the_reply() {
+    let (engine, repo, run, packet) = setup_with_start(
+        unchecked_approval_table(),
+        json!({"capabilities": {"approvalPrompt": true}}),
+    );
+    let repository = git::discover(&repo).unwrap();
+    let request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    let approved = forwarded_chat(&repository, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{approved}");
+    let before = chain_len(&repo, &run);
+
+    let late = forwarded_chat(&repository, &request);
+    let late = late["text"].as_str().unwrap_or_default();
+    assert!(late.contains("already signed"), "{late}");
+    assert!(late.contains("Call adlc_next with action next"), "{late}");
+    assert!(!late.contains("no open plan approval"), "{late}");
+
+    let turn = ask(&engine, "turn-ended", json!({}));
+    let nudge = turn["nudge"].as_str().unwrap_or_default();
+    assert!(nudge.contains("approval is signed"), "{turn}");
+    assert!(nudge.contains("Call adlc_next with action next"), "{turn}");
+    assert!(
+        !nudge.contains("Show the core's approval request"),
+        "{turn}"
+    );
+
+    let next = ask(&engine, "next", json!({}));
+    assert_eq!(next["step"], "handoff", "{next}");
+    assert!(
+        next["instruction"]
+            .as_str()
+            .is_some_and(|text| text.starts_with(
+                "The owner's plan approval is signed, so the core closed `plan-approval`."
+            )),
+        "{next}"
+    );
+    assert_eq!(chain_len(&repo, &run), before, "nothing new was signed");
 }
 
 #[test]
@@ -2021,13 +2064,23 @@ fn approval_guard_guidance_follows_packet_before_and_after_approval() {
         &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
     );
     assert_eq!(answer["ok"], true, "{answer}");
-    let packet = ask(&engine, "next", json!({}));
-    assert_eq!(packet["step"], "plan-approval", "{packet}");
-    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
-    assert!(packet["questions"].is_null(), "{packet}");
+    // Signed, with `plan-approval` still open until the next `next`.
     support::session_discovery::check_packet_next(|tool, args| {
         ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
     });
+    // The signed approval closes `plan-approval` at `next` (contract §7.1, "After the
+    // approval is signed").
+    let packet = ask(&engine, "next", json!({}));
+    assert_ne!(packet["step"], "plan-approval", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .is_some_and(|text| text.starts_with(
+                "The owner's plan approval is signed, so the core closed `plan-approval`."
+            )),
+        "{packet}"
+    );
+    assert!(packet.get("approvalPrompt").is_none(), "{packet}");
 }
 
 #[test]
@@ -3090,7 +3143,8 @@ fn a_person_approval_publishes_to_the_branch_mirror_when_origin_refuses_refs_adl
         commit
     );
     assert_eq!(git_cmd(&remote, &["for-each-ref", "refs/adlc/"]), "");
-    // A published approval brings no notice about a failed push.
+    // A published approval brings no notice about a failed push, and the run moves on at
+    // next: nothing is left to publish.
     let reply = ask(&engine, "next", json!({}));
     assert!(
         !reply["instruction"]
@@ -3099,10 +3153,8 @@ fn a_person_approval_publishes_to_the_branch_mirror_when_origin_refuses_refs_adl
             .contains("origin has not taken it yet"),
         "{reply}"
     );
-    // The run moves on at done: nothing is left to publish.
-    let done = ask(&engine, "done", json!({}));
-    assert_eq!(done["ok"], true, "{done}");
-    assert_ne!(done["step"], "plan-approval", "{done}");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_ne!(reply["step"], "plan-approval", "{reply}");
 }
 
 #[test]

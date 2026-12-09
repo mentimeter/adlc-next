@@ -1,8 +1,8 @@
 //! The request dispatch: one request in, one reply out, by op.
 
 use super::{
-    Adoption, Engine, HANDOVER_PREFIX, HOST_REPLY_LIMIT, OPS, ReplyBudget, adapter,
-    announce_publication, bad_request, check_pending_ancestor, check_start_git_deadline,
+    Adoption, Engine, HANDOVER_PREFIX, HOST_REPLY_LIMIT, OPS, ReplyBudget, SIGNED_APPROVAL_CLOSED,
+    adapter, announce_publication, bad_request, check_pending_ancestor, check_start_git_deadline,
     holds_explicit_run, lock_start, log_refused_before_save, log_refused_reply, log_relay_approval,
     no_approve_action, notifier, now_millis, pending_existing_work_conflict, record_dispatch,
     serve_native_refusal, stale_existing_work_choice, state_io, unrelated_existing_work,
@@ -637,6 +637,14 @@ impl Engine {
             self.refresh_team_review(&st, &repo, announce)
                 .map_err(logged)?;
         }
+        // A signed plan approval needs no more work from the agent, so `next` closes the step.
+        // An approval reply that never reached the agent then cannot leave the run asking the
+        // owner again (contract §7.1, "Plan approval in the chat").
+        let closes_approval = op == "next"
+            && refresh_approval
+            && approval_hygiene.is_none()
+            && self.plan_approval_signed(&st, &repo)
+            && Self::run_refs_published(&st, &repo);
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
         let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
         let result = match op {
@@ -652,6 +660,15 @@ impl Engine {
                     refusal.next,
                 ))
             }
+            "next" if closes_approval => self
+                .done(&mut st, &repo, &Map::new(), announce, true)
+                .map(|mut reply| {
+                    if let Some(instruction) = reply["instruction"].as_str() {
+                        reply["instruction"] =
+                            json!(format!("{SIGNED_APPROVAL_CLOSED} {instruction}"));
+                    }
+                    reply
+                }),
             "next" => self.packet(&st, &repo),
             "done"
                 if self
@@ -822,7 +839,8 @@ impl Engine {
         }
         // The core pushes the run branch so that commits survive a lost checkout (contract §9.1,
         // "The run branch at done"). The push never changes the reply's result.
-        if op == "done" && self.eval.is_none() && st.status == RunStatus::Open {
+        let did_done = op == "done" || closes_approval;
+        if did_done && self.eval.is_none() && st.status == RunStatus::Open {
             crate::publication::push_branch_after_done(
                 &repo,
                 &mut st,
@@ -840,7 +858,7 @@ impl Engine {
         if was_open && st.status == RunStatus::Stopped {
             crate::decision_record::after_stop(&repo, &mut st);
         }
-        if op == "done" && reply["ok"] == false {
+        if did_done && reply["ok"] == false {
             self.reoffer_open_dispatch(&dir, &st, &repo);
         }
         let _ = record_dispatch(&dir, &st, &reply);

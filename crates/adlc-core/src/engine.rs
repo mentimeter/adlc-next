@@ -91,6 +91,12 @@ pub(crate) fn approval_text(repo: &Repo, st: &RunState, instruction: &str) -> St
     }
 }
 
+/// Leads the next step's instruction when `next` closed `plan-approval` for the owner's
+/// signed approval.
+pub(crate) const SIGNED_APPROVAL_CLOSED: &str = "The owner's plan approval is signed, so the core closed `plan-approval`. Tell the owner that the plan is approved, then follow this step.";
+/// The turn-end nudge at `plan-approval` once the owner's approval is signed.
+pub(crate) const SIGNED_APPROVAL_NUDGE: &str = "The owner's plan approval is signed. Do not show the approval request or ask the owner again. Call adlc_next with action next: the core closes `plan-approval` and returns the next step.";
+
 /// The planner-question instruction's first sentence when no form or page applies.
 const QUESTION_SURFACE: &str = "Use any available ask tool or form, or ask in chat.";
 const WAIT_FOR_DISPATCH: &str = "If it is still running, wait for it to return, commit its file, then call done. Dispatch it again only if it ended without writing the file.";
@@ -1933,6 +1939,28 @@ impl Engine {
         } else {
             None
         }
+    }
+
+    /// Whether `plan-approval` is open with the owner's signed approval of the current plan
+    /// and nothing else to ask. The step then needs no more work from the agent, so `next`
+    /// closes it (contract §7.1, "Plan approval in the chat").
+    pub(crate) fn plan_approval_signed(&self, st: &RunState, repo: &Repo) -> bool {
+        self.eval.is_none()
+            && !st.eval
+            && st.waiting_for == WaitingFor::Agent
+            && st.questions.is_empty()
+            && self
+                .open_step(st, repo)
+                .is_some_and(|step| step.id == "plan-approval")
+            && crate::planning::has_approval_for(&repo.top, &st.run, None).unwrap_or(false)
+    }
+
+    /// Whether origin took the run's refs, the signed approval included. A signed approval
+    /// that origin refused keeps its own packet, which asks for `done` to publish it again.
+    pub(crate) fn run_refs_published(st: &RunState, repo: &Repo) -> bool {
+        !(crate::publication::has_origin(repo).unwrap_or(false)
+            && adlc_evidence::local_refs(&repo.top, &st.run)
+                .is_ok_and(|local| local != st.published_refs))
     }
 
     fn position(&self, st: &RunState, repo: &Repo) -> [usize; 2] {

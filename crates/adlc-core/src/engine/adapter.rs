@@ -1603,8 +1603,18 @@ impl Engine {
             }
             return Ok(silent);
         }
+        let signed_approval = self.plan_approval_signed(st, repo);
         let count = st.nudges.entry(step.id.to_string()).or_default();
         *count += 1;
+        if signed_approval {
+            // The step's instruction would ask for the approval again. `next` closes it
+            // (contract §7.1, "Plan approval in the chat").
+            let mut reply = titled_open(st, json!({"ok":true,"nudge":SIGNED_APPROVAL_NUDGE}));
+            stage_turn_reply(st, session, commit, &mut reply);
+            persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+            finish_turn_reply(dir, st, session, commit)?;
+            return Ok(reply);
+        }
         let mut instruction = step.instruction_for(&st.run);
         if step.id == "plan-approval" {
             instruction = approval_text(repo, st, &instruction);

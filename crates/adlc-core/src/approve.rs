@@ -499,6 +499,21 @@ fn again(source: Source<'_>) -> &'static str {
     }
 }
 
+/// What an approval form answered after the owner's approval of the current plan is signed
+/// says. The earlier approval counts, so the owner is not asked again.
+pub(crate) const ALREADY_APPROVED: &str = "The owner's earlier approval of this plan is already signed, so this answer signed nothing new.";
+/// The agent's next action after [`ALREADY_APPROVED`].
+pub(crate) const ALREADY_APPROVED_NEXT: &str = "Tell the owner that their approval counts. Do not ask again. Call adlc_next with action next: the core closes `plan-approval` and returns the next step.";
+
+/// Whether the owner's approval of the run's current plan is signed while no approval
+/// question is open, so a late form answer finds the plan already approved.
+pub(crate) fn already_signed(repo: &Repo, st: &state::RunState) -> bool {
+    st.status == RunStatus::Open
+        && !st.eval
+        && !st.questions.iter().any(|q| q.id.starts_with("approval-"))
+        && planning::has_approval_for(&repo.top, &st.run, None).unwrap_or(false)
+}
+
 fn no_open_approval(source: Source<'_>) -> Refusal {
     Refusal::new(
         "no-open-approval",
@@ -1518,6 +1533,9 @@ fn chat_question(
         ));
     }
     let Some(approval) = st.questions.iter().find(|q| q.id.starts_with("approval-")) else {
+        if already_signed(repo, &st) {
+            return text(format!("{ALREADY_APPROVED} {ALREADY_APPROVED_NEXT}"));
+        }
         return refuse("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
     };
     match crate::forward::check_approval(repo, &st.run, &approval.id, request) {

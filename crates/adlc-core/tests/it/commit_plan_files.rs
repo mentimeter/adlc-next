@@ -379,7 +379,8 @@ fn planning_dirty_questions_and_approval_count_repeats() {
         }
     }
     adlc_core::approve::approve(&adlc_core::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
-    ask(&mut serve, "next", json!({}));
+    // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
+    // approval is signed").
     std::fs::write(
         &spec,
         revised.replace("Reuse the existing line writer.", "Write a TSV writer."),
@@ -743,7 +744,14 @@ fn finish_dirty(serve: &mut Serve, repo: &Path, run: &str, step: &str) -> Value 
     let ticket_bytes = std::fs::read(&ticket).unwrap();
     let signal_bytes = std::fs::read(&signals).unwrap();
     assert_eq!(ask(serve, "status", json!({}))["flail"]["count"], 0);
-    assert_eq!(ask(serve, "next", json!({}))["step"], step);
+    let again = ask(serve, "next", json!({}));
+    if step == "plan-approval" {
+        // The owner's approval is signed, so `next` closes the step as `done` does and
+        // refuses the same way (contract §7.1, "After the approval is signed").
+        assert_eq!(again["refusal"]["code"], "uncommitted-changes", "{again}");
+    } else {
+        assert_eq!(again["step"], step, "{again}");
+    }
     // The refusal gives one add-and-commit command for the paths it lists, and the guard
     // allows it as one call.
     let next = first["refusal"]["next"].as_str().unwrap();
@@ -891,7 +899,8 @@ fn agent_commits_planning_files_before_test_first() {
         }
     }
     adlc_core::approve::approve(&adlc_core::git::discover(&repo).unwrap(), run, &mut Yes).unwrap();
-    ask(&mut serve, "next", json!({}));
+    // `plan-approval` stays open until the next `next` or `done` (contract §7.1, "After the
+    // approval is signed").
     // The Appendix is not covered text, so this edit keeps the owner's approval.
     std::fs::write(
         repo.join(&folder).join("spec.md"),
