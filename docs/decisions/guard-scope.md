@@ -23,6 +23,10 @@ boundaries are the records that the owner signs: the `by: away` and `by: express
 - A setting name counts only in a command that holds the `settings set` verb. A key named as data is not a change.
 - In a step that limits its writes, `git push origin HEAD` passes. Every other push form, a force push and a push to
   `refs/adlc/` stay denied.
+- The session that started a run is also the person's chat. Work there that touches neither the worktree nor the run's
+  records passes in every step: `gh issue create`, `comment` and `edit`, and plain writes in the system temp folder
+  outside any checkout and the core's own `adlc-` files. Writes in the worktree, its `.adlc/` files and pushes to
+  `refs/adlc/` keep the open step's rules.
 
 ## Consequences
 

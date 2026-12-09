@@ -12862,14 +12862,16 @@ this rule.
 
 #### Agent notes
 
-The guard denies every write outside the repository. This includes the system temp folder and every scratch folder
-except the harness's scratchpad (below). An agent keeps notes, such as a friction log, in one of these places:
+The guard denies every write outside the repository, except in the harness's scratchpad and in the system temp folder
+(both below). A run guards its worktree and its records, not the work that the person asks for in the chat that started
+it. An agent keeps notes, such as a friction log, in one of these places:
 
 - its reply in the chat;
 - a path that the open step may write;
 - the session's scratch folder: the harness's scratchpad when the harness names one, and otherwise a folder that the
   core names (below). Every step may write it;
-- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
+- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it;
+- the system temp folder, with the limits below. Every step may write it.
 
 The guard reads the `harnessOwned` list as the run started:
 
@@ -12914,6 +12916,19 @@ real place on disk must also be inside the folder. These writes keep the denial 
 - a part that starts with `adlc-next-mutants-`, the name of the mutant worker copies (see "Mutation: parallel workers");
 - a link or hard link made in the folder, and a removal or move of a path in it;
 - any write during the test config repair, as for `harnessOwned`.
+
+The system temp folder is the folder that the core process sees as its temp folder (`TMPDIR`), and also `/tmp`. A
+plain write passes there in every step, with the same checks of the real place on disk as in the scratchpad. These
+writes keep the denial for a path outside the repository:
+
+- a write whose real place is inside the repository, or a temp folder that is inside the repository;
+- a write inside a folder that holds a `.git` entry, such as another checkout or worktree;
+- a part that starts with `adlc-`, the start of the names of the core's own temp files, locks and mutant worker
+  copies, and a part named `.adlc`;
+- every other case of the scratchpad list above, such as a `..` part, a link out of the folder or a hard link.
+
+On Windows the guard does not check real places on disk, so it never uses the temp folder. The
+`tool-before.test-first-temp-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 Plain writes in the scratch folder also pass in the planning steps: a redirect, `tee` and the file tools. A shell line
 whose writes the guard cannot find stays denied when it saves its output in the scratchpad, such as
@@ -14202,9 +14217,10 @@ below. The scoped commit forms are the exception.
   `core.fsmonitor` or a diff driver in its own config, and git then runs it. The same holds for `git -C`.
 - Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
   later argument that looks like an option can be denied when the core cannot prove that it is data.
-- `rg`, `find` and `tree` run in the forms of "Read forms". `gh` runs the read commands of "`gh` read commands and
-  `gh pr`": `gh issue view`, `list` and `status`, `gh pr view`, `list`, `status`, `diff` and `checks`, `gh run view`,
-  `list` and `watch`, `gh repo view`, and a `gh api` read of a `repos/…` path. `gh` takes no leading assignment.
+- `rg`, `find` and `tree` run in the forms of "Read forms". `gh` runs the commands of "`gh` read commands and
+  `gh pr`": `gh issue view`, `list`, `status`, `create`, `comment` and `edit`, `gh pr view`, `list`, `status`, `diff`
+  and `checks`, `gh run view`, `list` and `watch`, `gh repo view`, and a `gh api` read of a `repos/…` path. `gh`
+  takes no leading assignment.
 - `adlc-next runs`, `adlc-next status [--json]`, and the help and version forms. Only `adlc-next doctor --help` and
   the exact line below run `doctor`. Every other verb is denied.
 - `xargs` runs a reader, as in "`xargs` and a reader".
@@ -14640,6 +14656,10 @@ The signing check accepts these limits. The limit vectors live in
 and `status` have none either. `gh run view`, `list` and `watch` have none, and neither has `gh repo view`. The
 planning steps allow all of them ("Planning steps"). A `gh api` read of a repository path has none either.
 
+`gh issue create`, `comment` and `edit` have no known local writes, and they change no run record. They are work outside
+the run, such as an issue that the person asks for in the chat that started the run. So they pass in every step; the
+`tool-before.test-first-gh-issue-create-allowed` vector pins this rule.
+
 - A `gh api` read names exactly one endpoint: `repos/OWNER/REPO`, with any number of plain parts after it, such as
   `repos/OWNER/REPO/issues/N/comments`, `repos/OWNER/REPO/actions/runs` or `repos/OWNER/REPO/pulls/N/files`.
   - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
@@ -14672,13 +14692,13 @@ planning steps allow all of them ("Planning steps"). A `gh api` read of a reposi
   `-w` and `--web`.
 - `gh` also stays unknown after an earlier command on the same line sets a variable. That command is an assignment
   alone, such as `PAGER=x;`, or `export`, `declare`, `typeset`, `local`, `readonly` or `read`.
-- All other `gh` commands stay unknown, such as `ready`, `comment`, `merge`, `checkout`, `close`, `gh run rerun`,
-  `cancel`, `delete` and `download`, `gh repo` commands other than `view`, every other `gh api` form and every other
-  `gh issue` command.
+- All other `gh` commands stay unknown, such as `gh pr ready`, `comment`, `merge`, `checkout` and `close`,
+  `gh run rerun`, `cancel`, `delete` and `download`, `gh repo` commands other than `view`, every other `gh api` form
+  and every other `gh issue` command, such as `close` and `delete`.
 - Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
   rule stays the same.
 - Redirects still get the normal path checks.
-- The planning steps allow the read commands above, and nothing else of `gh`.
+- The planning steps allow the read commands above and the `gh issue` commands above, and nothing else of `gh`.
 
 #### Broad steps
 

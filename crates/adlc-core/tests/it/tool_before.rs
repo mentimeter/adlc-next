@@ -793,7 +793,8 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
     assert_eq!(reply["decision"], "allow", "{reply}");
     assert!(std::path::Path::new(&folder).is_dir());
     // A link out of the folder, a `..` part and another place keep the denial.
-    let other = adlc_conformance::fixture::Scratch::temp("tool-before-core-scratch-out");
+    // Outside the system temp folder, where a plain write passes as work outside the run.
+    let other = adlc_conformance::target_scratch!("tool-before-core-scratch-out");
     std::os::unix::fs::symlink(&*other, format!("{folder}/out")).unwrap();
     for path in [
         format!("{folder}/out/notes.md"),
@@ -817,8 +818,9 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
 fn the_harness_scratchpad_takes_plain_notes_but_no_escapes() {
     let mut model = Model::new("tool-before-scratchpad");
     model.one(Call::send_with("start", json!({ "request": "Add a note" })));
-    let guard = adlc_conformance::fixture::Scratch::temp("tool-before-scratchpad");
-    let elsewhere = adlc_conformance::fixture::Scratch::temp("tool-before-elsewhere");
+    // Outside the system temp folder, where a plain write passes as work outside the run.
+    let guard = adlc_conformance::target_scratch!("tool-before-scratchpad");
+    let elsewhere = adlc_conformance::target_scratch!("tool-before-elsewhere");
     let pad = std::fs::canonicalize(&*guard).unwrap();
     let mut write = |path: &str, scratchpad: Value| {
         model.one(Call::send_with(

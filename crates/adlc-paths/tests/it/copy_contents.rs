@@ -25,17 +25,20 @@ fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
     });
     let (fixture, _base) = materialise_repo(&mut input);
     let root = input["context"]["root"].as_str().unwrap().to_string();
+    // Each folder, and whether it is a system temp folder, where a plain write passes.
     let mut outside_folders = vec![
         // scratch: allow, only a path outside the fixture; no folder is made.
-        std::env::temp_dir().canonicalize().unwrap(),
-        fixture.path.canonicalize().unwrap(),
+        (std::env::temp_dir().canonicalize().unwrap(), true),
+        (fixture.path.canonicalize().unwrap(), false),
     ];
     #[cfg(unix)]
-    outside_folders.push(std::path::PathBuf::from("/tmp"));
+    outside_folders.push((std::path::PathBuf::from("/tmp"), true));
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        outside_folders.push(std::path::PathBuf::from(home).canonicalize().unwrap());
+        let home = std::path::PathBuf::from(home).canonicalize().unwrap();
+        let in_temp = home.starts_with(std::env::temp_dir().canonicalize().unwrap());
+        outside_folders.push((home, in_temp));
     }
-    for outside in outside_folders {
+    for (outside, temp) in outside_folders {
         for transfer in [
             format!("cp -r '{root}/src/x' '{root}/src/y'"),
             format!("cp '{root}/src/b.rs' '{root}/src/x'"),
@@ -52,6 +55,10 @@ fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
             outside.display()
         ));
         let result = tool_before_reply(&input);
+        if temp {
+            assert_eq!(result["decision"], "allow", "{result}");
+            continue;
+        }
         assert_eq!(result["decision"], "deny", "{result}");
         assert!(
             result["reason"]
