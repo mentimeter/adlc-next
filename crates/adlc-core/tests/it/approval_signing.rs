@@ -1089,6 +1089,46 @@ fn provenance_failed_judge_keeps_nonce_until_approval() {
     assert_eq!(chain_len(&repo, &run), before);
 }
 
+/// An approval signed through `approve --chat` is named once in the next reply, with its
+/// source, even when the agent never saw the page tool's result (contract §8, "Approval
+/// source").
+#[test]
+fn chat_approval_names_its_source_in_the_next_packet() {
+    let (_, repo, run, _) = setup_chat();
+    let packet = provenance_next(&repo);
+    let id = packet["questions"][0]["id"].as_str().unwrap().to_owned();
+    let mut request = chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve");
+    request["nonces"] = json!([packet["forward"]]);
+    // The agent drops this reply, as when the page tool call comes back aborted.
+    let signed = provenance_chat(&repo, &request);
+    assert!(planning::has_approval(&repo, &run).unwrap(), "{signed}");
+    let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, &run);
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("current-approval.json")).unwrap()).unwrap();
+    assert_eq!(record["id"], id.as_str(), "{record}");
+    assert_eq!(record["status"], "approved", "{record}");
+    assert_eq!(record["source"], "chat", "{record}");
+
+    let next = provenance_next(&repo);
+    assert_eq!(
+        next["notice"],
+        format!(
+            "The plan was approved by the owner via the approval page in the chat ({id}). Do not ask the owner to approve it again, even when a page or prompt tool call ended without a result."
+        ),
+        "{next}"
+    );
+    assert!(next.get("approvalPrompt").is_none(), "{next}");
+    // The notice comes once.
+    let again = provenance_next(&repo);
+    assert!(
+        !again["notice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("The plan was approved"),
+        "{again}"
+    );
+}
+
 #[test]
 fn provenance_non_signing_answers_keep_the_nonce_for_clear_approval() {
     for answer in ["Change", "no", "Please revise it"] {

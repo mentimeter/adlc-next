@@ -195,8 +195,112 @@ pub fn active_planner_change(state_dir: &Path, answers: &[(&str, &str)]) -> Opti
     let covered = request(state_dir, value["id"].as_str()?).ok()?;
     planner_change(state_dir, &covered, answers)
 }
-pub fn record_person_approval(state_dir: &Path, now: &Covered) -> io::Result<()> {
-    current(state_dir, &id(now), "approved")
+/// Where a plan approval came from. `current-approval.json` records it as `source`
+/// (contract §13), so the core can tell the agent who approved and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The owner's `adlc-next approve` in a terminal.
+    Terminal,
+    /// The owner's click on the chat approval page or prompt.
+    Chat,
+    /// The owner's own words in the chat approval prompt, read by the judge.
+    ChatTyped,
+    /// The owner's words in the chat, relayed by the agent.
+    AgentRelayed,
+    /// The owner's signed decision from another machine.
+    Remote,
+    /// The owner's `Approve plan` in the harness's native question prompt.
+    Prompt,
+    /// Express approval, which the owner's settings turn on.
+    Express,
+    /// The rules of the human gate policy.
+    Policy,
+    /// The model approver, for a gate that the owner's grant opens.
+    Grant,
+    /// The simulated owner of an eval run.
+    Eval,
+}
+
+impl Origin {
+    pub const ALL: [Self; 10] = [
+        Self::Terminal,
+        Self::Chat,
+        Self::ChatTyped,
+        Self::AgentRelayed,
+        Self::Remote,
+        Self::Prompt,
+        Self::Express,
+        Self::Policy,
+        Self::Grant,
+        Self::Eval,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Chat => "chat",
+            Self::ChatTyped => "chat-typed",
+            Self::AgentRelayed => "agent-relayed",
+            Self::Remote => "remote",
+            Self::Prompt => "prompt",
+            Self::Express => "express",
+            Self::Policy => "policy",
+            Self::Grant => "grant",
+            Self::Eval => "eval",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|origin| origin.as_str() == text)
+    }
+}
+
+/// Records that the covered plan is approved, and where the approval came from. The
+/// record is not yet `told`: the agent has not seen a reply that names the approval.
+pub fn record_approval(state_dir: &Path, now: &Covered, origin: Origin) -> io::Result<()> {
+    ticket::write_json(
+        &state_dir.join("current-approval.json"),
+        &json!({"schema":"adlc.approval-current/1","id":id(now),"status":"approved","source":origin.as_str(),"told":false}),
+    )
+}
+
+/// An approval that `current-approval.json` records and that no reply has named yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Untold {
+    pub id: String,
+    pub origin: Origin,
+}
+
+/// The recorded approval that the agent has not been told about. A record without a
+/// known `source`, or one already `told`, gives `None`.
+pub fn untold(state_dir: &Path) -> Option<Untold> {
+    let value = read_current(state_dir)?;
+    if value["status"] != "approved" || value["told"] != false {
+        return None;
+    }
+    Some(Untold {
+        id: value["id"].as_str()?.to_owned(),
+        origin: Origin::parse(value["source"].as_str()?)?,
+    })
+}
+
+/// Marks the recorded approval `id` as told, so later replies do not repeat it.
+pub fn mark_told(state_dir: &Path, id: &str) -> io::Result<()> {
+    let Some(mut value) = read_current(state_dir) else {
+        return Ok(());
+    };
+    if value["id"] != id || value["status"] != "approved" {
+        return Ok(());
+    }
+    value["told"] = json!(true);
+    ticket::write_json(&state_dir.join("current-approval.json"), &value)
+}
+
+fn read_current(state_dir: &Path) -> Option<Value> {
+    let value: Value =
+        serde_json::from_slice(&std::fs::read(state_dir.join("current-approval.json")).ok()?)
+            .ok()?;
+    (value["schema"] == "adlc.approval-current/1").then_some(value)
 }
 
 /// The digest of the Appendix checks that a plan approval freezes. It covers
@@ -748,7 +852,12 @@ pub fn holds(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> bool 
 
 pub fn decide(state_dir: &Path, now: &Covered, answers: &[(&str, &str)]) -> io::Result<State> {
     if holds(state_dir, now, answers) {
-        current(state_dir, &id(now), "approved")?;
+        // Keep the record of this approval, with its source, when it already has one.
+        if !read_current(state_dir)
+            .is_some_and(|value| value["id"] == id(now) && value["status"] == "approved")
+        {
+            current(state_dir, &id(now), "approved")?;
+        }
         return Ok(State::Approved);
     }
     let id = id(now);

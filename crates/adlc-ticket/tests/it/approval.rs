@@ -453,3 +453,59 @@ fn approval_evidence_vectors_contract() {
     }
     assert_eq!(seen, 18);
 }
+
+/// Each case in the approval record vectors: the `current-approval.json` that an approval
+/// from a source writes, and that the record keeps its source until the agent is told
+/// (contract §13).
+#[test]
+fn approval_record_vectors_pass() {
+    let text = include_str!("../../../../conformance/vectors/run-state/approval-record.jsonl");
+    let covered = gaps_covered("None.", "One writer.");
+    let mut seen = 0;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let case: serde_json::Value = serde_json::from_str(line).unwrap();
+        let id = case["id"].as_str().unwrap();
+        let source = case["source"].as_str().unwrap();
+        seen += 1;
+        let Some(record) = case["expect"].get("record") else {
+            assert_eq!(case["expect"]["unknown"], true, "{id}");
+            assert_eq!(approval::Origin::parse(source), None, "{id}");
+            continue;
+        };
+        let origin = approval::Origin::parse(source).unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(origin.as_str(), source, "{id}");
+        let state = adlc_conformance::target_scratch!(&format!("approval-record-{source}"));
+        let approval::State::Ask { id: question, .. } =
+            approval::decide(&state, &covered, &[]).unwrap()
+        else {
+            panic!("{id}: expected an approval request");
+        };
+        approval::record_approval(&state, &covered, origin).unwrap();
+        // The core's later check of the approved plan keeps the record and its source.
+        assert!(matches!(
+            approval::decide(&state, &covered, &[(question.as_str(), "approve")]).unwrap(),
+            approval::State::Approved
+        ));
+        let path = state.join("current-approval.json");
+        let mut written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["id"], question.as_str(), "{id}");
+        written.as_object_mut().unwrap().remove("id");
+        assert_eq!(&written, record, "{id}");
+        assert_eq!(
+            approval::untold(&state),
+            Some(approval::Untold {
+                id: question.clone(),
+                origin
+            }),
+            "{id}"
+        );
+        approval::mark_told(&state, &question).unwrap();
+        assert_eq!(approval::untold(&state), None, "{id}");
+        let told: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(told["source"], source, "{id}");
+        assert_eq!(told["told"], true, "{id}");
+    }
+    assert_eq!(seen, 11);
+}

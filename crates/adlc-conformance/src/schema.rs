@@ -396,6 +396,38 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/approval-record.jsonl",
+        id_prefix: "approval-record.",
+        fields: &[
+            // The approval's source, as the core passes it.
+            req("source", Ty::NonEmptyStr),
+            // `record`: `current-approval.json` without its `id`. `unknown`: not a source.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[opt("record", Ty::Obj), opt("unknown", Ty::Bool)],
+                "expect",
+            )?;
+            match (expect.get("record"), expect.get("unknown")) {
+                (Some(record), None) => check_fields(
+                    record,
+                    &[
+                        req("schema", Ty::OneOf(&["adlc.approval-current/1"])),
+                        req("status", Ty::OneOf(&["approved"])),
+                        req("source", Ty::NonEmptyStr),
+                        req("told", Ty::Bool),
+                    ],
+                    "expect.record",
+                ),
+                (None, Some(Value::Bool(true))) => Ok(()),
+                _ => Err("expect has either a record or unknown: true".into()),
+            }
+        },
+    },
+    Spec {
         file: "run-state/stats.jsonl",
         id_prefix: "stats.",
         fields: &[
