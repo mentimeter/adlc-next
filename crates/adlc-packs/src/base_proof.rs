@@ -390,6 +390,7 @@ fn run_one_in_tree(
         &ran,
         &limits,
         &format!("The test command `{command}` ({id})"),
+        None,
     )?;
     Ok((
         RunResult {

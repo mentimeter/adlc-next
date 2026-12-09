@@ -127,6 +127,13 @@ pub fn timed_out_tests(output: &str) -> Vec<String> {
     setup::timed_out_tests(output)
 }
 
+/// The `test-first` refusal for failing test output with timed-out tests, or `None` when
+/// the output is proof. `run_tests` are the function names in the run's changed test files.
+pub fn test_first_timeout_refusal(output: &str, run_tests: &[String]) -> Option<PackError> {
+    let run = setup::RunTests::from_names(run_tests.iter().cloned());
+    setup::timeout_refusal(output, "The test command", Some(&run))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackError {
     pub message: String,

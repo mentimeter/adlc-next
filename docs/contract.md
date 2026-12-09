@@ -2183,9 +2183,22 @@ The core finds these tests in the output of Rust's test harness, libtest.
   output tail and the log.
 - When it finds one, the core refuses the step with cause `test-timed-out` and freezes nothing. The refusal names the
   timed-out tests, at most 20. It counts as a try.
+- At `test-first` in the working checkout, only the run's tests are proof. A **run test** is a test whose libtest name
+  ends in a function name from the run's changed test files. Text after ` - `, such as ` - should panic`, does not
+  count.
+
+| Timed-out tests | A run test failed and did not time out | Result at `test-first` |
+| --- | --- | --- |
+| Some are run tests | Any | Cause `test-timed-out`; the refusal names only the timed-out run tests |
+| None is a run test | Yes | The failure is proof |
+| None is a run test | No | Cause `environment-timed-out`; the refusal names the environment as the likely cause |
+
+- The `environment-timed-out` refusal tells the builder not to change the named tests, because they are not part of the
+  run. It freezes nothing and counts as a try.
 - This only refuses. It never makes a step pass. A test command that the core stops at its own time limit is not proof
   either.
-- The [test-timeout vectors](../conformance/vectors/test-first/test-timeout.jsonl) pin which lines count.
+- The [test-timeout vectors](../conformance/vectors/test-first/test-timeout.jsonl) pin which lines count and the
+  judgment at `test-first`.
 
 The pinning tests are `test_first_refuses_tests_that_timed_out_without_freezing` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and `a_test_that_timed_out_in_run_b_is_not_proof` in

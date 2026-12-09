@@ -371,36 +371,136 @@ pub(crate) fn timed_out_tests(text: &str) -> Vec<String> {
     names
 }
 
+/// The names of every test that libtest reports as `test <name> ... FAILED`, in output order.
+fn failed_tests(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = crate::mutation::test_report::strip_csi(line);
+            let name = line
+                .trim_end()
+                .strip_prefix("test ")?
+                .strip_suffix(" ... FAILED")?;
+            (!name.is_empty()).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// The function names in a run's changed test files. At `test-first` a libtest name
+/// whose last path segment is one of them counts as one of the run's tests.
+#[derive(Debug, Default)]
+pub(crate) struct RunTests(std::collections::BTreeSet<String>);
+
+impl RunTests {
+    /// The function names in `files`, relative to `top`. A file that cannot be read adds none.
+    pub(crate) fn read(top: &Path, files: &[String]) -> Self {
+        let mut names = std::collections::BTreeSet::new();
+        for file in files {
+            if let Ok(text) = fs::read_to_string(top.join(file)) {
+                names.extend(fn_names(&text));
+            }
+        }
+        Self(names)
+    }
+
+    pub(crate) fn from_names<I: IntoIterator<Item = String>>(names: I) -> Self {
+        Self(names.into_iter().collect())
+    }
+
+    /// Whether the libtest name `name`, such as `module::case - should panic`, is a run test.
+    fn has(&self, name: &str) -> bool {
+        let name = name.split(" - ").next().unwrap_or(name);
+        let last = name.rsplit("::").next().unwrap_or(name).trim();
+        self.0.contains(last)
+    }
+}
+
+/// The identifiers that follow the keyword `fn` in Rust source.
+fn fn_names(text: &str) -> Vec<String> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("fn ") {
+        let keyword = at == 0 || !rest[..at].chars().next_back().is_some_and(ident);
+        rest = &rest[at + 3..];
+        if !keyword {
+            continue;
+        }
+        let name: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| ident(*c))
+            .collect();
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// Refuse a failing test run in which a test failed after it ran past libtest's
 /// 60-second warning. A timeout is not proof of missing behaviour. This only refuses.
+///
+/// With `run`, as at `test-first`, only the run's own tests count as proof. A timeout
+/// of another test does not refuse when one of the run's tests failed fast. When no
+/// run test failed fast, the refusal names the environment as the likely cause.
 pub(crate) fn tests_timed_out(
     ran: &command::Ran,
     limits: &command::Limits,
     label: &str,
+    run: Option<&RunTests>,
 ) -> Result<(), PackError> {
     if ran.passed() {
         return Ok(());
     }
-    let mut names = timed_out_tests(&ran.tail);
+    let mut text = ran.tail.clone();
     if let Some(log) = log_text(limits) {
-        for name in timed_out_tests(&log) {
-            if !names.contains(&name) {
-                names.push(name);
-            }
-        }
+        text.push('\n');
+        text.push_str(&log);
     }
-    if names.is_empty() {
-        return Ok(());
+    timeout_refusal(&text, label, run).map_or(Ok(()), Err)
+}
+
+/// The refusal for failing test output with timed-out tests, if any (contract §6,
+/// "Tests that timed out").
+pub(crate) fn timeout_refusal(
+    text: &str,
+    label: &str,
+    run: Option<&RunTests>,
+) -> Option<PackError> {
+    let timed_out = timed_out_tests(text);
+    if timed_out.is_empty() {
+        return None;
     }
-    let count = names.len();
+    let Some(run) = run else {
+        return Some(own_timeout(label, &timed_out));
+    };
+    let own: Vec<String> = timed_out
+        .iter()
+        .filter(|name| run.has(name))
+        .cloned()
+        .collect();
+    if !own.is_empty() {
+        return Some(own_timeout(label, &own));
+    }
+    let proof = failed_tests(text)
+        .iter()
+        .any(|name| !timed_out.contains(name) && run.has(name));
+    if proof {
+        return None;
+    }
+    Some(environment_timeout(label, &timed_out))
+}
+
+/// The names as a list for a refusal: scrubbed, quoted and cut to [`TIMED_OUT_SHOWN`].
+fn shown_names(names: &[String]) -> String {
     // Names come from test output: scrub secrets and drop control characters.
     let known = adlc_evidence::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     let mut shown: Vec<String> = names
-        .into_iter()
+        .iter()
         .take(TIMED_OUT_SHOWN)
         .map(|name| {
-            let name: String = adlc_evidence::scrub(&name, &known)
+            let name: String = adlc_evidence::scrub(name, &known)
                 .chars()
                 .filter(|c| !c.is_control() && *c != '`')
                 .take(200)
@@ -408,17 +508,32 @@ pub(crate) fn tests_timed_out(
             format!("`{name}`")
         })
         .collect();
-    if count > TIMED_OUT_SHOWN {
-        shown.push(format!("and {} more", count - TIMED_OUT_SHOWN));
+    if names.len() > TIMED_OUT_SHOWN {
+        shown.push(format!("and {} more", names.len() - TIMED_OUT_SHOWN));
     }
-    Err(PackError::new(
+    shown.join(", ")
+}
+
+fn own_timeout(label: &str, names: &[String]) -> PackError {
+    PackError::new(
         format!(
             "{label} failed, but these tests ran for over 60 seconds before they failed, so they likely timed out: {}. A timeout is not proof of missing behaviour.",
-            shown.join(", ")
+            shown_names(names)
         ),
         "Make the named tests fail fast for the missing behaviour, not by waiting for a time limit. A test that starts adlc-next itself gets the outer core's lock and must not wait for it. Commit only the test files, then call done.",
     )
-    .with_cause("test-timed-out"))
+    .with_cause("test-timed-out")
+}
+
+fn environment_timeout(label: &str, names: &[String]) -> PackError {
+    PackError::new(
+        format!(
+            "{label} failed, but no test that this run changed failed fast. These tests are not part of this run and ran for over 60 seconds before they failed: {}. The environment, such as a loaded machine, is the likely cause. A timeout is not proof of missing behaviour.",
+            shown_names(names)
+        ),
+        "Do not change the named tests; they are not part of this run. Make sure a test that this run changed fails for the missing behaviour. Reduce the load on the machine, for example stop leftover processes, then call done again.",
+    )
+    .with_cause("environment-timed-out")
 }
 
 pub(crate) fn fixture_error(label: &str, line: &str) -> PackError {
