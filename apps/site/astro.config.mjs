@@ -1,9 +1,40 @@
 // @ts-check
 import { defineConfig, passthroughImageService } from "astro/config";
 import starlight from "@astrojs/starlight";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SITE = "https://adlc.mentimeter.app";
 const DESCRIPTION = "Code is cheap. Trust is not. ADLC checks every step your agents take, and signs what it can prove.";
+
+// After the build, every link that leaves the site gets rel="noopener noreferrer".
+export function safeLinks(html) {
+  return html.replace(/<a\b[^>]*>/g, (tag) => {
+    const href = tag.match(/\shref="([^"]*)"/)?.[1] ?? "";
+    if (!/^https?:\/\//.test(href) || href.startsWith(SITE)) return tag;
+    const rel = tag.match(/\srel="([^"]*)"/);
+    if (!rel) return tag.replace(/^<a\b/, '<a rel="noopener noreferrer"');
+    const words = new Set([...rel[1].split(/\s+/).filter(Boolean), "noopener", "noreferrer"]);
+    return tag.replace(rel[0], ` rel="${[...words].join(" ")}"`);
+  });
+}
+
+const externalLinks = {
+  name: "external-links",
+  hooks: {
+    "astro:build:done": ({ dir }) => {
+      const walk = (folder) => {
+        for (const entry of readdirSync(folder, { withFileTypes: true })) {
+          const path = join(folder, entry.name);
+          if (entry.isDirectory()) walk(path);
+          else if (entry.name.endsWith(".html")) writeFileSync(path, safeLinks(readFileSync(path, "utf8")));
+        }
+      };
+      walk(fileURLToPath(dir));
+    },
+  },
+};
 
 // A static site. scripts/generate.ts writes every page except the home page before the build.
 export default defineConfig({
@@ -13,6 +44,7 @@ export default defineConfig({
   image: { service: passthroughImageService() },
   telemetry: false,
   integrations: [
+    externalLinks,
     starlight({
       title: "ADLC",
       description: DESCRIPTION,
