@@ -3033,7 +3033,8 @@ fn holds_frozen(root: &str, pattern: &str, path: &str) -> bool {
     }
 }
 
-/// Whether `target` is a plain write inside the harness's scratchpad folder.
+/// Whether `target` is a plain write inside the harness's scratchpad folder, or inside the
+/// system temp folder outside any checkout and the core's own files.
 fn scratchpad_write(ctx: &StepContext, target: &Target, directory: bool) -> bool {
     crate::scratchpad::allows(
         &ctx.root,
@@ -3041,7 +3042,7 @@ fn scratchpad_write(ctx: &StepContext, target: &Target, directory: bool) -> bool
         target.cwd.as_deref(),
         &target.raw,
         directory,
-    )
+    ) || crate::scratchpad::temp_allows(&ctx.root, target.cwd.as_deref(), &target.raw, directory)
 }
 
 /// The check for a link's place and target. It never uses the scratchpad.

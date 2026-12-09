@@ -6501,6 +6501,16 @@ mod gh_tests {
                 &["gh issue view 7 --comments", "gh issue list --state open"],
             ),
             (
+                "issue filing and changes",
+                Nothing,
+                &[
+                    "gh issue create --title T",
+                    "gh issue create --repo o/r --title t --body-file /tmp/issue1.md",
+                    "gh issue comment 7 --body x",
+                    "gh issue edit 7 --body x",
+                ],
+            ),
+            (
                 "API reads of one issue or pull request",
                 Nothing,
                 &["gh api repos/o/r/issues/7", "gh api repos/o/r/pulls/7"],
@@ -6546,14 +6556,13 @@ mod gh_tests {
                 ],
             ),
             (
-                "issue writes and browser flags",
+                "other issue writes and browser flags",
                 Unknown,
                 &[
                     "gh issue",
-                    "gh issue create --title T",
-                    "gh issue comment 7 --body x",
                     "gh issue close 7",
-                    "gh issue edit 7 --body x",
+                    "gh issue create --web",
+                    "gh issue comment 7 -e",
                     "gh issue develop 7",
                     "gh issue view 7 --web",
                     "gh issue view 7 -w",
@@ -6959,9 +6968,11 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
     let [group, command, rest @ ..] = args else {
         return Err(unknown());
     };
+    // Filing and changing issues touches no file of the worktree and no run record: it is
+    // work outside the run that the person can ask for in the run's own chat.
     if group.text == "issue" {
         return match command.text.as_str() {
-            "view" | "list" | "status" => Ok(Vec::new()),
+            "view" | "list" | "status" | "create" | "comment" | "edit" => Ok(Vec::new()),
             _ => Err(unknown()),
         };
     }

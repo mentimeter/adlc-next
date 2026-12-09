@@ -76,6 +76,84 @@ pub fn allows(
     inside && !has_git_part(&real) && !has_mutant_workers_part(&real) && !hard_linked(&real)
 }
 
+/// The start of the names of the core's own files and folders in the system temp folder,
+/// such as its locks, signer folders and mutant worker copies. The temp rule never allows
+/// a path with such a part.
+const CORE_TEMP_PREFIX: &str = "adlc-";
+
+/// The system temp folders that the guard knows: the one that the core process sees
+/// (`TMPDIR`) and `/tmp`, at their real places on disk.
+#[cfg(unix)]
+fn temp_folders() -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    // scratch: allow: reads the temp folder's place; makes no folder.
+    for raw in [std::env::temp_dir(), PathBuf::from("/tmp")] {
+        if let Ok(real) = std::fs::canonicalize(&raw)
+            && real.is_dir()
+            && real.parent().is_some()
+            && !folders.contains(&real)
+        {
+            folders.push(real);
+        }
+    }
+    folders
+}
+
+/// Whether a plain write of `raw`, read from `cwd` under `root`, lands inside the system
+/// temp folder, outside the repository, any git checkout and the core's own files
+/// (contract section 8, "Agent notes"). Such a write is work outside the run. With
+/// `directory`, the temp folder itself counts too.
+#[cfg(unix)]
+pub fn temp_allows(root: &str, cwd: Option<&str>, raw: &str, directory: bool) -> bool {
+    if raw.starts_with('~') || cwd.is_some_and(|cwd| cwd.starts_with('~')) {
+        return false;
+    }
+    let path = Path::new(raw);
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        Path::new(root).join(cwd.unwrap_or("")).join(path)
+    };
+    let Some(real) = real_place(&absolute) else {
+        return false;
+    };
+    let roots: Vec<PathBuf> = [Some(PathBuf::from(root)), std::fs::canonicalize(root).ok()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let Some(folder) = temp_folders().into_iter().find(|folder| {
+        real.starts_with(folder)
+            && (&real != folder || directory)
+            && !roots.iter().any(|root| folder.starts_with(root))
+    }) else {
+        return false;
+    };
+    if roots.iter().any(|root| real.starts_with(root)) || has_git_part(&real) || hard_linked(&real)
+    {
+        return false;
+    }
+    let below = real.strip_prefix(&folder).unwrap_or(Path::new(""));
+    let core_or_run_part = below.components().any(|component| {
+        component.as_os_str().to_str().is_none_or(|part| {
+            let part = part.to_ascii_lowercase();
+            part.starts_with(CORE_TEMP_PREFIX) || part == ".adlc"
+        })
+    });
+    // A folder that holds a `.git` entry is a checkout, maybe another worktree of this
+    // repository: it keeps the normal rules.
+    let in_checkout = real
+        .ancestors()
+        .take_while(|ancestor| ancestor.starts_with(&folder) && *ancestor != folder)
+        .any(|ancestor| std::fs::symlink_metadata(ancestor.join(".git")).is_ok());
+    !core_or_run_part && !in_checkout
+}
+
+/// Windows has no physical path check in the guard, so it never uses the temp folder.
+#[cfg(not(unix))]
+pub fn temp_allows(_root: &str, _cwd: Option<&str>, _raw: &str, _directory: bool) -> bool {
+    false
+}
+
 /// The place on disk that `path` names: the real place of its longest existing
 /// part, then the parts that do not exist yet. `None` when the path has a `..`
 /// part, or when an existing part cannot be followed, such as a broken link.
