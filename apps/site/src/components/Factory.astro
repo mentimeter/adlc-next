@@ -110,11 +110,16 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
         <marker id="arrow-off" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
           <path d="M0 0L10 5L0 10z" class="head-off"></path>
         </marker>
+        {/* The dashed way back draws in through a solid line in this mask. */}
+        <mask id="later-mask" maskUnits="userSpaceOnUse" x="-8" y="-24" width="716" height="276">
+          <path class="mask-line" d={edge("learn", "ask")} pathLength="1" />
+        </mask>
       </defs>
       {
         edges.map((id) => {
           const [from, to] = id.split(">");
-          return <path class:list={["edge", { shortcut: !LOOP.has(id), later: LATER.includes(id) }]} data-edge={id} d={edge(from, to)} pathLength="1" />;
+          const later = LATER.includes(id);
+          return <path class:list={["edge", { shortcut: !LOOP.has(id), later }]} data-edge={id} d={edge(from, to)} pathLength={later ? undefined : "1"} mask={later ? "url(#later-mask)" : undefined} />;
         })
       }
       <text class="edge-label" x={at("ask").x + W / 2 + 8} y={(TOP + H + BOTTOM) / 2 + 4}>smarter next time</text>
@@ -170,14 +175,19 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       });
       root.querySelectorAll<SVGPathElement>("[data-edge]").forEach((edge) => {
         const order = path.edges.indexOf(edge.dataset.edge!);
-        edge.classList.remove("on", "draw", "drawn", "fade");
+        edge.classList.remove("on", "draw", "drawn");
         if (order === -1) return;
         edge.style.animationDelay = `${order * STEP}ms`;
         edge.classList.add("on");
-        if (motion && edge.classList.contains("later")) {
-          // A dashed line cannot draw in, so the way back fades in instead.
-          void edge.getBoundingClientRect();
-          edge.classList.add("fade");
+        if (edge.classList.contains("later")) {
+          // The dashed way back draws in through its mask, with its tip at the end.
+          const line = root.querySelector<SVGPathElement>(".mask-line")!;
+          line.classList.remove("draw");
+          line.style.animationDelay = edge.style.animationDelay;
+          if (motion) {
+            void line.getBoundingClientRect();
+            line.classList.add("draw");
+          }
         } else if (motion) {
           void edge.getBoundingClientRect();
           edge.classList.add("draw");
@@ -343,14 +353,16 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   .edge.later.on {
     stroke-width: 2;
   }
-  .edge.later.fade {
-    opacity: 0;
-    animation: adlc-fade 400ms var(--adlc-ease-snap) forwards;
+  .mask-line {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 16;
+    stroke-linecap: square;
   }
-  @keyframes adlc-fade {
-    to {
-      opacity: 1;
-    }
+  .mask-line.draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: adlc-draw 520ms var(--adlc-ease-snap) forwards;
   }
   .edge.on {
     stroke: var(--adlc-color-accent);
