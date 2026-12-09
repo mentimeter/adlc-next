@@ -5319,7 +5319,7 @@ names. It prints one `completion:` line before the signing-key limit note. The l
 |---|---|
 | `completion: ok (<path>)` | The file holds this binary's script. |
 | `completion: installed (<path>)` | Doctor wrote the file: it was missing or held another version's script. |
-| `completion: missing (<why>). Fix: <fix>` | `SHELL` is unset or names another shell, `HOME` is unset, the write failed, or zsh has no folder of the person's on `fpath`. |
+| `completion: missing (<why>). Fix: <fix>` | `SHELL` is unset or names another shell, `HOME` is unset, the write failed, zsh did not start or did not answer within 3 seconds, or zsh has no folder of the person's on `fpath`. |
 
 | Shell | File |
 |---|---|
@@ -5330,6 +5330,9 @@ names. It prints one `completion:` line before the signing-key limit note. The l
 - Doctor writes only this file. It never edits a shell startup file.
 - For zsh, doctor reads `fpath` from `zsh -i -c`, with a limit of 3 seconds. When no folder under `HOME` is on
   `fpath`, doctor writes `~/.zfunc/_adlc-next` and the `missing` line names the one line to add to `~/.zshrc`.
+- When zsh does not start, the `missing` line tells the person to check that zsh is on `PATH`. When zsh does not
+  answer within 3 seconds, the line names a slow shell start as the likely cause and tells the person to run doctor
+  again.
 
 #### Shell completion
 

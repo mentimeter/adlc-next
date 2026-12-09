@@ -305,7 +305,19 @@ impl Install {
 pub struct Home<'a> {
     pub env: &'a dyn Fn(&str) -> Option<String>,
     /// The folders on zsh's `fpath`, read from the person's interactive zsh.
-    pub zsh_fpath: &'a dyn Fn() -> Option<Vec<PathBuf>>,
+    pub zsh_fpath: &'a dyn Fn() -> Result<Vec<PathBuf>, ZshFailure>,
+}
+
+/// How long doctor waits for an interactive zsh to print its `fpath`.
+pub const ZSH_LIMIT: Duration = Duration::from_secs(3);
+
+/// Why [`zsh_fpath`] has no folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZshFailure {
+    /// zsh did not start, or it exited with an error.
+    NotStarted,
+    /// zsh did not answer within [`ZSH_LIMIT`].
+    TimedOut,
 }
 
 /// Writes the completion script for the shell that `SHELL` names into that shell's standard
@@ -350,11 +362,23 @@ pub fn install(home: &Home) -> Install {
             ),
         },
         "zsh" => {
-            let Some(fpath) = (home.zsh_fpath)() else {
-                return Install::Missing(
-                    "cannot read fpath from zsh".into(),
-                    "check that zsh is on PATH, then run adlc-next doctor again".into(),
-                );
+            let fpath = match (home.zsh_fpath)() {
+                Ok(fpath) => fpath,
+                Err(ZshFailure::NotStarted) => {
+                    return Install::Missing(
+                        "cannot read fpath from zsh".into(),
+                        "check that zsh is on PATH, then run adlc-next doctor again".into(),
+                    );
+                }
+                Err(ZshFailure::TimedOut) => {
+                    return Install::Missing(
+                        format!(
+                            "zsh did not answer within {} s; a slow shell start is the likely cause",
+                            ZSH_LIMIT.as_secs()
+                        ),
+                        "run adlc-next doctor again".into(),
+                    );
+                }
             };
             match fpath
                 .into_iter()
@@ -413,38 +437,40 @@ fn write_if_changed(target: &Path, shell: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The folders on `fpath` in the person's interactive zsh, or `None` when zsh did not answer
-/// within 3 seconds.
-pub fn zsh_fpath() -> Option<Vec<PathBuf>> {
+/// The folders on `fpath` in the person's interactive zsh. It fails with
+/// [`ZshFailure::TimedOut`] when zsh did not answer within [`ZSH_LIMIT`].
+pub fn zsh_fpath() -> Result<Vec<PathBuf>, ZshFailure> {
     let mut child = std::process::Command::new("zsh")
         .args(["-i", "-c", "print -rl -- $fpath"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .map_err(|_| ZshFailure::NotStarted)?;
+    let mut stdout = child.stdout.take().ok_or(ZshFailure::NotStarted)?;
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
         let mut text = String::new();
         let _ = io::Read::read_to_string(&mut stdout, &mut text);
         let _ = send.send(text);
     });
-    let text = match receive.recv_timeout(Duration::from_secs(3)) {
+    let text = match receive.recv_timeout(ZSH_LIMIT) {
         Ok(text) => text,
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return Err(ZshFailure::TimedOut);
         }
     };
-    let status = child.wait().ok()?;
-    status.success().then(|| {
-        text.lines()
-            .filter(|line| line.starts_with('/'))
-            .map(PathBuf::from)
-            .collect()
-    })
+    let status = child.wait().map_err(|_| ZshFailure::NotStarted)?;
+    if !status.success() {
+        return Err(ZshFailure::NotStarted);
+    }
+    Ok(text
+        .lines()
+        .filter(|line| line.starts_with('/'))
+        .map(PathBuf::from)
+        .collect())
 }
 
 #[cfg(test)]
