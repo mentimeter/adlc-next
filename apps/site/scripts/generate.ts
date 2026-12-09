@@ -474,6 +474,8 @@ export const FACTORY_EXAMPLES = [
   { id: "feature", label: "✨ Add a feature", signals: ["behavior-change"], why: "Behavior changes. Tests fail first, planted bugs test the tests, reviewers attack." },
   { id: "login", label: "🔐 Touch login code", signals: ["behavior-change", "sensitive-code"], why: "Sensitive code. You approve the plan, and a second model reviews." },
   { id: "ci", label: "⚙️ Change CI", signals: ["trust-root-change"], why: "It changes the factory. You approve the plan, and a second model reviews." },
+  // Not a kind of change: the fullest path, with an example model on each step.
+  { id: "models", label: "🧠 A model per step", signals: ["behavior-change", "sensitive-code"], models: true, why: "Each step can run on its own model. These are examples: you choose them once, in the config." },
 ];
 
 export function factoryData(rules: StepRules) {

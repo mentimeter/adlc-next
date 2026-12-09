@@ -28,3 +28,6 @@ projects. They are licensed under `Apache-2.0 WITH LLVM-exception`. The
 The Mentimeter name, the Mentimeter symbol in [apps/site/src/assets](apps/site/src/assets) and
 [apps/site/public](apps/site/public), and Mentimeter's fonts are trademarks and property of Mentimeter AB. The MIT
 License of this repository does not cover them.
+
+The marks of Anthropic, OpenAI, Google and DeepSeek in [makers.ts](apps/site/src/components/makers.ts) come from
+[lobehub/icons](https://github.com/lobehub/lobe-icons) under the MIT License. They are trademarks of their owners.

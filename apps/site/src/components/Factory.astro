@@ -2,8 +2,10 @@
 // The factory diagram on the home page. The paths come from src/data/factory.json, which scripts/generate.ts
 // derives from the core's step rules, so each example takes the steps that the core would give it.
 import factory from "../data/factory.json";
+import { MAKERS, type Maker } from "./makers";
 
-type Node = { id: string; title: string; text: string; x: number; y: number; person?: boolean; code?: boolean; steps: string[] };
+type Model = { maker: Maker; name: string };
+type Node = { id: string; title: string; text: string; x: number; y: number; person?: boolean; code?: boolean; model?: Model; steps: string[] };
 
 const W = 124;
 const H = 52;
@@ -11,16 +13,16 @@ const X = [0, 144, 288, 432, 576];
 const TOP = 34;
 const BOTTOM = 170;
 const nodes: Node[] = [
-  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, code: true, steps: [] },
-  { id: "plan", title: "Plan", text: "writes the spec", x: X[1], y: TOP, steps: ["plan", "questions", "premortem"] },
+  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, code: true, model: { maker: "anthropic", name: "Claude Sonnet" }, steps: [] },
+  { id: "plan", title: "Plan", text: "writes the spec", x: X[1], y: TOP, model: { maker: "anthropic", name: "Claude Opus" }, steps: ["plan", "questions", "premortem"] },
   { id: "approve", title: "🙋 Approve", text: "you sign the plan", x: X[2], y: TOP, person: true, steps: ["plan-approval"] },
-  { id: "tests", title: "Tests first", text: "before any code", x: X[3], y: TOP, steps: ["test-first", "base-proof"] },
-  { id: "build", title: "Build", text: "until checks pass", x: X[4], y: TOP, steps: ["minimal", "build", "static-checks"] },
-  { id: "attack", title: "🥊 Attack", text: "agents hunt bugs", x: X[4], y: BOTTOM, steps: ["review", "mutation", "removal-check", "advisory-check"] },
-  { id: "rival", title: "Rival review", text: "a second model", x: X[3], y: BOTTOM, steps: ["second-opinion"] },
+  { id: "tests", title: "Tests first", text: "before any code", x: X[3], y: TOP, model: { maker: "google", name: "Gemini Argon" }, steps: ["test-first", "base-proof"] },
+  { id: "build", title: "Build", text: "until checks pass", x: X[4], y: TOP, model: { maker: "openai", name: "GPT Sol" }, steps: ["minimal", "build", "static-checks"] },
+  { id: "attack", title: "🥊 Attack", text: "agents hunt bugs", x: X[4], y: BOTTOM, model: { maker: "deepseek", name: "DeepSeek Flash" }, steps: ["review", "mutation", "removal-check", "advisory-check"] },
+  { id: "rival", title: "Rival review", text: "a second model", x: X[3], y: BOTTOM, model: { maker: "google", name: "Gemini Argon" }, steps: ["second-opinion"] },
   { id: "pr", title: "Pull request", text: "CI checks it", x: X[2], y: BOTTOM, steps: ["pull-request"] },
   { id: "merge", title: "🙋 Merge", text: "you decide", x: X[1], y: BOTTOM, person: true, steps: [] },
-  { id: "learn", title: "Learn", text: "opt-in: new rules", x: X[0], y: BOTTOM, steps: [] },
+  { id: "learn", title: "Learn", text: "opt-in: new rules", x: X[0], y: BOTTOM, model: { maker: "anthropic", name: "Claude Opus" }, steps: [] },
 ];
 // A person asks and a person merges in every run. Learn is an opt-in job outside the run, so it is never lit.
 const ALWAYS = ["ask", "merge"];
@@ -83,7 +85,7 @@ const edges = [...new Set([...examples.flatMap((example) => pairs(example.nodes)
 // The full loop always shows. A shortcut that skips steps shows only when the picked change takes it.
 const LOOP = new Set(pairs(["ask", "plan", "approve", "tests", "build", "attack", "rival", "pr", "merge", "learn", "plan"]));
 const first = examples.findIndex((example) => example.id === "feature");
-const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes: example.nodes, edges: pairs(example.nodes), why: example.why }]));
+const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes: example.nodes, edges: pairs(example.nodes), why: example.why, models: "models" in example && example.models === true }]));
 ---
 
 <section class="factory not-content" data-factory data-paths={JSON.stringify(paths)} style={`--count: ${examples.length}`}>
@@ -121,7 +123,15 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
           <g class:list={["node", { person: node.person, optional: OPTIONAL.includes(node.id) }]} data-node={node.id}>
             <rect x={node.x} y={node.y} width={W} height={H} rx="14" />
             <text x={node.x + 12} y={node.y + 21} class:list={["title", { code: node.code }]}>{node.title}</text>
-            <text x={node.x + 12} y={node.y + 38} class="text">{node.text}</text>
+            <text x={node.x + 12} y={node.y + 38} class:list={["text", { swap: node.model }]}>{node.text}</text>
+            {node.model && (
+              <g class="model">
+                <svg x={node.x + 12} y={node.y + 29} width="11" height="11" viewBox="0 0 24 24">
+                  {MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}
+                </svg>
+                <text x={node.x + 27} y={node.y + 38} class="text">{node.model.name}</text>
+              </g>
+            )}
           </g>
         ))
       }
@@ -131,14 +141,14 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       </g>
     </svg>
     <ol class="list" aria-label="The steps of this change">
-      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b class:list={{ code: node.code }}>{node.title}</b><span class="desc">{node.text}</span>{OPTIONAL.includes(node.id) ? <em>opt-in</em> : <i class="skip">, skipped</i>}</li>)}
+      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b class:list={{ code: node.code }}>{node.title}</b><span class:list={["desc", { swap: node.model }]}>{node.text}</span>{node.model && <span class="desc model"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>{node.model.name}</span>}{OPTIONAL.includes(node.id) ? <em>opt-in</em> : <i class="skip">, skipped</i>}</li>)}
     </ol>
     <div class="progress" aria-hidden="true"><i></i></div>
   </div>
 </section>
 
 <script>
-  type Paths = Record<string, { nodes: string[]; edges: string[]; why: string }>;
+  type Paths = Record<string, { nodes: string[]; edges: string[]; why: string; models: boolean }>;
   const root = document.querySelector<HTMLElement>("[data-factory]");
   if (root) {
     const paths: Paths = JSON.parse(root.dataset.paths!);
@@ -177,6 +187,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       stamp.style.animationDelay = motion ? `${(path.edges.indexOf("pr>merge") + 0.6) * STEP}ms` : "0ms";
       stamp.classList.add("on");
       why.textContent = path.why;
+      root.classList.toggle("models", path.models);
     };
 
     // On wide screens with motion, the section pins and the page scroll steps through the examples.
@@ -286,6 +297,9 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       text-align: start;
       white-space: nowrap;
     }
+    .chips button:last-child:nth-child(odd) {
+      grid-column: 1 / -1;
+    }
   }
   .chips button[aria-pressed="true"] {
     background: var(--adlc-color-ink);
@@ -374,6 +388,24 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   .list li b.code {
     font-family: var(--adlc-font-mono);
     font-weight: 500;
+  }
+  /* The model example swaps each description for an example model, with its maker's mark. */
+  .model {
+    display: none;
+    color: var(--adlc-color-ink);
+  }
+  .models .model {
+    display: revert;
+  }
+  .models .swap {
+    display: none;
+  }
+  .list .desc.model {
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .models .list li.on .desc.model {
+    display: inline-flex;
   }
   .node .text {
     font-size: 9.5px;
