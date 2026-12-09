@@ -323,7 +323,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     fill: var(--adlc-color-line);
   }
   .node {
-    opacity: 0.6;
+    opacity: 0.38;
     transition: opacity 250ms var(--adlc-ease-snap);
   }
   .node.on {
@@ -335,6 +335,8 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     stroke-width: 1.5;
   }
   .node:not(.on) rect {
+    fill: transparent;
+    stroke: var(--adlc-color-ink-faint);
     stroke-dasharray: 4 4;
   }
   .node.person.on rect {
