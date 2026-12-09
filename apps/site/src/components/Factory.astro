@@ -78,13 +78,13 @@ function edge(from: string, to: string): string {
   return route([[startX, a.y + H], [startX, MIDDLE], [cx(b), MIDDLE], [cx(b), b.y - GAP]]);
 }
 const pairs = (ids: string[]) => ids.slice(0, -1).map((id, index) => `${id}>${ids[index + 1]}`);
-// The way back to /adlc is the next run, so it stays a quiet dashed line with a label.
+// The way back to /adlc is the next run. It draws last, then its label shows.
 const LATER = ["learn>ask"];
 const edges = [...new Set([...examples.flatMap((example) => pairs(example.nodes)), ...LATER])];
 // The full loop always shows. A shortcut that skips steps shows only when the picked change takes it.
 const LOOP = new Set(pairs(["ask", "plan", "approve", "tests", "build", "attack", "rival", "pr", "merge", "learn", "ask"]));
 const first = examples.findIndex((example) => example.id === "feature");
-const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes: example.nodes, edges: pairs(example.nodes), why: example.why, models: "models" in example && example.models === true }]));
+const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes: example.nodes, edges: [...pairs(example.nodes), ...LATER], why: example.why, models: "models" in example && example.models === true }]));
 ---
 
 <section class="factory not-content" data-factory data-paths={JSON.stringify(paths)} style={`--count: ${examples.length}`}>
@@ -186,6 +186,12 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       void stamp.getBoundingClientRect();
       stamp.style.animationDelay = motion ? `${(path.edges.indexOf("pr>merge") + 0.6) * STEP}ms` : "0ms";
       stamp.classList.add("on");
+      // The way back to the next change comes last, after its arrow from Learn.
+      const label = root.querySelector<SVGElement>(".edge-label")!;
+      label.classList.remove("on");
+      void label.getBoundingClientRect();
+      label.style.transitionDelay = motion ? `${path.edges.length * STEP}ms` : "0ms";
+      label.classList.add("on");
       why.textContent = path.why;
       root.classList.toggle("models", path.models);
     };
@@ -350,7 +356,12 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   }
   .edge-label {
     font-size: 10px;
-    fill: var(--adlc-color-ink-faint);
+    fill: var(--adlc-color-ink-muted);
+    opacity: 0;
+  }
+  .edge-label.on {
+    opacity: 1;
+    transition: opacity 300ms var(--adlc-ease-snap);
   }
   .head-on {
     fill: var(--adlc-color-accent);
