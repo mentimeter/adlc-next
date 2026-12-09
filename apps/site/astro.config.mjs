@@ -6,6 +6,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SITE = "https://adlc.mentimeter.app";
+// Search engines stay out until the launch. Set this to true to let them index the site: the build then drops the
+// noindex tag and writes a robots.txt that allows every page and names the sitemap.
+const SEARCH_ENGINES = false;
+
+// Agents may always read the llms files, so the prompt on the home page works before the launch too.
+const ROBOTS = SEARCH_ENGINES
+  ? `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap-index.xml\n`
+  : "User-agent: *\nAllow: /llms.txt\nAllow: /llms-full.txt\nDisallow: /\n";
 const DESCRIPTION = "Code is cheap. Trust is not. ADLC checks every step your agents take, and signs what it can prove.";
 
 // After the build, every link that leaves the site gets rel="noopener noreferrer", and every box that can scroll
@@ -38,6 +46,7 @@ const externalLinks = {
         }
       };
       walk(fileURLToPath(dir));
+      writeFileSync(join(fileURLToPath(dir), "robots.txt"), ROBOTS);
     },
   },
 };
@@ -58,8 +67,7 @@ export default defineConfig({
       favicon: "/favicon.svg",
       // No GitHub link until the release.
       head: [
-        // Keep search engines out until the launch.
-        { tag: "meta", attrs: { name: "robots", content: "noindex, nofollow" } },
+        ...(SEARCH_ENGINES ? [] : [{ tag: "meta", attrs: { name: "robots", content: "noindex, nofollow" } }]),
         { tag: "meta", attrs: { property: "og:type", content: "website" } },
         { tag: "meta", attrs: { property: "og:image", content: `${SITE}/og.png` } },
         { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },

@@ -2,6 +2,11 @@
 title: Code is cheap. Trust is not.
 description: Code is cheap. Trust is not. ADLC checks every step your agents take, and signs what it can prove.
 template: splash
+head:
+  - tag: script
+    attrs:
+      type: application/ld+json
+    content: '{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"ADLC","url":"https://adlc.mentimeter.app/"},{"@type":"SoftwareApplication","name":"ADLC","alternateName":"adlc-next","url":"https://adlc.mentimeter.app/","description":"Agents write the code. ADLC checks every step and signs what it can prove, so a CI check can verify each pull request before merge.","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://opensource.org/licenses/MIT","publisher":{"@type":"Organization","name":"Mentimeter","url":"https://www.mentimeter.com/"}}]}'
 hero:
   title: Code is cheap. <br />Trust is not.
   tagline: Agents write the code. ADLC checks every step. Your team focuses on what is worth building.

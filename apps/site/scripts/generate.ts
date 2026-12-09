@@ -150,6 +150,23 @@ export function splitTitle(markdown: string, fallback: string): { title: string;
   return { title: match[1], body: markdown.slice(match[0].length) };
 }
 
+// The first paragraph of a page as plain text, cut at a word to fit a search result: its meta description.
+export function summary(markdown: string, limit = 160): string | undefined {
+  const paragraph = markdown
+    .split(/\n\s*\n/)
+    .map((block) => block.trim())
+    .find((block) => block !== "" && !/^(#|```|~~~|\||<|>|-\s|\*\s|\d+\.\s|---)/.test(block));
+  if (!paragraph) return undefined;
+  const text = paragraph
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit - 1);
+  return `${cut.slice(0, cut.lastIndexOf(" "))}…`;
+}
+
 export function documentPage(
   repoPath: string,
   markdown: string,
@@ -163,6 +180,7 @@ export function documentPage(
   return (
     frontMatter({
       title: decision ? decision[1].charAt(0).toUpperCase() + decision[1].slice(1) : title,
+      description: summary(body),
       editUrl: githubUrl(repoPath, false).replace("/blob/", "/edit/"),
       ...extra,
     }) +
@@ -398,6 +416,7 @@ export function postPage(post: Post, order: number, isDirectory: (repoPath: stri
   return (
     frontMatter({
       title: post.title,
+      description: summary(post.body),
       editUrl: githubUrl(post.file, false).replace("/blob/", "/edit/"),
       sidebar: { order },
     }) +

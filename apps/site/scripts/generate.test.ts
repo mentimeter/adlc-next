@@ -6,7 +6,7 @@ import test from "node:test";
 import { brokenLinks, inside, type Site } from "./check-links.ts";
 import {
   buildPages, code, dateInWords, factoryData, fence, llmsText, readPost, readPosts, readRuleSources, readStepRules, renderDiagrams,
-  rewriteLinks, sitePath, splitTitle, STEPS_FILE, stepsFor,
+  rewriteLinks, sitePath, splitTitle, STEPS_FILE, stepsFor, summary,
 } from "./generate.ts";
 
 const noDirs = () => false;
@@ -262,4 +262,15 @@ test("llms.txt links every guide, in the sidebar order, and the contract", () =>
   assert.ok(text.indexOf("[Try a first change](https://example.test/guides/getting-started/)") < text.indexOf("[Glossary]"));
   assert.match(text, /\[The contract\]\(https:\/\/example\.test\/contract\/\)/);
   assert.match(text, /\[Lint rules\]\(https:\/\/example\.test\/rules\/\)/);
+});
+
+test("a page's first paragraph becomes its search description, as plain text that fits a result", () => {
+  const cases: Array<[string, string | undefined]> = [
+    // [Markdown body, description]
+    ["## Heading\n\nThe [core](x.md) runs `every` check.\n\nMore.", "The core runs every check."],
+    ["```sh\nls\n```\n\n| a | b |\n\nFirst prose.", "First prose."],
+    ["- a list only\n", undefined],
+    [`${"word ".repeat(60)}end.`, `${"word ".repeat(31).trim()}…`],
+  ];
+  for (const [body, want] of cases) assert.equal(summary(body), want, body.slice(0, 30));
 });
