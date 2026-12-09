@@ -18,7 +18,7 @@ export default defineConfig({
       description: DESCRIPTION,
       logo: { light: "./src/assets/logo-light.svg", dark: "./src/assets/logo-dark.svg", alt: "" },
       favicon: "/favicon.svg",
-      social: [{ icon: "github", label: "GitHub", href: "https://github.com/mentimeter/adlc-next" }],
+      // No GitHub link until the release.
       head: [
         // Keep search engines out until the launch.
         { tag: "meta", attrs: { name: "robots", content: "noindex, nofollow" } },
