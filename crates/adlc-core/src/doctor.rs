@@ -180,16 +180,17 @@ fn first_line_within(mut command: std::process::Command, limit: Duration) -> Opt
 
 /// Runs `<program> --version` for a program that doctor found on PATH. Doctor runs only an absolute
 /// path outside the repository, from the program's own folder, so no file of the clone selects what runs.
-fn version_probe(found: Option<PathBuf>, top: &Path) -> Probe {
+/// Without a repository, only the absolute path rule applies.
+fn version_probe(found: Option<PathBuf>, top: Option<&Path>) -> Probe {
     let Some(found) = found else {
         return Probe::Failed;
     };
-    let top = top.canonicalize().unwrap_or_else(|_| top.to_path_buf());
+    let top = top.map(|top| top.canonicalize().unwrap_or_else(|_| top.to_path_buf()));
     // A relative PATH entry or a program inside the clone is not run, so doctor cannot tell.
     let Some(path) = Some(found)
         .filter(|path| path.is_absolute())
         .and_then(|path| path.canonicalize().ok().map(|real| (path, real)))
-        .filter(|(_, real)| !real.starts_with(&top))
+        .filter(|(_, real)| top.as_ref().is_none_or(|top| !real.starts_with(top)))
         .map(|(path, _)| path)
     else {
         return Probe::NotRun;
@@ -971,19 +972,7 @@ fn pinned_version(path: &Path, top: Option<&Path>) -> String {
     if !path.is_file() {
         return "not found".into();
     }
-    let probe = match top {
-        Some(top) => version_probe(Some(path.to_path_buf()), top),
-        None if path.is_absolute() => {
-            let mut command = std::process::Command::new(path);
-            command.arg("--version");
-            if let Some(folder) = path.parent() {
-                command.current_dir(folder);
-            }
-            first_line_within(command, VERSION_LIMIT).map_or(Probe::Failed, Probe::Version)
-        }
-        None => Probe::NotRun,
-    };
-    match probe {
+    match version_probe(Some(path.to_path_buf()), top) {
         Probe::Version(line) => line,
         Probe::NotRun => "version not read: doctor does not run a binary inside the repository or by a relative path".into(),
         Probe::Failed => format!(
@@ -2081,7 +2070,7 @@ fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) 
                 let top = top?;
                 Some(scope.spawn(move || {
                     let lookup = adlc_ticket::program::Lookup::from_env(top);
-                    let probe = version_probe(lookup.find(&program).ok(), top);
+                    let probe = version_probe(lookup.find(&program).ok(), Some(top));
                     (program, probe)
                 }))
             })
