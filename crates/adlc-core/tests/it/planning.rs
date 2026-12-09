@@ -4575,3 +4575,41 @@ fn an_unanswered_question_added_after_the_approval_request_blocks_the_approval()
     approve(&mut model, &reply);
     assert!(adlc_core::planning::has_approval(&model.repo, &run).unwrap());
 }
+
+#[test]
+fn a_restarted_session_gets_the_approval_request_until_the_plan_is_signed() {
+    for (capability, form) in [
+        ("approvalPage", "approvalPage"),
+        ("approvalPrompt", "approvalPrompt"),
+    ] {
+        let mut model = Model::builtin(&format!("restart-{capability}"));
+        let started = model.one(Call::send_with(
+            "start",
+            json!({"request":"Export rows as text","capabilities":{capability:true}}),
+        ));
+        let run = started["run"].as_str().unwrap().to_owned();
+        let first = approval(&mut model, &run);
+        assert!(first.get(form).is_some(), "{capability}: {first}");
+
+        // A harness restart: a new process and a new session call next.
+        model.replay(vec![Call::Restart {
+            session: "s-2".into(),
+        }]);
+        let again = model.one(Call::send("next"));
+        assert_eq!(again["step"], "plan-approval", "{capability}: {again}");
+        assert_eq!(again[form], first[form], "{capability}: {again}");
+
+        // The owner signs outside the agent. The packet then names done.
+        approve(&mut model, &first);
+        let signed = model.one(Call::send("next"));
+        assert_eq!(signed["step"], "plan-approval", "{capability}: {signed}");
+        assert!(signed.get(form).is_none(), "{capability}: {signed}");
+        let instruction = signed["instruction"].as_str().unwrap();
+        assert!(
+            instruction.starts_with("The owner's plan approval is signed and recorded. Call done"),
+            "{capability}: {instruction}"
+        );
+        let next = model.one(Call::send("done"));
+        assert_ne!(next["step"], "plan-approval", "{capability}: {next}");
+    }
+}

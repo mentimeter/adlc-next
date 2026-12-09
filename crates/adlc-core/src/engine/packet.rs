@@ -853,12 +853,13 @@ impl Engine {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(approval_text(repo, st, instruction));
         }
-        // A signed plan approval whose push failed: say so, so the agent calls done, which
-        // publishes it again (contract §8, "Plan approval through the prompt").
-        if step == "plan-approval"
+        let approval_closed = step == "plan-approval"
             && st.status == RunStatus::Open
             && !st.eval
-            && !st.questions.iter().any(|q| q.id.starts_with("approval-"))
+            && !st.questions.iter().any(|q| q.id.starts_with("approval-"));
+        // A signed plan approval whose push failed: say so, so the agent calls done, which
+        // publishes it again (contract §8, "Plan approval through the prompt").
+        if approval_closed
             && st
                 .answers
                 .iter()
@@ -872,6 +873,16 @@ impl Engine {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!(
                 "The owner's plan approval is signed and recorded, but origin has not taken it yet. Do not ask the owner again. Call done: done publishes it again through the run's own publication route. {instruction}"
+            ));
+        } else if approval_closed
+            && matches!(crate::planning::has_approval(&repo.top, &st.run), Ok(true))
+        {
+            // The approval was signed outside the agent, for example in the terminal. No form
+            // is left to show, so name the one action that moves on (contract §7.2, "Packet
+            // field: `approvalPage`").
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "The owner's plan approval is signed and recorded. Call done to move on. Do not ask the owner again and do not show an approval request. {instruction}"
             ));
         }
         // Claude Code's own prompt for owner questions (contract §7.2, "Packet field:
