@@ -75,6 +75,62 @@ impl Source<'_> {
             Self::Prompt { .. } => ApprovalSource::Prompt,
         }
     }
+
+    /// Where the approval came from, as the run log and `current-approval.json` name it.
+    fn origin(self) -> approval::Origin {
+        match self {
+            Self::Terminal => approval::Origin::Terminal,
+            Self::Chat => approval::Origin::Chat,
+            Self::ChatTyped { .. } => approval::Origin::ChatTyped,
+            Self::AgentRelayed { .. } => approval::Origin::AgentRelayed,
+            Self::Remote { .. } => approval::Origin::Remote,
+            Self::Prompt { .. } => approval::Origin::Prompt,
+        }
+    }
+}
+
+/// Who approved the plan and through what, as the notice after the approval names them.
+/// `None` for an approval whose own reply already names it: the human gate policy's
+/// "Decided without you" notice, and the eval notice.
+fn approved_by(origin: approval::Origin) -> Option<(&'static str, &'static str)> {
+    use approval::Origin;
+    Some(match origin {
+        Origin::Terminal => ("the owner", "adlc-next approve in the terminal"),
+        Origin::Chat => ("the owner", "the approval page in the chat"),
+        Origin::ChatTyped => ("the owner", "their own words in the chat approval prompt"),
+        Origin::AgentRelayed => ("the owner", "their words in the chat, relayed by the agent"),
+        Origin::Remote => ("the owner", "a signed remote decision"),
+        Origin::Prompt => ("the owner", "the harness's question prompt"),
+        Origin::Express => ("express approval", "the owner's settings"),
+        Origin::Policy | Origin::Grant | Origin::Eval => return None,
+    })
+}
+
+/// Adds a notice that names a recorded approval to the first `next`, `done` or `status`
+/// reply after it (contract §8, "Approval source"). The agent may not have seen the
+/// approval: a page or prompt tool call can end without a result after the core signed.
+pub(crate) fn tell_approval(dir: &Path, reply: &mut Value) {
+    if reply["ok"] == false {
+        return;
+    }
+    let Some(untold) = approval::untold(dir) else {
+        return;
+    };
+    let Some((who, via)) = approved_by(untold.origin) else {
+        return;
+    };
+    if approval::mark_told(dir, &untold.id).is_err() {
+        return;
+    }
+    let notice = format!(
+        "The plan was approved by {who} via {via} ({}). Do not ask the owner to approve it again, even when a page or prompt tool call ended without a result.",
+        untold.id
+    );
+    let combined = reply["notice"]
+        .as_str()
+        .filter(|existing| !existing.is_empty())
+        .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+    reply["notice"] = json!(combined);
 }
 
 pub trait Confirm {
@@ -751,17 +807,16 @@ fn approve_person(
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let mut event = json!({"ts": ts, "event": "plan-approved", "source": source.signed().as_str(), "commit": commit, "planCommit": plan_commit, "digest": digest});
+    let origin = source.origin();
+    let mut event = json!({"ts": ts, "event": "plan-approved", "source": origin.as_str(), "commit": commit, "planCommit": plan_commit, "digest": digest});
     match source {
         Source::ChatTyped { words, judge } => {
-            event["source"] = json!("chat-typed");
             event["words"] = json!(words);
             if let Some(model) = judge {
                 event["judge"] = json!(model);
             }
         }
         Source::AgentRelayed { words, .. } => {
-            event["source"] = json!("agent-relayed");
             event["words"] = json!(words);
         }
         Source::Remote { id, .. } => {
@@ -787,7 +842,7 @@ fn approve_person(
             "Make the approval folder writable, then call next.",
         )
     })?;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    approval::record_approval(&dir, &covered, origin).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the planner's ticket-writing phase.",
@@ -1678,7 +1733,7 @@ pub(crate) fn approve_eval(
     st.count_intervention("plan-approval", "approve");
     st.questions.retain(|q| q.id != id);
     st.waiting_for = WaitingFor::Agent;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    approval::record_approval(&dir, &covered, approval::Origin::Eval).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the eval approval phase.",
@@ -1791,7 +1846,7 @@ pub(crate) fn approve_express(
     });
     st.questions.clear();
     st.waiting_for = WaitingFor::Agent;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    approval::record_approval(&dir, &covered, approval::Origin::Express).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the express approval phase.",
@@ -1946,7 +2001,12 @@ pub(crate) fn approve_policy(
     });
     st.questions.clear();
     st.waiting_for = WaitingFor::Agent;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    let origin = if policy.grant_for(&gates).is_some() {
+        approval::Origin::Grant
+    } else {
+        approval::Origin::Policy
+    };
+    approval::record_approval(&dir, &covered, origin).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the policy approval phase.",

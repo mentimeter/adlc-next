@@ -6583,6 +6583,38 @@ A re-plan after the owner chooses `change` can add a planner question to `questi
   the terminal, the chat, the prompt, a remote approval, express approval, eval and the human gate policy. The agent
   calls `done`, so the core asks the question first.
 
+#### Approval source
+
+Each recorded plan approval names where it came from. `current-approval.json` holds it as `source` (§13). The run
+log's `plan-approved` event uses the same name.
+
+| `source` | The approval came from |
+|---|---|
+| `terminal` | The owner's `adlc-next approve` in a terminal |
+| `chat` | The owner's click on the chat approval page or prompt |
+| `chat-typed` | The owner's own words in the chat approval prompt, read by the judge |
+| `agent-relayed` | The owner's words in the chat, relayed by the agent |
+| `remote` | The owner's signed remote decision (§7.2) |
+| `prompt` | The owner's `Approve plan` in the harness's question prompt |
+| `express` | Express approval, which the owner's settings turn on |
+| `policy` | The rules of the human gate policy (§12) |
+| `grant` | The model approver, for a gate that the owner's grant opens (§12) |
+| `eval` | The simulated owner of an eval run (§7.5) |
+
+The agent may not see the reply of the approval. For example, a page tool call can come back `aborted` after the
+core signed. So the first `next`, `done` or `status` reply after an owner or express approval has this `notice`:
+
+`The plan was approved by <who> via <how> (<approval id>). Do not ask the owner to approve it again, even when a page
+or prompt tool call ended without a result.`
+
+- The core then marks the record as `told`. Later replies do not repeat the notice.
+- A refusal does not carry the notice. The next reply that is not a refusal carries it.
+- A `policy`, `grant` or `eval` approval gets no such notice. Its own notice already names it.
+- [The approval record vectors](../conformance/vectors/run-state/approval-record.jsonl) pin the record. The check is
+  `approval_record_vectors_pass` in [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs). The behaviour check
+  is `chat_approval_names_its_source_in_the_next_packet` in
+  [`approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs).
+
 #### Plan approval in the terminal
 
 `adlc-next approve`, typed in a terminal, shows the covered text and its digest. It asks the owner to type `approve`.
@@ -21320,7 +21352,12 @@ the last core-owned `runFields`.
   `ticket-lock.json`, `frozen.json` and the frozen test copies, and marks the seal as not frozen. The gate still checks
   that the next freeze keeps the move record's tests (§10, "A move onto a newer base").
 
-`current-approval.json` records the approval request and its phase.
+`current-approval.json` (`adlc.approval-current/1`) records the approval request and its phase: `id` and `status`
+(`ask`, `change` or `approved`).
+
+- An `approved` record also has `source` and `told`. `source` names where the approval came from (§8, "Approval
+  source"). `told` turns true once a reply named the approval to the agent.
+- A later check of the same approved plan keeps `source` and `told`.
 
 - Its change phase lets the dispatched planner write the draft. This lasts until the next approval request or a
   person's approval, and only while the ticket is not frozen.

@@ -53,6 +53,7 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Check lines | `cargo test -p adlc-core --test it run_hygiene_vectors::check_line_vectors` |
 | Step table | `cargo test -p adlc-core --test it step_table_vectors::` |
 | Spend lines | `cargo test -p adlc-core --test it premortem::spend_line_vectors_pass` |
+| Approval record | `cargo test -p adlc-ticket --test it approval::approval_record_vectors_pass` |
 | `stats` rows and refusals | `cargo test -p adlc-core --test it learn::stats_vectors_pass` |
 | Signals that an approval covers | `cargo test -p adlc-signals --test it vectors::approval_vectors_pass` |
 | Config-only classifier | `cargo test -p adlc-signals --test it config_only_vectors::config_only_vectors_pass` |

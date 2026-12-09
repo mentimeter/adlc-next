@@ -833,6 +833,9 @@ impl Engine {
                 },
             );
         }
+        if matches!(op, "next" | "done" | "status") {
+            crate::approve::tell_approval(&dir, &mut reply);
+        }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
         if was_open && st.status == RunStatus::Stopped {
             crate::decision_record::after_stop(&repo, &mut st);
