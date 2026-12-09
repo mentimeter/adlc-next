@@ -12,15 +12,15 @@ const TOP = 34;
 const BOTTOM = 170;
 const nodes: Node[] = [
   { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, steps: [] },
-  { id: "plan", title: "Plan", text: "asks, then writes the spec", x: X[1], y: TOP, steps: ["plan", "questions", "premortem"] },
-  { id: "approve", title: "🙋 Approve", text: "a person signs the plan", x: X[2], y: TOP, person: true, steps: ["plan-approval"] },
-  { id: "tests", title: "Tests first", text: "fail before the code exists", x: X[3], y: TOP, steps: ["test-first", "base-proof"] },
-  { id: "build", title: "Build", text: "until every check passes", x: X[4], y: TOP, steps: ["minimal", "build", "static-checks"] },
-  { id: "attack", title: "🥊 Attack", text: "agents try to break it", x: X[4], y: BOTTOM, steps: ["review", "mutation", "removal-check", "advisory-check"] },
-  { id: "rival", title: "Rival review", text: "another model family", x: X[3], y: BOTTOM, steps: ["second-opinion"] },
-  { id: "pr", title: "Pull request", text: "CI checks the record", x: X[2], y: BOTTOM, steps: ["pull-request"] },
-  { id: "merge", title: "🙋 Merge", text: "a person decides", x: X[1], y: BOTTOM, person: true, steps: [] },
-  { id: "learn", title: "Learn", text: "opt-in: findings → rules", x: X[0], y: BOTTOM, steps: [] },
+  { id: "plan", title: "Plan", text: "writes the spec", x: X[1], y: TOP, steps: ["plan", "questions", "premortem"] },
+  { id: "approve", title: "🙋 Approve", text: "you sign the plan", x: X[2], y: TOP, person: true, steps: ["plan-approval"] },
+  { id: "tests", title: "Tests first", text: "before any code", x: X[3], y: TOP, steps: ["test-first", "base-proof"] },
+  { id: "build", title: "Build", text: "until checks pass", x: X[4], y: TOP, steps: ["minimal", "build", "static-checks"] },
+  { id: "attack", title: "🥊 Attack", text: "agents hunt bugs", x: X[4], y: BOTTOM, steps: ["review", "mutation", "removal-check", "advisory-check"] },
+  { id: "rival", title: "Rival review", text: "a second model", x: X[3], y: BOTTOM, steps: ["second-opinion"] },
+  { id: "pr", title: "Pull request", text: "CI checks it", x: X[2], y: BOTTOM, steps: ["pull-request"] },
+  { id: "merge", title: "🙋 Merge", text: "you decide", x: X[1], y: BOTTOM, person: true, steps: [] },
+  { id: "learn", title: "Learn", text: "opt-in: new rules", x: X[0], y: BOTTOM, steps: [] },
 ];
 // A person asks and a person merges in every run. Learn is an opt-in job outside the run, so it is never lit.
 const ALWAYS = ["ask", "merge"];

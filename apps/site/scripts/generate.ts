@@ -470,10 +470,10 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
 
 // The example changes on the home page, each with the signals that the core would find.
 export const FACTORY_EXAMPLES = [
-  { id: "typo", label: "✏️ Fix a typo", signals: [], why: "No signal. The agent makes the change itself, and the core still checks the result." },
-  { id: "feature", label: "✨ Add a feature", signals: ["behavior-change"], why: "It changes behavior. Tests fail first, small planted bugs test the tests, and reviewers attack." },
-  { id: "login", label: "🔐 Touch login code", signals: ["behavior-change", "sensitive-code"], why: "Sensitive code. A person approves the plan, and the core adds a second opinion from another model family." },
-  { id: "ci", label: "⚙️ Change CI", signals: ["trust-root-change"], why: "It changes the factory itself. A person approves the plan, and the core adds a second opinion from another model family." },
+  { id: "typo", label: "✏️ Fix a typo", signals: [], why: "No risk found. The agent just makes it, and the core still checks it." },
+  { id: "feature", label: "✨ Add a feature", signals: ["behavior-change"], why: "Behavior changes. Tests fail first, planted bugs test the tests, reviewers attack." },
+  { id: "login", label: "🔐 Touch login code", signals: ["behavior-change", "sensitive-code"], why: "Sensitive code. You approve the plan, and a second model reviews." },
+  { id: "ci", label: "⚙️ Change CI", signals: ["trust-root-change"], why: "It changes the factory. You approve the plan, and a second model reviews." },
 ];
 
 export function factoryData(rules: StepRules) {
