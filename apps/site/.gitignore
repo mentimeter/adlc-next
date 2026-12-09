@@ -6,3 +6,8 @@
 # scripts/generate.ts writes these pages from the repository on every build. Only the home page is kept in git.
 /src/content/docs/*
 !/src/content/docs/index.mdx
+
+# scripts/generate.ts also writes the factory data for the home page and the llms.txt files for agents.
+/src/data/
+/public/llms.txt
+/public/llms-full.txt

@@ -1,0 +1,46 @@
+---
+// The top navigation, then Starlight's social links. Starlight shows this group on wide screens and in the mobile menu.
+import Default from "@astrojs/starlight/components/SocialIcons.astro";
+
+const links = [
+  { label: "How it works", href: "/guides/how-it-works/" },
+  { label: "Contract", href: "/contract/" },
+  { label: "Reference", href: "/rules/" },
+];
+const path = Astro.url.pathname;
+---
+
+<nav class="adlc-nav" aria-label="Main">
+  {
+    links.map(({ label, href }) => (
+      <a href={href} aria-current={path.startsWith(href) ? "page" : undefined}>
+        {label}
+      </a>
+    ))
+  }
+</nav>
+<Default />
+
+<style>
+  .adlc-nav {
+    display: flex;
+    gap: 1.5rem;
+    align-items: center;
+    margin-inline-end: 0.5rem;
+  }
+  .adlc-nav a {
+    color: var(--adlc-color-ink-muted);
+    text-decoration: none;
+    font-size: var(--adlc-text-sm);
+    white-space: nowrap;
+  }
+  .adlc-nav a:hover,
+  .adlc-nav a[aria-current="page"] {
+    color: var(--adlc-color-ink);
+  }
+  @media (max-width: 72rem) {
+    .adlc-nav {
+      display: none;
+    }
+  }
+</style>

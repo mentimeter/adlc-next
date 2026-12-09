@@ -1,23 +1,79 @@
 /*
- * Design tokens of the site. Components and theme.css read only these variables.
- * The values are placeholders written for this site. They do not come from a private design system.
- * To change the look, change the values here.
+ * Design tokens of the site: a slim subset of Mentimeter's design language.
+ * Components and theme.css read only these variables. To change the look, change the values here.
  */
-:root {
-  /* Color: a neutral scale and one accent. */
-  --adlc-color-ink: #14161c;
-  --adlc-color-ink-muted: #4a4f5c;
-  --adlc-color-paper: #ffffff;
-  --adlc-color-paper-raised: #f4f5f8;
-  --adlc-color-line: #dde0e7;
-  --adlc-color-accent: #3554d1;
-  --adlc-color-accent-soft: #e3e8fb;
-  --adlc-color-accent-strong: #22389a;
-  --adlc-color-danger: #b42318;
-  --adlc-color-success: #18794e;
 
-  /* Type: open-licence fonts from npm. Font files are never kept in git. */
-  --adlc-font-body: "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+/* Mentimeter's fonts, from Mentimeter's font server. Font files are never kept in git. */
+@font-face {
+  font-family: "MentiText";
+  src: url("https://static.mentimeter.com/static/fonts/web/menti-text/1.4/MentiText-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MentiText";
+  src: url("https://static.mentimeter.com/static/fonts/web/menti-text/1.4/MentiText-SemiBold.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MentiDisplay";
+  src: url("https://static.mentimeter.com/static/fonts/web/menti-display/1.4/MentiDisplay-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MentiDisplayCompressed";
+  src: url("https://static.mentimeter.com/static/fonts/web/menti-display-compressed/1.0/MentiDisplay-Compressed.woff2")
+    format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+/* Keeps the hero line the same height while the compressed font loads. */
+@font-face {
+  font-family: "MentiDisplayCompressed Fallback";
+  src: local("Arial");
+  size-adjust: 67%;
+  ascent-override: 88%;
+  descent-override: 12%;
+  line-gap-override: 0%;
+}
+
+:root {
+  /* Color, light theme: warm neutrals, brand blue, and feedback tones. */
+  --adlc-color-ink: #171717;
+  --adlc-color-ink-muted: #404040;
+  --adlc-color-ink-faint: #666361;
+  --adlc-color-paper: #ffffff;
+  --adlc-color-paper-raised: #f2f1f0;
+  --adlc-color-paper-strong: #ebeae8;
+  --adlc-color-line: #dedcd9;
+  --adlc-color-line-faint: #e9e7e4;
+  --adlc-color-brand: #5769e7;
+  /* Brand blue dark enough for white text and for links: 5.7:1 on white. */
+  --adlc-color-accent: #4456d4;
+  --adlc-color-accent-soft: #e5e9ff;
+  --adlc-color-accent-strong: #2d3aa0;
+  --adlc-color-on-accent: #ffffff;
+  --adlc-color-coral: #ff7471;
+  --adlc-color-info: #5e59b3;
+  --adlc-color-danger: #c74e4c;
+  --adlc-color-danger-soft: #ffdedd;
+  --adlc-color-success: #3b8552;
+  --adlc-color-success-soft: #cae8ce;
+  --adlc-color-notice-soft: #ffe39b;
+  --adlc-color-code: #f2f1f0;
+  /* The middle part of the logo symbol. */
+  --adlc-color-symbol: #101010;
+
+  /* Type. */
+  --adlc-font-body: "MentiText", "Inter Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --adlc-font-display: "MentiDisplay", "MentiText", "Inter Variable", system-ui, sans-serif;
+  --adlc-font-hero: "MentiDisplayCompressed", "MentiDisplayCompressed Fallback", "Arial Narrow", Arial, sans-serif;
   --adlc-font-mono: "JetBrains Mono Variable", ui-monospace, "SFMono-Regular", Menlo, monospace;
 
   /* Type scale: a 1.2 ratio from 1rem. */
@@ -29,6 +85,7 @@
   --adlc-text-2xl: 1.728rem;
   --adlc-text-3xl: 2.074rem;
   --adlc-text-4xl: 2.488rem;
+  --adlc-text-hero: clamp(4rem, 11vw, 8.5rem);
 
   /* Spacing: a 4px grid. */
   --adlc-space-1: 0.25rem;
@@ -37,23 +94,41 @@
   --adlc-space-4: 1rem;
   --adlc-space-6: 1.5rem;
   --adlc-space-8: 2rem;
+  --adlc-space-12: 3rem;
+  --adlc-space-16: 4rem;
 
-  /* Radius. */
-  --adlc-radius-sm: 4px;
-  --adlc-radius-md: 8px;
-  --adlc-radius-lg: 16px;
+  /* Radius. Pills only for labels and buttons. */
+  --adlc-radius-sm: 6px;
+  --adlc-radius-md: 12px;
+  --adlc-radius-lg: 24px;
+  --adlc-radius-pill: 9999px;
+
+  /* Motion: snap for opacity, a small spring for movement. */
+  --adlc-ease-snap: cubic-bezier(0.2, 0, 0, 1);
+  --adlc-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
 /* The dark theme changes only the colors. Starlight sets data-theme on the root element. */
 :root[data-theme="dark"] {
-  --adlc-color-ink: #eceef3;
-  --adlc-color-ink-muted: #a9aebb;
-  --adlc-color-paper: #111318;
-  --adlc-color-paper-raised: #1a1d24;
-  --adlc-color-line: #2c303a;
-  --adlc-color-accent: #8ea2f5;
-  --adlc-color-accent-soft: #1e2850;
+  --adlc-color-ink: #f3f0ec;
+  --adlc-color-ink-muted: #c9c2bc;
+  --adlc-color-ink-faint: #b2aaa3;
+  --adlc-color-paper: #181310;
+  --adlc-color-paper-raised: #26211e;
+  --adlc-color-paper-strong: #120d0a;
+  --adlc-color-line: #47413c;
+  --adlc-color-line-faint: #322d2a;
+  --adlc-color-brand: #5769e7;
+  --adlc-color-accent: #89a0fa;
+  --adlc-color-accent-soft: #20263a;
   --adlc-color-accent-strong: #c3cdfa;
-  --adlc-color-danger: #f97066;
-  --adlc-color-success: #47cd89;
+  --adlc-color-on-accent: #101010;
+  --adlc-color-info: #b9b6f2;
+  --adlc-color-danger: #d78f8e;
+  --adlc-color-danger-soft: #471f1d;
+  --adlc-color-success: #abd4b9;
+  --adlc-color-success-soft: #29402e;
+  --adlc-color-notice-soft: #423615;
+  --adlc-color-code: #120d0a;
+  --adlc-color-symbol: #f3f0ec;
 }

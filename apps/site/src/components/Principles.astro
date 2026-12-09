@@ -1,0 +1,142 @@
+---
+// The two cards under the factory diagram, and the prompt that a reader gives to an agent.
+const prompt = "Read adlc.mentimeter.app/llms.txt and explain what ADLC would change about how this repo ships code.";
+---
+
+<section class="cards not-content" data-reveal>
+  <article class="card brand">
+    <h2>Nobody grades their own homework</h2>
+    <p>The core is plain code. It runs the tests, reads the results and leaves a signed record in git. The agent never marks its own work.</p>
+  </article>
+  <article class="card">
+    <h2>Bring your own agent</h2>
+    <p>ADLC is not another coding agent. It works with the one you use, and decides which checks each change needs.</p>
+  </article>
+</section>
+
+<section class="agent not-content" data-reveal>
+  <h2>Curious? Ask your agent.</h2>
+  <div class="prompt">
+    <code>{prompt}</code>
+    <button type="button" data-copy={prompt}>Copy</button>
+  </div>
+</section>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy!);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Select and copy";
+      }
+      setTimeout(() => (button.textContent = "Copy"), 2000);
+    });
+  });
+
+  // Each section rises into place once, as it scrolls into view.
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const sections = document.querySelectorAll<HTMLElement>("[data-reveal]");
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        entry.target.classList.add("shown");
+        observer.unobserve(entry.target);
+      }
+    }, { threshold: 0.2 });
+    sections.forEach((section) => {
+      section.classList.add("hidden");
+      observer.observe(section);
+    });
+  }
+</script>
+
+<style>
+  .cards {
+    display: grid;
+    gap: 1.25rem;
+    margin-block: 0 1.25rem;
+  }
+  @media (min-width: 48rem) {
+    .cards {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+  .card {
+    padding: clamp(1.5rem, 3vw, 2.25rem);
+    border-radius: var(--adlc-radius-lg);
+    background: var(--adlc-color-paper-raised);
+  }
+  .card.brand {
+    background: var(--adlc-color-accent-soft);
+  }
+  h2 {
+    margin: 0;
+    font-family: var(--adlc-font-display);
+    font-weight: 400;
+    font-size: clamp(var(--adlc-text-xl), 1rem + 1vw, var(--adlc-text-3xl));
+    line-height: 1.15;
+    color: var(--adlc-color-ink);
+    text-wrap: balance;
+  }
+  .card p {
+    margin: 0.85rem 0 0;
+    color: var(--adlc-color-ink-muted);
+  }
+  .agent {
+    margin-block: 0 2rem;
+    padding: clamp(1.5rem, 3vw, 2.25rem);
+    border-radius: var(--adlc-radius-lg);
+    background: var(--adlc-color-paper-strong);
+  }
+  :root[data-theme="dark"] .agent {
+    border: 1px solid var(--adlc-color-line-faint);
+  }
+  .prompt {
+    display: flex;
+    gap: 1rem;
+    align-items: flex-start;
+    justify-content: space-between;
+    margin-top: 1rem;
+    padding: 1rem 1.1rem;
+    border-radius: var(--adlc-radius-md);
+    background: var(--adlc-color-paper);
+    border: 1px solid var(--adlc-color-line);
+  }
+  .prompt code {
+    font-family: var(--adlc-font-mono);
+    font-size: var(--adlc-text-sm);
+    line-height: 1.6;
+    color: var(--adlc-color-ink);
+    background: none;
+    padding: 0;
+  }
+  @media (max-width: 40rem) {
+    .prompt {
+      flex-direction: column;
+    }
+  }
+  .prompt button {
+    flex: none;
+    font: 600 var(--adlc-text-sm) / 1 var(--adlc-font-body);
+    padding: 0.5rem 0.9rem;
+    border-radius: var(--adlc-radius-pill);
+    border: 1px solid var(--adlc-color-line);
+    background: var(--adlc-color-paper-raised);
+    color: var(--adlc-color-ink);
+    cursor: pointer;
+  }
+  .prompt button:hover {
+    border-color: var(--adlc-color-ink-faint);
+  }
+  .hidden {
+    opacity: 0;
+    transform: translateY(24px);
+    transition: opacity 500ms var(--adlc-ease-snap), transform 700ms var(--adlc-ease-snap);
+  }
+  .hidden.shown {
+    opacity: 1;
+    transform: none;
+  }
+</style>

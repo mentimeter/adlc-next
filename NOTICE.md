@@ -22,3 +22,9 @@ The grammar sandbox runs WebAssembly with [wasmtime](https://github.com/bytecode
 [cranelift](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift). The Bytecode Alliance develops both
 projects. They are licensed under `Apache-2.0 WITH LLVM-exception`. The
 [licence text](https://github.com/bytecodealliance/wasmtime/blob/main/LICENSE) is in the upstream repository.
+
+## Brand
+
+The Mentimeter name, the Mentimeter symbol in [apps/site/src/assets](apps/site/src/assets) and
+[apps/site/public](apps/site/public), and Mentimeter's fonts are trademarks and property of Mentimeter AB. The MIT
+License of this repository does not cover them.

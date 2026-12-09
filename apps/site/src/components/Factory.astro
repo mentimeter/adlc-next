@@ -1,0 +1,478 @@
+---
+// The factory diagram on the home page. The paths come from src/data/factory.json, which scripts/generate.ts
+// derives from the core's step rules, so each example takes the steps that the core would give it.
+import factory from "../data/factory.json";
+
+type Node = { id: string; title: string; text: string; x: number; y: number; person?: boolean; steps: string[] };
+
+const W = 124;
+const H = 52;
+const X = [0, 144, 288, 432, 576];
+const TOP = 34;
+const BOTTOM = 170;
+const nodes: Node[] = [
+  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, steps: [] },
+  { id: "plan", title: "Plan", text: "asks, then writes the spec", x: X[1], y: TOP, steps: ["plan", "questions", "premortem"] },
+  { id: "approve", title: "🙋 Approve", text: "a person signs the plan", x: X[2], y: TOP, person: true, steps: ["plan-approval"] },
+  { id: "tests", title: "Tests first", text: "fail before the code exists", x: X[3], y: TOP, steps: ["test-first", "base-proof"] },
+  { id: "build", title: "Build", text: "until every check passes", x: X[4], y: TOP, steps: ["minimal", "build", "static-checks"] },
+  { id: "attack", title: "🥊 Attack", text: "agents try to break it", x: X[4], y: BOTTOM, steps: ["review", "mutation", "removal-check", "advisory-check"] },
+  { id: "rival", title: "Rival review", text: "another model family", x: X[3], y: BOTTOM, steps: ["second-opinion"] },
+  { id: "pr", title: "Pull request", text: "signed certificate", x: X[2], y: BOTTOM, steps: ["pull-request"] },
+  { id: "merge", title: "🙋 Merge", text: "a person decides", x: X[1], y: BOTTOM, person: true, steps: [] },
+  { id: "learn", title: "Learn", text: "opt-in: findings → rules", x: X[0], y: BOTTOM, steps: [] },
+];
+// A person asks and a person merges in every run. Learn is an opt-in job outside the run, so it is never lit.
+const ALWAYS = ["ask", "merge"];
+const OPTIONAL = ["learn"];
+
+// The nodes that an example lights, in the order of the loop.
+const examples = factory.examples.map((example) => ({
+  ...example,
+  nodes: nodes.filter((node) => ALWAYS.includes(node.id) || node.steps.some((step) => example.steps.includes(step))).map((node) => node.id),
+}));
+
+const at = (id: string) => nodes.find((node) => node.id === id)!;
+function edge(from: string, to: string): string {
+  const a = at(from);
+  const b = at(to);
+  const cx = (node: Node) => node.x + W / 2;
+  const cy = (node: Node) => node.y + H / 2;
+  if (from === "learn" && to === "plan") return `M${a.x + W - 28} ${a.y}C${a.x + W} ${a.y - 44} ${b.x} ${b.y + H + 36} ${b.x + 22} ${b.y + H + 4}`;
+  if (a.y === b.y && a.y === TOP) {
+    if (b.x - a.x < 150) return `M${a.x + W} ${cy(a)}L${b.x - 4} ${cy(b)}`;
+    return `M${cx(a)} ${a.y}C${cx(a)} ${a.y - 34} ${cx(b)} ${b.y - 34} ${cx(b)} ${b.y - 4}`;
+  }
+  if (a.y === b.y) {
+    if (a.x - b.x < 150) return `M${a.x} ${cy(a)}L${b.x + W + 4} ${cy(b)}`;
+    return `M${cx(a)} ${a.y + H}C${cx(a)} ${a.y + H + 34} ${cx(b)} ${b.y + H + 34} ${cx(b)} ${b.y + H + 4}`;
+  }
+  if (a.x === b.x) return `M${cx(a)} ${a.y + H}L${cx(b)} ${b.y - 4}`;
+  return `M${a.x + 16} ${a.y + H}L${b.x + W - 16} ${b.y - 4}`;
+}
+const pairs = (ids: string[]) => ids.slice(0, -1).map((id, index) => `${id}>${ids[index + 1]}`);
+const LATER = ["merge>learn", "learn>plan"];
+const edges = [...new Set([...examples.flatMap((example) => pairs(example.nodes)), ...LATER])];
+// The full loop always shows. A shortcut that skips steps shows only when the picked change takes it.
+const LOOP = new Set(pairs(["ask", "plan", "approve", "tests", "build", "attack", "rival", "pr", "merge", "learn", "plan"]));
+const first = examples.findIndex((example) => example.id === "feature");
+const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes: example.nodes, edges: pairs(example.nodes), why: example.why }]));
+---
+
+<section class="factory not-content" data-factory data-paths={JSON.stringify(paths)} style={`--count: ${examples.length}`}>
+  <div class="stage">
+    <p class="label">Proportional by design</p>
+    <h2>As much process as the change needs. No more.</h2>
+    <p class="sub">A typo goes straight through. Login code waits for a person and a second opinion. You always decide the merge.</p>
+    <div class="chips" role="group" aria-label="Pick a change">
+      {
+        examples.map((example, index) => (
+          <button type="button" data-example={example.id} data-index={index} aria-pressed={index === first ? "true" : "false"}>
+            {example.label}
+          </button>
+        ))
+      }
+    </div>
+    <p class="why" id="factory-why" aria-live="polite">{examples[first].why}</p>
+    <svg class="map" viewBox="-8 -24 716 276" aria-hidden="true">
+      <defs>
+        <marker id="arrow-on" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+          <path d="M0 0L10 5L0 10z" class="head-on"></path>
+        </marker>
+        <marker id="arrow-off" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0L10 5L0 10z" class="head-off"></path>
+        </marker>
+      </defs>
+      {
+        edges.map((id) => {
+          const [from, to] = id.split(">");
+          return <path class:list={["edge", { shortcut: !LOOP.has(id), later: LATER.includes(id) }]} data-edge={id} d={edge(from, to)} pathLength="1" />;
+        })
+      }
+      {
+        nodes.map((node) => (
+          <g class:list={["node", { person: node.person, optional: OPTIONAL.includes(node.id) }]} data-node={node.id}>
+            <rect x={node.x} y={node.y} width={W} height={H} rx="14" />
+            <text x={node.x + 12} y={node.y + 21} class="title">{node.title}</text>
+            <text x={node.x + 12} y={node.y + 38} class="text">{node.text}</text>
+          </g>
+        ))
+      }
+      <g class="stamp" aria-hidden="true">
+        <rect x={at("pr").x + W - 50} y={at("pr").y - 13} width="62" height="22" rx="11" />
+        <text x={at("pr").x + W - 19} y={at("pr").y + 2} text-anchor="middle">✓ signed</text>
+      </g>
+    </svg>
+    <ol class="list" aria-label="The steps of this change">
+      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b>{node.title}</b><span>{node.text}</span><em>{OPTIONAL.includes(node.id) ? "opt-in" : "skipped"}</em></li>)}
+    </ol>
+    <div class="progress" aria-hidden="true"><i></i></div>
+  </div>
+</section>
+
+<script>
+  type Paths = Record<string, { nodes: string[]; edges: string[]; why: string }>;
+  const root = document.querySelector<HTMLElement>("[data-factory]");
+  if (root) {
+    const paths: Paths = JSON.parse(root.dataset.paths!);
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-example]")];
+    const why = root.querySelector<HTMLElement>(".why")!;
+    const bar = root.querySelector<HTMLElement>(".progress i")!;
+    const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let current = "";
+
+    const show = (id: string) => {
+      if (id === current) return;
+      current = id;
+      const path = paths[id];
+      buttons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.example === id)));
+      root.querySelectorAll<SVGElement | HTMLElement>("[data-node]").forEach((node) => {
+        node.classList.toggle("on", path.nodes.includes(node.dataset.node!));
+      });
+      root.querySelectorAll<SVGPathElement>("[data-edge]").forEach((edge) => {
+        const order = path.edges.indexOf(edge.dataset.edge!);
+        edge.classList.remove("on", "draw");
+        if (order === -1) return;
+        edge.style.animationDelay = `${order * 120}ms`;
+        edge.classList.add("on");
+        if (motion) {
+          void edge.getBoundingClientRect();
+          edge.classList.add("draw");
+        }
+      });
+      const stamp = root.querySelector<SVGElement>(".stamp")!;
+      stamp.classList.remove("on");
+      void stamp.getBoundingClientRect();
+      stamp.style.animationDelay = motion ? `${(path.edges.indexOf("pr>merge") + 0.5) * 120}ms` : "0ms";
+      stamp.classList.add("on");
+      why.textContent = path.why;
+    };
+
+    // On wide screens with motion, the section pins and the page scroll steps through the examples.
+    const wide = matchMedia("(min-width: 56rem)");
+    let pinned = false;
+    let jumping = false;
+    const step = () => {
+      if (!pinned || jumping) return;
+      const rect = root.getBoundingClientRect();
+      const span = root.offsetHeight - innerHeight;
+      const progress = Math.min(1, Math.max(0, -rect.top / Math.max(1, span)));
+      bar.style.transform = `scaleX(${progress})`;
+      const index = Math.min(buttons.length - 1, Math.floor(progress * buttons.length));
+      show(buttons[index].dataset.example!);
+    };
+    addEventListener("scroll", step, { passive: true });
+    addEventListener("resize", step, { passive: true });
+    const pin = () => {
+      pinned = motion && wide.matches;
+      root.classList.toggle("pinned", pinned);
+      step();
+    };
+    wide.addEventListener("change", pin);
+
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => {
+        show(button.dataset.example!);
+        if (!pinned) return;
+        // Jump to the place of this example in the pinned scroll, without showing the examples on the way.
+        jumping = true;
+        const span = root.offsetHeight - innerHeight;
+        const top = root.getBoundingClientRect().top + scrollY + span * ((index + 0.5) / buttons.length);
+        scrollTo({ top, behavior: "smooth" });
+        const done = () => {
+          jumping = false;
+          removeEventListener("scrollend", done);
+        };
+        addEventListener("scrollend", done);
+        setTimeout(done, 1200);
+      });
+    });
+
+    show(buttons.find((button) => button.getAttribute("aria-pressed") === "true")!.dataset.example!);
+    pin();
+  }
+</script>
+
+<style>
+  .factory {
+    margin-block: 2rem 4rem;
+  }
+  .factory.pinned {
+    height: calc(var(--count) * 55vh + 100vh);
+  }
+  .stage {
+    padding: clamp(1.5rem, 3vw, 2.5rem);
+    border-radius: var(--adlc-radius-lg);
+    background: var(--adlc-color-paper-raised);
+  }
+  .pinned .stage {
+    position: sticky;
+    top: calc(var(--sl-nav-height) + 1.5rem);
+  }
+  .label {
+    margin: 0;
+    font-size: var(--adlc-text-sm);
+    font-weight: 600;
+    color: var(--adlc-color-accent);
+  }
+  h2 {
+    margin: 0.5rem 0 0;
+    font-family: var(--adlc-font-display);
+    font-weight: 400;
+    font-size: clamp(var(--adlc-text-2xl), 1.2rem + 1.8vw, 2.6rem);
+    line-height: 1.1;
+    color: var(--adlc-color-ink);
+    text-wrap: balance;
+  }
+  .sub {
+    margin: 0.75rem 0 0;
+    max-width: 44rem;
+    color: var(--adlc-color-ink-muted);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 1.5rem 0 0.5rem;
+  }
+  .chips button {
+    font: 600 var(--adlc-text-sm) / 1 var(--adlc-font-body);
+    padding: 0.8rem 1.05rem;
+    border-radius: var(--adlc-radius-pill);
+    border: 1px solid var(--adlc-color-line);
+    background: var(--adlc-color-paper);
+    color: var(--adlc-color-ink);
+    cursor: pointer;
+    transition: background 150ms var(--adlc-ease-snap), color 150ms var(--adlc-ease-snap);
+  }
+  .chips button[aria-pressed="true"] {
+    background: var(--adlc-color-ink);
+    border-color: var(--adlc-color-ink);
+    color: var(--adlc-color-paper);
+  }
+  .chips button:focus-visible {
+    outline: 2px solid var(--adlc-color-accent);
+    outline-offset: 2px;
+  }
+  .map {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin-top: 0.5rem;
+    font-family: var(--adlc-font-body);
+  }
+  .edge {
+    fill: none;
+    stroke: var(--adlc-color-line);
+    stroke-width: 1.5;
+    marker-end: url(#arrow-off);
+    transition: stroke 200ms var(--adlc-ease-snap);
+  }
+  .edge.shortcut:not(.on) {
+    display: none;
+  }
+  .edge.later {
+    stroke-dasharray: 4 5;
+  }
+  .edge.on {
+    stroke: var(--adlc-color-accent);
+    stroke-width: 2.5;
+    marker-end: url(#arrow-on);
+  }
+  .edge.on.draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: adlc-draw 320ms ease-out forwards;
+  }
+  @keyframes adlc-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  .head-on {
+    fill: var(--adlc-color-accent);
+  }
+  .head-off {
+    fill: var(--adlc-color-line);
+  }
+  .node {
+    opacity: 0.6;
+    transition: opacity 250ms var(--adlc-ease-snap);
+  }
+  .node.on {
+    opacity: 1;
+  }
+  .node rect {
+    fill: var(--adlc-color-paper);
+    stroke: var(--adlc-color-line);
+    stroke-width: 1.5;
+  }
+  .node:not(.on) rect {
+    stroke-dasharray: 4 4;
+  }
+  .node.person.on rect {
+    fill: var(--adlc-color-accent-soft);
+    stroke: var(--adlc-color-accent);
+  }
+  .node .title {
+    font-size: 12.5px;
+    font-weight: 600;
+    fill: var(--adlc-color-ink);
+  }
+  .node .text {
+    font-size: 9.5px;
+    fill: var(--adlc-color-ink-muted);
+  }
+  .stamp {
+    opacity: 0;
+  }
+  .stamp rect {
+    fill: var(--adlc-color-accent);
+  }
+  .stamp text {
+    font-size: 10px;
+    font-weight: 600;
+    fill: var(--adlc-color-on-accent);
+  }
+  .stamp.on {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: adlc-stamp 300ms var(--adlc-ease-spring) both;
+  }
+  @keyframes adlc-stamp {
+    from {
+      opacity: 0;
+      transform: scale(1.5) rotate(-8deg);
+    }
+    to {
+      opacity: 1;
+      transform: rotate(-6deg);
+    }
+  }
+  .list {
+    display: none;
+    position: relative;
+    margin: 1.25rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .list::before {
+    content: "";
+    position: absolute;
+    inset: 0.9rem auto 0.9rem 0.45rem;
+    width: 2px;
+    background: var(--adlc-color-line);
+  }
+  .list li {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 0.6rem;
+    align-items: baseline;
+    margin: 0;
+    padding: 0.4rem 0 0.4rem 1.6rem;
+    color: var(--adlc-color-ink-faint);
+    transition: color 200ms var(--adlc-ease-snap);
+  }
+  .list li::before {
+    content: "";
+    position: absolute;
+    left: 0.15rem;
+    top: 0.85rem;
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    background: var(--adlc-color-paper-raised);
+    border: 2px solid var(--adlc-color-line);
+    transition: background 200ms var(--adlc-ease-snap), border-color 200ms var(--adlc-ease-snap);
+  }
+  .list li b {
+    font-weight: 600;
+  }
+  .list li span {
+    grid-column: 1 / -1;
+    font-size: var(--adlc-text-sm);
+  }
+  .list li em {
+    position: absolute;
+    right: 0;
+    top: 0.45rem;
+    font-style: normal;
+    font-size: var(--adlc-text-xs);
+    padding: 0.1rem 0.5rem;
+    border-radius: var(--adlc-radius-pill);
+    background: var(--adlc-color-paper);
+  }
+  .list li.optional em {
+    display: inline;
+  }
+  .list li.on em,
+  .list li:not(.on) span {
+    display: none;
+  }
+  .list li.on {
+    color: var(--adlc-color-ink-muted);
+  }
+  .list li.on b {
+    color: var(--adlc-color-ink);
+  }
+  .list li.on::before {
+    background: var(--adlc-color-accent);
+    border-color: var(--adlc-color-accent);
+  }
+  .list li.person.on::before {
+    background: var(--adlc-color-paper);
+    border-color: var(--adlc-color-accent);
+    box-shadow: 0 0 0 3px var(--adlc-color-accent-soft);
+  }
+  .why {
+    margin: 0.75rem 0 0;
+    min-height: 3em;
+    color: var(--adlc-color-ink-muted);
+  }
+  .progress {
+    display: none;
+    height: 3px;
+    margin-top: 1rem;
+    border-radius: 3px;
+    background: var(--adlc-color-line-faint);
+    overflow: hidden;
+  }
+  .pinned .progress {
+    display: block;
+  }
+  .progress i {
+    display: block;
+    height: 100%;
+    background: var(--adlc-color-accent);
+    transform: scaleX(0);
+    transform-origin: left;
+  }
+  /* On wide screens the list is for screen readers only; on phones it replaces the diagram. */
+  @media (min-width: 40.0625rem) {
+    .list {
+      display: block;
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+  @media (max-width: 40rem) {
+    .map {
+      display: none;
+    }
+    .list {
+      display: block;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .edge.on.draw,
+    .stamp.on {
+      animation: none;
+      opacity: 1;
+    }
+  }
+</style>

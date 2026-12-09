@@ -2,17 +2,42 @@
 import { defineConfig, passthroughImageService } from "astro/config";
 import starlight from "@astrojs/starlight";
 
+const SITE = "https://adlc.mentimeter.app";
+const DESCRIPTION = "Code is cheap. Trust is not. ADLC checks every step your agents take, and signs what it can prove.";
+
 // A static site. scripts/generate.ts writes every page except the home page before the build.
 export default defineConfig({
+  site: SITE,
   output: "static",
   // The site has no images to optimize, so the build needs no native image library.
   image: { service: passthroughImageService() },
   telemetry: false,
   integrations: [
     starlight({
-      title: "adlc-next",
-      description: "Takes a code change from request to reviewed pull request.",
+      title: "ADLC",
+      description: DESCRIPTION,
+      logo: { light: "./src/assets/logo-light.svg", dark: "./src/assets/logo-dark.svg", alt: "" },
+      favicon: "/favicon.svg",
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/mentimeter/adlc-next" }],
+      head: [
+        // Keep search engines out until the launch.
+        { tag: "meta", attrs: { name: "robots", content: "noindex, nofollow" } },
+        { tag: "meta", attrs: { property: "og:type", content: "website" } },
+        { tag: "meta", attrs: { property: "og:image", content: `${SITE}/og.png` } },
+        { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
+        { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
+        { tag: "meta", attrs: { property: "og:image:alt", content: "Code is cheap. Trust is not. ADLC, arriving early 2027." } },
+        { tag: "meta", attrs: { name: "twitter:image", content: `${SITE}/og.png` } },
+        { tag: "meta", attrs: { name: "theme-color", content: "#ffffff", media: "(prefers-color-scheme: light)" } },
+        { tag: "meta", attrs: { name: "theme-color", content: "#181310", media: "(prefers-color-scheme: dark)" } },
+        { tag: "link", attrs: { rel: "preconnect", href: "https://static.mentimeter.com", crossorigin: "" } },
+        { tag: "link", attrs: { rel: "alternate", type: "text/plain", href: "/llms.txt", title: "ADLC for agents" } },
+      ],
+      components: {
+        Hero: "./src/components/Hero.astro",
+        SocialIcons: "./src/components/SocialIcons.astro",
+        Footer: "./src/components/Footer.astro",
+      },
       customCss: [
         "@fontsource-variable/inter",
         "@fontsource-variable/jetbrains-mono",
@@ -22,10 +47,14 @@ export default defineConfig({
       sidebar: [
         { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
         { label: "Contract", link: "/contract/" },
-        { label: "Lint rules", collapsed: true, items: [{ autogenerate: { directory: "rules", collapsed: true } }] },
-        { label: "Schemas", collapsed: true, items: [{ autogenerate: { directory: "schemas" } }] },
-        { label: "Decisions", collapsed: true, items: [{ autogenerate: { directory: "decisions" } }] },
-        { label: "Posts", collapsed: true, items: [{ autogenerate: { directory: "posts" } }] },
+        {
+          label: "Reference",
+          items: [
+            { label: "Lint rules", collapsed: true, items: [{ autogenerate: { directory: "rules", collapsed: true } }] },
+            { label: "Schemas", collapsed: true, items: [{ autogenerate: { directory: "schemas" } }] },
+            { label: "Decisions", collapsed: true, items: [{ autogenerate: { directory: "decisions" } }] },
+          ],
+        },
       ],
     }),
   ],

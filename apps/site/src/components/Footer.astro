@@ -1,0 +1,45 @@
+---
+// Starlight's footer (edit link and pagination), then the credit and the hiring link on every page.
+import Default from "@astrojs/starlight/components/Footer.astro";
+
+const splash = Astro.locals.starlightRoute.entry.data.template === "splash";
+---
+
+{!splash && <Default />}
+<div class="adlc-footer">
+  <p>
+    Inspired by the <a href="https://adlc.fyi/">Agentic Development Lifecycle</a> by Chris Williams.
+  </p>
+  <p class="links">
+    <a href="https://github.com/mentimeter/adlc-next">GitHub</a>
+    <span><span aria-hidden="true">👋</span> <a href="https://www.mentimeter.com/jobs">Come work with us</a></span>
+  </p>
+</div>
+
+<style>
+  .adlc-footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem 2rem;
+    margin-top: 3rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--adlc-color-line-faint);
+    font-size: var(--adlc-text-sm);
+    color: var(--adlc-color-ink-faint);
+  }
+  .adlc-footer p {
+    margin: 0;
+  }
+  .links {
+    display: flex;
+    gap: 1.5rem;
+  }
+  .adlc-footer a {
+    color: var(--adlc-color-ink-muted);
+    text-underline-offset: 0.2em;
+  }
+  .adlc-footer a:hover {
+    color: var(--adlc-color-ink);
+  }
+</style>
