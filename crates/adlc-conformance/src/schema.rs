@@ -797,6 +797,8 @@ pub const SPECS: &[Spec] = &[
             opt("boundBy", STEP_TABLE),
             // The run's open step index in state.json. Without it the run has no state.json.
             opt("open", Ty::Count),
+            // The exact bytes of the run's binary.json, the binary that bound the step table.
+            opt("binary", Ty::Str),
             // The step table of the binary that reads the run.
             req("table", STEP_TABLE),
             req(
@@ -810,13 +812,16 @@ pub const SPECS: &[Spec] = &[
             ),
             // The exact refusal message.
             opt("message", Ty::NonEmptyStr),
+            // The exact next action. `<build>` and `<binary>` stand for the build and the
+            // path of the binary that reads the run.
+            opt("next", Ty::NonEmptyStr),
         ],
         check: |v| {
             if v.get("saved").is_some() && v.get("boundBy").is_some() {
                 return Err("give saved or boundBy, not both".into());
             }
-            if v["expect"] == "accept" && v.get("message").is_some() {
-                return Err("an acceptance has no message".into());
+            if v["expect"] == "accept" && (v.get("message").is_some() || v.get("next").is_some()) {
+                return Err("an acceptance has no message and no next action".into());
             }
             Ok(())
         },

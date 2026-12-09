@@ -23,7 +23,7 @@ const OWNED_FILES: [(&str, &str); 2] = [
 const OWNED_DIRS: [&str; 2] = ["adlc-next", "commands"];
 /// The absolute path of the core that the hook script runs, relative to the Claude Code
 /// folder. `enable` writes it, so the hook never runs a bare program name.
-const PIN_FILE: &str = "adlc-next/binary.json";
+pub(crate) const PIN_FILE: &str = "adlc-next/binary.json";
 /// The suffix of the copy of a settings file from before its last change.
 pub const BACKUP_SUFFIX: &str = ".adlc-next.bak";
 

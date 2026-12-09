@@ -32,6 +32,9 @@ fn step_table_vectors_pass() {
         if let Some(name) = case.value.get("boundBy").and_then(Value::as_str) {
             table(name).bind(&dir).unwrap();
         }
+        if let Some(binary) = case.value.get("binary").and_then(Value::as_str) {
+            std::fs::write(dir.join("binary.json"), binary).unwrap();
+        }
         if let Some(open) = case.value.get("open") {
             std::fs::write(dir.join("state.json"), json!({ "open": open }).to_string()).unwrap();
         }
@@ -73,6 +76,17 @@ fn step_table_vectors_pass() {
             && refusal.message != *message
         {
             failures.push(format!("{}: message {:?}", case.at(), refusal.message));
+        }
+        if let (Err(refusal), Some(next)) =
+            (&result, case.value.get("next").and_then(Value::as_str))
+        {
+            let this = std::env::current_exe().unwrap().canonicalize().unwrap();
+            let next = next
+                .replace("<build>", adlc_packs::binary_version())
+                .replace("<binary>", &this.display().to_string());
+            if refusal.next != next {
+                failures.push(format!("{}: next {:?}", case.at(), refusal.next));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

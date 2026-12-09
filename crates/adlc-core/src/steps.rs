@@ -297,11 +297,13 @@ impl StepTable {
     }
 
     /// Keep the table alongside the state, without changing the state format.
+    /// The binary that binds the table is recorded beside it.
     pub fn bind(&self, run_dir: &Path) -> std::io::Result<()> {
         std::fs::write(
             run_dir.join("step-table.json"),
             format!("{}\n", self.binding()),
-        )
+        )?;
+        record_binary(run_dir)
     }
 
     pub fn check_binding(&self, run_dir: &Path) -> Result<(), Refusal> {
@@ -373,6 +375,7 @@ impl StepTable {
             ),
             None => "This run's step-table.json names no known step table.".into(),
         };
+        let next = format!("{next} {}", binaries_text(run_dir));
         Err(Refusal::new("table-mismatch", message, next))
     }
 
@@ -485,6 +488,10 @@ impl StepTable {
         });
         crate::state::append_log(run_dir, &event)
             .and_then(|()| crate::state::save_json_atomic(run_dir, "step-table.json", &self.binding()))
+            // The record only names a binary in refusals, so a failed write does not fail the move.
+            .map(|()| {
+                let _ = record_binary(run_dir);
+            })
             .map_err(|error| {
                 Refusal::new(
                     "table-mismatch",
@@ -523,6 +530,83 @@ enum Carry {
     Changed(Vec<String>),
     /// The core cannot prove that the passed steps keep their meaning.
     Unproven,
+}
+
+/// The file in the run folder that names the binary that bound the step table.
+const BINARY_FILE: &str = "binary.json";
+
+/// Records this binary's path and build as the binary that bound the run's step table.
+fn record_binary(run_dir: &Path) -> std::io::Result<()> {
+    let mut record = json!({"build": adlc_packs::binary_version()});
+    if let Some(path) = this_binary() {
+        record["path"] = json!(path);
+    }
+    crate::state::save_json_atomic(run_dir, BINARY_FILE, &record)
+}
+
+fn this_binary() -> Option<String> {
+    crate::doctor::running_binary()
+        .ok()?
+        .to_str()
+        .map(str::to_owned)
+}
+
+/// Names the binary that bound the run's step table and this binary, so the reader knows
+/// which binary has the run's original steps. The record is saved run data: a field that is
+/// not a plain absolute path or build identity counts as not recorded.
+fn binaries_text(run_dir: &Path) -> String {
+    let this = describe(Some(adlc_packs::binary_version().to_owned()), this_binary());
+    // Only a small regular file is read: the check never blocks on a pipe or follows a link.
+    let file = run_dir.join(BINARY_FILE);
+    let record: Option<Value> = std::fs::symlink_metadata(&file)
+        .ok()
+        .filter(|meta| meta.file_type().is_file() && meta.len() <= 64 * 1024)
+        .and_then(|_| std::fs::read(&file).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let field = |name: &str| {
+        record
+            .as_ref()
+            .and_then(|record| record.get(name))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let build = field("build").filter(|build| plain_build(build));
+    let path = field("path").filter(|path| plain_path(path));
+    let run = if build.is_none() && path.is_none() {
+        "This run does not record the binary that bound its step table.".to_owned()
+    } else {
+        format!(
+            "The run's step table was bound by {}.",
+            describe(build, path)
+        )
+    };
+    format!("{run} This binary is {this}.")
+}
+
+fn describe(build: Option<String>, path: Option<String>) -> String {
+    let build = build.map_or_else(
+        || "adlc-next of an unknown version".to_owned(),
+        |build| format!("adlc-next {build}"),
+    );
+    match path {
+        Some(path) => format!("{build} at `{path}`"),
+        None => format!("{build} at an unknown path"),
+    }
+}
+
+fn plain_build(build: &str) -> bool {
+    !build.is_empty()
+        && build.len() <= 200
+        && build
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-+_".contains(&byte))
+}
+
+fn plain_path(path: &str) -> bool {
+    // A path that the binary of another system recorded still names that binary.
+    (Path::new(path).is_absolute() || path.starts_with('/'))
+        && path.len() <= 4096
+        && !path.chars().any(|c| c.is_control() || c == '`')
 }
 
 /// The run's open step index, from `state.json`.

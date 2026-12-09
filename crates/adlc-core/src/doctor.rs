@@ -898,6 +898,101 @@ fn opencode_reads_variable(env: &impl Fn(&str) -> Option<OsString>) -> &'static 
 }
 
 /// The config folder OpenCode 2.2.7 reads, not doctor's safe install folder.
+/// The plugin binary records that doctor does not rewrite, each with the action that updates it:
+/// the record of the OpenCode config folder that OpenCode reads instead of `config`, and the
+/// record of the Claude Code adapter.
+fn pin_records(
+    config: &Path,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Vec<(PathBuf, &'static str)> {
+    let mut records = Vec::new();
+    if let Some(reads) = opencode_reads_dir(env)
+        && reads != config
+    {
+        records.push((
+            plugin_path(&reads).join("binary.json"),
+            "align the OpenCode config folders as the opencode line says, then run adlc-next doctor again and restart OpenCode",
+        ));
+    }
+    let text = |name: &str| env(name).and_then(|value| value.into_string().ok());
+    if let Ok(target) = crate::claude_install::target(text) {
+        records.push((
+            target.dir.join(crate::claude_install::PIN_FILE),
+            "run adlc-next enable with the binary on PATH, then restart Claude Code",
+        ));
+    }
+    records
+}
+
+fn probe_top() -> Option<PathBuf> {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+        .map(|repo| repo.top)
+}
+
+/// One warning for each plugin binary record that names another binary than `pin`, the
+/// binary that doctor pins. Two binaries can have different step tables, so one refuses the
+/// runs of the other with `table-mismatch`. Each line names both paths and both versions.
+fn pinned_binary_lines(
+    records: &[(PathBuf, &str)],
+    pin: &Path,
+    running: &Path,
+    top: Option<&Path>,
+) -> Vec<String> {
+    let real = |path: &Path| path.canonicalize().ok();
+    let pin_version = if real(pin).is_some() && real(pin) == real(running) {
+        crate::build_info::current_version_line(false)
+    } else {
+        pinned_version(pin, top)
+    };
+    records
+        .iter()
+        .filter_map(|(record, fix)| {
+            let bytes = std::fs::read(record).ok()?;
+            let pinned = PathBuf::from(serde_json::from_slice::<String>(&bytes).ok()?);
+            if real(&pinned).is_some() && real(&pinned) == real(pin) {
+                return None;
+            }
+            Some(format!(
+                "plugin-binary: warning: {} pins {} ({}), not {} ({}), which doctor pins. Each binary has its own step table, so one can refuse the runs of the other with table-mismatch. Fix: {fix}",
+                record.display(),
+                pinned.display(),
+                pinned_version(&pinned, top),
+                pin.display(),
+                pin_version,
+            ))
+        })
+        .collect()
+}
+
+/// The first line of `<path> --version`, or why doctor has none.
+fn pinned_version(path: &Path, top: Option<&Path>) -> String {
+    if !path.is_file() {
+        return "not found".into();
+    }
+    let probe = match top {
+        Some(top) => version_probe(Some(path.to_path_buf()), top),
+        None if path.is_absolute() => {
+            let mut command = std::process::Command::new(path);
+            command.arg("--version");
+            if let Some(folder) = path.parent() {
+                command.current_dir(folder);
+            }
+            first_line_within(command, VERSION_LIMIT).map_or(Probe::Failed, Probe::Version)
+        }
+        None => Probe::NotRun,
+    };
+    match probe {
+        Probe::Version(line) => line,
+        Probe::NotRun => "version not read: doctor does not run a binary inside the repository or by a relative path".into(),
+        Probe::Failed => format!(
+            "version unknown: --version did not answer within {} seconds",
+            VERSION_LIMIT.as_secs()
+        ),
+    }
+}
+
 pub fn opencode_reads_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let variable = opencode_reads_variable(&env);
     let path = PathBuf::from(env(variable).filter(|value| !value.is_empty())?);
@@ -1615,6 +1710,11 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             reads.display(),
             config.display()
         )?;
+    }
+    let records = pin_records(&config, &|name| std::env::var_os(name));
+    let top = probe_top();
+    for line in pinned_binary_lines(&records, pin, &running, top.as_deref()) {
+        writeln!(out, "{line}")?;
     }
     #[cfg(target_os = "macos")]
     {
