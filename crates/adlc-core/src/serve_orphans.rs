@@ -60,13 +60,13 @@ pub fn line(processes: Result<&[Process], &str>) -> String {
             .into();
     }
     let ids: Vec<String> = found.iter().map(u32::to_string).collect();
-    let noun = if found.len() == 1 {
-        "process has"
+    let (noun, them) = if found.len() == 1 {
+        ("process has", "it")
     } else {
-        "processes have"
+        ("processes have", "them")
     };
     format!(
-        "serve-orphans: warning: {} adlc-next serve {noun} no parent process, so no harness uses them: {}. They hold memory and CPU and can slow the hooks. Fix: kill {}",
+        "serve-orphans: warning: {} adlc-next serve {noun} no parent process, so no harness uses {them}: {}. They hold memory and CPU and can slow the hooks. Fix: kill {}",
         found.len(),
         ids.join(", "),
         ids.join(" ")
