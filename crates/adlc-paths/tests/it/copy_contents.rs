@@ -35,6 +35,7 @@ fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
     outside_folders.push((std::path::PathBuf::from("/tmp"), true));
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let home = std::path::PathBuf::from(home).canonicalize().unwrap();
+        // scratch: allow: compares paths only; makes no folder.
         let in_temp = home.starts_with(std::env::temp_dir().canonicalize().unwrap());
         outside_folders.push((home, in_temp));
     }

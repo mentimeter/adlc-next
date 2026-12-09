@@ -86,6 +86,7 @@ const CORE_TEMP_PREFIX: &str = "adlc-";
 #[cfg(unix)]
 fn temp_folders() -> Vec<PathBuf> {
     let mut folders = Vec::new();
+    // scratch: allow: reads the temp folder's place; makes no folder.
     for raw in [std::env::temp_dir(), PathBuf::from("/tmp")] {
         if let Ok(real) = std::fs::canonicalize(&raw)
             && real.is_dir()
