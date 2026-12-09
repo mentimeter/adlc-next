@@ -31,7 +31,10 @@ const OPTIONAL = ["learn"];
 // The nodes that an example lights, in the order of the loop.
 const examples = factory.examples.map((example) => ({
   ...example,
-  nodes: nodes.filter((node) => ALWAYS.includes(node.id) || node.steps.some((step) => example.steps.includes(step))).map((node) => node.id),
+  // The model example also lights the opt-in Learn job, which runs on a model too.
+  nodes: nodes
+    .filter((node) => ALWAYS.includes(node.id) || node.steps.some((step) => example.steps.includes(step)) || ("models" in example && OPTIONAL.includes(node.id)))
+    .map((node) => node.id),
 }));
 
 const at = (id: string) => nodes.find((node) => node.id === id)!;
