@@ -9826,6 +9826,11 @@ signing command. When a line of the text fails the scan:
 - otherwise the core returns the `approval-page-content` refusal instead of silently omitting the form. The refusal
   names the current approval id.
 
+While the approval question is open, every `next` returns the same form, also from a new session after a restart.
+When the owner has already approved the current covered plan and no approval question is open, the packet carries
+neither form. Its instruction starts with `The owner's plan approval is signed and recorded. Call done`, and tells the
+agent not to ask the owner again.
+
 #### Packet field: `planReview`
 
 `planReview` is present only in `plan-approval`, while team review applies to the open approval request.
