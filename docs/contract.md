@@ -12648,6 +12648,31 @@ agent command.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and
   [serve_native_question.rs](../crates/adlc-core/tests/it/serve_native_question.rs) pin these rules.
 
+**Orphaned serve processes.** An **orphaned serve process** is an `adlc-next serve` process whose parent process is
+gone. It outlived the harness that started it, so no harness uses it. On Unix, doctor lists the processes of the
+machine and prints one `serve-orphans:` line after the `machine-lock` line. Windows gets no line.
+
+- A serve process is one whose first command word is `adlc-next`, or a path that ends in it, and whose second word is
+  `serve`. A trailing `.exe` counts as the same name.
+- Its parent is gone when its parent id is 1, or when no listed process has its parent id. Process 1 is the
+  system's first process. Unix gives it the processes whose parent ends. Process 1 itself is never an orphan.
+- Doctor reads `/proc` on Linux and runs `/bin/ps -A -o pid=,ppid=,command=` on other Unix systems. It waits at most
+  5 seconds for the list.
+
+| Line | When |
+|---|---|
+| `serve-orphans: none (no adlc-next serve process whose parent process is gone)` | No orphaned serve process. |
+| `serve-orphans: warning: <n> adlc-next serve processes have no parent process, so no harness uses them: <ids>. … Fix: kill <ids>` | One or more orphaned serve processes. The ids are in id order. |
+| `serve-orphans: unknown: doctor cannot list the processes of this machine (<why>), …` | The list cannot be read, or it did not come within 5 seconds. |
+
+- Doctor never stops a process. The line does not fail doctor.
+- Some systems give orphans to a process other than process 1, such as `systemd --user`. Doctor does not name those
+  orphans.
+- In a container whose first process is the harness, a serve process that the harness started has parent id 1.
+  Doctor names it, although the harness still uses it.
+- The `serve_orphans_names_serve_processes_whose_parent_is_gone` test in
+  [doctor_checks.rs](../crates/adlc-core/tests/it/doctor_checks.rs) pins these rules.
+
 `hook.mjs` selects the core in this order. It never runs a bare program name, because Windows looks for a bare name in
 the working folder first, and the agent can write there:
 

@@ -722,3 +722,81 @@ fn an_unreadable_engines_node_gives_a_warning_that_names_it() {
         "node: warning: doctor cannot read a minimum Node version from engines.node \"latest\" in package.json, so it cannot check the node on PATH. Fix: set engines.node to a range with a lower bound, such as >=24, then run adlc-next doctor again"
     );
 }
+
+#[test]
+fn serve_orphans_names_serve_processes_whose_parent_is_gone() {
+    use adlc_core::serve_orphans::{Process, line, orphans, parse_ps};
+    let process = |pid: u32, ppid: u32, command: &str| Process {
+        pid,
+        ppid,
+        args: command.split(' ').map(str::to_owned).collect(),
+    };
+    let harness = process(500, 1, "opencode");
+    for (name, table, expected) in [
+        ("no serve process", vec![harness.clone()], vec![]),
+        (
+            "serve under a live harness",
+            vec![harness.clone(), process(501, 500, "adlc-next serve")],
+            vec![],
+        ),
+        (
+            "serve adopted by process 1",
+            vec![
+                harness.clone(),
+                process(502, 1, "/usr/local/bin/adlc-next serve"),
+            ],
+            vec![502],
+        ),
+        (
+            "serve whose parent id names no process",
+            vec![process(503, 777, "adlc-next.exe serve")],
+            vec![503],
+        ),
+        (
+            "other verbs and programs",
+            vec![
+                process(504, 1, "adlc-next doctor"),
+                process(505, 1, "adlc-next serve-x"),
+                process(506, 1, "npm run serve"),
+                process(507, 1, "adlc-next"),
+            ],
+            vec![],
+        ),
+        (
+            "process 1 itself",
+            vec![process(1, 0, "adlc-next serve")],
+            vec![],
+        ),
+    ] {
+        assert_eq!(orphans(&table), expected, "{name}");
+    }
+
+    let table = parse_ps(
+        "  1     0 /sbin/launchd\n 42     1 /opt/bin/adlc-next serve\n 9 1 adlc-next serve\nbad row\n",
+    );
+    assert_eq!(orphans(&table), vec![9, 42]);
+    assert_eq!(
+        line(Ok(&table)),
+        "serve-orphans: warning: 2 adlc-next serve processes have no parent process, so no harness uses them: 9, 42. They hold memory and CPU and can slow the hooks. Fix: kill 9 42"
+    );
+    assert!(
+        line(Ok(&table[..2])).contains(": 42. ") && line(Ok(&table[..2])).contains("process has")
+    );
+    assert_eq!(
+        line(Ok(&[harness])),
+        "serve-orphans: none (no adlc-next serve process whose parent process is gone)"
+    );
+    assert!(line(Err("no answer within 5 seconds")).starts_with("serve-orphans: unknown: "));
+
+    // The real list holds this test process with its real parent.
+    #[cfg(unix)]
+    {
+        let processes = adlc_core::serve_orphans::list().unwrap();
+        let me = processes
+            .iter()
+            .find(|process| process.pid == std::process::id())
+            .expect("the list holds this process");
+        assert_eq!(me.ppid, std::os::unix::process::parent_id());
+        assert!(!me.args.is_empty());
+    }
+}

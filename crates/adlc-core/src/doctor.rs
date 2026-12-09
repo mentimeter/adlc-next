@@ -1696,6 +1696,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     if let Some(line) = crate::machine_lock::probe(&std::env::temp_dir()) {
         writeln!(out, "{line}")?;
     }
+    if let Some(line) = crate::serve_orphans::doctor_line() {
+        writeln!(out, "{line}")?;
+    }
     // A PATH failure fails doctor, but only after the other checks ran.
     let path_failure = match path_check {
         BinaryCheck::Found(path) => {
