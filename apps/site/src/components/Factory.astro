@@ -146,6 +146,8 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     const why = root.querySelector<HTMLElement>(".why")!;
     const bar = root.querySelector<HTMLElement>(".progress i")!;
     const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Each arrow starts this many milliseconds after the one before it. Its line takes 520 ms to draw.
+    const STEP = 280;
     let current = "";
 
     const show = (id: string) => {
@@ -160,7 +162,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
         const order = path.edges.indexOf(edge.dataset.edge!);
         edge.classList.remove("on", "draw", "drawn");
         if (order === -1) return;
-        edge.style.animationDelay = `${order * 120}ms`;
+        edge.style.animationDelay = `${order * STEP}ms`;
         edge.classList.add("on");
         if (motion) {
           void edge.getBoundingClientRect();
@@ -172,7 +174,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       const stamp = root.querySelector<SVGElement>(".stamp")!;
       stamp.classList.remove("on");
       void stamp.getBoundingClientRect();
-      stamp.style.animationDelay = motion ? `${(path.edges.indexOf("pr>merge") + 0.5) * 120}ms` : "0ms";
+      stamp.style.animationDelay = motion ? `${(path.edges.indexOf("pr>merge") + 0.6) * STEP}ms` : "0ms";
       stamp.classList.add("on");
       why.textContent = path.why;
     };
@@ -314,7 +316,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   .edge.on.draw {
     stroke-dasharray: 1;
     stroke-dashoffset: 1;
-    animation: adlc-draw 320ms ease-out forwards;
+    animation: adlc-draw 520ms var(--adlc-ease-snap) forwards;
   }
   @keyframes adlc-draw {
     to {
