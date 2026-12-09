@@ -170,11 +170,15 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       });
       root.querySelectorAll<SVGPathElement>("[data-edge]").forEach((edge) => {
         const order = path.edges.indexOf(edge.dataset.edge!);
-        edge.classList.remove("on", "draw", "drawn");
+        edge.classList.remove("on", "draw", "drawn", "fade");
         if (order === -1) return;
         edge.style.animationDelay = `${order * STEP}ms`;
         edge.classList.add("on");
-        if (motion) {
+        if (motion && edge.classList.contains("later")) {
+          // A dashed line cannot draw in, so the way back fades in instead.
+          void edge.getBoundingClientRect();
+          edge.classList.add("fade");
+        } else if (motion) {
           void edge.getBoundingClientRect();
           edge.classList.add("draw");
           // The tip appears when its line arrives, so the line does not run toward a waiting tip.
@@ -335,6 +339,18 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   }
   .edge.later {
     stroke-dasharray: 4 5;
+  }
+  .edge.later.on {
+    stroke-width: 2;
+  }
+  .edge.later.fade {
+    opacity: 0;
+    animation: adlc-fade 400ms var(--adlc-ease-snap) forwards;
+  }
+  @keyframes adlc-fade {
+    to {
+      opacity: 1;
+    }
   }
   .edge.on {
     stroke: var(--adlc-color-accent);
