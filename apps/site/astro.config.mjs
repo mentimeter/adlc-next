@@ -8,9 +8,15 @@ import { fileURLToPath } from "node:url";
 const SITE = "https://adlc.mentimeter.app";
 const DESCRIPTION = "Code is cheap. Trust is not. ADLC checks every step your agents take, and signs what it can prove.";
 
-// After the build, every link that leaves the site gets rel="noopener noreferrer".
+// After the build, every link that leaves the site gets rel="noopener noreferrer", and every box that can scroll
+// sideways (a table, a diagram, a code block) gets a tab stop, so a keyboard can scroll it.
 export function safeLinks(html) {
-  return html.replace(/<a\b[^>]*>/g, (tag) => {
+  return html
+    .replace(/<(table|pre)\b(?![^>]*\stabindex=)/g, '<$1 tabindex="0"')
+    .replace(/<figure class="adlc-diagram">/g, '<figure class="adlc-diagram" tabindex="0" aria-label="Diagram">')
+    // The search shortcut is already in aria-keyshortcuts; hide its visible keys from the button's name.
+    .replace(/<kbd class="sl-hidden md:sl-flex"/g, '<kbd aria-hidden="true" class="sl-hidden md:sl-flex"')
+    .replace(/<a\b[^>]*>/g, (tag) => {
     const href = tag.match(/\shref="([^"]*)"/)?.[1] ?? "";
     if (!/^https?:\/\//.test(href) || href.startsWith(SITE)) return tag;
     const rel = tag.match(/\srel="([^"]*)"/);

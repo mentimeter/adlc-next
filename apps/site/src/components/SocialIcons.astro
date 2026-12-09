@@ -10,7 +10,7 @@ const links = [
 const path = Astro.url.pathname;
 ---
 
-<nav class="adlc-nav" aria-label="Main">
+<nav class="adlc-nav" aria-label="Site">
   {
     links.map(({ label, href }) => (
       <a href={href} aria-current={path.startsWith(href) ? "page" : undefined}>

@@ -18,8 +18,9 @@ const prompt = "Read adlc.mentimeter.app/llms.txt and explain what ADLC would ch
   <h2>Curious? Ask your agent.</h2>
   <div class="prompt">
     <code>{prompt}</code>
-    <button type="button" data-copy={prompt}>Copy</button>
+    <button type="button" data-copy={prompt} aria-label="Copy the prompt">Copy</button>
   </div>
+  <p class="status" role="status" aria-live="polite"></p>
 </section>
 
 <script>
@@ -28,6 +29,8 @@ const prompt = "Read adlc.mentimeter.app/llms.txt and explain what ADLC would ch
       try {
         await navigator.clipboard.writeText(button.dataset.copy!);
         button.textContent = "Copied";
+        const status = button.closest("section")?.querySelector(".status");
+        if (status) status.textContent = "The prompt is copied.";
       } catch {
         button.textContent = "Select and copy";
       }
@@ -129,6 +132,13 @@ const prompt = "Read adlc.mentimeter.app/llms.txt and explain what ADLC would ch
   }
   .prompt button:hover {
     border-color: var(--adlc-color-ink-faint);
+  }
+  .status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
   .hidden {
     opacity: 0;

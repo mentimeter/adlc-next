@@ -96,7 +96,8 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       {
         examples.map((example, index) => (
           <button type="button" data-example={example.id} data-index={index} aria-pressed={index === first ? "true" : "false"}>
-            {example.label}
+            {/* The emoji is decoration; a screen reader reads only the words. */}
+            <span aria-hidden="true">{example.label.split(" ")[0]}</span> {example.label.split(" ").slice(1).join(" ")}
           </button>
         ))
       }
