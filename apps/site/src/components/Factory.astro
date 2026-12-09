@@ -158,13 +158,15 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       });
       root.querySelectorAll<SVGPathElement>("[data-edge]").forEach((edge) => {
         const order = path.edges.indexOf(edge.dataset.edge!);
-        edge.classList.remove("on", "draw");
+        edge.classList.remove("on", "draw", "drawn");
         if (order === -1) return;
         edge.style.animationDelay = `${order * 120}ms`;
         edge.classList.add("on");
         if (motion) {
           void edge.getBoundingClientRect();
           edge.classList.add("draw");
+          // The tip appears when its line arrives, so the line does not run toward a waiting tip.
+          edge.addEventListener("animationend", () => edge.classList.add("drawn"), { once: true });
         }
       });
       const stamp = root.querySelector<SVGElement>(".stamp")!;
@@ -305,6 +307,9 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     stroke: var(--adlc-color-accent);
     stroke-width: 2.5;
     marker-end: url(#arrow-on);
+  }
+  .edge.on.draw:not(.drawn) {
+    marker-end: none;
   }
   .edge.on.draw {
     stroke-dasharray: 1;
