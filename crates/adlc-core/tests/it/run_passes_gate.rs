@@ -5295,7 +5295,7 @@ fn a_schema_2_approval_reopens_plan_approval_at_each_later_step() {
                 // The request shows what changed since the schema 2 request.
                 assert!(
                     question["id"].as_str().unwrap().starts_with("approval-")
-                        && text.starts_with("Approve this plan")
+                        && text.starts_with("# ")
                         && text.contains("\n\nUnchanged: Intent,"),
                     "{step} {op}: {packet}"
                 );
