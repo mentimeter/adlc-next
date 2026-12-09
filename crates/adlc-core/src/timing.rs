@@ -175,9 +175,25 @@ impl StepTiming {
     }
 }
 
+/// The core time of the `start` lines that open a step while no step is open.
+#[derive(Default)]
+struct StartTiming {
+    seen: bool,
+    core: u64,
+    core_unknown: bool,
+}
+
+impl StartTiming {
+    /// The known core time, or `None` without such a line or when one has no `ms`.
+    fn core_ms(&self) -> Option<u64> {
+        (self.seen && !self.core_unknown).then_some(self.core)
+    }
+}
+
 /// What one pass over a run's log finds.
 struct RunTiming {
     steps: BTreeMap<String, StepTiming>,
+    start: StartTiming,
     /// The `ts` of the first accepted `start`. `Some(None)` when that line has no `ts`.
     started: Option<Option<u64>>,
     /// The `ts` of the reply that finished the run, when no later reply opens a step or stops it.
@@ -190,6 +206,7 @@ fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
 
 fn run_timing(entries: &[Value]) -> RunTiming {
     let mut steps = BTreeMap::<String, StepTiming>::new();
+    let mut start = StartTiming::default();
     let mut current: Option<String> = None;
     let mut started = None;
     let mut finished = None;
@@ -208,10 +225,22 @@ fn run_timing(entries: &[Value]) -> RunTiming {
         if op == "start" && reply["ok"] == true && started.is_none() {
             started = Some(entry["ts"].as_u64());
         }
-        let step = current.as_deref().or(accepted_step);
+        let wait = entry["phases"][MACHINE_WAIT].as_u64().unwrap_or(0);
+        // A `start` that opens a step runs before the step's wall time starts, so its core
+        // time is the run's own, not the step's.
+        let opens_from_none = current.is_none() && op == "start" && accepted_step.is_some();
+        if opens_from_none {
+            start.seen = true;
+            match entry["ms"].as_u64() {
+                Some(ms) => start.core = start.core.saturating_add(ms.saturating_sub(wait)),
+                None => start.core_unknown = true,
+            }
+        }
+        let step = current
+            .as_deref()
+            .or(accepted_step.filter(|_| !opens_from_none));
         if let Some(step) = step {
             let timing = steps.entry(step.into()).or_default();
-            let wait = entry["phases"][MACHINE_WAIT].as_u64().unwrap_or(0);
             match entry["ms"].as_u64() {
                 Some(ms) => timing.core = timing.core.saturating_add(ms.saturating_sub(wait)),
                 None => timing.core_unknown = true,
@@ -294,9 +323,16 @@ fn run_timing(entries: &[Value]) -> RunTiming {
     }
     RunTiming {
         steps,
+        start,
         started,
         finished,
     }
+}
+
+/// The core time of the `start` request that opened the run's first step, for `status`.
+/// `None` without such a line, or when it has no `ms`.
+pub(crate) fn start_core(entries: &[Value]) -> Option<u64> {
+    run_timing(entries).start.core_ms()
 }
 
 /// The closing boundary of a run, if one was recorded.
@@ -373,6 +409,11 @@ pub struct RunVisits {
     /// `None` while the run is not finished. `Some(None)` when it finished and the `start` or
     /// the finishing line has no `ts`.
     pub run_ms: Option<Option<u64>>,
+    /// The core time of the `start` that opened the first step, without the machine-lock wait.
+    /// 0 without such a line.
+    pub start_core_ms: u64,
+    /// False when that line has no `ms`.
+    pub start_core_complete: bool,
 }
 
 /// Every visit of every step of one run's log, with the anchors of [`summary`].
@@ -404,7 +445,12 @@ pub fn visits(entries: &[Value]) -> RunVisits {
         let (since, until) = (run.started.flatten()?, finished?);
         Some(until.saturating_sub(since))
     });
-    RunVisits { steps, run_ms }
+    RunVisits {
+        steps,
+        run_ms,
+        start_core_ms: run.start.core,
+        start_core_complete: !run.start.core_unknown,
+    }
 }
 
 #[cfg(test)]
@@ -418,7 +464,7 @@ mod tests {
             json!({"ts":20,"request":{"op":"done"},"reply":{"ok":true,"step":"build"},"ms":1500,"phases":{"check":400,"machine-wait":1000},"commands":[]}),
         ];
         let build = &summary(&entries, 30)["build"];
-        assert_eq!(build["coreMs"], 502);
+        assert_eq!(build["coreMs"], 500);
         assert_eq!(build["machineWaitMs"], 1000);
         let old = vec![
             json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"},"ms":2}),
@@ -457,11 +503,13 @@ mod tests {
         assert_eq!(
             summary(&entries, 100),
             json!({
-                "build":{"wallMs":30,"coreMs":15,"machineWaitMs":null,"done":2,"refused":1,
+                "build":{"wallMs":30,"coreMs":13,"machineWaitMs":null,"done":2,"refused":1,
                     "causes":{"test-failed":1,"check-failed":1},"commands":{"test":1,"check":1}},
                 "review":{"wallMs":10,"coreMs":6,"machineWaitMs":null,"done":1,"refused":0,"causes":{},"commands":{}}
             })
         );
+        // The `start` that opened build ran before build's wall time, so it is its own.
+        assert_eq!(start_core(&entries), Some(2));
     }
 
     #[test]
@@ -477,9 +525,10 @@ mod tests {
     fn missing_measurements_and_dropped_commands_stay_unknown() {
         let entries = vec![
             json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}}),
-            json!({"ts":20,"request":{"op":"done"},"reply":{"ok":false,"refusal":{"code":"not-ready"}},"ms":1,"commands":[],"commandsDropped":1}),
+            json!({"ts":20,"request":{"op":"done"},"reply":{"ok":false,"refusal":{"code":"not-ready"}},"commands":[],"commandsDropped":1}),
             json!({"request":{"op":"done"},"reply":{"ok":true,"step":"review"},"ms":1,"commands":[]}),
         ];
+        assert_eq!(start_core(&entries), None);
         let summary = summary(&entries, 100);
         assert_eq!(summary["build"]["done"], 2);
         for field in ["wallMs", "coreMs", "causes", "commands"] {

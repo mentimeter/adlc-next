@@ -471,6 +471,9 @@ pub const SPECS: &[Spec] = &[
                         req("p90Ms", Ty::CountOrNull),
                         // Finished runs without a known time.
                         req("unknown", Ty::Count),
+                        // The core time of the `start` lines that opened a first step.
+                        req("startCoreMs", Ty::Count),
+                        req("startCoreComplete", Ty::Bool),
                     ],
                     "expect.runTime",
                 )?;

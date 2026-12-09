@@ -1851,6 +1851,7 @@ impl Engine {
             "awayAnswers": crate::away::answers(st),
             "finished": st.status == RunStatus::Finished,
             "timing": log.as_ref().map(|entries| timing::summary(entries, now_millis())),
+            "startCoreMs": log.as_ref().and_then(|entries| timing::start_core(entries)),
             "usage": log.as_ref().map(|entries| crate::run_usage::summary(&dir, entries, st, now_millis())),
         });
         if let Some(scope) = log.as_ref().and_then(|entries| {

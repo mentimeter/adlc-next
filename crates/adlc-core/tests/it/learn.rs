@@ -460,7 +460,9 @@ fn stats_vectors_pass() {
                 .collect();
             assert_eq!(json!(steps), *want, "{}", case.at());
             let run_time = json!({"runs": run_time.runs, "finished": run_time.finished,
-                "p50Ms": run_time.p50_ms, "p90Ms": run_time.p90_ms, "unknown": run_time.unknown});
+                "p50Ms": run_time.p50_ms, "p90Ms": run_time.p90_ms, "unknown": run_time.unknown,
+                "startCoreMs": run_time.start_core_ms,
+                "startCoreComplete": run_time.start_core_complete});
             assert_eq!(run_time, v["expect"]["runTime"], "{}", case.at());
         }
     }
@@ -600,13 +602,13 @@ fn stats_sums_runs_and_archive_and_only_reads() {
         &[
             "step", "runs", "visits", "wall_p50", "wall_p90", "core", "refused", "top", "causes",
         ][..],
-        &["build", "1", "2", "10s", "10s", "3s", "0"],
+        &["build", "1", "2", "10s", "10s", "2s", "0"],
         &["review", "1", "1", "2s", "2s", "1s", "0"],
     ] {
         assert!(table.iter().any(|line| line == row), "{row:?}: {out}");
     }
     assert!(
-        out.contains("runs: 1 of 1 finished, start to finish median 12s, p90 12s"),
+        out.contains("runs: 1 of 1 finished, start to finish median 12s, p90 12s, start core 1s"),
         "{out}"
     );
 
@@ -623,12 +625,13 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     assert_eq!(
         reply["steps"][0],
         json!({"step":"build","runs":1,"visits":2,"wallP50Ms":10000,"wallP90Ms":10000,
-            "wallUnknown":0,"coreMs":3000,"coreComplete":true,"refused":0,"causes":{},
+            "wallUnknown":0,"coreMs":2000,"coreComplete":true,"refused":0,"causes":{},
             "causesUnknown":0})
     );
     assert_eq!(
         reply["runTime"],
-        json!({"runs":1,"finished":1,"p50Ms":12000,"p90Ms":12000,"unknown":0})
+        json!({"runs":1,"finished":1,"p50Ms":12000,"p90Ms":12000,"unknown":0,
+            "startCoreMs":1000,"startCoreComplete":true})
     );
     // Read-only: no file under the git folder changed.
     assert_eq!(tree(&dir.join(".git")), before);

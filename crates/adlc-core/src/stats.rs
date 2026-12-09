@@ -366,6 +366,11 @@ pub struct RunTime {
     pub p90_ms: Option<u64>,
     /// Finished runs whose `start` or finishing line has no `ts`.
     pub unknown: u64,
+    /// The sum of the known core time of the `start` requests that opened each run's first
+    /// step, without the machine-lock wait. No step counts this time.
+    pub start_core_ms: u64,
+    /// False when such a `start` line has no `ms`.
+    pub start_core_complete: bool,
 }
 
 impl RunTime {
@@ -376,6 +381,8 @@ impl RunTime {
             "p50Ms": self.p50_ms,
             "p90Ms": self.p90_ms,
             "unknown": self.unknown,
+            "startCoreMs": self.start_core_ms,
+            "startCoreComplete": self.start_core_complete,
         })
     }
 }
@@ -398,9 +405,13 @@ pub fn step_times(logs: &[Vec<Value>]) -> (Vec<StepRow>, RunTime) {
         p50_ms: None,
         p90_ms: None,
         unknown: 0,
+        start_core_ms: 0,
+        start_core_complete: true,
     };
     for entries in logs {
         let run = crate::timing::visits(entries);
+        run_time.start_core_ms = run_time.start_core_ms.saturating_add(run.start_core_ms);
+        run_time.start_core_complete &= run.start_core_complete;
         match run.run_ms {
             None => {}
             Some(Some(ms)) => {
@@ -677,6 +688,17 @@ fn render_steps(reply: &Value, out: &mut String) {
     }
     if let Some(n) = run_time["unknown"].as_u64().filter(|n| *n > 0) {
         line.push_str(&format!(" ({n} without a known time)"));
+    }
+    if run_time["runs"].as_u64().unwrap_or(0) > 0 {
+        line.push_str(&format!(
+            ", start core {}{}",
+            duration(&run_time["startCoreMs"]),
+            if run_time["startCoreComplete"] == true {
+                ""
+            } else {
+                "+"
+            }
+        ));
     }
     out.push_str(&line);
     out.push('\n');
