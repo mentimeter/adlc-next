@@ -3,7 +3,7 @@
 // derives from the core's step rules, so each example takes the steps that the core would give it.
 import factory from "../data/factory.json";
 
-type Node = { id: string; title: string; text: string; x: number; y: number; person?: boolean; steps: string[] };
+type Node = { id: string; title: string; text: string; x: number; y: number; person?: boolean; code?: boolean; steps: string[] };
 
 const W = 124;
 const H = 52;
@@ -11,7 +11,7 @@ const X = [0, 144, 288, 432, 576];
 const TOP = 34;
 const BOTTOM = 170;
 const nodes: Node[] = [
-  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, steps: [] },
+  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, code: true, steps: [] },
   { id: "plan", title: "Plan", text: "writes the spec", x: X[1], y: TOP, steps: ["plan", "questions", "premortem"] },
   { id: "approve", title: "🙋 Approve", text: "you sign the plan", x: X[2], y: TOP, person: true, steps: ["plan-approval"] },
   { id: "tests", title: "Tests first", text: "before any code", x: X[3], y: TOP, steps: ["test-first", "base-proof"] },
@@ -120,7 +120,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
         nodes.map((node) => (
           <g class:list={["node", { person: node.person, optional: OPTIONAL.includes(node.id) }]} data-node={node.id}>
             <rect x={node.x} y={node.y} width={W} height={H} rx="14" />
-            <text x={node.x + 12} y={node.y + 21} class="title">{node.title}</text>
+            <text x={node.x + 12} y={node.y + 21} class:list={["title", { code: node.code }]}>{node.title}</text>
             <text x={node.x + 12} y={node.y + 38} class="text">{node.text}</text>
           </g>
         ))
@@ -131,7 +131,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       </g>
     </svg>
     <ol class="list" aria-label="The steps of this change">
-      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b>{node.title}</b><span>{node.text}</span><em>{OPTIONAL.includes(node.id) ? "opt-in" : "skipped"}</em></li>)}
+      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b class:list={{ code: node.code }}>{node.title}</b><span>{node.text}</span><em>{OPTIONAL.includes(node.id) ? "opt-in" : "skipped"}</em></li>)}
     </ol>
     <div class="progress" aria-hidden="true"><i></i></div>
   </div>
@@ -354,6 +354,15 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     font-size: 12.5px;
     font-weight: 600;
     fill: var(--adlc-color-ink);
+  }
+  .node .title.code {
+    font-family: var(--adlc-font-mono);
+    font-weight: 500;
+    font-size: 12px;
+  }
+  .list li b.code {
+    font-family: var(--adlc-font-mono);
+    font-weight: 500;
   }
   .node .text {
     font-size: 9.5px;
