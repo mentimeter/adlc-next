@@ -22,19 +22,15 @@ const nodes: Node[] = [
   { id: "rival", title: "Rival review", text: "a second model", x: X[3], y: BOTTOM, model: { maker: "google", name: "Gemini Argon" }, steps: ["second-opinion"] },
   { id: "pr", title: "Pull request", text: "CI checks it", x: X[2], y: BOTTOM, steps: ["pull-request"] },
   { id: "merge", title: "🙋 Merge", text: "you decide", x: X[1], y: BOTTOM, person: true, steps: [] },
-  { id: "learn", title: "Learn", text: "opt-in: new rules", x: X[0], y: BOTTOM, model: { maker: "anthropic", name: "Claude Opus" }, steps: [] },
+  { id: "learn", title: "Learn", text: "new rules", x: X[0], y: BOTTOM, model: { maker: "anthropic", name: "Claude Opus" }, steps: [] },
 ];
-// A person asks and a person merges in every run. Learn is an opt-in job outside the run, so it is never lit.
-const ALWAYS = ["ask", "merge"];
-const OPTIONAL = ["learn"];
+// Every run starts with a request, ends with a person's merge, and teaches the next run.
+const ALWAYS = ["ask", "merge", "learn"];
 
 // The nodes that an example lights, in the order of the loop.
 const examples = factory.examples.map((example) => ({
   ...example,
-  // The model example also lights the opt-in Learn job, which runs on a model too.
-  nodes: nodes
-    .filter((node) => ALWAYS.includes(node.id) || node.steps.some((step) => example.steps.includes(step)) || ("models" in example && OPTIONAL.includes(node.id)))
-    .map((node) => node.id),
+  nodes: nodes.filter((node) => ALWAYS.includes(node.id) || node.steps.some((step) => example.steps.includes(step))).map((node) => node.id),
 }));
 
 const at = (id: string) => nodes.find((node) => node.id === id)!;
@@ -83,7 +79,8 @@ function edge(from: string, to: string): string {
   return route([[startX, a.y + H], [startX, MIDDLE], [cx(b), MIDDLE], [cx(b), b.y - GAP]]);
 }
 const pairs = (ids: string[]) => ids.slice(0, -1).map((id, index) => `${id}>${ids[index + 1]}`);
-const LATER = ["merge>learn", "learn>plan"];
+// The way back to Plan is the next run, so it stays a quiet dashed line.
+const LATER = ["learn>plan"];
 const edges = [...new Set([...examples.flatMap((example) => pairs(example.nodes)), ...LATER])];
 // The full loop always shows. A shortcut that skips steps shows only when the picked change takes it.
 const LOOP = new Set(pairs(["ask", "plan", "approve", "tests", "build", "attack", "rival", "pr", "merge", "learn", "plan"]));
@@ -123,7 +120,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       }
       {
         nodes.map((node) => (
-          <g class:list={["node", { person: node.person, optional: OPTIONAL.includes(node.id) }]} data-node={node.id}>
+          <g class:list={["node", { person: node.person }]} data-node={node.id}>
             <rect x={node.x} y={node.y} width={W} height={H} rx="14" />
             <text x={node.x + 12} y={node.y + 21} class:list={["title", { code: node.code }]}>{node.title}</text>
             <text x={node.x + 12} y={node.y + 38} class:list={["text", { swap: node.model }]}>{node.text}</text>
@@ -144,7 +141,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       </g>
     </svg>
     <ol class="list" aria-label="The steps of this change">
-      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person, optional: OPTIONAL.includes(node.id) }}><b class:list={{ code: node.code }}>{node.title}</b><span class:list={["desc", { swap: node.model }]}>{node.text}</span>{node.model && <span class="desc model"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>{node.model.name}</span>}{OPTIONAL.includes(node.id) ? <em>opt-in</em> : <i class="skip">, skipped</i>}</li>)}
+      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person }}><b class:list={{ code: node.code }}>{node.title}</b><span class:list={["desc", { swap: node.model }]}>{node.text}</span>{node.model && <span class="desc model"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>{node.model.name}</span>}<i class="skip">, skipped</i></li>)}
     </ol>
     <div class="progress" aria-hidden="true"><i></i></div>
   </div>
@@ -480,8 +477,8 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   .list li b {
     font-weight: 600;
   }
-  /* A skipped step reads as struck out; an opt-in one does not. */
-  .list li:not(.on):not(.optional) b {
+  /* A skipped step reads as struck out. */
+  .list li:not(.on) b {
     text-decoration: line-through;
     text-decoration-thickness: 1.5px;
     color: var(--adlc-color-ink-faint);
@@ -503,18 +500,6 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     grid-column: 1 / -1;
     font-size: var(--adlc-text-sm);
   }
-  .list li em {
-    justify-self: start;
-    font-style: normal;
-    font-size: var(--adlc-text-xs);
-    padding: 0.1rem 0.5rem;
-    border-radius: var(--adlc-radius-pill);
-    background: var(--adlc-color-paper);
-  }
-  .list li.optional em {
-    display: inline;
-  }
-  .list li.on em,
   .list li:not(.on) .desc {
     display: none;
   }
