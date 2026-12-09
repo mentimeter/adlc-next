@@ -18,7 +18,7 @@ const nodes: Node[] = [
   { id: "build", title: "Build", text: "until every check passes", x: X[4], y: TOP, steps: ["minimal", "build", "static-checks"] },
   { id: "attack", title: "🥊 Attack", text: "agents try to break it", x: X[4], y: BOTTOM, steps: ["review", "mutation", "removal-check", "advisory-check"] },
   { id: "rival", title: "Rival review", text: "another model family", x: X[3], y: BOTTOM, steps: ["second-opinion"] },
-  { id: "pr", title: "Pull request", text: "signed certificate", x: X[2], y: BOTTOM, steps: ["pull-request"] },
+  { id: "pr", title: "Pull request", text: "CI checks the record", x: X[2], y: BOTTOM, steps: ["pull-request"] },
   { id: "merge", title: "🙋 Merge", text: "a person decides", x: X[1], y: BOTTOM, person: true, steps: [] },
   { id: "learn", title: "Learn", text: "opt-in: findings → rules", x: X[0], y: BOTTOM, steps: [] },
 ];

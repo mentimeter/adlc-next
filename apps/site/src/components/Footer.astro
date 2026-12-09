@@ -8,11 +8,10 @@ const splash = Astro.locals.starlightRoute.entry.data.template === "splash";
 {!splash && <Default />}
 <div class="adlc-footer">
   <p>
-    Inspired by the <a href="https://adlc.fyi/">Agentic Development Lifecycle</a> by Chris Williams.
+    Inspired by <a href="https://adlc.fyi/">ADLC</a> by Chris Williams.
   </p>
-  <p class="links">
-    <a href="https://github.com/mentimeter/adlc-next">GitHub</a>
-    <span><span aria-hidden="true">👋</span> <a href="https://www.mentimeter.com/jobs">Come work with us</a></span>
+  <p>
+    <span aria-hidden="true">👋</span> <a href="https://www.mentimeter.com/jobs">Come work with us</a>
   </p>
 </div>
 
@@ -30,10 +29,6 @@ const splash = Astro.locals.starlightRoute.entry.data.template === "splash";
   }
   .adlc-footer p {
     margin: 0;
-  }
-  .links {
-    display: flex;
-    gap: 1.5rem;
   }
   .adlc-footer a {
     color: var(--adlc-color-ink-muted);
