@@ -250,6 +250,10 @@ fn fish_script_completes_verbs_and_open_questions() {
 }
 
 fn doctor(home: &Path, shell: &str) -> String {
+    doctor_on_path(home, shell, Path::new(BIN).parent().unwrap().as_os_str())
+}
+
+fn doctor_on_path(home: &Path, shell: &str, path: &std::ffi::OsStr) -> String {
     let out = support::command()
         .arg("doctor")
         .current_dir(home)
@@ -260,7 +264,7 @@ fn doctor(home: &Path, shell: &str) -> String {
         .env_remove("BASH_COMPLETION_USER_DIR")
         .env_remove("OPENCODE_CONFIG_DIR")
         .env_remove("USERPROFILE")
-        .env("PATH", Path::new(BIN).parent().unwrap())
+        .env("PATH", path)
         .output()
         .unwrap();
     String::from_utf8(out.stdout).unwrap()
@@ -305,6 +309,34 @@ fn doctor_installs_the_script_and_rewrites_it_after_a_version_change() {
     );
     for rc in [".bashrc", ".zshrc", "config/fish/config.fish"] {
         assert!(!home.join(rc).exists(), "doctor wrote {rc}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_tells_a_slow_zsh_from_a_missing_zsh() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = adlc_conformance::fixture::outside_git_scratch("completion-zsh");
+    let slow = home.join("slow-bin");
+    std::fs::create_dir_all(&slow).unwrap();
+    let zsh = slow.join("zsh");
+    std::fs::write(&zsh, "#!/bin/sh\nexec /bin/sleep 30\n").unwrap();
+    std::fs::set_permissions(&zsh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = Path::new(BIN).parent().unwrap().to_path_buf();
+    let cases = [
+        (
+            vec![bin.clone()],
+            "completion: missing (cannot read fpath from zsh). Fix: check that zsh is on PATH, then run adlc-next doctor again",
+        ),
+        (
+            vec![slow, bin],
+            "completion: missing (zsh did not answer within 3 s; a slow shell start is the likely cause). Fix: run adlc-next doctor again",
+        ),
+    ];
+    for (dirs, line) in cases {
+        let path = std::env::join_paths(dirs).unwrap();
+        let text = doctor_on_path(&home, "zsh", &path);
+        assert_eq!(completion_line(&text), line, "{text}");
     }
 }
 
