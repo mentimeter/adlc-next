@@ -97,7 +97,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
         examples.map((example, index) => (
           <button type="button" data-example={example.id} data-index={index} aria-pressed={index === first ? "true" : "false"}>
             {/* The emoji is decoration; a screen reader reads only the words. */}
-            <span aria-hidden="true">{example.label.split(" ")[0]}</span> {example.label.split(" ").slice(1).join(" ")}
+            <span aria-hidden="true">{example.label.split(" ")[0]}</span>{" "}{example.label.split(" ").slice(1).join(" ")}
           </button>
         ))
       }
@@ -308,6 +308,9 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     color: var(--adlc-color-ink);
     cursor: pointer;
     transition: background 150ms var(--adlc-ease-snap), color 150ms var(--adlc-ease-snap);
+  }
+  .chips button span {
+    margin-inline-end: 0.25em;
   }
   /* On phones the examples form an even two-column grid. */
   @media (max-width: 40rem) {
