@@ -497,10 +497,10 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     position: relative;
     display: grid;
     grid-template-columns: auto 1fr;
-    column-gap: 0.6rem;
+    column-gap: 0.4rem;
     align-items: baseline;
     margin: 0;
-    padding: 0.4rem 0 0.4rem 1.6rem;
+    padding: 0.3rem 0 0.3rem 1.6rem;
     color: var(--adlc-color-ink-faint);
     transition: color 200ms var(--adlc-ease-snap);
   }
@@ -508,7 +508,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     content: "";
     position: absolute;
     left: 0.15rem;
-    top: 0.85rem;
+    top: 0.75rem;
     width: 0.65rem;
     height: 0.65rem;
     border-radius: 50%;
@@ -538,9 +538,13 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   .list li.on .skip {
     display: none;
   }
+  /* One line per step on phones: the name, then a dot, then what happens. */
   .list li .desc {
-    grid-column: 1 / -1;
     font-size: var(--adlc-text-sm);
+  }
+  .list li .desc::before {
+    content: "· ";
+    color: var(--adlc-color-ink-faint);
   }
   .list li:not(.on) .desc {
     display: none;
