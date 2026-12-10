@@ -1,5 +1,7 @@
 ---
 // The two cards under the factory diagram, and the prompt that a reader gives to an agent.
+import { RELEASED } from "../release";
+
 const prompt = "Read adlc.mentimeter.app/llms.txt and explain what ADLC would change about how this repo ships code.";
 ---
 
@@ -14,6 +16,7 @@ const prompt = "Read adlc.mentimeter.app/llms.txt and explain what ADLC would ch
   </article>
 </section>
 
+{RELEASED && (
 <section class="agent not-content" data-reveal>
   <h2>Curious? Ask your agent.</h2>
   <div class="prompt">
@@ -22,6 +25,7 @@ const prompt = "Read adlc.mentimeter.app/llms.txt and explain what ADLC would ch
   </div>
   <p class="status" role="status" aria-live="polite"></p>
 </section>
+)}
 
 <script>
   document.querySelectorAll<HTMLButtonElement>("[data-copy]").forEach((button) => {

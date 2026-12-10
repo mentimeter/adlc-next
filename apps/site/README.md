@@ -58,6 +58,8 @@ them. Only the home page, [index.mdx](src/content/docs/index.mdx), is kept in gi
   Every animation plays once and respects the reader's reduced-motion setting.
 - [og.png](public/og.png) is the preview image for links. It is a 1200 × 630 screenshot of
   [og.html](scripts/og.html).
+- Until the repository is public, the site hides the search, the top navigation, the button to how it works and the
+  prompt for agents. To show them, set `RELEASED` to `true` in [release.ts](src/release.ts).
 - Search engines stay out until the launch: a `noindex` tag on each page and a `robots.txt` that allows only the
   `llms` files. To let them in, set `SEARCH_ENGINES` to `true` in [astro.config.mjs](astro.config.mjs).
 - Each docs page gets its first paragraph as its search description. The home page has structured data for search

@@ -2,6 +2,8 @@
 // The home page hero: the status, the one big line, the lede and a terminal that plays one run once.
 const PAGE_TITLE_ID = "_top";
 
+import { RELEASED } from "../release";
+
 const { data } = Astro.locals.starlightRoute.entry;
 const { title = data.title, tagline, actions = [] } = data.hero || {};
 
@@ -25,7 +27,7 @@ const run: Array<[string, string, string]> = [
     <h1 id={PAGE_TITLE_ID} data-page-title set:html={title} />
     {tagline && <p class="lede" set:html={tagline} />}
     {
-      actions.length > 0 && (
+      RELEASED && actions.length > 0 && (
         <div class="actions">
           {actions.map(({ link, text }) => (
             <a class="button" href={link}>

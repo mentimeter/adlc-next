@@ -83,6 +83,7 @@ export default defineConfig({
         Hero: "./src/components/Hero.astro",
         SocialIcons: "./src/components/SocialIcons.astro",
         Footer: "./src/components/Footer.astro",
+        Search: "./src/components/Search.astro",
       },
       customCss: [
         "@fontsource-variable/inter",

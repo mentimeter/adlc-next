@@ -1,6 +1,7 @@
 ---
 // The top navigation, then Starlight's social links. Starlight shows this group on wide screens and in the mobile menu.
 import Default from "@astrojs/starlight/components/SocialIcons.astro";
+import { RELEASED } from "../release";
 
 const links = [
   { label: "How it works", href: "/guides/how-it-works/" },
@@ -10,6 +11,7 @@ const links = [
 const path = Astro.url.pathname;
 ---
 
+{RELEASED && (<>
 <nav class="adlc-nav" aria-label="Site">
   {
     links.map(({ label, href }) => (
@@ -20,6 +22,9 @@ const path = Astro.url.pathname;
   }
 </nav>
 <Default />
+</>)}
+{/* With nothing in it before the release, the group and its divider stay out of the header. */}
+{!RELEASED && <Fragment set:html="<style>header .social-icons { display: none !important; }</style>" />}
 
 <style>
   .adlc-nav {
