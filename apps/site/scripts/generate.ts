@@ -493,7 +493,7 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
 export const FACTORY_EXAMPLES = [
   { id: "typo", label: "✏️ Fix a typo", signals: [], why: "No risk found. The agent just makes it, and the core still checks it." },
   { id: "feature", label: "✨ Add a feature", signals: ["behavior-change"], why: "Behavior changes. Tests fail first, planted bugs test the tests, reviewers attack." },
-  { id: "login", label: "🔐 Touch login code", signals: ["behavior-change", "sensitive-code"], why: "Sensitive code. You approve the plan, and a second model reviews." },
+  { id: "payments", label: "💳 Replace payments API", signals: ["behavior-change", "sensitive-code"], why: "Payments code marked sensitive. You approve the plan, and a second model reviews." },
   { id: "ci", label: "⚙️ Change CI", signals: ["trust-root-change"], why: "It changes the factory. You approve the plan, and a second model reviews." },
   // Not a kind of change: the fullest path, with an example model on each step.
   { id: "models", label: "🧠 A model per step", signals: ["behavior-change", "sensitive-code"], models: true, why: "Each step can run on its own model. These are examples: you choose them once, in the config." },
