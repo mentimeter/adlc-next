@@ -72,7 +72,7 @@ export default defineConfig({
         { tag: "meta", attrs: { property: "og:image", content: `${SITE}/og.png` } },
         { tag: "meta", attrs: { property: "og:image:width", content: "1200" } },
         { tag: "meta", attrs: { property: "og:image:height", content: "630" } },
-        { tag: "meta", attrs: { property: "og:image:alt", content: "Code is cheap. Trust is not. ADLC, arriving early 2027." } },
+        { tag: "meta", attrs: { property: "og:image:alt", content: "Code is cheap. Trust is not. ADLC, public release early 2027." } },
         { tag: "meta", attrs: { name: "twitter:image", content: `${SITE}/og.png` } },
         { tag: "meta", attrs: { name: "theme-color", content: "#ffffff", media: "(prefers-color-scheme: light)" } },
         { tag: "meta", attrs: { name: "theme-color", content: "#181310", media: "(prefers-color-scheme: dark)" } },

@@ -536,7 +536,7 @@ export function llmsText(pages: Page[], site: string): string {
     "",
     "> ADLC takes a code change from request to reviewed pull request. AI agents write the plan, the tests and the code.",
     "> A separate program, the core, checks each step itself and signs what passed into git. A CI check verifies the",
-    "> signed record before merge. A change gets only the steps that its risk needs. ADLC arrives in early 2027.",
+    "> signed record before merge. A change gets only the steps that its risk needs. The public release is in early 2027.",
     "",
     "The command is `adlc-next`. The docs use that name.",
     "",
