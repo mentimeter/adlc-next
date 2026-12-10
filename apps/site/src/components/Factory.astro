@@ -91,7 +91,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
   <div class="stage">
     <p class="label">Proportional by design</p>
     <h2>As much process as the change needs. No more.</h2>
-    <p class="sub">A typo goes straight through. Login code waits for a person and a second opinion. You always decide the merge.</p>
+    <p class="sub">A typo goes straight through. Replacing a payments API marked sensitive needs your approval and a second opinion. You always decide the merge.</p>
     <div class="chips" role="group" aria-label="Pick a change">
       {
         examples.map((example, index) => (
@@ -309,15 +309,19 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     cursor: pointer;
     transition: background 150ms var(--adlc-ease-snap), color 150ms var(--adlc-ease-snap);
   }
-  /* On phones the four examples form an even two-by-two grid. */
+  /* On phones the examples form an even two-column grid. */
   @media (max-width: 40rem) {
     .chips {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
     .chips button {
+      padding-inline: 0.65rem;
       text-align: start;
-      white-space: nowrap;
+      line-height: 1.25;
+    }
+    .chips button[data-example="payments"] {
+      grid-column: 1 / -1;
     }
   }
   .chips button[aria-pressed="true"] {

@@ -224,7 +224,7 @@ test("each example change on the home page takes the steps that the core's rules
     // [example, steps it takes, steps it skips]
     ["typo", ["minimal", "pull-request"], ["plan", "test-first", "plan-approval", "review"]],
     ["feature", ["plan", "test-first", "build", "mutation", "review", "pull-request"], ["plan-approval", "second-opinion"]],
-    ["login", ["plan", "plan-approval", "test-first", "review", "second-opinion"], ["minimal"]],
+    ["payments", ["plan", "plan-approval", "test-first", "review", "second-opinion"], ["minimal"]],
     ["ci", ["plan", "plan-approval", "build", "second-opinion"], ["test-first", "mutation"]],
   ];
   for (const [example, takes, skips] of cases) {
