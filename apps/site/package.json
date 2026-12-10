@@ -10,7 +10,7 @@
     "dev": "node scripts/generate.ts && astro dev",
     "build": "node scripts/generate.ts && astro build",
     "preview": "astro preview",
-    "test": "node --test scripts/generate.test.ts",
+    "test": "node --test scripts/generate.test.ts scripts/build.test.ts",
     "check-links": "node scripts/check-links.ts"
   },
   "dependencies": {

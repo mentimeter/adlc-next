@@ -14,7 +14,7 @@ corepack enable pnpm
 pnpm install --frozen-lockfile
 pnpm --filter site build        # writes dist/
 pnpm --filter site check-links  # checks every link in dist/
-pnpm --filter site test         # tests the page generator
+pnpm --filter site test         # tests the page generator and the build
 ```
 
 - `pnpm --filter site dev` serves the site on your machine.
@@ -22,8 +22,12 @@ pnpm --filter site test         # tests the page generator
 
 ## Where the pages come from
 
-[generate.ts](scripts/generate.ts) writes the pages into `src/content/docs/` before each build. Git does not keep
-them. Only the home page, [index.mdx](src/content/docs/index.mdx), is kept in git.
+[generate.ts](scripts/generate.ts) writes the pages into `src/content/docs/` before each full-site build. Git does not
+keep them. Only the home page, [index.mdx](src/content/docs/index.mdx), is kept in git.
+
+Until the release, the build publishes only the home page and its assets. It keeps the source documents but does not
+generate their pages or the agent-readable files. Set `RELEASED` to `true` in [release.ts](src/release.ts) to publish
+them and show their links.
 
 | Source in the repository | Page on the site |
 |---|---|
@@ -58,10 +62,9 @@ them. Only the home page, [index.mdx](src/content/docs/index.mdx), is kept in gi
   Every animation plays once and respects the reader's reduced-motion setting.
 - [og.png](public/og.png) is the preview image for links. It is a 1200 × 630 screenshot of
   [og.html](scripts/og.html).
-- Until the repository is public, the site hides the search, the top navigation, the button to how it works and the
-  prompt for agents. To show them, set `RELEASED` to `true` in [release.ts](src/release.ts).
-- Search engines stay out until the launch: a `noindex` tag on each page and a `robots.txt` that allows only the
-  `llms` files. To let them in, set `SEARCH_ENGINES` to `true` in [astro.config.mjs](astro.config.mjs).
+- Search engines stay out until the launch: a `noindex` tag on each page and a `robots.txt` that disallows crawling.
+  Once released, `robots.txt` allows the agent-readable files. To let search engines in, set `SEARCH_ENGINES` to `true`
+  in [astro.config.mjs](astro.config.mjs).
 - Each docs page gets its first paragraph as its search description. The home page has structured data for search
   engines, and the build writes a sitemap.
 
