@@ -12,16 +12,20 @@ JavaScript package, and CI ran every job for every change, even a change to one 
   [Starlight](https://starlight.astro.build) docs theme. It lives in [`apps/site`](../../apps/site/README.md).
 - [generate.ts](../../apps/site/scripts/generate.ts) writes the pages from the repository before each build: one page
   per lint rule from its data, the contract, the guides in `docs/`, the decisions in `docs/decisions/`, the pack
-  schemas and the Markdown posts in [`apps/site/posts/`](../../apps/site/posts). Git keeps only the home page.
+  schemas and the Markdown posts in `apps/site/posts/`. Git keeps only the home page.
 - A new lint rule, document, schema or post gets its page with no change to the site.
   [check-links.ts](../../apps/site/scripts/check-links.ts) checks every internal link and anchor of the built site.
-- The look is a set of design tokens as CSS variables over Starlight: colors, type scale, spacing and radius.
-  [tokens.css](../../apps/site/src/styles/tokens.css) holds them. No private design system is used or copied.
-- The fonts have an open licence: Inter and JetBrains Mono, from npm packages at build time. The site uses the brand
-  fonts only when their licence is confirmed for this site. Font files are never kept in git.
+- The look is a slim subset of Mentimeter's design language, as design tokens in CSS variables over Starlight:
+  colors, fonts, type scale, spacing, radius and motion. [tokens.css](../../apps/site/src/styles/tokens.css) holds
+  them.
+- The text fonts are Mentimeter's, from Mentimeter's font server. Inter and JetBrains Mono come from npm packages at
+  build time. Font files are never kept in git.
+- Mermaid diagrams in the documents become SVG at build time, with
+  [beautiful-mermaid](https://www.npmjs.com/package/beautiful-mermaid). It needs no browser.
+- The home page draws the steps of each example change from the core's step rules, so it cannot drift from the core.
 - The build uses only the public npm registry. It needs no token.
-- The site deploys to a `vercel.app` address behind Vercel Authentication until the repository is public. It has no
-  custom domain. The [site README](../../apps/site/README.md#set-up-the-vercel-preview) lists the setup steps.
+- The site deploys to [adlc.mentimeter.app](https://adlc.mentimeter.app). Search engines stay out until the launch.
+  The [site README](../../apps/site/README.md#set-up-the-vercel-project) lists the setup steps.
 - JavaScript packages share one pnpm workspace with one lock file:
   [pnpm-workspace.yaml](../../pnpm-workspace.yaml). The root
   [package.json](../../package.json) names the pnpm version, and Corepack installs it.
@@ -37,16 +41,15 @@ JavaScript package, and CI ran every job for every change, even a change to one 
 - The site cannot drift from the code, because the code is its source.
 - A person who changes a document sees its page in the next preview, with no site edit.
 - A docs-only change does not wait for the Rust suite.
-- The site build needs build-time packages under three licences: MPL-2.0 (`lightningcss`, which Vite needs),
-  CC0-1.0 (`mdn-data`) and OFL-1.1 (the fonts). None of them ships in the `adlc-next` binary.
-- To change the look, a person changes the values in [tokens.css](../../apps/site/src/styles/tokens.css) only.
+- The site build needs build-time packages under four licences beyond the usual ones: MPL-2.0 (`lightningcss`, which
+  Vite needs), CC0-1.0 (`mdn-data`), OFL-1.1 (the fonts) and EPL-2.0 (`elkjs`, which lays out the diagrams). None of
+  them ships in the `adlc-next` binary.
+- To change the look, a person changes the values in [tokens.css](../../apps/site/src/styles/tokens.css).
 
 ## What is blocked, and why
 
 | Item | Why it waits | What unblocks it |
 |---|---|---|
-| The licence policy for the site build | The organisation's licence policy does not allow MPL-2.0, CC0-1.0 and OFL-1.1 yet. Only an organisation admin can change the policy; the repository cannot. | An organisation admin allows the three licences for build-time dependencies. |
-| The brand fonts | Nobody has confirmed that the brand fonts' licence covers this site. The brand owners decide. | The brand owners clear the fonts. Until then the site keeps the open-licence fonts. |
-| The brand token values | The values in [tokens.css](../../apps/site/src/styles/tokens.css) are placeholders written for this site. | The brand owners give the values. |
+| The licence policy for the site build | The organisation's licence policy does not allow MPL-2.0, CC0-1.0, OFL-1.1 and EPL-2.0 yet. Only an organisation admin can change the policy; the repository cannot. | An organisation admin allows the four licences for build-time dependencies. |
 
 See the [site README](../../apps/site/README.md) for how to build the site and where each page comes from.

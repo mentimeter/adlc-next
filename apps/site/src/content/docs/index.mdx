@@ -1,31 +1,24 @@
 ---
-title: adlc-next
-description: Takes a code change from request to reviewed pull request.
+title: Code is cheap. Trust is not.
+description: Code is cheap. Trust is not. ADLC checks every step your agents take, and signs what it can prove.
 template: splash
+head:
+  - tag: script
+    attrs:
+      type: application/ld+json
+    content: '{"@context":"https://schema.org","@graph":[{"@type":"WebSite","name":"ADLC","url":"https://adlc.mentimeter.app/"},{"@type":"SoftwareApplication","name":"ADLC","alternateName":"adlc-next","url":"https://adlc.mentimeter.app/","description":"Agents write the code. ADLC checks every step and signs what it can prove, so a CI check can verify each pull request before merge.","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Linux","license":"https://opensource.org/licenses/MIT","publisher":{"@type":"Organization","name":"Mentimeter","url":"https://www.mentimeter.com/"}}]}'
 hero:
-  tagline: A tool that takes a code change from request to reviewed pull request. The core owns the workflow and every check. Your agent does the work.
+  title: Code is cheap. <br />Trust is not.
+  tagline: Agents write the code. ADLC checks every step. Your team focuses on what is worth building.
   actions:
-    - text: Try a first change
-      link: /guides/getting-started/
-      icon: right-arrow
-    - text: Read the contract
-      link: /contract/
-      variant: minimal
+    - text: See how it works
+      link: /guides/how-it-works/
 ---
 
-import { Card, CardGrid } from "@astrojs/starlight/components";
+import WhatIs from "../../components/WhatIs.astro";
+import Factory from "../../components/Factory.astro";
+import Principles from "../../components/Principles.astro";
 
-<CardGrid>
-  <Card title="Guides" icon="open-book">
-    Install the binary, set up signing and make a first change. See [how it works](/guides/how-it-works/).
-  </Card>
-  <Card title="Contract" icon="document">
-    The exact rules that the code and the conformance tests follow. See [the contract](/contract/).
-  </Card>
-  <Card title="Lint rules" icon="warning">
-    Every data-only lint rule, one page each, from the rule data. See [the lint rules](/rules/).
-  </Card>
-  <Card title="Decisions" icon="list-format">
-    The design decisions and their reasons. Each page comes from `docs/decisions`.
-  </Card>
-</CardGrid>
+<WhatIs />
+<Factory />
+<Principles />

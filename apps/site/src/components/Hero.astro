@@ -1,0 +1,218 @@
+---
+// The home page hero: the status, the one big line, the lede and a terminal that plays one run once.
+const PAGE_TITLE_ID = "_top";
+
+import { RELEASED } from "../release";
+
+const { data } = Astro.locals.starlightRoute.entry;
+const { title = data.title, tagline, actions = [] } = data.hero || {};
+
+// One run as the terminal shows it. Each line is [tone, step, text].
+const run: Array<[string, string, string]> = [
+  ["prompt", "$", "/adlc make export work offline"],
+  ["ok", "✓ plan", "spec written, 2 questions"],
+  ["ok", "✓ tests", "3 written, failing as expected"],
+  ["no", "✗ build", "agent says done"],
+  ["no", "", "core ran the tests: 2 fail"],
+  ["hint", "", "→ fix the code, then call done"],
+  ["ok", "✓ build", "every check passes"],
+  ["ok", "✓ attack", "2 findings, both fixed"],
+  ["done", "◆ signed", "certificate · pull request open"],
+];
+---
+
+<div class="adlc-hero">
+  <div class="copy">
+    <p class="pill"><span aria-hidden="true">🏭</span> Arriving early 2027</p>
+    <h1 id={PAGE_TITLE_ID} data-page-title set:html={title} />
+    {tagline && <p class="lede" set:html={tagline} />}
+    {
+      RELEASED && actions.length > 0 && (
+        <div class="actions">
+          {actions.map(({ link, text }) => (
+            <a class="button" href={link}>
+              {text} <span aria-hidden="true">→</span>
+            </a>
+          ))}
+        </div>
+      )
+    }
+  </div>
+  <figure class="terminal" aria-label="A run in the terminal: the core refuses a done that is not done, then signs the result">
+    <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+    <pre data-run>{run.map(([tone, step, text]) => <span class:list={["line", tone]}><b>{step}</b>{text}{"\n"}</span>)}</pre>
+  </figure>
+</div>
+
+<script>
+  // Plays the run once when the terminal comes into view. Without JavaScript, or with reduced motion, it shows at once.
+  const run = document.querySelector<HTMLElement>("[data-run]");
+  if (run && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    run.classList.add("waiting");
+    new IntersectionObserver((entries, observer) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      run.classList.replace("waiting", "playing");
+      observer.disconnect();
+    }, { threshold: 0.3 }).observe(run);
+  }
+</script>
+
+<style>
+  .adlc-hero {
+    display: grid;
+    gap: 2.5rem;
+    align-items: center;
+    padding-block: clamp(2rem, 6vw, 5rem) clamp(2rem, 5vw, 4rem);
+  }
+  @media (min-width: 56rem) {
+    .adlc-hero {
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 3.5rem;
+    }
+  }
+  .copy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .pill {
+    display: inline-flex;
+    gap: 0.4rem;
+    margin: 0;
+    padding: 0.3rem 0.85rem;
+    border-radius: var(--adlc-radius-pill);
+    background: var(--adlc-color-paper-raised);
+    color: var(--adlc-color-ink);
+    font-size: var(--adlc-text-sm);
+    font-weight: 600;
+  }
+  .adlc-hero h1[data-page-title] {
+    margin: 1.25rem 0 0;
+    font-family: var(--adlc-font-hero);
+    font-size: var(--adlc-text-hero);
+    font-weight: 400;
+    line-height: 0.86;
+    letter-spacing: 0;
+    color: var(--adlc-color-ink);
+    text-wrap: balance;
+  }
+  .lede {
+    margin: 1.5rem 0 0;
+    max-width: 34rem;
+    font-size: clamp(var(--adlc-text-lg), 1rem + 0.6vw, var(--adlc-text-xl));
+    line-height: 1.45;
+    color: var(--adlc-color-ink-muted);
+    text-wrap: pretty;
+  }
+  .actions {
+    margin-top: 2rem;
+  }
+  .button {
+    display: inline-flex;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.85rem 1.5rem;
+    border-radius: var(--adlc-radius-pill);
+    background: var(--adlc-color-accent);
+    color: var(--adlc-color-on-accent);
+    font-weight: 600;
+    text-decoration: none;
+    transition: transform 150ms var(--adlc-ease-snap), background 150ms var(--adlc-ease-snap);
+  }
+  .button:hover {
+    background: var(--adlc-color-accent-strong);
+    color: var(--adlc-color-on-accent);
+  }
+  :root[data-theme="dark"] .button:hover {
+    background: var(--adlc-color-accent-strong);
+  }
+  .button span {
+    transition: transform 250ms var(--adlc-ease-spring);
+  }
+  .button:hover span {
+    transform: translateX(3px);
+  }
+  .terminal {
+    margin: 0;
+    border-radius: var(--adlc-radius-lg);
+    background: var(--adlc-color-code);
+    border: 1px solid var(--adlc-color-line);
+    overflow: hidden;
+    min-width: 0;
+  }
+  .bar {
+    display: flex;
+    gap: 0.4rem;
+    padding: 0.8rem 1rem;
+    border-bottom: 1px solid var(--adlc-color-line-faint);
+  }
+  .bar i {
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    background: var(--adlc-color-line);
+  }
+  pre {
+    margin: 0;
+    padding: 1.1rem 1.25rem 1.3rem;
+    font-family: var(--adlc-font-mono);
+    font-size: clamp(0.75rem, 0.7rem + 0.25vw, 0.875rem);
+    line-height: 1.85;
+    color: var(--adlc-color-ink);
+    white-space: pre-wrap;
+    background: none;
+    border: 0;
+  }
+  .line {
+    display: block;
+  }
+  .line b {
+    display: inline-block;
+    min-width: 9.5ch;
+    font-weight: 400;
+  }
+  .prompt {
+    color: var(--adlc-color-ink-faint);
+  }
+  .prompt b {
+    min-width: 2ch;
+  }
+  .ok b {
+    color: var(--adlc-color-success);
+  }
+  .no {
+    color: var(--adlc-color-danger);
+  }
+  .hint {
+    color: var(--adlc-color-ink-faint);
+  }
+  .done {
+    color: var(--adlc-color-accent);
+  }
+  .waiting .line {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  .playing .line {
+    animation: adlc-line 260ms var(--adlc-ease-spring) both;
+  }
+  .playing .line:nth-child(1) { animation-delay: 100ms; }
+  .playing .line:nth-child(2) { animation-delay: 600ms; }
+  .playing .line:nth-child(3) { animation-delay: 1000ms; }
+  .playing .line:nth-child(4) { animation-delay: 1500ms; }
+  .playing .line:nth-child(5) { animation-delay: 1750ms; }
+  .playing .line:nth-child(6) { animation-delay: 2250ms; }
+  .playing .line:nth-child(7) { animation-delay: 2900ms; }
+  .playing .line:nth-child(8) { animation-delay: 3400ms; }
+  .playing .line:nth-child(9) { animation-delay: 3950ms; }
+  @keyframes adlc-line {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+</style>

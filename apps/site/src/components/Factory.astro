@@ -1,0 +1,617 @@
+---
+// The factory diagram on the home page. The paths come from src/data/factory.json, which scripts/generate.ts
+// derives from the core's step rules, so each example takes the steps that the core would give it.
+import factory from "../data/factory.json";
+import { MAKERS, type Maker } from "./makers";
+
+type Model = { maker: Maker; name: string };
+type Node = { id: string; title: string; text: string; x: number; y: number; person?: boolean; code?: boolean; model?: Model; steps: string[] };
+
+const W = 124;
+const H = 52;
+const X = [0, 144, 288, 432, 576];
+const TOP = 34;
+const BOTTOM = 170;
+const nodes: Node[] = [
+  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, code: true, model: { maker: "anthropic", name: "Claude Sonnet" }, steps: [] },
+  { id: "plan", title: "Plan", text: "writes the spec", x: X[1], y: TOP, model: { maker: "anthropic", name: "Claude Opus" }, steps: ["plan", "questions", "premortem"] },
+  { id: "approve", title: "🙋 Approve", text: "you sign the plan", x: X[2], y: TOP, person: true, steps: ["plan-approval"] },
+  { id: "tests", title: "Tests first", text: "before any code", x: X[3], y: TOP, model: { maker: "google", name: "Gemini Argon" }, steps: ["test-first", "base-proof"] },
+  { id: "build", title: "Build", text: "until checks pass", x: X[4], y: TOP, model: { maker: "openai", name: "GPT Sol" }, steps: ["minimal", "build", "static-checks"] },
+  { id: "attack", title: "🥊 Attack", text: "agents hunt bugs", x: X[4], y: BOTTOM, model: { maker: "deepseek", name: "DeepSeek Flash" }, steps: ["review", "mutation", "removal-check", "advisory-check"] },
+  { id: "rival", title: "Rival review", text: "a second model", x: X[3], y: BOTTOM, model: { maker: "google", name: "Gemini Argon" }, steps: ["second-opinion"] },
+  { id: "pr", title: "Pull request", text: "CI checks it", x: X[2], y: BOTTOM, steps: ["pull-request"] },
+  { id: "merge", title: "🙋 Merge", text: "you decide", x: X[1], y: BOTTOM, person: true, steps: [] },
+  { id: "learn", title: "Learn", text: "new rules", x: X[0], y: BOTTOM, model: { maker: "anthropic", name: "Claude Opus" }, steps: [] },
+];
+// Every run starts with a request, ends with a person's merge, and teaches the next run.
+const ALWAYS = ["ask", "merge", "learn"];
+
+// The nodes that an example lights, in the order of the loop.
+const examples = factory.examples.map((example) => ({
+  ...example,
+  nodes: nodes.filter((node) => ALWAYS.includes(node.id) || node.steps.some((step) => example.steps.includes(step))).map((node) => node.id),
+}));
+
+const at = (id: string) => nodes.find((node) => node.id === id)!;
+// Edges run straight, with short rounded corners, as in Mentimeter's diagrams.
+const R = 10;
+function route(points: Array<[number, number]>): string {
+  let d = `M${points[0][0]} ${points[0][1]}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const [px, py] = points[i - 1];
+    const [x, y] = points[i];
+    const [nx, ny] = points[i + 1];
+    const r = Math.min(R, Math.hypot(x - px, y - py) / 2, Math.hypot(nx - x, ny - y) / 2);
+    const inX = x - Math.sign(x - px) * r;
+    const inY = y - Math.sign(y - py) * r;
+    const outX = x + Math.sign(nx - x) * r;
+    const outY = y + Math.sign(ny - y) * r;
+    d += `L${inX} ${inY}Q${x} ${y} ${outX} ${outY}`;
+  }
+  const [lx, ly] = points[points.length - 1];
+  return `${d}L${lx} ${ly}`;
+}
+const MIDDLE = (TOP + H + BOTTOM) / 2;
+function edge(from: string, to: string): string {
+  const a = at(from);
+  const b = at(to);
+  const cx = (node: Node) => node.x + W / 2;
+  const cy = (node: Node) => node.y + H / 2;
+  const GAP = 3;
+  // The new rules go into the next run, which starts again at /adlc, straight above Learn.
+  if (from === "learn" && to === "ask") return route([[cx(a), a.y], [cx(b), b.y + H + GAP]]);
+  if (a.y === b.y) {
+    const top = a.y === TOP;
+    if (Math.abs(b.x - a.x) < 150) {
+      return top ? route([[a.x + W, cy(a)], [b.x - GAP, cy(b)]]) : route([[a.x, cy(a)], [b.x + W + GAP, cy(b)]]);
+    }
+    // A shortcut over the skipped steps: out of the top row upward, out of the bottom row downward.
+    const lane = top ? a.y - 18 : a.y + H + 18;
+    const edgeA = top ? a.y : a.y + H;
+    const edgeB = top ? b.y - GAP : b.y + H + GAP;
+    return route([[cx(a), edgeA], [cx(a), lane], [cx(b), lane], [cx(b), edgeB]]);
+  }
+  if (a.x === b.x) return route([[cx(a), a.y + H], [cx(b), b.y - GAP]]);
+  // From the top row down to a step further left in the bottom row.
+  const startX = a.x + 24;
+  return route([[startX, a.y + H], [startX, MIDDLE], [cx(b), MIDDLE], [cx(b), b.y - GAP]]);
+}
+const pairs = (ids: string[]) => ids.slice(0, -1).map((id, index) => `${id}>${ids[index + 1]}`);
+// The way back to /adlc is the next run. It draws last, then its label shows.
+const LATER = ["learn>ask"];
+const edges = [...new Set([...examples.flatMap((example) => pairs(example.nodes)), ...LATER])];
+// The full loop always shows. A shortcut that skips steps shows only when the picked change takes it.
+const LOOP = new Set(pairs(["ask", "plan", "approve", "tests", "build", "attack", "rival", "pr", "merge", "learn", "ask"]));
+const first = examples.findIndex((example) => example.id === "feature");
+const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes: example.nodes, edges: [...pairs(example.nodes), ...LATER], why: example.why, models: "models" in example && example.models === true }]));
+---
+
+<section class="factory not-content" data-factory data-paths={JSON.stringify(paths)} style={`--count: ${examples.length}`}>
+  <div class="stage">
+    <p class="label">Proportional by design</p>
+    <h2>As much process as the change needs. No more.</h2>
+    <p class="sub">A typo goes straight through. Login code waits for a person and a second opinion. You always decide the merge.</p>
+    <div class="chips" role="group" aria-label="Pick a change">
+      {
+        examples.map((example, index) => (
+          <button type="button" data-example={example.id} data-index={index} aria-pressed={index === first ? "true" : "false"}>
+            {/* The emoji is decoration; a screen reader reads only the words. */}
+            <span aria-hidden="true">{example.label.split(" ")[0]}</span> {example.label.split(" ").slice(1).join(" ")}
+          </button>
+        ))
+      }
+    </div>
+    <p class="why" id="factory-why" aria-live="polite">{examples[first].why}</p>
+    <svg class="map" viewBox="-8 -24 716 276" aria-hidden="true">
+      <defs>
+        <marker id="arrow-on" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+          <path d="M0 0L10 5L0 10z" class="head-on"></path>
+        </marker>
+        <marker id="arrow-off" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0 0L10 5L0 10z" class="head-off"></path>
+        </marker>
+        {/* The dashed way back draws in through a solid line in this mask. */}
+        <mask id="later-mask" maskUnits="userSpaceOnUse" x="-8" y="-24" width="716" height="276">
+          <path class="mask-line" d={edge("learn", "ask")} pathLength="1" />
+        </mask>
+      </defs>
+      {
+        edges.map((id) => {
+          const [from, to] = id.split(">");
+          const later = LATER.includes(id);
+          return <path class:list={["edge", { shortcut: !LOOP.has(id), later }]} data-edge={id} d={edge(from, to)} pathLength={later ? undefined : "1"} mask={later ? "url(#later-mask)" : undefined} />;
+        })
+      }
+      <text class="edge-label" x={at("ask").x + W / 2 + 8} y={(TOP + H + BOTTOM) / 2 + 4}>smarter next time</text>
+      {
+        nodes.map((node) => (
+          <g class:list={["node", { person: node.person }]} data-node={node.id}>
+            <rect x={node.x} y={node.y} width={W} height={H} rx="14" />
+            <text x={node.x + 12} y={node.y + 21} class:list={["title", { code: node.code }]}>{node.title}</text>
+            <text x={node.x + 12} y={node.y + 38} class:list={["text", { swap: node.model }]}>{node.text}</text>
+            {node.model && (
+              <g class="model">
+                <svg x={node.x + 12} y={node.y + 29} width="11" height="11" viewBox="0 0 24 24">
+                  {MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}
+                </svg>
+                <text x={node.x + 27} y={node.y + 38} class="text">{node.model.name}</text>
+              </g>
+            )}
+          </g>
+        ))
+      }
+      <g class="stamp" aria-hidden="true">
+        <rect x={at("pr").x + W - 50} y={at("pr").y - 13} width="62" height="22" rx="11" />
+        <text x={at("pr").x + W - 19} y={at("pr").y + 2} text-anchor="middle">✓ signed</text>
+      </g>
+    </svg>
+    <ol class="list" aria-label="The steps of this change">
+      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person }}><b class:list={{ code: node.code }}>{node.title}</b><span class:list={["desc", { swap: node.model }]}>{node.text}</span>{node.model && <span class="desc model"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>{node.model.name}</span>}<i class="skip">, skipped</i></li>)}
+    </ol>
+    <div class="progress" aria-hidden="true"><i></i></div>
+  </div>
+</section>
+
+<script>
+  type Paths = Record<string, { nodes: string[]; edges: string[]; why: string; models: boolean }>;
+  const root = document.querySelector<HTMLElement>("[data-factory]");
+  if (root) {
+    const paths: Paths = JSON.parse(root.dataset.paths!);
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>("[data-example]")];
+    const why = root.querySelector<HTMLElement>(".why")!;
+    const bar = root.querySelector<HTMLElement>(".progress i")!;
+    const motion = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Each arrow starts this many milliseconds after the one before it. Its line takes 520 ms to draw.
+    const STEP = 280;
+    let current = "";
+    let labelRun = 0;
+    const label = root.querySelector<SVGElement>(".edge-label")!;
+
+    const show = (id: string) => {
+      if (id === current) return;
+      current = id;
+      const path = paths[id];
+      buttons.forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.example === id)));
+      root.querySelectorAll<SVGElement | HTMLElement>("[data-node]").forEach((node) => {
+        node.classList.toggle("on", path.nodes.includes(node.dataset.node!));
+      });
+      root.querySelectorAll<SVGPathElement>("[data-edge]").forEach((edge) => {
+        const order = path.edges.indexOf(edge.dataset.edge!);
+        edge.classList.remove("on", "draw", "drawn");
+        label.classList.remove("on");
+        if (order === -1) return;
+        edge.style.animationDelay = `${order * STEP}ms`;
+        edge.classList.add("on");
+        if (edge.classList.contains("later")) {
+          // The dashed way back draws in through its mask, with its tip at the end.
+          const line = root.querySelector<SVGPathElement>(".mask-line")!;
+          line.classList.remove("draw");
+          line.style.animationDelay = edge.style.animationDelay;
+          if (motion) {
+            void line.getBoundingClientRect();
+            line.classList.add("draw");
+            // The label shows when its arrow has drawn in. A later pick of another example cancels this one.
+            const run = ++labelRun;
+            line.addEventListener("animationend", () => run === labelRun && label.classList.add("on"), { once: true });
+          }
+        } else if (motion) {
+          void edge.getBoundingClientRect();
+          edge.classList.add("draw");
+          // The tip appears when its line arrives, so the line does not run toward a waiting tip.
+          edge.addEventListener("animationend", () => edge.classList.add("drawn"), { once: true });
+        }
+      });
+      const stamp = root.querySelector<SVGElement>(".stamp")!;
+      stamp.classList.remove("on");
+      void stamp.getBoundingClientRect();
+      stamp.style.animationDelay = motion ? `${(path.edges.indexOf("pr>merge") + 0.6) * STEP}ms` : "0ms";
+      stamp.classList.add("on");
+      if (!motion) label.classList.add("on");
+      why.textContent = path.why;
+      root.classList.toggle("models", path.models);
+    };
+
+    // On wide screens with motion, the section pins and the page scroll steps through the examples.
+    const wide = matchMedia("(min-width: 56rem)");
+    let pinned = false;
+    let jumping = false;
+    const step = () => {
+      if (!pinned || jumping) return;
+      const rect = root.getBoundingClientRect();
+      const span = root.offsetHeight - innerHeight;
+      const progress = Math.min(1, Math.max(0, -rect.top / Math.max(1, span)));
+      bar.style.transform = `scaleX(${progress})`;
+      const index = Math.min(buttons.length - 1, Math.floor(progress * buttons.length));
+      show(buttons[index].dataset.example!);
+    };
+    addEventListener("scroll", step, { passive: true });
+    addEventListener("resize", step, { passive: true });
+    const pin = () => {
+      pinned = motion && wide.matches;
+      root.classList.toggle("pinned", pinned);
+      step();
+    };
+    wide.addEventListener("change", pin);
+
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => {
+        show(button.dataset.example!);
+        if (!pinned) return;
+        // Jump to the place of this example in the pinned scroll, without showing the examples on the way.
+        jumping = true;
+        const span = root.offsetHeight - innerHeight;
+        const top = root.getBoundingClientRect().top + scrollY + span * ((index + 0.5) / buttons.length);
+        scrollTo({ top, behavior: "smooth" });
+        const done = () => {
+          jumping = false;
+          removeEventListener("scrollend", done);
+        };
+        addEventListener("scrollend", done);
+        setTimeout(done, 1200);
+      });
+    });
+
+    show(buttons.find((button) => button.getAttribute("aria-pressed") === "true")!.dataset.example!);
+    pin();
+  }
+</script>
+
+<style>
+  .factory {
+    margin-block: 2rem 4rem;
+  }
+  .factory.pinned {
+    height: calc(var(--count) * 55vh + 100vh);
+  }
+  .stage {
+    padding: clamp(1.5rem, 3vw, 2.5rem);
+    border-radius: var(--adlc-radius-lg);
+    background: var(--adlc-color-paper-raised);
+  }
+  .pinned .stage {
+    position: sticky;
+    top: calc(var(--sl-nav-height) + 1.5rem);
+  }
+  .label {
+    margin: 0;
+    font-size: var(--adlc-text-sm);
+    font-weight: 600;
+    color: var(--adlc-color-accent);
+  }
+  h2 {
+    margin: 0.5rem 0 0;
+    font-family: var(--adlc-font-display);
+    font-weight: 400;
+    font-size: clamp(var(--adlc-text-xl), 1rem + 1.2vw, var(--adlc-text-3xl));
+    line-height: 1.1;
+    color: var(--adlc-color-ink);
+    text-wrap: balance;
+  }
+  .sub {
+    margin: 0.75rem 0 0;
+    max-width: 44rem;
+    color: var(--adlc-color-ink-muted);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 1.5rem 0 0.5rem;
+  }
+  .chips button {
+    font: 600 var(--adlc-text-sm) / 1 var(--adlc-font-body);
+    padding: 0.8rem 1.05rem;
+    border-radius: var(--adlc-radius-pill);
+    border: 1px solid var(--adlc-color-line);
+    background: var(--adlc-color-paper);
+    color: var(--adlc-color-ink);
+    cursor: pointer;
+    transition: background 150ms var(--adlc-ease-snap), color 150ms var(--adlc-ease-snap);
+  }
+  /* On phones the four examples form an even two-by-two grid. */
+  @media (max-width: 40rem) {
+    .chips {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    .chips button {
+      text-align: start;
+      white-space: nowrap;
+    }
+  }
+  .chips button[aria-pressed="true"] {
+    background: var(--adlc-color-ink);
+    border-color: var(--adlc-color-ink);
+    color: var(--adlc-color-paper);
+  }
+  .chips button:focus-visible {
+    outline: 2px solid var(--adlc-color-accent);
+    outline-offset: 2px;
+  }
+  .map {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin-top: 0.5rem;
+    font-family: var(--adlc-font-body);
+  }
+  .edge {
+    fill: none;
+    stroke: var(--adlc-color-line);
+    stroke-width: 1.5;
+    marker-end: url(#arrow-off);
+    transition: stroke 200ms var(--adlc-ease-snap);
+  }
+  .edge.shortcut:not(.on) {
+    display: none;
+  }
+  .edge.later {
+    stroke-dasharray: 4 5;
+  }
+  .edge.later.on {
+    stroke-width: 2;
+  }
+  .mask-line {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 16;
+    stroke-linecap: square;
+  }
+  .mask-line.draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: adlc-draw 520ms var(--adlc-ease-snap) forwards;
+  }
+  .edge.on {
+    stroke: var(--adlc-color-accent);
+    stroke-width: 2.5;
+    marker-end: url(#arrow-on);
+  }
+  .edge.on.draw:not(.drawn) {
+    marker-end: none;
+  }
+  .edge.on.draw {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: adlc-draw 520ms var(--adlc-ease-snap) forwards;
+  }
+  @keyframes adlc-draw {
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+  .edge-label {
+    font-size: 10px;
+    fill: var(--adlc-color-ink-muted);
+    opacity: 0;
+  }
+  .edge-label.on {
+    opacity: 1;
+    transition: opacity 300ms var(--adlc-ease-snap);
+  }
+  .head-on {
+    fill: var(--adlc-color-accent);
+  }
+  .head-off {
+    fill: var(--adlc-color-line);
+  }
+  .node {
+    opacity: 0.38;
+    transition: opacity 250ms var(--adlc-ease-snap);
+  }
+  .node.on {
+    opacity: 1;
+  }
+  .node rect {
+    fill: var(--adlc-color-paper);
+    stroke: var(--adlc-color-line);
+    stroke-width: 1.5;
+  }
+  .node:not(.on) rect {
+    fill: transparent;
+    stroke: var(--adlc-color-ink-faint);
+    stroke-dasharray: 4 4;
+  }
+  .node.person.on rect {
+    fill: var(--adlc-color-accent-soft);
+    stroke: var(--adlc-color-accent);
+  }
+  .node .title {
+    font-size: 12.5px;
+    font-weight: 600;
+    fill: var(--adlc-color-ink);
+  }
+  .node .title.code {
+    font-family: var(--adlc-font-mono);
+    font-weight: 500;
+    font-size: 12px;
+  }
+  .list li b.code {
+    font-family: var(--adlc-font-mono);
+    font-weight: 500;
+  }
+  /* The model example swaps each description for an example model, with its maker's mark. */
+  .model {
+    display: none;
+    color: var(--adlc-color-ink);
+  }
+  .models .model {
+    display: revert;
+  }
+  .models .swap {
+    display: none;
+  }
+  .list .desc.model {
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .models .list li.on .desc.model {
+    display: inline-flex;
+  }
+  .node .text {
+    font-size: 9.5px;
+    fill: var(--adlc-color-ink-muted);
+  }
+  .stamp {
+    opacity: 0;
+  }
+  .stamp rect {
+    fill: var(--adlc-color-accent);
+  }
+  .stamp text {
+    font-size: 10px;
+    font-weight: 600;
+    fill: var(--adlc-color-on-accent);
+  }
+  .stamp.on {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: adlc-stamp 300ms var(--adlc-ease-spring) both;
+  }
+  @keyframes adlc-stamp {
+    from {
+      opacity: 0;
+      transform: scale(1.4);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  .list {
+    display: none;
+    position: relative;
+    margin: 1.25rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .list::before {
+    content: "";
+    position: absolute;
+    inset: 0.9rem auto 0.9rem 0.45rem;
+    width: 2px;
+    background: var(--adlc-color-line);
+  }
+  .list li {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 0.4rem;
+    align-items: baseline;
+    margin: 0;
+    padding: 0.3rem 0 0.3rem 1.6rem;
+    color: var(--adlc-color-ink-faint);
+    transition: color 200ms var(--adlc-ease-snap);
+  }
+  .list li::before {
+    content: "";
+    position: absolute;
+    left: 0.15rem;
+    top: 0.75rem;
+    width: 0.65rem;
+    height: 0.65rem;
+    border-radius: 50%;
+    background: var(--adlc-color-paper-raised);
+    border: 2px solid var(--adlc-color-line);
+    transition: background 200ms var(--adlc-ease-snap), border-color 200ms var(--adlc-ease-snap);
+  }
+  .list li b {
+    font-weight: 600;
+  }
+  /* A skipped step reads as struck out. */
+  .list li:not(.on) b {
+    text-decoration: line-through;
+    text-decoration-thickness: 1.5px;
+    color: var(--adlc-color-ink-faint);
+    opacity: 0.7;
+  }
+  /* Screen readers still hear that a struck-out step is skipped. */
+  .list li .skip {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .list li.on .skip {
+    display: none;
+  }
+  /* One line per step on phones: the name, then a dot, then what happens. */
+  .list li .desc {
+    font-size: var(--adlc-text-sm);
+  }
+  .list li .desc::before {
+    content: "· ";
+    color: var(--adlc-color-ink-faint);
+  }
+  .list li:not(.on) .desc {
+    display: none;
+  }
+  .list li.on {
+    color: var(--adlc-color-ink-muted);
+  }
+  .list li.on b {
+    color: var(--adlc-color-ink);
+  }
+  .list li.on::before {
+    background: var(--adlc-color-accent);
+    border-color: var(--adlc-color-accent);
+  }
+  .list li.person.on::before {
+    background: var(--adlc-color-paper);
+    border-color: var(--adlc-color-accent);
+    box-shadow: 0 0 0 3px var(--adlc-color-accent-soft);
+  }
+  .why {
+    margin: 0.75rem 0 0;
+    min-height: 3em;
+    color: var(--adlc-color-ink-muted);
+  }
+  .progress {
+    display: none;
+    height: 3px;
+    margin-top: 1rem;
+    border-radius: 3px;
+    background: var(--adlc-color-line-faint);
+    overflow: hidden;
+  }
+  .pinned .progress {
+    display: block;
+  }
+  .progress i {
+    display: block;
+    height: 100%;
+    background: var(--adlc-color-accent);
+    transform: scaleX(0);
+    transform-origin: left;
+  }
+  /* On wide screens the list is for screen readers only; on phones it replaces the diagram. */
+  @media (min-width: 40.0625rem) {
+    .list {
+      display: block;
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+  @media (max-width: 40rem) {
+    .map {
+      display: none;
+    }
+    .list {
+      display: block;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .edge.on.draw,
+    .stamp.on {
+      animation: none;
+      opacity: 1;
+    }
+  }
+</style>

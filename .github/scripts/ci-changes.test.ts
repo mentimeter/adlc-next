@@ -24,11 +24,11 @@ test("a Rust pull request skips the site build", () => {
 test("a change to lint rule data, a schema or the workspace builds the site", () => {
   for (const file of [
     "crates/adlc-lint/rules/common.json", "packs/rust/lint.json", "crates/adlc-packs/schema/adlc.pack-1.schema.json",
-    "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml",
+    "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "crates/adlc-signals/src/steps.rs",
   ]) {
     assert.equal(pr([file]).site, true, file);
   }
-  for (const file of ["packs/rust/pack.json", "crates/adlc-lint/src/lib.rs", "crates/adlc-lint/README.md"]) {
+  for (const file of ["packs/rust/pack.json", "crates/adlc-lint/src/lib.rs", "crates/adlc-lint/README.md", "crates/adlc-signals/src/lib.rs"]) {
     assert.equal(pr([file]).site, false, file);
   }
 });
