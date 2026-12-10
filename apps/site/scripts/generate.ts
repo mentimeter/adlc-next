@@ -1,6 +1,7 @@
 // Writes the generated pages of the site from the repository, before `astro build` runs.
 // Every page under src/content/docs comes from here, except the home page. The pages are not kept in git.
 //
+// When released:
 // - docs/*.md and docs/decisions/*.md become guide and decision pages.
 // - Each lint rule in crates/adlc-lint/rules/*.json and packs/*/lint.json becomes one page.
 // - Each JSON schema in crates/*/schema/*.schema.json becomes one page.
@@ -10,6 +11,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
 import { renderMermaidSync } from "beautiful-mermaid";
+import { RELEASED } from "../src/release.ts";
 
 export const REPOSITORY = "https://github.com/mentimeter/adlc-next";
 export const SITE = "https://adlc.mentimeter.app";
@@ -628,15 +630,22 @@ if (import.meta.main) {
     const site = join(import.meta.dirname, "..");
     const root = join(site, "..", "..");
     const out = join(site, "src", "content", "docs");
-    const pages = buildPages(root);
+    const pages = RELEASED ? buildPages(root) : [];
     writePages(out, pages);
     const data = join(site, "src", "data");
     mkdirSync(data, { recursive: true });
     const rules = readStepRules(readFileSync(join(root, STEPS_FILE), "utf8"));
     writeFileSync(join(data, "factory.json"), JSON.stringify(factoryData(rules), null, 2) + "\n");
-    writeFileSync(join(site, "public", "llms.txt"), llmsText(pages, SITE));
-    writeFileSync(join(site, "public", "llms-full.txt"), llmsFullText(root));
-    console.log(`Wrote ${pages.length} pages to ${relative(process.cwd(), out) || "."}, the factory data and llms.txt.`);
+    const llms = join(site, "public", "llms.txt");
+    const llmsFull = join(site, "public", "llms-full.txt");
+    if (RELEASED) {
+      writeFileSync(llms, llmsText(pages, SITE));
+      writeFileSync(llmsFull, llmsFullText(root));
+    } else {
+      rmSync(llms, { force: true });
+      rmSync(llmsFull, { force: true });
+    }
+    console.log(`Wrote ${pages.length} pages to ${relative(process.cwd(), out) || "."} and the factory data${RELEASED ? " and llms files" : ""}.`);
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Could not generate the site pages. Run node scripts/generate.ts in apps/site.");
     process.exitCode = 1;

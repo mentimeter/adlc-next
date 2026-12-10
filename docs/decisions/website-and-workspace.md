@@ -10,10 +10,12 @@ JavaScript package, and CI ran every job for every change, even a change to one 
 
 - The website is a static site made with [Astro](https://astro.build) and the
   [Starlight](https://starlight.astro.build) docs theme. It lives in [`apps/site`](../../apps/site/README.md).
-- [generate.ts](../../apps/site/scripts/generate.ts) writes the pages from the repository before each build: one page
+- Until release, the build publishes only the home page. The [site README](../../apps/site/README.md#where-the-pages-come-from)
+  explains how to enable the other pages.
+- For a full-site build, [generate.ts](../../apps/site/scripts/generate.ts) writes pages from the repository: one page
   per lint rule from its data, the contract, the guides in `docs/`, the decisions in `docs/decisions/`, the pack
   schemas and the Markdown posts in `apps/site/posts/`. Git keeps only the home page.
-- A new lint rule, document, schema or post gets its page with no change to the site.
+- In a full-site build, a new lint rule, document, schema or post gets its page with no change to the site.
   [check-links.ts](../../apps/site/scripts/check-links.ts) checks every internal link and anchor of the built site.
 - The look is a slim subset of Mentimeter's design language, as design tokens in CSS variables over Starlight:
   colors, fonts, type scale, spacing, radius and motion. [tokens.css](../../apps/site/src/styles/tokens.css) holds
@@ -39,7 +41,7 @@ JavaScript package, and CI ran every job for every change, even a change to one 
 ## Consequences
 
 - The site cannot drift from the code, because the code is its source.
-- A person who changes a document sees its page in the next preview, with no site edit.
+- When the full site is enabled, a person who changes a document sees its page in the next preview, with no site edit.
 - A docs-only change does not wait for the Rust suite.
 - The site build needs build-time packages under four licences beyond the usual ones: MPL-2.0 (`lightningcss`, which
   Vite needs), CC0-1.0 (`mdn-data`), OFL-1.1 (the fonts) and EPL-2.0 (`elkjs`, which lays out the diagrams). None of

@@ -4,16 +4,16 @@ import starlight from "@astrojs/starlight";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { RELEASED } from "./src/release.ts";
 
 const SITE = "https://adlc.mentimeter.app";
 // Search engines stay out until the launch. Set this to true to let them index the site: the build then drops the
 // noindex tag and writes a robots.txt that allows every page and names the sitemap.
 const SEARCH_ENGINES = false;
 
-// Agents may always read the llms files, so the prompt on the home page works before the launch too.
 const ROBOTS = SEARCH_ENGINES
   ? `User-agent: *\nAllow: /\n\nSitemap: ${SITE}/sitemap-index.xml\n`
-  : "User-agent: *\nAllow: /llms.txt\nAllow: /llms-full.txt\nDisallow: /\n";
+  : `User-agent: *\n${RELEASED ? "Allow: /llms.txt\nAllow: /llms-full.txt\n" : ""}Disallow: /\n`;
 const DESCRIPTION = "Code is cheap. Trust is not. ADLC checks every step your agents take, and signs what it can prove.";
 
 // After the build, every link that leaves the site gets rel="noopener noreferrer", and every box that can scroll
@@ -51,7 +51,7 @@ const externalLinks = {
   },
 };
 
-// A static site. scripts/generate.ts writes every page except the home page before the build.
+// A static site. When released, scripts/generate.ts writes every page except the home page before the build.
 export default defineConfig({
   site: SITE,
   output: "static",
@@ -65,6 +65,8 @@ export default defineConfig({
       description: DESCRIPTION,
       logo: { light: "./src/assets/logo-light.svg", dark: "./src/assets/logo-dark.svg", alt: "" },
       favicon: "/favicon.svg",
+      pagefind: RELEASED,
+      disable404Route: !RELEASED,
       // No GitHub link until the release.
       head: [
         ...(SEARCH_ENGINES ? [] : [{ tag: "meta", attrs: { name: "robots", content: "noindex, nofollow" } }]),
@@ -77,7 +79,7 @@ export default defineConfig({
         { tag: "meta", attrs: { name: "theme-color", content: "#ffffff", media: "(prefers-color-scheme: light)" } },
         { tag: "meta", attrs: { name: "theme-color", content: "#181310", media: "(prefers-color-scheme: dark)" } },
         { tag: "link", attrs: { rel: "preconnect", href: "https://static.mentimeter.com", crossorigin: "" } },
-        { tag: "link", attrs: { rel: "alternate", type: "text/plain", href: "/llms.txt", title: "ADLC for agents" } },
+        ...(RELEASED ? [{ tag: "link", attrs: { rel: "alternate", type: "text/plain", href: "/llms.txt", title: "ADLC for agents" } }] : []),
       ],
       components: {
         Hero: "./src/components/Hero.astro",
@@ -92,7 +94,7 @@ export default defineConfig({
         "./src/styles/tokens.css",
         "./src/styles/theme.css",
       ],
-      sidebar: [
+      sidebar: RELEASED ? [
         { label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
         { label: "Contract", link: "/contract/" },
         {
@@ -103,7 +105,7 @@ export default defineConfig({
             { label: "Decisions", collapsed: true, items: [{ autogenerate: { directory: "decisions" } }] },
           ],
         },
-      ],
+      ] : [],
     }),
   ],
 });
