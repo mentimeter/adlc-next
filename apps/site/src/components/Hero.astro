@@ -9,7 +9,7 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
 
 // One run as the terminal shows it. Each line is [tone, step, text].
 const run: Array<[string, string, string]> = [
-  ["prompt", "$", "/adlc make export work offline"],
+  ["prompt", "", "/adlc make export work offline"],
   ["ok", "✓ plan", "spec written, 2 questions"],
   ["ok", "✓ tests", "3 written, failing as expected"],
   ["no", "✗ build", "agent says done"],
@@ -175,7 +175,7 @@ const run: Array<[string, string, string]> = [
     color: var(--adlc-color-ink-faint);
   }
   .prompt b {
-    min-width: 2ch;
+    min-width: 0;
   }
   .ok b {
     color: var(--adlc-color-success);
