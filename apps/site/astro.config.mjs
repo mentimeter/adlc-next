@@ -84,6 +84,7 @@ export default defineConfig({
         SocialIcons: "./src/components/SocialIcons.astro",
         Footer: "./src/components/Footer.astro",
         Search: "./src/components/Search.astro",
+        ThemeSelect: "./src/components/ThemeSelect.astro",
       },
       customCss: [
         "@fontsource-variable/inter",
