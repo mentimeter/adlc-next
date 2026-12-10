@@ -11,7 +11,7 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
 const run: Array<[string, string, string]> = [
   ["prompt", "$", "/adlc make export work offline"],
   ["ok", "✓ plan", "spec written, 2 questions"],
-  ["ok", "✓ tests", "3 written before the code"],
+  ["ok", "✓ tests", "3 written, failing as expected"],
   ["no", "✗ build", "agent says done"],
   ["no", "", "core ran the tests: 2 fail"],
   ["hint", "", "→ fix the code, then call done"],
