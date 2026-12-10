@@ -97,7 +97,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
         examples.map((example, index) => (
           <button type="button" data-example={example.id} data-index={index} aria-pressed={index === first ? "true" : "false"}>
             {/* The emoji is decoration; a screen reader reads only the words. */}
-            <span aria-hidden="true">{example.label.split(" ")[0]}</span>{" "}{example.label.split(" ").slice(1).join(" ")}
+            <span aria-hidden="true">{example.label.split(" ")[0]}</span>{" "}<span class="chip-label">{example.label.split(" ").slice(1).join(" ")}</span>
           </button>
         ))
       }
@@ -309,7 +309,7 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     cursor: pointer;
     transition: background 150ms var(--adlc-ease-snap), color 150ms var(--adlc-ease-snap);
   }
-  .chips button span {
+  .chips button span[aria-hidden="true"] {
     margin-inline-end: 0.25em;
   }
   /* On phones the examples form an even two-column grid. */
@@ -317,14 +317,17 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     .chips {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: 1fr;
     }
     .chips button {
+      display: flex;
+      align-items: center;
       padding-inline: 0.65rem;
       text-align: start;
       line-height: 1.25;
     }
-    .chips button[data-example="payments"] {
-      grid-column: 1 / -1;
+    .chips .chip-label {
+      min-width: 0;
     }
   }
   .chips button[aria-pressed="true"] {
