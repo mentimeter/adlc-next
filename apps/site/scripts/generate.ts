@@ -492,7 +492,7 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
 // The example changes on the home page, each with the signals that the core would find.
 export const FACTORY_EXAMPLES = [
   { id: "typo", label: "✏️ Fix a typo", signals: [], why: "No risk found. The agent just makes it, and the core still checks it." },
-  { id: "feature", label: "✨ Add a feature", signals: ["behavior-change"], why: "Behavior changes. Tests fail first, planted bugs test the tests, reviewers attack." },
+  { id: "feature", label: "✨ Add a product feature", signals: ["behavior-change"], why: "Behavior changes. Tests fail first, planted bugs test the tests, reviewers attack." },
   { id: "payments", label: "💳 Replace payments API", signals: ["behavior-change", "sensitive-code"], why: "Payments code marked sensitive. You approve the plan, and a second model reviews." },
   { id: "ci", label: "⚙️ Change CI", signals: ["trust-root-change"], why: "It changes the factory. You approve the plan, and a second model reviews." },
   // Not a kind of change: the fullest path, with an example model on each step.
