@@ -35,11 +35,11 @@ async function exercise(t, mode, args) {
   });
   // Shorten the 10 s request limit and the 60 s stall only after the fake core has answered once. A loaded
   // runner can take longer than a short limit to start the fake core, and the first limit would then fire
-  // before the core exits or replies. The 60 s first-answer wait is shortened only for a silent core, which
-  // never answers. Other timers keep their length.
-  const nativeSetTimeout = globalThis.setTimeout, silent = mode.startsWith("silent");
+  // before the core exits or replies. The first-answer wait keeps its length for the same reason. Other timers
+  // keep their length.
+  const nativeSetTimeout = globalThis.setTimeout;
   t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) =>
-    nativeSetTimeout(fn, (ms === 10000 && answered) || (ms === 60000 && (answered || silent)) ? 50 : ms, ...rest));
+    nativeSetTimeout(fn, (ms === 10000 && answered) || (ms === 60000 && answered) ? 50 : ms, ...rest));
   syncBuiltinESMExports();
   const fake = fakeContext(dir);
   let cleanup;
