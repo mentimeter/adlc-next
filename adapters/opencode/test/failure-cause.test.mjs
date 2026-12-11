@@ -35,11 +35,11 @@ async function exercise(t, mode, args) {
   });
   // Shorten the 10 s request limit and the 60 s stall only after the fake core has answered once. A loaded
   // runner can take longer than a short limit to start the fake core, and the first limit would then fire
-  // before the core exits or replies. The 60 s first-answer wait is shortened only for a silent core, which
-  // never answers. Other timers keep their length.
-  const nativeSetTimeout = globalThis.setTimeout, silent = mode.startsWith("silent");
-  t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) =>
-    nativeSetTimeout(fn, (ms === 10000 && answered) || (ms === 60000 && (answered || silent)) ? 50 : ms, ...rest));
+  // before the core exits or replies. A silent mode skips one op only, so its core still answers the first
+  // request (the tool-before hook) and the 60 s wait ends on that answer. Other timers keep their length.
+  const nativeSetTimeout = globalThis.setTimeout;
+  const timers = t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) =>
+    nativeSetTimeout(fn, (ms === 10000 || ms === 60000) && answered ? 50 : ms, ...rest));
   syncBuiltinESMExports();
   const fake = fakeContext(dir);
   let cleanup;
@@ -50,6 +50,9 @@ async function exercise(t, mode, args) {
     fake.stop();
     await cleanup?.();
     await Promise.all(closed);
+    // Restore both mocks. A test that calls exercise twice would otherwise stack the second timer shim on the first,
+    // whose flag is already set, and shorten the second core's first-answer wait.
+    timers.mock.restore();
     mock.mock.restore();
     syncBuiltinESMExports();
     await rm(dir, { recursive: true, force: true });
