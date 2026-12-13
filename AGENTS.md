@@ -22,9 +22,8 @@ Everyone can read every file, commit message, issue and pull request, and the wh
   - The type is `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `build` or `chore`.
   - The scope is the main area, without the `adlc-` prefix. Leave out the scope only when no single area fits.
   - Write the summary in lowercase and in the imperative mood. Do not end it with a period.
-- **Protected areas** need the owner's approval: tests and rule vectors, CI workflows, certificate and gate code, release
-  configuration, and `docs/contract.md`. Never weaken a test, a check or a vector to make a build pass. If a check is
-  wrong, say so in the pull request and leave it failing.
+- Never weaken a test, a check or a vector to make a build pass. If a check is wrong, say so in the pull request and
+  leave it failing.
 - A change to the contract comes with the matching vector or behaviour test, in the same pull request.
 - Tests check behaviour, never the words of a doc or the name of another test. A new case is a vector line or a table
   row, not a new `#[test]`. See [writing tests](CONTRIBUTING.md#writing-tests).
