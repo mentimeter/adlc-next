@@ -12941,8 +12941,8 @@ guard reads its path-like values as write targets and judges them by the normal 
   guard cannot read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules
   first. Then a step with frozen files or a narrow `mayWrite` denies the call. A broad step scans its command (see
   "Broad steps: tools the guard cannot read").
-- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
-  The guard proves that its `code` runs nothing else, in every step.
+- An OpenCode read-only session call, metadata call or catalog lookup ("Session discovery in planning steps") is the
+  one exception. The guard proves that its `code` runs nothing else, in every step.
 - An unmapped tool writes nothing only when its arguments hold no path-like value and no command. A narrow step still
   denies it when it is on none of the guard's lists (see "Unlisted tools in narrow steps").
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
@@ -13144,6 +13144,15 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Quoted or escaped `builtin` and `time` still wrap commands. Quoted shell keywords such as `if` do not.
 - **Code text:**
   - The check reads text run by `eval`, a shell's `-c`, here-strings and inline interpreters.
+  - It reads OpenCode Code Mode code, the `code` of `execute`, with the shell reading. That code is JavaScript, and
+    JavaScript reuses shell syntax: `i=>({a})` reads as a process substitution. So a hidden-code finding in Code Mode
+    code denies only when the code also holds reserved text. All other findings deny as for a shell command.
+    Reserved text, in any letter case, is:
+    - a reserved marker of this check;
+    - `adlc-next` or `__complete`;
+    - the word `approve` alone, so `approved` and `approver` do not count;
+    - a git key in key form: `sshcommand`, `defaultkeycommand`, `credential.`, `gpg.`, `alias.`, `include.` or
+      `includeif.`. So the JavaScript method `includes` does not count.
   - It parses shells and cmd. For other interpreters, it looks for reserved text markers. This includes changes of
     case and simple string joins.
   - It denies PowerShell encoded code.
@@ -14598,7 +14607,8 @@ command. Planning and review steps are narrow.
   tools and says to call done, or to ask the owner to add the tool to the lists.
 - A broad step without frozen files keeps the rule of "How `tool-before` reads a call": a call with no path and no
   command is allowed.
-- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is not unlisted.
+- An OpenCode read-only session call, metadata call or catalog lookup ("Session discovery in planning steps") is not
+  unlisted.
 
 A harness-state tool keeps only the harness's own state, such as its task list or plan mode, and writes no file. The
 guard knows these tools from an exact list for each harness, `HARNESS_STATE_TOOLS` in
@@ -14653,24 +14663,45 @@ The Code Mode form is `execute` with only a `code` string. After trimming, the c
 1. an optional `return`;
 2. an optional `await`;
 3. `tools.openchamber(` or `tools["openchamber"](`;
-4. one strict JSON object;
+4. one **data literal**: a JavaScript object that holds only data;
 5. `)`;
 6. an optional `;`.
 
 - Nothing else may follow: no comment, no second statement, no second argument.
-- No object in the JSON may repeat a key, at any depth.
-- The JSON object must pass the same check as the direct form.
+- The data literal holds only objects, arrays, strings, JSON numbers, `true`, `false` and `null`.
+  - A key is a string or a plain ASCII name, such as `action` or `$id`.
+  - A string uses `"` or `'`, with the JSON escapes and `\'`.
+  - A trailing comma is allowed.
+  - A name as a value, a spread, a computed key, a template string, a comment or any other expression is not data.
+- No object may repeat a key, at any depth, and no key may be `__proto__`. JavaScript keeps the last value of a
+  repeated key, and `__proto__` sets the prototype instead of a key.
+- The object must pass the same check as the direct form.
 
 The read-only actions are `session.list`, `session.status`, `session.messages`, `projects.list` and `file.open`.
 `file.open` opens a file in the client's editor. It changes no file and answers no prompt.
 
+A **metadata call** changes only what OpenChamber shows for this session. It writes no file, renames no branch and
+starts no session. These steps allow it, and every other step proves it as a read, as the read-only actions. The
+`parameters` object must hold exactly one of these forms:
+
+| Action | Parameters |
+|---|---|
+| `work.name` | only a `title` string |
+| `session.link` | only a `link` object with the strings `url`, `title`, `kind` and an optional `identifier`. `kind` is `change` or `issue` |
+| `session.unlink` | only a `url` string, or only an `identifier` string |
+
+- Any other parameter makes it an other action. A `branch` renames a git branch, and a `sessionId` names another
+  session.
+
 To discover the tool's signature, Code Mode also allows one literal `search({"namespace":"openchamber"})` call. It may
-have an optional `return`, `await` and `;`. Its JSON object must have exactly that one field, without repeated keys.
+have an optional `return`, `await` and `;`. Its data literal must have exactly that one field.
 
 - Neither call may be combined with another statement.
 - Both calls still pass the signing scan of their text.
 - Generic `execute` code stays denied. It can call `fetch` against the harness server and answer the approval prompt.
   It can also run work that no tool hook sees.
+- In a step with a narrow `mayWrite` or frozen files, the refusal of other `execute` or `openchamber` calls names the
+  literal forms that pass, with examples for `work.name` and `session.link`.
 
 Any other action in either form is denied with its own reason. Examples are `session.create`, `session.send` and
 `pr.watch`.
@@ -14972,6 +15003,14 @@ command key is a name in `COMMAND_KEYS` (see "How `tool-before` reads a call").
 - The next action is "Run the command with the shell tool, so the core can read it. Name only paths inside the
   worktree, and none in `.git`."
 - A tool call with no command key keeps the broad-step allow. Its path-like values still pass the normal rules.
+- OpenCode Code Mode code, the `code` of `execute`, has no file system. A path reaches a tool only as a string. So
+  the scan reads the text of each string literal in the code, as its own command: the contents of `'…'` and `"…"`,
+  and each static part of a template literal. Names, object keys, comments and regular expressions are not read.
+  - So `{y: 1}` is not the drive path `y:`, and `/a|b/` is not the path `/a`.
+  - Code with no string literal passes.
+  - When the code does not lex, the scan reads the whole text. An example is an unterminated string. Another is a
+    regular expression right after `)`, which the reader takes for a division.
+  - The signing check still reads the whole code.
 
 The guard does not know the language of the command, so it fails closed. It reads the text twice more: as written, and
 with the PowerShell `` ` `` and cmd `^` escapes removed. It denies the call when the text:
@@ -15002,7 +15041,8 @@ These are known limits of the scan:
 - Without a PowerShell or cmd tool name, a rooted path with one segment, such as `\x`, stays allowed. In other
   languages `\n` and similar escapes look the same.
 - The shell scan reads code as shell words. So ordinary code can be denied, such as `lambda x: x`, `open('/dev/null',
-  'w')` or `print('~')`. The shell tool gets the same answer for the same text.
+  'w')` or `print('~')`. The shell tool gets the same answer for the same text. Code Mode code is read by its string
+  literals instead, as above.
 
 The `tool-before.broad-unmapped-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl)
 and the `claude-code-tools.powershell-broad-*` vectors in

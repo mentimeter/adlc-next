@@ -98,6 +98,9 @@ impl Decision {
     }
 }
 
+/// The next action for Code Mode code in a step with a narrow write list or frozen files.
+const SESSION_CALL_NEXT: &str = "Use read, grep, glob or the file tools for this step's work. For a session call, send it alone as the whole execute code, with data only: no names, spreads or other statements. To name this task: `return await tools.openchamber({action: \"work.name\", parameters: {title: \"Login fix\"}})`. To link a pull request or issue: `return await tools.openchamber({action: \"session.link\", parameters: {link: {url: \"https://…\", title: \"…\", kind: \"change\"}}})`. Read-only session actions such as `session.list` and `return search({namespace: \"openchamber\"})` pass in the same form. Do not pass `branch` or `sessionId`.";
+
 const PLANNING_PACKET_NEXT: &str =
     "Follow the current step packet. If you do not have it, ask the run's holder for it.";
 
@@ -124,7 +127,7 @@ fn planning_tools_next(harness: &str) -> String {
         return next;
     }
     format!(
-        "{PLANNING_PACKET_NEXT} When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`."
+        "{PLANNING_PACKET_NEXT} When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`. To name this task, send `return await tools.openchamber({{action: \"work.name\", parameters: {{title: \"Login fix\"}}}})` the same way; `session.link` with only its `link` passes too."
     )
 }
 
@@ -935,15 +938,21 @@ fn decide_line_by_rules(
                 );
             }
         };
+        let code_mode = ctx.harness == "opencode" && tool.eq_ignore_ascii_case("execute");
         for command in commands {
-            if let Some(denial) = shell::signing_denial(&command) {
+            let denial = if code_mode {
+                shell::code_mode_signing_denial(&command)
+            } else {
+                shell::signing_denial(&command)
+            };
+            if let Some(denial) = denial {
                 return signing_denial(denial, &ctx.harness);
             }
         }
         if planning_session == Some(crate::session_tools::SessionCall::Other) {
             return deny(
                 format!(
-                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages, projects.list and file.open. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
+                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages, projects.list and file.open, and the metadata actions work.name with only a title and session.link or session.unlink with only their link. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
                     ctx.step
                 ),
                 format!(
@@ -1080,14 +1089,15 @@ fn decide_line_by_rules(
         pull_request,
         Some(std::path::Path::new(&ctx.root)),
     );
-    // A literal read-only session call or catalog lookup is proven to run nothing else
-    // ("Session discovery in planning steps"). Its code keeps the path reading only.
+    // A literal read-only session call, catalog lookup or metadata call is proven to run nothing
+    // else ("Session discovery in planning steps"). Its code keeps the path reading only.
     let proven_session_call = ctx.harness == "opencode"
         && matches!(
             crate::session_tools::session_call(tool, args),
             Some(
                 crate::session_tools::SessionCall::ReadOnly
                     | crate::session_tools::SessionCall::Discovery
+                    | crate::session_tools::SessionCall::Metadata
             )
         );
     if matches!(access, Access::Unknown { .. }) && proven_session_call {
@@ -2514,10 +2524,25 @@ fn decide_unknown(
         // guard cannot read the command's language (contract section 8, "Broad steps:
         // tools the guard cannot read"). A tool with no command key stays allowed.
         if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
-            let texts = match crate::tools::exec_texts(args) {
+            let mut texts = match crate::tools::exec_texts(args) {
                 Ok(texts) => texts,
                 Err(read) => return deny(read, BROAD_TOOL_NEXT.into()),
             };
+            // Code Mode code reaches a path only through a string, so the scan reads the
+            // string literals. Code that does not lex keeps the whole-text scan.
+            if ctx.harness == "opencode"
+                && tool.eq_ignore_ascii_case("execute")
+                && let Some(strings) = texts
+                    .iter()
+                    .map(|text| crate::code_mode::string_literals(text))
+                    .collect::<Option<Vec<_>>>()
+            {
+                texts = strings
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.trim().is_empty())
+                    .collect();
+            }
             if texts.is_empty() {
                 return Decision::Allow;
             }
@@ -2654,6 +2679,19 @@ fn decide_unknown(
                 ctx.step
             ),
             SCOPED_COMMIT_NEXT.into(),
+        );
+    }
+    // Code Mode code can run any tool, so a narrow step proves only the literal session calls
+    // (contract section 8, "Session discovery in planning steps"). The next action names them.
+    if ctx.harness == "opencode"
+        && (tool.eq_ignore_ascii_case("execute") || tool.eq_ignore_ascii_case("openchamber"))
+    {
+        return deny(
+            format!(
+                "Cannot find what this {what} writes ({why}), and step `{}` {limit}. Code Mode code can run any tool, so this step allows only one literal session call.",
+                ctx.step
+            ),
+            SESSION_CALL_NEXT.into(),
         );
     }
     // The guard does not read inline interpreter code for its writes (contract section 8,
