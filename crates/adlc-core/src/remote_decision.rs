@@ -881,7 +881,7 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     let approve = format!("adlc-next approve --remote {branch} --run {run}");
     let stop = format!("adlc-next stop --remote --run {run}");
     let mut text = format!(
-        "If the owner cannot approve at this machine, they approve on the core's page in a chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in approveElsewhere.confirm.approve, or confirm.stop to stop the run. Otherwise give them this command word for word, for their own clone: `{approve}`. To stop the run instead: `{stop}`. Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). After the owner signs, call next."
+        "If the owner cannot approve at this machine, they approve on the core's page in an OpenCode chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in approveElsewhere.confirm.approve, or confirm.stop to stop the run. Otherwise give them this command word for word, for their own clone: `{approve}`. To stop the run instead: `{stop}`. Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). After the owner signs, call next."
     );
     if let Err(error) = &pushed {
         text.push_str(&format!(
@@ -940,7 +940,7 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     }
     let run = &st.run;
     let mut text = String::from(
-        "If the owner cannot answer at this machine, they answer on the core's page in a chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in confirm for their answer. Otherwise give them the command for their answer word for word, for their own clone:",
+        "If the owner cannot answer at this machine, they answer on the core's page in an OpenCode chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in confirm for their answer. Otherwise give them the command for their answer word for word, for their own clone:",
     );
     let questions: Vec<Value> = shown
         .iter()
@@ -983,7 +983,7 @@ pub(crate) fn update_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     let run = &st.run;
     let command = format!("adlc-next update --remote --run {run} --target {target} <tag>");
     let text = format!(
-        "To install another adlc-next on this machine, run adlc-next update with a release tag such as v1.2.3, or a branch such as main, in the shell yourself: it needs no terminal and no owner step. Only when the owner wants to sign the install from their own machine, they sign it on the core's page in a chat on their own clone: that chat calls confirm with kind remote-decision and the params in updateElsewhere.confirm, with params.tag set to the release tag. Otherwise give them this command for their own clone of this repository, with the release tag in place of <tag>: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). The core installs the release at its first next, done or status call for this run while the run waits for the owner, is stopped or is finished, within one hour of the signature. Only releases install through a signed decision."
+        "To install another adlc-next on this machine, run adlc-next update with a release tag such as v1.2.3, or a branch such as main, in the shell yourself: it needs no terminal and no owner step. Only when the owner wants to sign the install from their own machine, they sign it on the core's page in an OpenCode chat on their own clone: that chat calls confirm with kind remote-decision and the params in updateElsewhere.confirm, with params.tag set to the release tag. Otherwise give them this command for their own clone of this repository, with the release tag in place of <tag>: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). The core installs the release at its first next, done or status call for this run while the run waits for the owner, is stopped or is finished, within one hour of the signature. Only releases install through a signed decision."
     );
     let confirm = page(json!({"action": "update-core", "run": run, "target": target}));
     Some(json!({"command": command, "target": target, "confirm": confirm, "text": text}))
@@ -1323,6 +1323,8 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
             "Pass --key <path to your SSH key>, whose public key is in humanGates.grantKeys on the default branch.",
         )
     })?;
+    // ssh-keygen signs with the resolved file, so its public half comes from there too.
+    let key = std::fs::canonicalize(&key).unwrap_or(key);
     let evidence = |error: adlc_evidence::Error| usage(error.message, error.next);
     // An approval needs origin's default branch for the plan's history. A stop or an
     // archive reads it only to check the key, and goes on without it.
@@ -1774,7 +1776,26 @@ pub(crate) fn sign(prepared: Prepared) -> Result<Value, Refusal> {
     })?;
     decision.nonce = random[..16].iter().map(|b| format!("{b:02x}")).collect();
     let bytes = decision.to_bytes();
+    // The file must be one that the run accepts, and the signature must be by the key whose public
+    // half the owner saw, before anything is published.
+    remote::Decision::parse(&bytes).map_err(|reason| {
+        usage(
+            reason,
+            "Nothing was signed. Check the values of the decision, then sign again.",
+        )
+    })?;
     let signature = adlc_evidence::sign_remote_decision(top, &key, &bytes).map_err(evidence)?;
+    if let Some(public) = public_key(&key) {
+        adlc_evidence::verify_remote_signature(top, &[public], &bytes, &signature).map_err(|_| {
+            usage(
+                format!(
+                    "The signature is not by the public key beside {}, so nothing was published.",
+                    key.display()
+                ),
+                "Make the key file and its .pub file one key pair, then sign again.",
+            )
+        })?;
+    }
     let id = remote::id(&bytes);
     let stamp: String = decision
         .issued

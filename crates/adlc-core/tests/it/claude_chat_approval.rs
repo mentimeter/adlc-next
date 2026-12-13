@@ -321,6 +321,10 @@ fn claude_codes_tool_needs_the_opt_in_whatever_the_run_reported() {
         &approve(&mcp(&at.repo), &at.question, WORDS),
         "chat-approval-off",
     );
+    // A relayed reopen through the tool needs the same setting, before any reopen check.
+    let reopen = mcp(&at.repo).handle(&json!({"session":"owner","op":"approve",
+        "question":"reopen-0123456789ab-1","items":["review-comment-61"],"reply":WORDS}));
+    assert_nothing_signed(&at, &reopen, "chat-approval-off");
     // The same relay from an adapter with its own relayed approval, such as OpenCode, needs
     // no opt-in, as before.
     let plain = Engine::new(at.repo.path.clone(), steps::planning());
@@ -330,7 +334,8 @@ fn claude_codes_tool_needs_the_opt_in_whatever_the_run_reported() {
 
 #[test]
 fn the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow() {
-    let at = at_plan_approval_with("chat-approval-lead", native(), allowed(), true);
+    // Chat approval is on by default, so a base without humanGates leads with the chat route.
+    let at = at_plan_approval_with("chat-approval-lead", native(), None, true);
     let instruction = at.packet["instruction"].as_str().unwrap();
     // The chat route comes first, and the relay is said once.
     assert!(
@@ -442,7 +447,8 @@ fn assert_not_stopped(at: &AtApproval, reply: &Value, code: &str) {
 
 #[test]
 fn the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words() {
-    let at = at_plan_approval("chat-stop-allowed", native(), allowed());
+    // Chat approval is on by default, so a base without humanGates allows the chat stop.
+    let at = at_plan_approval("chat-stop-allowed", native(), None);
     // The owner wait names the chat stop next to the chat approval.
     let instruction = at.packet["instruction"].as_str().unwrap();
     let approval = instruction

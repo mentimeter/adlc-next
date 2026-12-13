@@ -162,6 +162,19 @@ pub(crate) fn apply(
     digest: Option<&str>,
     route: Route<'_>,
 ) -> Result<RouteRepin, Refusal> {
+    apply_checked(repo, run, question, digest, route, &mut || Ok(()))
+}
+
+/// [`apply`], where `check` runs under the run lock after the offer checks and before the write.
+/// The core's page passes the check that it is still the current page.
+pub(crate) fn apply_checked(
+    repo: &Repo,
+    run: &str,
+    question: &str,
+    digest: Option<&str>,
+    route: Route<'_>,
+    check: &mut dyn FnMut() -> Result<(), Refusal>,
+) -> Result<RouteRepin, Refusal> {
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
@@ -200,6 +213,7 @@ pub(crate) fn apply(
         )
         .for_owner());
     }
+    check()?;
     let routes = pending.routes.clone();
     let at = crate::engine::now_millis();
     let (decision, reply, session) = match &route {

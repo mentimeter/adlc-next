@@ -684,6 +684,15 @@ mod tests {
             assert!(sent.is_empty(), "{key}");
             assert_eq!(reply["result"]["isError"], true, "{key}");
         }
+        // A relayed reopen names its items as one text; the core gets a list.
+        let (reply, sent) = call_tool(json!({"session":"s-1","action":"approve",
+            "question":"reopen-0123456789ab-1","items":"review-comment-61, comment-72 check-31",
+            "reply":"Address these","run":"T-1"}));
+        assert_eq!(reply["result"]["isError"], false);
+        assert_eq!(
+            sent[0]["items"],
+            json!(["review-comment-61", "comment-72", "check-31"])
+        );
         // Without the question or the owner's words, nothing reaches the core.
         for arguments in [
             json!({"session":"s-1","action":"approve","question":"approval-0123456789ab"}),
@@ -718,6 +727,7 @@ mod tests {
             ("files", "a.rs"),
             ("proxy", "advisor session"),
             ("proxyNote", "Stop it"),
+            ("items", "review-comment-61"),
         ] {
             let mut arguments = json!({"session":"s-1","action":"chat-stop",
                 "question":"approval-0123456789ab","reply":"Stop"});

@@ -632,6 +632,16 @@ fn the_owner_re_pins_on_the_core_page_in_a_top_level_chat() {
     assert_eq!(relayed["refusal"]["code"], "confirmation-kind", "{relayed}");
     let (_, reply) = run(&repo, &["next"], &moved);
     assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    // A new offer after the page was shown makes the page stale.
+    let later = at("11");
+    let (_, refused) = run(&repo, &["next"], &[("HTTPS_PROXY", &later)]);
+    assert_ne!(offered(&refused), Some(question.clone()), "{refused}");
+    let stale = click(&repo, "owner", &prompt, "Yes, re-pin the routes");
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    let (_, refused) = run(&repo, &["next"], &moved);
+    assert_eq!(offered(&refused), Some(question.clone()), "{refused}");
+    let prompt = ask(serde_json::json!([format!("HTTPS_PROXY={ten}")]));
+    assert_eq!(prompt["ok"], true, "{prompt}");
     // The owner's click re-pins once.
     let done = click(&repo, "owner", &prompt, "Yes, re-pin the routes");
     assert_eq!(done["ok"], true, "{done}");

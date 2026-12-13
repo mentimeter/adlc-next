@@ -5827,6 +5827,10 @@ fn chat_reopen_by_the_owners_relayed_words() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["round"], 1, "{reply}");
     assert_eq!(reply["steps"][0], "build", "{reply}");
+    // The relaying chat does not hold the run, so it sends the owner back to the holder chat.
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("send any message in that chat"), "{text}");
+    assert!(!text.contains("Call adlc_next with action next"), "{text}");
     assert_eq!(rounds(&run), 1);
     let chain = run.chain();
     let (commit, _) = chain.last().unwrap();

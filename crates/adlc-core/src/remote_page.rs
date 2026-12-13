@@ -124,6 +124,21 @@ pub fn parse(params: &Value) -> Result<Value, Refusal> {
             "downgrade" => value.is_boolean(),
             _ => false,
         };
+        // A list holds distinct entries within the limit of the decision file: 20 items, or one
+        // address for each of the four proxy variables.
+        let distinct = |limit: usize, part: fn(&str) -> &str| {
+            value.as_array().is_none_or(|list| {
+                let names: std::collections::BTreeSet<&str> =
+                    list.iter().filter_map(Value::as_str).map(part).collect();
+                list.len() <= limit && names.len() == list.len()
+            })
+        };
+        let ok = ok
+            && match key.as_str() {
+                "items" => distinct(remote::MAX_ITEMS, |item| item),
+                "addresses" => distinct(4, |entry| entry.split('=').next().unwrap_or(entry)),
+                _ => true,
+            };
         if !ok {
             return Err(bad(format!("params.{key} has the wrong shape.")));
         }

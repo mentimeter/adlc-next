@@ -185,6 +185,9 @@ fn repin_entry(repin: &crate::state::RouteRepin) -> Value {
     if let Some(reply) = &repin.reply {
         entry["reply"] = json!(reply);
     }
+    if let Some(session) = &repin.session {
+        entry["session"] = json!(session);
+    }
     entry
 }
 

@@ -1124,19 +1124,49 @@ pub(crate) fn preview(cwd: &Path, run_id: &str) -> Result<Option<String>, Refusa
 /// pending. It reads no branch, so it works from any checkout of the repository.
 pub(crate) fn journal_digest(repo: &Repo, run_id: &str) -> Result<Option<String>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, run_id);
-    Ok(load_journal(&dir)?.map(|journal| {
-        adlc_evidence::sha256(&serde_json::to_vec(&journal).expect("the journal is JSON"))
-    }))
+    Ok(load_journal(&dir)?.as_ref().map(digest_of))
+}
+
+fn digest_of(journal: &Journal) -> String {
+    adlc_evidence::sha256(&serde_json::to_vec(journal).expect("the journal is JSON"))
+}
+
+fn stale_move() -> Refusal {
+    refuse(
+        "move-stale",
+        "The run, its branch, origin's default branch or a pending move changed after you read the move, so nothing moved.",
+        "Read the move again: run adlc-next move, or request a new confirmation with kind move.",
+    )
+    .for_owner()
 }
 
 /// Moves the selected run onto the newest commit of origin's default branch, after the owner
 /// confirms. A pending journal makes it finish or undo an interrupted move instead.
 pub fn run(cwd: &Path, run_id: Option<&str>, confirm: &mut dyn Confirm) -> Result<Value, Refusal> {
+    run_checked(cwd, run_id, confirm, None, &mut || Ok(()))
+}
+
+/// [`run`] for the core's page. `journal` is the journal that the page showed: `Some(None)` for
+/// no pending move, `Some(Some(digest))` for an interrupted move. Another state refuses
+/// `move-stale`. `check` runs under the run lock, before the first write.
+pub(crate) fn run_checked(
+    cwd: &Path,
+    run_id: Option<&str>,
+    confirm: &mut dyn Confirm,
+    journal: Option<Option<&str>>,
+    check: &mut dyn FnMut() -> Result<(), Refusal>,
+) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let st = crate::feedback::select(&repo.common_dir, repo.branch.as_deref(), run_id)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
-    if let Some(journal) = load_journal(&dir)? {
-        return recover(&repo, &dir, journal);
+    if let Some(found) = load_journal(&dir)? {
+        if journal.is_some_and(|shown| shown != Some(digest_of(&found).as_str())) {
+            return Err(stale_move());
+        }
+        return recover(&repo, &dir, journal.flatten(), check);
+    }
+    if matches!(journal, Some(Some(_))) {
+        return Err(stale_move());
     }
     let plan = prepare(&repo, &dir, &st, true).map_err(Refusal::for_owner)?;
     let worktree = worktree_path(&repo.common_dir);
@@ -1159,6 +1189,11 @@ pub fn run(cwd: &Path, run_id: Option<&str>, confirm: &mut dyn Confirm) -> Resul
         )
         .for_owner());
     }
+    // A move that another process started meanwhile left its journal: this move does not act.
+    if load_journal(&dir)?.is_some() {
+        return Err(stale_move());
+    }
+    check()?;
     let mut journal = Journal {
         phase: "replaying".into(),
         run: plan.run.clone(),
@@ -1246,9 +1281,20 @@ pub fn run(cwd: &Path, run_id: Option<&str>, confirm: &mut dyn Confirm) -> Resul
     finish(&repo, &dir, &journal, Some(plan.approval))
 }
 
-/// Finishes or undoes an interrupted move.
-fn recover(repo: &Repo, dir: &Path, journal: Journal) -> Result<Value, Refusal> {
+/// Finishes or undoes an interrupted move. It reads the journal under the run lock. `expected`
+/// is the digest that the page showed, if any.
+fn recover(
+    repo: &Repo,
+    dir: &Path,
+    expected: Option<&str>,
+    check: &mut dyn FnMut() -> Result<(), Refusal>,
+) -> Result<Value, Refusal> {
     let _lock = state::lock(dir)?;
+    let journal = load_journal(dir)?.ok_or_else(stale_move)?;
+    if expected.is_some_and(|expected| expected != digest_of(&journal)) {
+        return Err(stale_move());
+    }
+    check()?;
     if journal.phase == "signed" {
         let st = state::load(&repo.common_dir, &journal.run)?;
         let approval = (0..st.open)

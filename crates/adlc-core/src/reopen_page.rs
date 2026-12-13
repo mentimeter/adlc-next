@@ -422,19 +422,18 @@ pub(crate) fn relay(
     )?;
     result["action"] = json!(KIND);
     result["holder"] = json!(st.session);
-    result["text"] = json!(
-        if state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
-            format!(
-                "The owner's reopen is recorded. Run {} opens feedback round {} at build. Call adlc_next with action next.",
-                st.run, result["round"]
-            )
-        } else {
-            format!(
-                "The owner's reopen is recorded. Run {} opens feedback round {} at build. The holder chat {} continues the run: send any message in that chat. Do not call next for this run here: it would move the run to this chat.",
-                st.run, result["round"], st.session
-            )
-        }
-    );
+    // Only the holder continues the run: a `next` from any other chat would move the run there.
+    result["text"] = json!(if session == st.session {
+        format!(
+            "The owner's reopen is recorded. Run {} opens feedback round {} at build. Call adlc_next with action next.",
+            st.run, result["round"]
+        )
+    } else {
+        format!(
+            "The owner's reopen is recorded. Run {} opens feedback round {} at build. The holder chat {} continues the run: send any message in that chat. Do not call next for this run here: it would move the run to this chat.",
+            st.run, result["round"], st.session
+        )
+    });
     Ok(result)
 }
 

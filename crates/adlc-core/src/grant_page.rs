@@ -94,14 +94,24 @@ fn plan(repo: &Repo, parsed: &Value) -> Result<crate::grant::Planned, Refusal> {
     })
 }
 
-/// What the click must find again: the grant's content apart from its times.
-fn bound(parsed: &Value, planned: &crate::grant::Planned) -> Value {
-    json!({
+/// How the grant is signed: `git`, the person's git signer, or `unsigned` where the repository
+/// sets `signing.mode` to `unsigned`, as for `adlc-next grant`.
+fn signer(repo: &Repo) -> Result<&'static str, Refusal> {
+    Ok(match crate::signing::load(&repo.top)?.signer {
+        adlc_evidence::Signer::Unsigned => "unsigned",
+        _ => "git",
+    })
+}
+
+/// What the click must find again: the grant's content apart from its times, and its signer.
+fn bound(repo: &Repo, parsed: &Value, planned: &crate::grant::Planned) -> Result<Value, Refusal> {
+    Ok(json!({
         "request": parsed,
         "repository": planned.grant.repository,
         "scope": planned.grant.scope,
         "personalLevel": planned.level.map(|level| level.as_str()),
-    })
+        "signer": signer(repo)?,
+    }))
 }
 
 /// What the request shows and binds.
@@ -158,18 +168,23 @@ pub(crate) fn request(
         ),
         None => "Standing: every later start in this clone uses it until it expires.".to_string(),
     };
+    let params = bound(repo, &parsed, &planned)?;
+    let signed = if params["signer"] == "unsigned" {
+        "The core writes the grant without a signature, because this repository sets signing.mode to unsigned, with the source chat."
+    } else {
+        "The core signs the grant with your git signer, with the source chat."
+    };
     let cut: String = reason.chars().take(REASON).collect();
     let mut shown_reason = crate::remote_run::one_line(&cut);
     if reason.chars().count() > REASON {
         shown_reason.push('…');
     }
     let detail = format!(
-        "{BOUND}\nSign a run grant for {}.\nGates: {gates}\nLasts: {} from the click, until about {}.\n{kind}\nA run that holds the grant settles these gates by the rules and the model approver, without asking you. A gate that the repository keeps at person stays with you, and policyChange never moves.\nThe core signs the grant with your git signer, with the source chat.\n\nAgent's reason (unverified): {shown_reason}",
+        "{BOUND}\nSign a run grant for {}.\nGates: {gates}\nLasts: {} from the click, until about {}.\n{kind}\nA run that holds the grant settles these gates by the rules and the model approver, without asking you. A gate that the repository keeps at person stays with you, and policyChange never moves.\n{signed}\n\nAgent's reason (unverified): {shown_reason}",
         crate::remote_run::one_line(&planned.grant.repository),
         parsed["expires"].as_str().unwrap_or_default(),
         planned.grant.expires,
     );
-    let params = bound(&parsed, &planned);
     Ok(Prepared {
         detail,
         snapshot: digest(&params),
@@ -194,7 +209,7 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     }
     let parsed = parse(&params["request"]).map_err(|_| stale())?;
     let planned = plan(repo, &parsed)?;
-    if bound(&parsed, &planned) != *params {
+    if bound(repo, &parsed, &planned)? != *params {
         return Err(stale());
     }
     let mut reply = crate::grant::sign(

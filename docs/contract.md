@@ -8397,15 +8397,17 @@ decision, as for a relayed plan approval (§7.1, "Plan approval in the chat"). T
   `feedback-round` log event has `source: chat`, `relay: agent-relayed`, `session` and the scrubbed `words`, capped at
   300 characters.
 - Away answers must be off. Eval runs and eval processes refuse.
-- The reply names the round, the items and the queued steps. When the relaying chat does not hold the run, its text
-  tells the owner to send any message in the holder chat, as for kind `reopen`.
+- The reply names the round, the items and the queued steps. Only when the relaying chat holds the run does its
+  text ask the agent to call `next`. Otherwise it tells the owner to send any message in the holder chat, as for kind
+  `reopen`, because a `next` from another chat moves the run there.
 
 The core cannot check that the owner wrote the words. The relay has the trust of a relayed plan approval.
 
 #### Remote decisions from chat
 
 A remote decision from chat (kind `remote-decision`) lets the owner sign a remote decision (§7.2, "Remote decisions")
-on the core's page, in a top-level chat of their own clone. It signs the same decision file as the matching
+on the core's page, in a top-level OpenCode chat of their own clone. Claude Code's `adlc_next` tool has no `confirm`
+action, so a Claude Code owner uses an OpenCode chat for this page. It signs the same decision file as the matching
 `--remote` command of §7.1, "Act on a run from another machine", with the same key, and pushes it the same way.
 
 **The request.** `params` holds `action`, `run` and the fields of that action. Any other field, a field of another
@@ -8446,7 +8448,9 @@ comes last, labelled `Agent's reason (unverified)`, on one line and cut at 300 c
 single use and expiry. The core then builds the decision again from the bound request. It signs only when the text,
 the key path and the key's public half are the ones that the page showed and the key is still listed. Otherwise it
 refuses `confirmation-stale` and signs nothing. Building the decision again can fetch from origin or download a
-release, so right before it signs, the core checks again that the page is still current and not expired. The reply is the reply of the `--remote` command, with `kind: remote-decision`.
+release, so right before it signs, the core checks again that the page is still current and not expired. It also
+checks that the run's parser accepts the decision file. After `ssh-keygen` signs, the signature must verify with the
+key's public half, or nothing is published. The reply is the reply of the `--remote` command, with `kind: remote-decision`.
 
 The packet fields that give the `--remote` commands also give the request for this page: `confirm` in
 `approveElsewhere`, in each question of `answerElsewhere`, in `delegateElsewhere` and in `updateElsewhere` (§7.2,
@@ -8474,10 +8478,11 @@ A run grant from chat (kind `grant`) lets the owner sign a terminal grant (§12,
   refuses `confirmation-session`. The relay path does not accept this kind. Away answers must be off, and an eval
   process refuses.
 - The page shows the repository from origin, the gates by name, the duration from the click and the expiry it gives,
-  whether the grant is for one run at a time or standing, the personal level that a standing grant carries, and what
-  a grant lets a run do. The agent's reason comes last. The buttons are `Yes, sign this grant` and `Do not grant`.
+  whether the grant is for one run at a time or standing, the personal level that a standing grant carries, what a
+  grant lets a run do, and how the grant is signed: with the person's git signer, or without a signature where the
+  repository sets `signing.mode` to `unsigned`, as for `adlc-next grant`. The agent's reason comes last. The buttons are `Yes, sign this grant` and `Do not grant`.
 - The click builds the grant again at the time of the click. It refuses `confirmation-stale` unless the repository,
-  the gates and the personal level are the ones that the page showed. Then it signs the grant as `adlc-next grant`
+  the gates, the personal level and the signer are the ones that the page showed. Then it signs the grant as `adlc-next grant`
   does, with the person's git signer, `Adlc-Actor: person` and `Adlc-Approval-Source: chat`, and writes and pushes its
   refs. The reply is the reply of `adlc-next grant`, with `kind: grant`.
 
@@ -8492,9 +8497,10 @@ core's page, as the terminal `adlc-next repin` does.
   It needs no chat approval opt-in: the click is the owner's. Away answers must be off, and eval runs refuse.
 - The request reads the run's current offer. A run without one refuses `no-repin`. Addresses that are not the offered
   ones refuse `repin-address` before a page. The page shows the text of the terminal re-pin and the holder chat.
-- The click reads the offer again. A changed offer refuses `confirmation-stale`. It then accepts the offer as the
-  terminal does, with the route `page` and the clicking `session` in the `routeRepins` entry and the log event.
-- The reply tells the owner how the holder chat continues, as for a remote run action.
+- The click reads the offer again. A changed offer refuses `confirmation-stale`. Under the run lock, after the offer
+  checks, it checks again that the page is still current. It then accepts the offer as the terminal does, with the route `page` and the clicking `session` in the `routeRepins` entry and the log event.
+- The reply tells the agent to call `next` only when the clicking chat holds the run. Otherwise it tells the owner to
+  send any message in the holder chat, as for a remote run action.
 
 #### Moves from chat
 
@@ -8511,7 +8517,9 @@ a newer base") on the core's page.
 - The page shows the move's own text: the run, the two bases, the commits, the new worktree, the verifier and what
   the owner must do first. For an interrupted move, it says that the click finishes or undoes it.
 - The click builds the move's text again and moves the run only when the text is the one that the page showed. For
-  an interrupted move, the journal must be the one that the page showed. Otherwise it refuses `move-stale`. The reply is the reply of `adlc-next move`, with `kind: move`.
+  an interrupted move, the journal must be the one that the page showed: the core compares it again under the run
+  lock. A journal that appears after a page for a normal move refuses too. Under the run lock, before the first write,
+  the core checks again that the page is still current. Otherwise it refuses `move-stale`. The reply is the reply of `adlc-next move`, with `kind: move`.
 
 #### Remote decisions
 
@@ -8980,7 +8988,7 @@ has these fields:
 | `options` | The planner's options. Only for `planning` with options |
 | `step` | The open step when the run stopped. Only for `stop`, when run state has `stoppedStep`. For `rebase`, the open step at the move |
 | `from`, `to` | The run base before and after the move, for `rebase`. The digests of the pin before and after the re-pin, for `repin` |
-| `route`, `changed`, `decision` | Only for `repin`: how the owner decided (`terminal`, `remote` or `chat`), the changed parts such as `HTTPS_PROXY (port)`, and the remote decision's id for `remote` |
+| `route`, `changed`, `decision`, `session` | Only for `repin`: how the owner decided (`terminal`, `remote`, `chat` or `page`), the changed parts such as `HTTPS_PROXY (port)`, the remote decision's id for `remote`, and the clicking chat for `page` |
 | `answer` | The recorded answer text. For `stop`: `undo` for an undo stop, else `stop`. For `rebase`: `rebase`. For `repin`: `repin` |
 | `reply` | The owner's own words, when they differ from `answer` |
 | `reason` | The reason in the `stopped` record. Only for `stop` |

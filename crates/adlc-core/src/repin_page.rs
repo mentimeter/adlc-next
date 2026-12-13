@@ -175,7 +175,9 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
         return Err(stale());
     }
     let addresses = strings(&params["request"]["addresses"]);
-    let entry = repin::apply(
+    // Under the run lock, the page must still be the current one.
+    let mut current = || crate::confirm::check_generation(repo, pending);
+    let entry = repin::apply_checked(
         repo,
         &st.run,
         params["question"].as_str().unwrap_or_default(),
@@ -184,8 +186,10 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
             addresses: &addresses,
             session: answerer,
         },
+        &mut current,
     )?;
-    let holder = if state::is_self_or_ancestor(&repo.common_dir, &st.session, answerer) {
+    // Only the holder continues the run: a `next` from any other chat would move the run there.
+    let holder = if answerer == st.session {
         "Call adlc_next with action next.".to_string()
     } else {
         format!(

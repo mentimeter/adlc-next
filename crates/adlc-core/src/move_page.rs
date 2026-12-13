@@ -179,14 +179,22 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     let mut confirm = PageConfirm {
         shown: shown.unwrap_or_default(),
     };
-    let mut reply =
-        crate::base_move::run(&target.top, Some(run), &mut confirm).map_err(|refusal| {
-            if refusal.code == "move-cancelled" {
-                stale()
-            } else {
-                refusal
-            }
-        })?;
+    // Under the run lock, the page must still be the current one.
+    let mut current = || crate::confirm::check_generation(repo, pending);
+    let mut reply = crate::base_move::run_checked(
+        &target.top,
+        Some(run),
+        &mut confirm,
+        Some(journal.as_deref()),
+        &mut current,
+    )
+    .map_err(|refusal| {
+        if refusal.code == "move-cancelled" {
+            stale()
+        } else {
+            refusal
+        }
+    })?;
     reply["kind"] = json!(KIND);
     if reply.get("text").is_none() {
         reply["text"] = json!(reply["next"].clone());
