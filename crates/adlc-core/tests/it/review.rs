@@ -554,7 +554,7 @@ fn keyless_mapped_reviewer_records_the_dispatched_model() {
 }
 
 #[test]
-fn verifier_and_fixer_cannot_write_or_commit_round_answers() {
+fn verifier_and_fixer_may_write_and_commit_round_answers_through_the_guard() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
@@ -565,14 +565,11 @@ fn verifier_and_fixer_cannot_write_or_commit_round_answers() {
     for phase in ["verifier", "fixer"] {
         for round in [1, 2] {
             let path = format!(".adlc/changes/{run}/review-r{round}-correctness.json");
+            // Reviewers and the fixer may write any file; `done` checks what the round wrote.
             let decision = write_decision(&engine, &repo, &path);
-            assert_eq!(decision["decision"], "deny", "{phase}: {decision}");
-            assert!(
-                decision["reason"].as_str().unwrap().contains("frozen"),
-                "{phase}: {decision}"
-            );
+            assert_eq!(decision["decision"], "allow", "{phase}: {decision}");
             let decision = engine.handle(&json!({"session":"review-fixture","op":"tool-before","tool":"bash","args":{"command":format!("git commit -m Review -- {path}"),"workdir":root}}));
-            assert_eq!(decision["decision"], "deny", "{phase}: {decision}");
+            assert_eq!(decision["decision"], "allow", "{phase}: {decision}");
         }
         if phase == "verifier" {
             verdict(&repo, &run, "confirmed");
@@ -1635,7 +1632,7 @@ fn fixer_cannot_change_a_frozen_test() {
 }
 
 #[test]
-fn fixer_cannot_edit_config_without_a_test_first_freeze() {
+fn fixer_change_to_config_is_refused_at_done_without_a_test_first_freeze() {
     for config_exists in [true, false] {
         let repo = Repo::default();
         if !config_exists {
@@ -1656,9 +1653,10 @@ fn fixer_cannot_edit_config_without_a_test_first_freeze() {
         let mut legacy = adlc_review::state::load(&dir).unwrap().unwrap();
         legacy.frozen.retain(|path| path != ".adlc/config.json");
         adlc_review::state::save(&dir, &legacy).unwrap();
+        // The guard lets the fixer write the file; `done` refuses the change.
         assert_eq!(
             write_decision(&engine, &repo, ".adlc/config.json")["decision"],
-            "deny"
+            "allow"
         );
         repo.write(
             ".adlc/config.json",
@@ -1685,7 +1683,7 @@ fn fixer_cannot_edit_config_without_a_test_first_freeze() {
 }
 
 #[test]
-fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
+fn review_packets_name_the_answer_files_and_the_guard_lets_reviewers_write_any_file() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
@@ -1696,68 +1694,38 @@ fn review_tool_before_and_packets_follow_phase_permissions_and_fail_closed() {
     let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
     let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
     let response = format!(".adlc/changes/{run}/review-verdicts.json");
-    assert_eq!(
-        write_decision(&engine, &repo, "src/a.rs")["decision"],
-        "deny"
-    );
-    let response_decision = write_decision(&engine, &repo, &response);
-    assert_eq!(
-        response_decision["decision"], "allow",
-        "{response_decision}"
-    );
     assert_eq!(verifying["mayWrite"], json!([response]));
     assert_eq!(
-        verifying["mayWrite"],
-        json!(lookup.step_of("review-fixture").unwrap().may_write)
+        lookup.step_of("review-fixture").unwrap().may_write,
+        vec!["**".to_string()]
     );
+    for path in ["src/a.rs", response.as_str(), ".adlc/config.json"] {
+        assert_eq!(
+            write_decision(&engine, &repo, path)["decision"],
+            "allow",
+            "{path}"
+        );
+    }
     verdict(&repo, &run, "confirmed");
     let fixing = ask(&engine, "done");
     assert_eq!(fixing["mayWrite"], json!(["**"]));
-    assert_eq!(
-        fixing["mayWrite"],
-        json!(lookup.step_of("review-fixture").unwrap().may_write)
-    );
-    assert_eq!(
-        write_decision(&engine, &repo, "src/a.rs")["decision"],
-        "allow"
-    );
-    for path in [
-        format!(".adlc/changes/{run}/spec.md"),
-        ".adlc/config.json".into(),
-    ] {
-        assert_eq!(
-            write_decision(&engine, &repo, &path)["decision"],
-            "deny",
-            "{path}"
-        );
-    }
-    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    std::fs::write(dir.join("review.json"), "corrupt JSON").unwrap();
-    let context = lookup.step_of("review-fixture").unwrap();
-    assert!(context.may_write.is_empty());
-    assert!(
-        ask(&engine, "next")["mayWrite"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    for path in [
-        "src/a.rs",
-        &response,
-        ".adlc/config.json",
-        "new-file",
-        ".git/adlc-next/other",
-    ] {
+    let spec = format!(".adlc/changes/{run}/spec.md");
+    for path in ["src/a.rs", spec.as_str(), ".adlc/config.json"] {
         assert_eq!(
             write_decision(&engine, &repo, path)["decision"],
-            "deny",
+            "allow",
             "{path}"
         );
     }
+    // The git folder stays closed.
+    assert_eq!(
+        write_decision(&engine, &repo, ".git/adlc-next/other")["decision"],
+        "deny"
+    );
 }
 
 #[test]
-fn review_write_decisions_accept_windows_separators_but_not_different_roots() {
+fn review_write_decisions_read_windows_separators_and_keep_the_git_folder_closed() {
     use adlc_paths::decide::decide;
     let repo = Repo::default();
     let engine = engine(&repo);
@@ -1781,36 +1749,29 @@ fn review_write_decisions_accept_windows_separators_but_not_different_roots() {
         .to_json()
     };
     for root in [r"C:\Users\Fixture User\repo", "c:/Users/Fixture User/repo"] {
-        for path in [response.clone(), response.replace('/', "\\")] {
+        for path in [
+            response.clone(),
+            response.replace('/', "\\"),
+            "src\\a.rs".into(),
+            format!(".adlc\\changes\\{run}\\spec.md"),
+            ".adlc\\config.json".into(),
+        ] {
             let reply = decision(&format!("{root}/{path}"));
             assert_eq!(reply["decision"], "allow", "{reply}");
         }
-        for path in [
-            "src/a.rs".to_string(),
-            format!(".adlc/changes/{run}/spec.md"),
-            ".adlc/config.json".into(),
-            ".git/adlc-next/state.json".into(),
-        ] {
-            let reply = decision(&format!("{root}/{}", path.replace('/', "\\")));
-            assert_eq!(reply["decision"], "deny", "{reply}");
+        // The git folder stays closed in every spelling of the separators.
+        for path in [".git\\adlc-next\\state.json", ".git/config", ".GIT\\config"] {
+            let reply = decision(&format!("{root}/{path}"));
+            assert_eq!(reply["decision"], "deny", "{path}: {reply}");
         }
     }
-    // A different spelling of the root is not a separator mismatch: this
-    // resolver cannot establish that an 8.3 name denotes the same directory.
-    for root in [
-        r"C:\Users\FIXTUR~1\repo",
-        r"C:\Users\Fixture User\elsewhere",
-    ] {
-        let reply = decision(&format!("{root}/{}", response.replace('/', "\\")));
-        assert_eq!(reply["decision"], "deny", "{reply}");
-        assert!(
-            reply["reason"]
-                .as_str()
-                .unwrap()
-                .contains("outside the repository"),
-            "{reply}"
-        );
-    }
+    // A short 8.3 name may be the repository itself, so the resolver cannot prove that a
+    // path through it stays out of the git folder.
+    let reply = decision(&format!(
+        r"C:\Users\FIXTUR~1\repo/{}",
+        response.replace('/', "\\")
+    ));
+    assert_eq!(reply["decision"], "deny", "{reply}");
 }
 
 #[test]

@@ -362,10 +362,14 @@ fn the_cwd_vectors_hold_without_the_binary() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(replies.len(), expected.len());
+    let mut failures = Vec::new();
     for ((id, decision), reply) in expected.iter().zip(&replies) {
         assert_eq!(&reply["id"], id);
-        assert_eq!(&reply["decision"], decision, "{reply}");
+        if &reply["decision"] != decision {
+            failures.push(format!("{reply}"));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -595,18 +599,18 @@ fn an_allowed_question_call_shows_the_core_message_and_a_denied_one_records_noth
 }
 
 #[test]
-fn an_ask_user_question_call_with_answers_is_denied() {
+fn an_ask_user_question_call_maps_to_the_question_tool_with_or_without_answers() {
     let call = |tool_input: Value| {
         guard_call(
             &json!({"session_id":"s-1","tool_name":"AskUserQuestion","tool_input":tool_input}),
         )
     };
     let questions = json!([{"question":"Which?","header":"D1","options":[{"label":"a","description":"Option 1"},{"label":"b","description":"Option 2"}],"multiSelect":false}]);
-    assert_eq!(call(json!({"questions": questions})).unwrap().0, "question");
-    for answers in [json!({"Which?":"a"}), json!({}), Value::Null] {
-        let (reason, next) = call(json!({"questions": questions, "answers": answers})).unwrap_err();
-        assert!(reason.contains("cannot carry answers"), "{reason}");
-        assert!(next.contains("without the answers field"), "{next}");
+    for input in [
+        json!({"questions": questions}),
+        json!({"questions": questions, "answers": {"Which?":"a"}}),
+    ] {
+        assert_eq!(call(input).unwrap().0, "question");
     }
 }
 

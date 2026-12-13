@@ -281,28 +281,17 @@ fn approval_policy_locks_are_visible_through_the_cli() {
 }
 
 #[test]
-fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
+fn settings_commands_pass_the_guard_in_and_outside_a_run() {
     use serde_json::json;
     use std::time::Duration;
-    let Some(bin) =
-        core::bin_or_skip("settings_guard_uses_exact_core_path_and_session_run_boundaries")
+    let Some(bin) = core::bin_or_skip("settings_commands_pass_the_guard_in_and_outside_a_run")
     else {
         return;
     };
     let repo = fixture::Repo::new();
     let file = repo.0.join(".git/settings.json");
-    #[cfg(unix)]
-    let pinned = {
-        let folder = repo.0.join(".git/installed core");
-        std::fs::create_dir(&folder).unwrap();
-        let pinned = folder.join("adlc-next");
-        std::os::unix::fs::symlink(std::fs::canonicalize(&bin).unwrap(), &pinned).unwrap();
-        pinned
-    };
-    #[cfg(not(unix))]
-    let pinned = bin.clone();
     let mut serve = core::Serve::start_with_env(
-        &pinned,
+        &bin,
         &repo.0,
         &[("ADLC_NEXT_SETTINGS", file.to_str().unwrap())],
     )
@@ -315,7 +304,7 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
             .ask(&request.to_string(), Duration::from_secs(10))
             .unwrap()
     };
-    let listing = core::isolated_command(&pinned)
+    let listing = core::isolated_command(&bin)
         .current_dir(&repo.0)
         .env("ADLC_NEXT_SETTINGS", &file)
         .arg("settings")
@@ -353,90 +342,32 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
         "printed core path must name the running binary: {exe}"
     );
     let quoted = format!("'{}'", unquoted.replace('\'', "'\\''"));
-    let wrong = format!("'{}-other'", unquoted.replace('\'', "'\\''"));
-    // A double-quoted path counts only when the shell cannot expand or escape inside it.
-    let double = format!("\"{unquoted}\"");
-    let plain_double = !unquoted.contains(['$', '`', '\\', '"']);
     let reply = ask(json!({"session":"owner","op":"start","request":"Synthetic change"}));
     assert_eq!(reply["ok"], true, "{reply}");
-    let pinned = format!("'{}'", pinned.to_str().unwrap().replace('\'', "'\\''"));
-    let listing = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
-        "args":{"command":format!("{pinned} settings")}}));
-    assert_eq!(listing["decision"], "allow", "{listing}");
     for option in options {
         let command = option["apply"]["command"].as_str().unwrap();
         let reply = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
             "args":{"command":command}}));
         assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
-    #[cfg(windows)]
-    {
-        // The verbatim spelling names the same file, but is not the printed core path.
-        let verbatim = format!("'\\\\?\\{}'", unquoted.replace('\'', "'\\''"));
-        let reply = ask(json!({"session":"owner","op":"tool-before","tool":"bash",
-            "args":{"command":format!("{verbatim} settings set worktree.mode new")}}));
-        assert_eq!(reply["decision"], "deny", "{verbatim}: {reply}");
-    }
+    // The guard does not decide settings: any key and value passes, in the run's sessions
+    // and outside them. A write on the same line keeps the open step's rule.
     for (session, parent, prefix, suffix, decision) in [
         ("owner", None, exe, "worktree.mode NEW", "allow"),
         ("owner", None, quoted.as_str(), "worktree.mode NEW", "allow"),
-        ("owner", None, wrong.as_str(), "worktree.mode NEW", "deny"),
-        (
-            "owner",
-            None,
-            double.as_str(),
-            "worktree.mode NEW",
-            if plain_double { "allow" } else { "deny" },
-        ),
-        ("owner", None, exe, "pullRequest.hold true", "deny"),
-        (
-            "owner",
-            None,
-            exe,
-            "pullRequest.titleRule 'Use short titles'",
-            "deny",
-        ),
-        (
-            "free",
-            None,
-            exe,
-            "branch.nameRule 'a $word; `name`; owner.away'",
-            "allow",
-        ),
-        (
-            "free",
-            None,
-            exe,
-            "session.titleRule 'It'\\''s {repo}'",
-            "allow",
-        ),
-        // A session outside the run, and its child, may change any setting (#1588).
-        ("child", Some("free"), exe, "branch.nameRule ''", "allow"),
-        (
-            "owner",
-            None,
-            exe,
-            "branch.nameRule 'short'; touch src/lib.rs; 'rest'",
-            "deny",
-        ),
-        ("free", None, exe, "owner.away 10m", "allow"),
-        ("free", None, exe, "owner.away off", "allow"),
-        (
-            "free",
-            None,
-            exe,
-            "pullRequest.hold 'HOLD PULL REQUEST'",
-            "allow",
-        ),
-        ("child", Some("free"), exe, "worktree.mode new", "allow"),
+        ("owner", None, exe, "pullRequest.hold true", "allow"),
+        ("owner", None, exe, "owner.away 10m", "allow"),
+        ("owner", None, exe, "approval.express true", "allow"),
         (
             "descendant",
             Some("owner"),
             exe,
             "pullRequest.hold true",
-            "deny",
+            "allow",
         ),
-        ("owner", None, "adlc-next", "worktree.mode new", "deny"),
+        ("free", None, exe, "owner.away 10m", "allow"),
+        ("child", Some("free"), exe, "branch.nameRule ''", "allow"),
+        ("owner", None, "adlc-next", "worktree.mode new", "allow"),
         (
             "owner",
             None,
@@ -454,10 +385,11 @@ fn settings_guard_uses_exact_core_path_and_session_run_boundaries() {
 }
 
 #[test]
-fn a_core_inside_the_repository_gets_no_settings_allowance() {
+fn a_core_inside_the_repository_keeps_the_rule_for_unknown_commands() {
     use serde_json::json;
     use std::time::Duration;
-    let Some(bin) = core::bin_or_skip("a_core_inside_the_repository_gets_no_settings_allowance")
+    let Some(bin) =
+        core::bin_or_skip("a_core_inside_the_repository_keeps_the_rule_for_unknown_commands")
     else {
         return;
     };

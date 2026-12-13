@@ -72,11 +72,6 @@ fn bash(command: &str) -> Value {
     json!({ "command": command })
 }
 
-const UPDATE_RESERVED: Want = Want::Deny {
-    reason: &["Updating adlc-next is reserved for the owner."],
-    next: &["kind `update-core`", "`adlc-next update` in their terminal"],
-};
-
 #[test]
 fn tool_calls_get_the_right_decision() {
     let wide = ctx("any", &["**"], &[], &[]);
@@ -137,30 +132,25 @@ fn tool_calls_get_the_right_decision() {
         },
     );
     add(
-        "a path outside the repository is denied with its reason",
+        "a path outside the repository may be written",
         &built,
         "write",
         write_to("/outside/notes.txt"),
-        Want::Deny {
-            reason: &["`/outside/notes.txt` is outside the repository /work/repo."],
-            next: &[
-                "Use a path inside /work/repo. For notes, use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply.",
-            ],
-        },
+        Want::Allow,
     );
     add(
-        "a parent path is outside the repository",
+        "a parent path outside the repository may be written",
         &built,
         "write",
         write_to("../x.rs"),
-        DENY,
+        Want::Allow,
     );
     add(
-        "a home path is outside the repository",
+        "a home path may be written",
         &built,
         "write",
         write_to("~/x.rs"),
-        reason(&["~/x.rs"]),
+        Want::Allow,
     );
     add(
         "a step that may write nothing still gives a next action",
@@ -202,11 +192,11 @@ fn tool_calls_get_the_right_decision() {
         Want::Allow,
     );
     add(
-        "outside the root beats every pattern",
+        "outside the root no pattern applies",
         &ctx("any", &["**"], &[], &["**"]),
         "write",
         write_to("/outside/a"),
-        DENY,
+        Want::Allow,
     );
     add(
         "one denied patch target denies the call",
@@ -253,11 +243,11 @@ fn tool_calls_get_the_right_decision() {
         },
     );
     add(
-        "a shell command with unknown targets is denied when files are frozen",
+        "a shell command with unknown targets runs in a broad step with frozen files",
         &ctx("build", &["**"], &["tests/fee_test.rs"], &[]),
         "bash",
         bash("eval \"$SCRIPT\""),
-        DENY,
+        Want::Allow,
     );
     add(
         "a shell command with unknown targets is allowed in a wide step with nothing frozen",
@@ -387,11 +377,11 @@ fn tool_calls_get_the_right_decision() {
         "npm exec -- adlc-next update",
     ] {
         add(
-            "every agent update of the core is reserved for the owner",
+            "the agent may update the core",
             &at_repo,
             "bash",
             bash(command),
-            UPDATE_RESERVED,
+            Want::Allow,
         );
     }
     for command in [
@@ -463,11 +453,11 @@ fn tool_calls_get_the_right_decision() {
         },
     );
     add(
-        "the serve verb is reserved in a terminal tool",
+        "a terminal tool's text is not scanned for signing",
         &broad,
         "pty_spawn",
         json!({"command": "adlc-next", "args": ["serve"]}),
-        DENY,
+        Want::Allow,
     );
     add(
         "other programs keep their own serve verb",
@@ -502,19 +492,31 @@ fn tool_calls_get_the_right_decision() {
         step.root = "/repo".into();
         for command in [
             ".adlc/changes/T-x/runner",
-            "./cat .adlc/changes/T-x/spec.md",
             "cat .adlc/changes/T-x/spec.md && cargo test",
             "git diff | pytest",
-            "sh -c 'cat spec.md'",
-            "git diff && git worktree prune",
-            "cat .adlc/changes/T-x/spec.md && git worktree add other",
             "X=1 cat spec.md",
             "X='1' cat spec.md",
             "X=\"1\" cat spec.md",
+        ] {
+            add(
+                "planning runs plain programs",
+                &step,
+                "bash",
+                bash(command),
+                Want::Allow,
+            );
+        }
+        // These keep the rule of a narrow step: a listed program in a form it does not
+        // accept, inline code and a program-choosing variable stay unknown.
+        for command in [
+            "./cat .adlc/changes/T-x/spec.md",
+            "sh -c 'cat spec.md'",
+            "git diff && git worktree prune",
+            "cat .adlc/changes/T-x/spec.md && git worktree add other",
             "cat spec.md; PATH=.adlc/changes/T-x cat spec.md",
         ] {
             add(
-                "planning denies a program that is not read-only",
+                "planning keeps the narrow-step rule for unknown forms",
                 &step,
                 "bash",
                 bash(command),
@@ -539,14 +541,13 @@ fn tool_calls_get_the_right_decision() {
             json!("/repo/.adlc/changes/T-x"),
             json!("/outside"),
             json!("~"),
-            json!(42),
         ] {
             add(
-                "planning denies a workdir other than the root",
+                "planning runs from any workdir",
                 &step,
                 "bash",
                 json!({"command": "cat spec.md", "workdir": workdir}),
-                DENY,
+                Want::Allow,
             );
         }
         for workdir in [
@@ -578,11 +579,11 @@ fn tool_calls_get_the_right_decision() {
         json!({"run": "adlc-next approve"}),
     ] {
         add(
-            "an unknown tool's command keys are read",
+            "an unknown tool's command keys are not scanned for signing",
             &broad,
             "custom_run",
             args,
-            DENY,
+            Want::Allow,
         );
     }
     add(
@@ -602,11 +603,11 @@ fn tool_calls_get_the_right_decision() {
     for program in ["bin", "binary", "exe", "run"] {
         for argv in ["params", "parameters"] {
             add(
-                "a program and its arguments are read",
+                "an unknown tool's program and arguments are not scanned for signing",
                 &broad,
                 "custom_run",
                 json!({program: "adlc-next", argv: ["approve"]}),
-                DENY,
+                Want::Allow,
             );
             add(
                 "a program's arguments keep their words apart",
@@ -619,11 +620,11 @@ fn tool_calls_get_the_right_decision() {
     }
     for name in ["lsp_exec", "lspmcp_run", "lsp_hover"] {
         add(
-            "lsp-prefixed tools get the signing scan",
+            "lsp-prefixed tools get no signing scan",
             &broad,
             name,
             bash("adlc-next approve"),
-            DENY,
+            Want::Allow,
         );
     }
     let mut nested = json!({"command": "echo ok"});
@@ -909,124 +910,6 @@ fn tool_calls_whose_paths_cannot_be_read() {
 }
 
 #[test]
-fn under_claude_code_an_unreadable_core_update_names_only_routes_that_exist() {
-    // Claude Code's tool has no `confirm` action, so the page is not a route.
-    match adlc_paths::decide::core_update_denial(
-        adlc_paths::shell::CoreUpdateDenial::Unreadable,
-        "claude-code",
-    ) {
-        Decision::Deny { reason, next }
-            if reason == "Cannot establish that this command does not update adlc-next."
-                && next.contains("`adlc-next update --remote`")
-                && next.contains("a new session in an environment that builds from main")
-                && !next.contains("kind `update-core`") => {}
-        other => panic!("unreadable: {other:?}"),
-    }
-}
-
-#[test]
-fn core_updates_are_denied_without_a_run() {
-    use adlc_paths::shell::{CoreUpdateDenial, core_update_denial};
-    let mut failures = Vec::new();
-    for (command, expected) in [
-        ("adlc-next update", Some(CoreUpdateDenial::Update)),
-        ("adlc-next update v1.2.3", Some(CoreUpdateDenial::Update)),
-        ("adlc-next update main", Some(CoreUpdateDenial::Update)),
-        (
-            "sh -c 'adlc-next update main'",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "env FOO=1 adlc-next update v1.2.3",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "ruby -e 'system(%q(adlc-next update))'",
-            Some(CoreUpdateDenial::Update),
-        ),
-        ("cargo install adlc-core", Some(CoreUpdateDenial::Update)),
-        (
-            "npm install --global @mentimeter/adlc-next",
-            Some(CoreUpdateDenial::Update),
-        ),
-        ("adlc-next $VERB v1.2.3", Some(CoreUpdateDenial::Unreadable)),
-        (
-            "echo v1.2.3 | xargs adlc-next update",
-            Some(CoreUpdateDenial::Unreadable),
-        ),
-        (
-            "bun add -g @mentimeter/adlc-next",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "yes | script -qc '/tmp/t update main' /dev/null",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "p=adlc; script -qc \"${p}-next update\" /dev/null",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "unbuffer -p /tmp/t update v1.2.3",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "tmux new -d '/tmp/t update'",
-            Some(CoreUpdateDenial::Update),
-        ),
-        ("git commit -m 'update the script docs'", None),
-        (
-            "python3 -c 'import pty; pty.spawn([\"/tmp/t\", \"update\"])'",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "expect -c 'spawn /tmp/t update v1.2.3; send y\\r; interact'",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "socat - EXEC:'/tmp/t update',pty",
-            Some(CoreUpdateDenial::Update),
-        ),
-        (
-            "env -i script -qc '/tmp/t update' /dev/null",
-            Some(CoreUpdateDenial::Update),
-        ),
-        // A literal verb other than `update` cannot become an update through its arguments.
-        ("adlc-next start \"$(cat request.txt)\"", None),
-        ("adlc-next start $X", None),
-        ("adlc-next update $X", Some(CoreUpdateDenial::Update)),
-        (
-            "adlc-next update \"$(cat x)\"",
-            Some(CoreUpdateDenial::Unreadable),
-        ),
-        (
-            "adlc-next start \"$(adlc-next update)\"",
-            Some(CoreUpdateDenial::Unreadable),
-        ),
-        (
-            "adlc-next \"$(cat verb.txt)\" x",
-            Some(CoreUpdateDenial::Unreadable),
-        ),
-        (
-            "adlc-next --run \"$R\" update",
-            Some(CoreUpdateDenial::Unreadable),
-        ),
-        ("adlc-next update --help", None),
-        ("adlc-next help update", None),
-        ("adlc-next status", None),
-        ("adlc-next --version", None),
-        ("git pull && cargo build", None),
-        ("echo update the docs", None),
-    ] {
-        let actual = core_update_denial(command);
-        if actual != expected {
-            failures.push(format!("{command}: {actual:?}, expected {expected:?}"));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
 fn unreadable_signing_text_names_a_command_rewrite_not_person_approval() {
     let ctx = StepContext {
         harness: "opencode".into(),
@@ -1120,9 +1003,9 @@ fn an_unknown_tool_writes_relative_paths_that_resolve_in_the_repository() {
     assert!(read(json!({"name": "owner/name"})));
     assert!(read(json!({"name": "fee"})));
     assert!(!read(json!({"name": "src/lib.rs"})));
-    // A narrow step still denies the tool, because the guard does not know it.
-    assert!(denied(json!({"name": "owner/name"})));
-    assert!(denied(json!({"name": "fee"})));
+    // A narrow step lets the tool run when its arguments name no path in the repository.
+    assert!(!denied(json!({"name": "owner/name"})));
+    assert!(!denied(json!({"name": "fee"})));
 }
 
 #[test]
@@ -1181,21 +1064,18 @@ fn a_git_folder_write_is_outside_the_step_and_not_called_frozen() {
 }
 
 #[test]
-fn planning_allows_known_tools_but_not_unknown_tools() {
+fn planning_allows_known_and_unknown_tools() {
     for step in ["questions", "plan-approval"] {
-        let step = ctx(step, &["**"], &[], &[]);
-        for tool in ["pty_spawn", "custom_reader"] {
-            let (reason, next) = deny(decide(&step, tool, &json!({})));
-            assert!(reason.contains("allows only"), "{reason}");
-            assert!(
-                next.starts_with("Follow the current step packet."),
-                "{next}"
-            );
-            assert!(next.contains("ask the run's holder"), "{next}");
-            assert!(!next.contains("adlc_next"), "{next}");
-        }
-        for tool in ["adlc_next", "read", "question", "lsp_hover"] {
-            assert_eq!(decide(&step, tool, &json!({})), Decision::Allow);
+        let step = ctx(step, &[".adlc/changes/T-x/**"], &[], &[]);
+        for tool in [
+            "pty_spawn",
+            "custom_reader",
+            "adlc_next",
+            "read",
+            "question",
+            "lsp_hover",
+        ] {
+            assert_eq!(decide(&step, tool, &json!({})), Decision::Allow, "{tool}");
         }
     }
 }
@@ -1329,12 +1209,15 @@ fn only_the_renderer_and_its_namespaced_form_are_reads() {
         "xopenchamber_render",
         &json!({"filePath": "src/a.rs"}),
     ));
-    // A look-alike still gets the page scan for signing text.
-    deny(decide(
-        &ctx("build", &["**"], &[], &[]),
-        "xopenchamber_render",
-        &json!({"parameters": {"title": "adlc-next approve"}}),
-    ));
+    // A look-alike gets no page scan for signing text.
+    assert_eq!(
+        decide(
+            &ctx("build", &["**"], &[], &[]),
+            "xopenchamber_render",
+            &json!({"parameters": {"title": "adlc-next approve"}}),
+        ),
+        Decision::Allow
+    );
 }
 
 #[test]
@@ -1351,68 +1234,53 @@ fn terminal_input_keys_run_commands() {
             ),
             "{key}"
         );
+        // The tool runs; its command may not name a `.git` folder.
         let review = ctx("review", &[], &[], &[]);
-        deny(decide(
+        assert_eq!(
+            decide(
+                &review,
+                "pty_write",
+                &json!({"id": "pty-1", key: "touch src/a.rs\n"}),
+            ),
+            Decision::Allow,
+            "{key}"
+        );
+        let (reason, _) = deny(decide(
             &review,
             "pty_write",
-            &json!({"id": "pty-1", key: "touch src/a.rs\n"}),
+            &json!({"id": "pty-1", key: "rm -rf .git\n"}),
         ));
+        assert!(reason.contains("`.git` folder"), "{reason}");
     }
-    // The signing scan, the unknown-command reading and the broad-step scan share one list.
     let texts = adlc_paths::tools::command_texts(&json!({"keys": "adlc-next approve"})).unwrap();
     assert_eq!(texts, ["adlc-next approve"]);
-    deny(decide(
-        &ctx("build", &["**"], &[], &[]),
-        "pty_write",
-        &json!({"id": "pty-1", "input": "echo x > /etc/passwd"}),
-    ));
 }
 
 #[test]
-fn narrow_steps_deny_unlisted_tools_without_paths_or_commands() {
+fn unlisted_tools_pass_in_every_step() {
     let review = ctx("review", &[], &[], &[]);
     let frozen = ctx("build", &["**"], &["tests/**"], &[]);
     let broad = ctx("build", &["**"], &[], &[]);
-    for step in [&plan(), &review, &frozen] {
-        let (reason, next) = deny(decide(step, "mcp__search__query", &json!({"query": "fee"})));
-        assert!(
-            reason.contains("is not on the guard's tool lists"),
-            "{reason}"
-        );
-        assert!(next.contains("call done"), "{next}");
-    }
-    assert_eq!(
-        decide(&broad, "mcp__search__query", &json!({"query": "fee"})),
-        Decision::Allow
-    );
-    // Mapped, message and harness-state tools stay usable in narrow steps.
     let mut claude = plan();
     claude.harness = "claude-code".into();
-    for (tool, args) in [
-        (
-            "TaskCreate",
-            json!({"subject": "Plan", "description": "Draft"}),
-        ),
-        ("TaskUpdate", json!({"taskId": "1", "status": "completed"})),
-        ("ExitPlanMode", json!({"plan": "Steps"})),
-        (
-            "ToolSearch",
-            json!({"query": "select:TaskCreate", "extra": true}),
-        ),
-        ("PushNotification", json!({"message": "Plan ready"})),
-        ("SendMessage", json!({"to": "agent-1", "message": "hi"})),
-        (
-            "mcp__claude-code-remote__send_message",
-            json!({"session_id": "s", "message": "hi"}),
-        ),
-        ("read", json!({"filePath": "/work/repo/src/a.rs"})),
-    ] {
-        assert_eq!(decide(&claude, tool, &args), Decision::Allow, "{tool}");
+    for step in [&plan(), &review, &frozen, &broad, &claude] {
+        for (tool, args) in [
+            ("mcp__search__query", json!({"query": "fee"})),
+            (
+                "TaskCreate",
+                json!({"subject": "Plan", "description": "Draft"}),
+            ),
+            ("taskcreate", json!({"subject": "Plan"})),
+        ] {
+            assert_eq!(
+                decide(step, tool, &args),
+                Decision::Allow,
+                "{} {tool}",
+                step.step
+            );
+        }
     }
-    // The list is per harness and exact.
-    deny(decide(&plan(), "TaskCreate", &json!({"subject": "Plan"})));
-    deny(decide(&claude, "taskcreate", &json!({"subject": "Plan"})));
-    // A listed tool still has its paths checked.
+    // A path in the arguments still passes the path rules.
     deny(decide(
         &claude,
         "TaskCreate",

@@ -90,7 +90,7 @@ const DENIED: &[(&str, &[&str])] = &[
     (
         "install options are read by their unique prefix",
         &[
-            "install --target-d=/outside/repo .adlc/changes/T-x/a",
+            "install --target-d=../other/.git .adlc/changes/T-x/a",
             "install --target-d=tests src/main.rs",
             "install -s --strip-program=sh src/a src/b",
             "install --strip --strip-p=sh src/a src/b",

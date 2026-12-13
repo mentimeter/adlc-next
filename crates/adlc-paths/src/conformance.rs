@@ -2,10 +2,8 @@
 //! tool-before`. The binary calls these once per input line.
 
 use crate::decide::{
-    Decision, StepContext, TestConfigRepair, decide_guarded, eval_boundary_at,
-    eval_question_denial, own_agent_resume,
+    StepContext, TestConfigRepair, decide_guarded, eval_boundary_at, eval_question_denial,
 };
-use crate::existing_tests::{ExistingTest, ExistingTests};
 use crate::glob;
 use crate::restore::PendingRestore;
 use serde_json::{Map, Value, json};
@@ -78,64 +76,6 @@ fn pending_restore(context: &Map<String, Value>) -> Result<Option<PendingRestore
     }
 }
 
-/// The optional `context.existingTests`:
-/// `{files: [{path, markers, text?, head?, current?, exact?}], reason, next, base?, plainRestore?}`.
-fn existing_tests(context: &Map<String, Value>) -> Result<ExistingTests, String> {
-    let place = "context.existingTests.";
-    let tests = match context.get("existingTests") {
-        None => return Ok(ExistingTests::default()),
-        Some(Value::Object(tests)) => tests,
-        Some(_) => return Err("field `context.existingTests` must be an object".into()),
-    };
-    let files = match tests.get("files") {
-        Some(Value::Array(files)) => files,
-        _ => return Err(format!("field `{place}files` must be a list of objects")),
-    };
-    let files = files
-        .iter()
-        .map(|file| {
-            let place = "context.existingTests.files[].";
-            let file = file.as_object().ok_or_else(|| {
-                "field `context.existingTests.files[]` must be an object".to_string()
-            })?;
-            Ok(ExistingTest {
-                path: string_field(file, "path", place)?,
-                markers: list_field(file, "markers", place)?,
-                text: optional_string(file, "text", place)?,
-                head: optional_string(file, "head", place)?,
-                current: optional_string(file, "current", place)?,
-                exact: match file.get("exact") {
-                    None => false,
-                    Some(Value::Bool(exact)) => *exact,
-                    Some(_) => return Err(format!("field `{place}exact` must be a boolean")),
-                },
-            })
-        })
-        .collect::<Result<_, String>>()?;
-    Ok(ExistingTests {
-        files,
-        reason: string_field(tests, "reason", place)?,
-        next: string_field(tests, "next", place)?,
-        base: optional_string(tests, "base", place)?,
-        plain_restore: match tests.get("plainRestore") {
-            None => None,
-            Some(Value::Bool(plain)) => Some(*plain),
-            Some(_) => return Err(format!("field `{place}plainRestore` must be a boolean")),
-        },
-    })
-}
-
-fn optional_string(
-    object: &Map<String, Value>,
-    name: &str,
-    place: &str,
-) -> Result<Option<String>, String> {
-    match object.get(name) {
-        None => Ok(None),
-        Some(_) => string_field(object, name, place).map(Some),
-    }
-}
-
 /// The reply to `{id, pattern, path}`: `{id, match}`. A malformed input gets
 /// `{id, error}`, and the error names the missing field.
 pub fn glob_reply(input: &Value) -> Value {
@@ -168,9 +108,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
     type Read = (
         StepContext,
         TestConfigRepair,
-        ExistingTests,
         Option<PendingRestore>,
-        Vec<String>,
         String,
         Value,
     );
@@ -182,13 +120,6 @@ pub fn tool_before_reply(input: &Value) -> Value {
             Some(_) => return Err("field `context.testConfigRepair` must be a boolean".into()),
         };
         let restore = pending_restore(context)?;
-        let tests = existing_tests(context)?;
-        // The agent ids of the caller's own subagents that the open step's packet
-        // dispatches now (contract 8, "Resuming the run's subagent").
-        let own_agents = match context.get("ownAgents") {
-            None => Vec::new(),
-            Some(_) => list_field(context, "ownAgents", "context.")?,
-        };
         let request = object_field(object, "request")?;
         let place = "context.";
         let step = StepContext {
@@ -209,10 +140,10 @@ pub fn tool_before_reply(input: &Value) -> Value {
             .get("args")
             .cloned()
             .ok_or_else(|| "missing field `request.args`".to_string())?;
-        Ok((step, repair, tests, restore, own_agents, tool, args))
+        Ok((step, repair, restore, tool, args))
     };
     match read() {
-        Ok((step, repair, tests, restore, own_agents, tool, args)) => {
+        Ok((step, repair, restore, tool, args)) => {
             let folders: Vec<std::path::PathBuf> = input["evalFolders"]
                 .as_array()
                 .into_iter()
@@ -231,26 +162,8 @@ pub fn tool_before_reply(input: &Value) -> Value {
                     })
                     .unwrap_or_else(|| {
                         // The same order as the session guard.
-                        let decision = crate::restore::check(&step, restore.as_ref(), &tool, &args)
-                            .or_else(|| {
-                                own_agent_resume(&step, &tool, &args, |agent| {
-                                    if own_agents.iter().any(|own| own == agent) {
-                                        Ok(())
-                                    } else {
-                                        Err("The core does not know this agent as the session's own planner.".into())
-                                    }
-                                })
-                            })
-                            .unwrap_or_else(|| {
-                                decide_guarded(&step, &[], &tool, &args, None, repair, false)
-                            });
-                        match decision {
-                            Decision::Allow => {
-                                crate::existing_tests::check(&step.root, &tests, &tool, &args)
-                                    .unwrap_or(Decision::Allow)
-                            }
-                            denial => denial,
-                        }
+                        crate::restore::check(&step, restore.as_ref(), &tool, &args)
+                            .unwrap_or_else(|| decide_guarded(&step, &[], &tool, &args, repair))
                     })
                     .to_json();
             reply["id"] = id;

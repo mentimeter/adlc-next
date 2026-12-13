@@ -174,14 +174,18 @@ A reviewer that you pin to one model stays, and the run notes that it shares the
 
 The adapter sends every file write and shell command to the core first. The core allows or denies it.
 
-- **Each step can write only certain paths.** For example, the planner can write only its run folder.
+- **Each step can write only certain paths in the worktree.** For example, the planner can write only its run
+  folder. Review steps can write any file. Writes outside the worktree are allowed.
+- **The `.git` folder stays closed.** No step writes in a `.git` folder, in this repository or in another one.
 - **Frozen tests stay frozen.** After `test-first`, a write to a frozen test is denied.
-- **Build steps can run ordinary programs.** While the agent writes tests and code, it can run scripts and tools
-  inside the worktree. The core checks the scope and the frozen tests again when the step is done.
+- **Every step can run ordinary programs.** The agent can run scripts and tools, and use GitHub through `gh`. The
+  core checks the scope and the frozen tests again when the step is done.
+- **Signing stays with the owner.** The agent cannot approve a plan, sign a decision or write a certificate ref.
+  It cannot force a push or merge a pull request.
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.
   A change to one raises a signal.
-- **Without the core, open runs stop.** If the adapter cannot reach the binary, it still allows reads.
-  It blocks other tools while a run is open. With no run open, tools work as usual.
+- **Without the core, tools still work.** If the adapter cannot reach the binary, every tool call passes with a
+  warning, because nothing can check it. Eval runs deny every call instead.
 
 These path rules stop mistakes and the common one-command escapes. They are a guardrail, not a sandbox.
 Confining a determined agent needs an operating-system sandbox, which `adlc-next` does not provide yet.

@@ -1145,7 +1145,10 @@ mod tests {
                 crate::SignalId::GatePolicyChange,
                 crate::SignalId::OwnershipChange,
             ];
-            let expected = adds && !renamed.contains(&id);
+            // The gate of a signal that no longer adds plan approval stays, so older settings
+            // that name it still parse. No step asks it.
+            let kept = [crate::SignalId::ExistingTestChange];
+            let expected = (adds && !renamed.contains(&id)) || kept.contains(&id);
             assert_eq!(names.contains(&gate), expected, "{gate}");
             if adds {
                 assert!(names.contains(&approval_gate(id.as_str())), "{gate}");

@@ -114,6 +114,15 @@ fn build_steps_accept_only_literal_scoped_forms() {
             "git commit -m x -- tests",
             "git commit -m x -- .git/config",
         ] {
+            // A broad step reads an unscoped form as an unknown command, which passes the
+            // broad scan. A commit of a frozen file or of `.git` still denies.
+            let broad = matches!(step, "build" | "static-checks");
+            let guarded = command.contains("tests/old.rs")
+                || command.ends_with("-- tests")
+                || command.contains(".git/");
+            if broad && !guarded {
+                continue;
+            }
             assert!(
                 matches!(
                     decide(&ctx, "bash", &json!({"command": command})),

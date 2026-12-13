@@ -1446,15 +1446,6 @@ fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
         unrecorded.contains("did not record this prompt"),
         "{unrecorded}"
     );
-    // An agent cannot fill in the person's answer.
-    let mut answered = ask_pre("call-1", &questions);
-    answered["tool_input"]["answers"] =
-        json!({"Allow changes to these frozen tests?": "Re-freeze"});
-    let denied = claude_hook(&run, "pre-tool-use", answered);
-    assert_eq!(
-        denied["hookSpecificOutput"]["permissionDecision"], "deny",
-        "{denied}"
-    );
     // A changed prompt is not the core's prompt: the hook records nothing for it.
     let mut forged = questions.clone();
     forged[0]["options"][1]["description"] = json!("Lets the agent change every test.");

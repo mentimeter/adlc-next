@@ -187,12 +187,6 @@ impl<'a> StoreLookup<'a> {
         self.runs.as_deref().unwrap_or_default()
     }
 
-    /// Whether an open run may govern this session: it is in a run's session tree, or a run
-    /// does not load, so the core cannot tell whom that run covers.
-    pub(crate) fn may_govern(&self) -> bool {
-        !matches!(&self.runs, Ok(runs) if runs.is_empty())
-    }
-
     /// A fresh single-run lookup for callers inspecting one run's current phase.
     pub fn step_of(&self, session: &str) -> Option<StepContext> {
         let run = state::find_open_run_of(&self.repo.common_dir, session)?;
@@ -250,73 +244,6 @@ impl RunLookup for StoreLookup<'_> {
                 })
             })
             .collect()
-    }
-
-    fn confirmed_hook_command(&self, run: &str, session: &str) -> Option<String> {
-        crate::commit_hooks::command(self.repo, run, session)
-    }
-
-    fn pull_request_number(&self, run: &str) -> Option<u64> {
-        let dir = state::run_dir(&self.repo.common_dir, run);
-        crate::team_review::stored(&dir)?.pull_request_number()
-    }
-
-    /// The caller resumes its own subagent while the packet of the open planning step
-    /// dispatches the planner (contract 8, "Resuming the run's subagent"). The core writes
-    /// the planner offer only when the packet it sent dispatches the planner, so the offer
-    /// shows the packet's decision. The core has recorded the subagent's child session, so
-    /// its tool calls reach this guard. The error names the first rule that fails.
-    fn resumes_own_agent(&self, run: &str, session: &str, agent: &str) -> Result<(), String> {
-        if session != self.session || !adlc_paths::decide::own_agent_id(agent) {
-            return Err("The agent id is not a plain agent id of this session.".into());
-        }
-        let Some(state) = self.governing_runs().iter().find(|state| state.run == run) else {
-            return Err("This session governs no open run.".into());
-        };
-        if state.session != session {
-            return Err("This session does not hold the run.".into());
-        }
-        if state.waiting_for == state::WaitingFor::Owner {
-            return Err("The run waits for the owner. Resume the planner after the owner answers and the packet dispatches it.".into());
-        }
-        let dir = state::run_dir(&self.repo.common_dir, run);
-        let Some(step) = crate::signals::step_at(&dir, self.table, state.open) else {
-            return Err("The core cannot read the run's open step.".into());
-        };
-        if !matches!(step.id, "questions" | "plan-approval") {
-            return Err(format!(
-                "The open step `{}` does not resume a planner.",
-                step.id
-            ));
-        }
-        let child = format!("{session}:{agent}");
-        let Some(offer) = crate::dispatch_state::offer_for(
-            &dir,
-            step.id,
-            state.open,
-            "planner",
-            session,
-            crate::engine::now_millis(),
-        ) else {
-            return Err(format!(
-                "The core has no planner offer for this session at `{}`: the last packet did not dispatch the planner.",
-                step.id
-            ));
-        };
-        // Once a planner runs for this offer, only that planner may be resumed.
-        if offer.started() && offer.child.as_deref() != Some(child.as_str()) {
-            return Err(
-                "Another planner already runs for this step; only that planner may be resumed."
-                    .into(),
-            );
-        }
-        if state::parent_of(&self.repo.common_dir, &child).as_deref() != Some(session) {
-            return Err(
-                "The core has seen no tool call from this agent as a subagent of this session."
-                    .into(),
-            );
-        }
-        Ok(())
     }
 
     fn listed_commands(&self, run: &str) -> Vec<Listed> {
@@ -559,17 +486,6 @@ impl StoreLookup<'_> {
         // The owner confirmed a change to these frozen tests at build.
         let unlocked = crate::refreeze::unlocked(run, step.id);
         frozen.retain(|path| !unlocked.contains(path));
-        if crate::second_opinion_step::review_like(step.id) {
-            crate::review_step::extend_frozen(&mut frozen, &run.run);
-            frozen.extend(
-                adlc_review::step::frozen_kind(
-                    &state::run_dir(&self.repo.common_dir, &run.run),
-                    &run.run,
-                    adlc_review::step::Kind::for_step(step.id),
-                )
-                .unwrap_or_else(|_| vec!["**".into()]),
-            );
-        }
         let state_dir = state::run_dir(&self.repo.common_dir, &run.run);
         let ctx = crate::steps::CheckCtx {
             eval: None,
@@ -582,27 +498,6 @@ impl StoreLookup<'_> {
         if crate::planning::ticket_is_editable(&ctx, step.id) {
             let ticket = format!(".adlc/changes/{}/ticket.json", run.run);
             frozen.retain(|path| path != &ticket);
-        }
-        // The core owns its state. A shared git dir outside top is already
-        // outside the writable repository; protect an in-repo one explicitly.
-        let common = self
-            .repo
-            .common_dir
-            .canonicalize()
-            .unwrap_or_else(|_| self.repo.common_dir.clone());
-        let top = self
-            .repo
-            .top
-            .canonicalize()
-            .unwrap_or_else(|_| self.repo.top.clone());
-        if let Ok(relative) = common.strip_prefix(top) {
-            frozen.push(
-                relative
-                    .join("adlc-next")
-                    .join("**")
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
         }
         // Exact ancestors prevent deleting/moving frozen files through a folder.
         // Keep the empty ancestor: it protects the root, not its writable children.
@@ -618,13 +513,10 @@ impl StoreLookup<'_> {
             harness: self.harness.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
             step: step.id.to_string(),
+            // Reviewers and the fixer may write any file (contract section 8, "Review
+            // steps"). `done` checks what the round wrote.
             may_write: if crate::second_opinion_step::review_like(step.id) {
-                adlc_review::step::may_write_kind(
-                    &state::run_dir(&self.repo.common_dir, &run.run),
-                    &run.run,
-                    adlc_review::step::Kind::for_step(step.id),
-                )
-                .unwrap_or_default()
+                vec!["**".into()]
             } else if step.id == "plan-approval"
                 && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
             {
@@ -655,17 +547,10 @@ impl StoreLookup<'_> {
         } else {
             None
         };
-        // An eval run's approval verifies only with the eval mode. Without it, list nothing.
-        let existing_tests = if run.eval == self.eval.is_some() && self.table.signal_driven() {
-            crate::signals::guarded_existing_tests(self.repo, run, self.table, step.id, self.eval)
-        } else {
-            Default::default()
-        };
         Some(GuardedStep {
             context,
             test_config_repair,
             restore,
-            existing_tests,
         })
     }
 }

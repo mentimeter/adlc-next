@@ -141,15 +141,27 @@ pub(crate) fn dynamic_printf_variable(command: &str) -> bool {
     false
 }
 
-fn workdir_risk(workdir: Option<&str>, root: &str) -> Option<String> {
-    if let Some(workdir) = workdir.filter(|dir| !dir.is_empty())
-        && (variable_path(workdir) || resolve(root, Some(workdir), ".").is_err())
-    {
-        return Some(format!(
-            "has a workdir `{workdir}` not known to be inside the worktree"
-        ));
-    }
-    None
+fn workdir_risk(workdir: Option<&str>, _root: &str) -> Option<String> {
+    let workdir = workdir.filter(|dir| !dir.is_empty())?;
+    names_git_folder(workdir).then(|| format!("has a workdir `{workdir}` in a `.git` folder"))
+}
+
+/// Whether a part of `text`, split at `/` and `\`, names a `.git` folder: `.git` in any
+/// letter case with trailing dots or spaces, or a hidden glob that matches it. A write
+/// outside the worktree is allowed, but never into a `.git` folder (contract section 8,
+/// "Writes outside the worktree").
+pub(crate) fn names_git_folder(text: &str) -> bool {
+    text.split(['/', '\\']).any(|part| {
+        let name = part.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+        // `GIT~1` is the Windows short name of `.git`.
+        name == ".git"
+            || name
+                .strip_prefix("git~")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            || (part.starts_with('.')
+                && part.contains(['*', '?', '['])
+                && crate::glob::matches(&wide_segment(part).to_ascii_lowercase(), ".git"))
+    })
 }
 
 #[cfg(test)]
@@ -199,9 +211,6 @@ fn runner_risk_inner(
     for (at, word) in runner.words.iter().enumerate() {
         if at == program_word {
             continue;
-        }
-        if named_variable(word) {
-            return Some(format!("contains a named variable in `{word}`"));
         }
         let config_value =
             at > program_word && cargo_options && (config_next || word.starts_with("--config="));
@@ -291,166 +300,6 @@ pub(crate) fn risk(command: &str, workdir: Option<&str>, root: &str) -> Option<S
     scan_risk(&mask_quoted_globs(command), workdir, root).map(|why| unmask_globs(&why))
 }
 
-/// The longest command text of a tool call that the broad scan reads.
-pub(crate) const MAX_TOOL_COMMAND: usize = 64 * 1024;
-
-/// Scan the command text of a tool call that the guard cannot read, such as PowerShell or
-/// an MCP tool with a command key (contract section 8, "Broad steps: tools the guard cannot
-/// read"). The text gets the shell scan of `risk`. The guard does not know the language of
-/// the text, so it fails closed: it also reads the text with code punctuation as word
-/// breaks, with PowerShell and cmd escapes removed, and with Windows path forms. `windows`
-/// marks a PowerShell or cmd tool, where a leading `\` and `C:name` are paths.
-pub(crate) fn tool_command_risk(
-    command: &str,
-    workdir: Option<&str>,
-    root: &str,
-    windows: bool,
-) -> Option<String> {
-    if command.len() > MAX_TOOL_COMMAND {
-        return Some(format!(
-            "is longer than {MAX_TOOL_COMMAND} bytes, which the scan does not read"
-        ));
-    }
-    if let Some(risk) = risk(command, workdir, root) {
-        return Some(risk);
-    }
-    let unescaped: String = command
-        .chars()
-        .filter(|c| !matches!(c, '`' | '^'))
-        .collect();
-    let mut disk_work = MAX_DISK_WORK;
-    for text in [command, unescaped.as_str()] {
-        if let Some(risk) = foreign_risk(text, workdir, root, windows, &mut disk_work) {
-            return Some(risk);
-        }
-    }
-    None
-}
-
-/// Characters that separate words or values in other shells and languages, but not in a
-/// path. `$`, `~`, `.`, `/`, `\`, `:`, `*`, `?` and `-` stay, as they start or join a path.
-const FOREIGN_BREAKS: &str = "()[]{},;=+<>|&!'\"`@%^";
-
-/// Escapes that spell the `.` of `.git` in common languages, in lower case.
-const GIT_ESCAPES: &[&str] = &["\\x2egit", "\\u002egit", "\\056git", "%2egit", "\\x2e\\x67"];
-
-fn foreign_risk(
-    text: &str,
-    workdir: Option<&str>,
-    root: &str,
-    windows: bool,
-    disk_work: &mut usize,
-) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
-    if let Some(escape) = GIT_ESCAPES.iter().find(|escape| lower.contains(**escape)) {
-        return Some(format!("spells `.git` with the escape `{escape}`"));
-    }
-    if let Some(variable) = environment_path(&lower) {
-        return Some(format!(
-            "contains a path starting with the environment variable `{variable}`"
-        ));
-    }
-    if let Some(name) = git_segment(text) {
-        return Some(format!(
-            "names `.git` as `{name}`, and the guard cannot read the language of the command"
-        ));
-    }
-    for word in text.split(|c: char| c.is_whitespace() || FOREIGN_BREAKS.contains(c)) {
-        if word.is_empty() || word.contains("://") {
-            continue;
-        }
-        if let Some(risk) = windows_path_risk(word, windows) {
-            return Some(risk);
-        }
-        for piece in path_pieces(word) {
-            // `name:` is a key or a label in code. `C:\` and `C:/` stay drive paths.
-            if has_drive(piece) && !piece[2..].starts_with(['/', '\\']) {
-                continue;
-            }
-            if let Some(risk) = path_risk(piece, workdir, root, false, disk_work, false, false) {
-                return Some(risk);
-            }
-        }
-    }
-    None
-}
-
-/// A PowerShell `$env:NAME` or cmd `%NAME%` variable in lower-case `text` that starts a
-/// path: a separator follows it, or its name holds `home`, `profile` or `appdata`.
-fn environment_path(text: &str) -> Option<&str> {
-    let name_at = |at: usize| {
-        let len = text[at..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(text.len() - at);
-        (len > 0).then(|| (&text[at..at + len], &text[at + len..]))
-    };
-    let homes = |name: &str| {
-        ["home", "profile", "appdata"]
-            .iter()
-            .any(|home| name.contains(home))
-    };
-    for (at, _) in text.match_indices("$env:") {
-        if let Some((name, rest)) = name_at(at + 5)
-            && (homes(name) || rest.starts_with(['/', '\\']))
-        {
-            return Some(&text[at..at + 5 + name.len()]);
-        }
-    }
-    for (at, _) in text.match_indices('%') {
-        if let Some((name, rest)) = name_at(at + 1)
-            && let Some(rest) = rest.strip_prefix('%')
-            && (homes(name) || rest.starts_with(['/', '\\']))
-        {
-            return Some(&text[at..at + name.len() + 2]);
-        }
-    }
-    None
-}
-
-/// A path segment of `text` that can name `.git`: `.git` or its short name `git~1`, in any
-/// letter case and with trailing dots or spaces, or a glob with a letter of `git` that
-/// matches `.git` without the shell's leading-dot rule. Separators are `/`, `\`, white
-/// space and code punctuation.
-fn git_segment(text: &str) -> Option<&str> {
-    text.split(|c: char| {
-        !(c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ' | '*' | '?' | '[' | ']' | '~'))
-    })
-    .flat_map(|part| part.split(char::is_whitespace).chain([part]))
-    .map(|segment| segment.trim_start().trim_end_matches(['.', ' ']))
-    .find(|name| {
-        let lower = name.to_ascii_lowercase();
-        lower == ".git"
-            || lower == "git~1"
-            || (lower.contains(['*', '?', '['])
-                && lower.contains(['g', 'i', 't'])
-                && crate::glob::matches(&wide_segment(&lower), ".git"))
-    })
-}
-
-/// Windows path forms that the shell scan does not read: UNC and device paths, provider paths such as
-/// `HKCU:\`, and rooted `\name\…` paths. For PowerShell and cmd, also a bare rooted `\…`
-/// and a drive-relative `C:name`.
-fn windows_path_risk(word: &str, windows: bool) -> Option<String> {
-    let bytes = word.as_bytes();
-    let rooted_name = word
-        .strip_prefix('\\')
-        .filter(|rest| !rest.starts_with('\\'))
-        .and_then(|rest| rest.split(['\\', '/']).next().map(|first| (rest, first)));
-    let risky = word.starts_with("\\\\")
-        || word.contains("::\\")
-        || word.contains("::/")
-        || (bytes.len() > 2
-            && bytes.iter().take_while(|b| b.is_ascii_alphabetic()).count() >= 2
-            && word
-                .trim_start_matches(|c: char| c.is_ascii_alphabetic())
-                .starts_with(":\\"))
-        || rooted_name
-            .is_some_and(|(rest, first)| windows || (first.len() >= 2 && rest.len() > first.len()))
-        || (windows && word == "\\")
-        || (windows && has_drive(word) && bytes.len() > 2 && !matches!(bytes[2], b'/' | b'\\'));
-    risky.then(|| format!("contains a Windows path `{word}` not known to be inside the worktree"))
-}
-
 fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String> {
     if let Some(risk) = workdir_risk(workdir, root) {
         return Some(risk);
@@ -499,7 +348,7 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                     let find_action_end =
                         matches!(program, "find" | "gfind" | "bfs") && previous == "\\";
                     if directory_next {
-                        return Some("contains a directory change with no folder, which goes to the home folder".into());
+                        unknown_directory = true;
                     }
                     directory_next = false;
                     redirect_next = false;
@@ -519,7 +368,7 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                         && !redirect_next
                         && matches!(pieces.get(at + 1), Some(Piece::Quote))
                     {
-                        return Some("contains a directory change to an unknown folder".into());
+                        unknown_directory = true;
                     }
                     if previous == "-c" {
                         command_position = true;
@@ -606,7 +455,10 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                     continue;
                 }
                 if word == "-" {
-                    return Some("contains a directory change to an unknown folder".into());
+                    unknown_directory = true;
+                    directory_next = false;
+                    previous = word;
+                    continue;
                 }
                 // Options do not supply the missing folder of a bare cd.
                 if word.starts_with('-') {
@@ -621,10 +473,12 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                     // and background commands can run from those folders too.
                     let mut more = Vec::new();
                     for cwd in &directories {
-                        let Ok(paths) = resolve(root, cwd.as_deref(), word) else {
-                            return Some(format!("has an unresolved directory change to `{word}`"));
-                        };
-                        more.extend(paths.written.into_iter().map(Some));
+                        match resolve(root, cwd.as_deref(), word) {
+                            Ok(paths) => more.extend(paths.written.into_iter().map(Some)),
+                            // A folder outside the worktree: later relative paths are not
+                            // followed, and only a `.git` name in them counts.
+                            Err(_) => unknown_directory = true,
+                        }
                     }
                     for cwd in more {
                         if !directories.contains(&cwd) {
@@ -681,11 +535,6 @@ fn scan_risk(command: &str, workdir: Option<&str>, root: &str) -> Option<String>
                 wrapped = true;
             }
             previous = word;
-        }
-        if directory_next {
-            return Some(
-                "contains a directory change with no folder, which goes to the home folder".into(),
-            );
         }
     }
     None
@@ -915,18 +764,18 @@ fn plain_path_risk(
     if word.is_empty() || word.chars().all(|c| c == '/') || DISCARDS.contains(&word) {
         return None;
     }
-    if word.split(['/', '\\']).any(|part| part == "..") {
-        return Some(format!("contains a `..` path segment in `{word}`"));
+    if names_git_folder(word) {
+        return Some(format!("names a `.git` folder in `{word}`"));
     }
-    if variable_path(word) {
-        return Some(format!(
-            "contains a path starting with a variable in `{word}`"
-        ));
-    }
+    // A path that may lead outside the worktree is allowed: the text above names no `.git`
+    // folder, and the guard does not follow it further.
     let numeric_tilde =
         word.starts_with('~') && word.as_bytes().get(1).is_some_and(u8::is_ascii_digit);
-    if word.starts_with('~') && !numeric_tilde {
-        return Some(format!("contains a path starting with `~` in `{word}`"));
+    if word.split(['/', '\\']).any(|part| part == "..")
+        || variable_path(word)
+        || (word.starts_with('~') && !numeric_tilde)
+    {
+        return None;
     }
     let path = if numeric_tilde {
         format!("./{word}")
@@ -949,15 +798,11 @@ fn plain_path_risk(
             return Some(error.to_string());
         }
         if absolute {
-            return Some(format!(
-                "contains an absolute path `{word}` outside the worktree"
-            ));
+            return None;
         }
     }
-    if unknown_directory && !absolute && path.contains(['/', '\\']) {
-        return Some(format!(
-            "uses a relative path `{word}` after a non-literal directory change"
-        ));
+    if unknown_directory && !absolute {
+        return None;
     }
     // Parameter expansions without a path suffix are values, not disk globs.
     let path = if path.contains('{') {
@@ -976,12 +821,13 @@ fn plain_path_risk(
         && has_glob_markers(path)
         && resolve_path(root, cwd, &disk_path, go_pattern).is_err()
     {
-        return Some(format!(
-            "contains a path `{word}` that is not known to be inside the worktree"
-        ));
+        return None;
     }
+    // A path that leads out of the worktree through a link is allowed. Only the scan
+    // limits refuse.
     check_disk_path(root, cwd, &disk_path, disk_work, go_pattern, final_glob)
         .err()
+        .filter(|why| why.starts_with("exceeds"))
         .map(|why| format!("contains a path `{word}` that {why}"))
 }
 
@@ -1164,20 +1010,6 @@ fn git_dir_risk(path: &str, cwd: Option<&str>, root: &str) -> Option<String> {
     git_dir.then(|| format!("names the frozen .git directory in `{path}`"))
 }
 
-fn named_variable(word: &str) -> bool {
-    word.match_indices('$').any(|(at, _)| {
-        let rest = &word[at + 1..];
-        if let Some(expression) = rest.strip_prefix('{') {
-            let Some((parameter, _)) = expression.split_once('}') else {
-                return true;
-            };
-            return parameter != "?"
-                && (parameter.is_empty() || !parameter.bytes().all(|b| b.is_ascii_digit()));
-        }
-        rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-    })
-}
-
 fn variable_path(word: &str) -> bool {
     if word.starts_with("$HOME") || word.starts_with("${HOME}") {
         return true;
@@ -1262,13 +1094,11 @@ mod tests {
         add(
             "parameter replacements, indirection and arrays are path pieces",
             &[
-                "python3 gen.py ${X/a//tmp/x}",
-                "python3 gen.py ${X//a//tmp/x}",
-                "python3 gen.py ${X/#a//tmp/x}",
-                "python3 gen.py ${X/%a//tmp/x}",
-                "python3 gen.py ${!X[0]:+/tmp/x}",
+                "python3 gen.py ${X/a/.git/x}",
+                "python3 gen.py ${X//a/.git/x}",
+                "python3 gen.py ${!X[0]:+.git/x}",
             ],
-            yes(""),
+            yes(".git"),
         );
         add(
             "parameter forms without a path",
@@ -1351,7 +1181,7 @@ mod tests {
                 "python3 gen.py .*",
                 "python3 gen.py /work/repo/.g*/x",
             ],
-            yes("frozen .git"),
+            yes("`.git` folder"),
         );
         add(
             "plain stars are not git globs",
@@ -1359,18 +1189,22 @@ mod tests {
             Want::No,
         );
         add(
-            "cd redirects do not supply a folder",
-            &["cd < in.txt >> log.txt; echo hi > x"],
-            yes("home folder"),
-        );
-        add(
-            "cd to an unknown folder",
+            "cd to the home folder or an unknown folder may write there",
             &[
+                "cd < in.txt >> log.txt; echo hi > x",
                 "cd -; echo hi > x",
                 "cd ''; echo hi > x",
                 "cd -P \"\"; echo hi > x",
+                "cd",
+                "cd -L -P",
+                "cd --",
             ],
-            yes("contains a directory change to an unknown folder"),
+            Want::No,
+        );
+        add(
+            "a `.git` word after an unknown folder still counts",
+            &["cd -; echo hi > .git/x"],
+            yes(".git"),
         );
         add(
             "cd redirects with a folder",
@@ -1379,11 +1213,6 @@ mod tests {
                 "cd 2>/dev/null src; echo hi > x",
             ],
             Want::No,
-        );
-        add(
-            "bare cd and options-only cd go home",
-            &["cd", "cd -L -P", "cd --"],
-            yes("home"),
         );
         add(
             "cd to a folder stays",
@@ -1416,21 +1245,30 @@ mod tests {
         add(
             "git look-alikes are not frozen",
             &[
-                "python3 gen.py .gitignore src/.git/config",
+                "python3 gen.py .gitignore .github/x",
                 // A drive-relative word only counts under a Windows root.
                 "python3 gen.py D:x",
             ],
             Want::No,
         );
         add(
+            "the `.git` folder of another repository counts",
+            &[
+                "python3 gen.py src/.git/config",
+                "python3 gen.py ../other/.git/config",
+                "python3 gen.py /work/other/.git/hooks",
+            ],
+            yes(".git"),
+        );
+        add(
             "quoted braces and adjacent quotes do not hide paths",
-            &["python3 -c \"print('{')\"; python3 gen.py ../x"],
-            yes(""),
+            &["python3 -c \"print('{')\"; python3 gen.py .git/x"],
+            yes(".git"),
         );
         add(
             "option values and brace paths are checked",
-            &["python3 gen.py -o../x"],
-            yes(""),
+            &["python3 gen.py -o.git/x", "python3 gen.py {.git,src}/x"],
+            yes(".git"),
         );
         add(
             "plain link words, copy boundaries and operators are allowed",
@@ -1448,10 +1286,16 @@ mod tests {
                 "bash -c 'cp --link a b'",
                 "python3 -c \"os.symlink('a', 'b')\"",
                 "node -e \"fs.symlinkSync('a', 'b')\"",
+                r"bash -c 'l\n -s a b'",
+            ],
+            yes(""),
+        );
+        add(
+            "paths outside the worktree may be written",
+            &[
                 "python3 gen.py ../x",
                 r"python3 gen.py ..\x",
                 r"python3 gen.py a\..\x",
-                r"bash -c 'l\n -s a b'",
                 "python3 gen.py /outside/x",
                 "python3 gen.py /work/repo2/x",
                 "python3 gen.py /work/repo[2]/x",
@@ -1470,8 +1314,11 @@ mod tests {
                 r"python3 gen.py $TMPDIR\x",
                 r"python3 gen.py ${OUT}\x",
                 "python3 gen.py --out=$_OUT/x",
+                "python3 gen.py ${X/a//tmp/x}",
+                "python3 -c \"print('{')\"; python3 gen.py ../x",
+                "python3 gen.py -o../x",
             ],
-            yes(""),
+            Want::No,
         );
         let brace = format!("python3 gen.py {}", "{a,b}".repeat(12));
         add(
@@ -1552,7 +1399,7 @@ mod tests {
                 "python3 -c 1".into(),
                 Some(workdir),
                 ROOT,
-                yes(""),
+                Want::No,
             ));
         }
         for workdir in ["", ".", "src", "/work/repo", "/work/repo/src"] {
@@ -1564,17 +1411,12 @@ mod tests {
                 Want::No,
             ));
         }
-        // Windows joins mix separators with this synthetic Unix root, so the disk scan fails closed.
         rows.push((
             "a git glob below a folder",
             "python3 gen.py src/.g*/config".into(),
             None,
             ROOT,
-            if cfg!(windows) {
-                yes("contains a path `src/.g*/config` that is not known to be inside the worktree")
-            } else {
-                Want::No
-            },
+            yes(".git"),
         ));
 
         let mut failures = Vec::new();
@@ -1617,7 +1459,7 @@ mod tests {
                 words(&["pytest", word]),
                 None,
                 ROOT,
-                yes("frozen .git"),
+                yes("`.git` folder"),
             ));
         }
         for word in [
@@ -1643,9 +1485,7 @@ mod tests {
             "${@:-/tmp/o}",
             "${!x}",
             "${#}",
-            "${1:-.git/hooks/pre-commit}",
             "CARGO_TARGET_DIR=${1:-/tmp/o}",
-            // Named variables are not known paths.
             "$TMPDIR",
             "--target-dir=${TMPDIR:-/x}",
             "CARGO_TARGET_DIR=$TMPDIR",
@@ -1653,14 +1493,22 @@ mod tests {
             "$_OUT",
         ] {
             rows.push((
-                "parameter expansions outside plain positions",
+                "parameter expansions may name a place outside the worktree",
                 "cargo",
                 words(&["cargo", "build", word]),
                 None,
                 ROOT,
-                yes("variable"),
+                Want::No,
             ));
         }
+        rows.push((
+            "a parameter default that names `.git`",
+            "cargo",
+            words(&["cargo", "build", "${1:-.git/hooks/pre-commit}"]),
+            None,
+            ROOT,
+            yes(".git"),
+        ));
         for word in ["$1", "$?", "${1}", "${123}", "${?}", "RUST_LOG=debug"] {
             rows.push((
                 "plain positional parameters",
@@ -1678,7 +1526,7 @@ mod tests {
                 words(&["pytest"]),
                 Some(cwd),
                 ROOT,
-                yes(&format!("runs from the frozen .git directory `{cwd}`")),
+                yes(&format!("has a workdir `{cwd}` in a `.git` folder")),
             ));
         }
         for word in ["C:tests", "D:x", "C:../x", r"C:..\x"] {
@@ -1781,17 +1629,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn runner_final_globs_check_outside_links_but_scans_do_not() {
+    fn runner_final_globs_may_follow_links_out_of_the_worktree() {
         let (scratch, root) = scratch_root();
         std::os::unix::fs::symlink("../outside", scratch.path.join("out")).unwrap();
-        for word in ["o*", "o?t", "[o]ut"] {
+        for word in ["o*", "o?t", "[o]ut", "t*"] {
             let words = vec!["cargo".into(), "build".into(), word.into()];
-            let why = super::runner_risk("cargo", &words, None, &root).expect(word);
-            assert!(why.contains("not known to be inside"), "{word}: {why}");
+            assert_eq!(
+                super::runner_risk("cargo", &words, None, &root),
+                None,
+                "{word}"
+            );
             assert_eq!(risk(&format!("python3 gen.py {word}"), None, &root), None);
         }
-        let words = vec!["cargo".into(), "build".into(), "t*".into()];
-        assert_eq!(super::runner_risk("cargo", &words, None, &root), None);
     }
 
     #[test]
@@ -1830,7 +1679,7 @@ mod tests {
     }
 
     #[test]
-    fn runner_words_check_paths_not_link_names() {
+    fn runner_words_may_name_places_outside_the_worktree_but_not_git() {
         let (_scratch, root) = scratch_root();
         for word in [
             "../x",
@@ -1838,16 +1687,30 @@ mod tests {
             "/outside/t",
             "--basetemp=/tmp/t",
             "-o/outside/x",
-            "-o../x",
             "~/t",
             "$HOME",
-            "${HOME}",
-            "$TMPDIR/t",
             "${OUT}/t",
             "CARGO_TARGET_DIR=/outside/t",
-            "--out:../x",
             "{/outside,target}/x",
-            "{.,.}./x",
+            "--nocapture",
+            "HEAD..main",
+            "target/x",
+            "symlink",
+            "CDPATH=sub",
+            "/dev/null",
+        ] {
+            let words = vec!["cargo".into(), "test".into(), word.into()];
+            assert_eq!(
+                super::runner_risk("cargo", &words, None, &root),
+                None,
+                "{word}"
+            );
+        }
+        for word in [
+            ".git/x",
+            "--target-dir=.git/t",
+            "../other/.git/hooks",
+            "CARGO_TARGET_DIR=.git/t",
         ] {
             let words = vec!["cargo".into(), "build".into(), word.into()];
             assert!(
@@ -1855,88 +1718,17 @@ mod tests {
                 "{word}"
             );
         }
-        for word in [
-            "--nocapture",
-            "--mode=production",
-            "Test/a..b",
-            "HEAD..main",
-            "https://registry.example.com",
-            "target/x",
-            "./...",
-            "symlink",
-            "ln",
-            "link",
-            "CDPATH",
-            "CDPATH=sub",
-            "/dev/null",
-        ] {
-            let program = if word == "./..." { "go" } else { "cargo" };
-            let words = vec![program.into(), "test".into(), word.into()];
+        let words = vec!["cargo".into(), "build".into()];
+        for cwd in ["/outside", "../outside", "$HOME", "~/work", "", "target"] {
             assert_eq!(
-                super::runner_risk(program, &words, None, &root),
+                super::runner_risk("cargo", &words, Some(cwd), &root),
                 None,
-                "{word}"
+                "{cwd}"
             );
         }
-        let words = vec!["cargo".into(), "build".into(), format!("{root}/target")];
-        assert_eq!(super::runner_risk("cargo", &words, None, &root), None);
-        for cwd in ["/outside", "../outside", "$HOME", "~/work"] {
-            assert!(super::runner_risk("cargo", &words, Some(cwd), &root).is_some());
-        }
-        for cwd in ["", ".", "target"] {
-            assert_eq!(super::runner_risk("cargo", &words, Some(cwd), &root), None);
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("..", _scratch.path.join("up")).unwrap();
-            let words = vec!["cargo".into(), "build".into(), "up/t".into()];
-            assert!(super::runner_risk("cargo", &words, None, &root).is_some());
-            assert!(super::runner_risk("cargo", &[], Some("up"), &root).is_some());
-        }
-    }
-
-    #[test]
-    fn go_package_wildcards_skip_only_the_exact_dots_segment_check() {
-        let (scratch, root) = scratch_root();
-        for root in [&*root, "/work/repo", "C:/work/repo"] {
-            for word in ["./...", "./src/...", "./.../src", "--packages=./src/..."] {
-                let words = vec!["go".into(), "test".into(), word.into()];
-                assert_eq!(super::runner_risk("go", &words, None, root), None, "{word}");
-                assert!(
-                    super::runner_risk("cargo", &words, None, root).is_some(),
-                    "{word}"
-                );
-            }
-            for word in [
-                "../...",
-                "/outside/...",
-                "./..../...",
-                "./... /x",
-                "$HOME/...",
-                "~/...",
-                "{../src,src}/...",
-            ] {
-                let words = vec!["go".into(), "test".into(), word.into()];
-                assert!(
-                    super::runner_risk("go", &words, None, root).is_some(),
-                    "{word}"
-                );
-            }
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("..", scratch.path.join("up")).unwrap();
-            std::os::unix::fs::symlink("..", scratch.path.join("...")).unwrap();
-            for word in ["up/...", "./...", "*/...", "./.../src"] {
-                let words = vec!["go".into(), "test".into(), word.into()];
-                assert!(
-                    super::runner_risk("go", &words, None, &root).is_some(),
-                    "{word}"
-                );
-            }
-        }
-        #[cfg(not(unix))]
-        let _ = scratch;
+        assert!(super::runner_risk("cargo", &words, Some("../x/.git"), &root).is_some());
+        let words = vec!["go".into(), "test".into(), "./...".into()];
+        assert_eq!(super::runner_risk("go", &words, None, &root), None);
     }
 
     fn scratch_root() -> (Scratch, String) {
@@ -1972,26 +1764,6 @@ mod tests {
         }
         assert_eq!(risk("echo cdpath", None, &root), None);
         assert_eq!(risk("FOO=CDPATH", None, &root), None);
-    }
-
-    #[test]
-    fn cd_redirects_are_checked_from_the_pre_change_folder() {
-        let (scratch, root) = scratch_root();
-        std::fs::create_dir(scratch.path.join("src")).unwrap();
-        assert!(risk("cd src/a > ../evil && python3 gen.py", None, &root).is_some());
-        assert_eq!(
-            risk("cd src > src/log.txt && python3 gen.py", None, &root),
-            None
-        );
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("../outside", scratch.path.join("log")).unwrap();
-            assert!(risk("cd src > log && python3 gen.py", None, &root).is_some());
-            assert_eq!(
-                risk("cd src > src/log && python3 gen.py", None, &root),
-                None
-            );
-        }
     }
 
     #[test]

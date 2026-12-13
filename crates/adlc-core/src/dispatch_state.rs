@@ -48,11 +48,6 @@ pub(crate) struct InFlight {
 }
 
 impl InFlight {
-    /// A start was recorded for this offer.
-    pub(crate) fn started(&self) -> bool {
-        self.started_at.is_some()
-    }
-
     pub(crate) fn held_by(&self, session: &str) -> bool {
         self.holder == session
     }
@@ -312,21 +307,6 @@ fn record_start_inner(
 /// The record as it is now, for a caller that classifies it with `phase`.
 pub(crate) fn snapshot(dir: &Path) -> Option<InFlight> {
     read(dir)
-}
-
-/// The offer of the packet that `holder` got for `role` at `step` and `open`, while it
-/// has not expired. The core writes it only when that packet dispatches the role.
-pub(crate) fn offer_for(
-    dir: &Path,
-    step: &str,
-    open: usize,
-    role: &str,
-    holder: &str,
-    now: u64,
-) -> Option<InFlight> {
-    read(dir).filter(|r| {
-        r.open == open && r.step == step && r.role == role && r.holder == holder && !r.expired(now)
-    })
 }
 
 pub(crate) fn in_flight(dir: &Path, open: usize, now: u64) -> Option<InFlight> {

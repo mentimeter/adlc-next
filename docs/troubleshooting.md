@@ -12,7 +12,7 @@ This page covers the problems that people meet most often.
 | A step ran out of time. | Install dependencies and run the tests once before a run. Cold builds use up the time budget. Smaller requests fit best. |
 | A pack tool is missing (`pack-tools` or `setup`). | Follow the printed fix in the folder it names, or in the repository root when it names none. For TypeScript, run `npm ci` or your package manager's install. Then call `done` again, or reply `retry` if the run handed over to you. |
 | The agent says a rule stops it from calling `done`. | The checks at `done` are the core's own runs. Rules about what the agent runs locally do not apply to them. Tell the agent to call `done`. |
-| A command is denied in `test-first` or `build`. | Run the program as a plain call from inside the worktree, without `bash -c`, `env` or another wrapper. Put longer code in a script file. |
+| A command is denied in a step. | Run the program as a plain call from inside the worktree, without `bash -c`, `env` or another wrapper. Put longer code in a script file. |
 | A fetch of refs is refused. | Update git and check HTTPS access to the remote. Follow the next action in the error. |
 | You want to stop the run. | Run `adlc-next stop` in a terminal, on the run's branch. Type `stop` to confirm. |
 

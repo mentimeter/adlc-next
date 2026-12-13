@@ -1,4 +1,5 @@
-//! Broad steps still keep unknown shell commands inside the worktree.
+//! Broad steps scan unknown shell commands for `.git` folders and link commands. A path
+//! outside the worktree is allowed.
 //! The cases that need links on disk are vectors in
 //! `conformance/vectors/path-rules/tool-before.jsonl` (`tool-before.broad-unknown-*`).
 
@@ -9,14 +10,15 @@ use serde_json::{Value, json};
 
 /// The denial of a risky unknown command in a broad step.
 const SEPARATELY: Want = Want::Deny {
-    reason: &["may write only inside"],
+    reason: &["never writes in `.git`"],
     next: &["Run the commands separately, or without bash -c."],
 };
 
-/// The denial of a risky call by a tool that the guard does not map.
+/// The denial of a call by a tool that the guard does not map, when its command names a
+/// `.git` folder.
 const TOOL_CALL: Want = Want::Deny {
-    reason: &["tool call"],
-    next: &["shell tool"],
+    reason: &["names a `.git` folder"],
+    next: &["Leave `.git` folders as they are."],
 };
 
 #[test]
@@ -82,11 +84,18 @@ fn broad_steps_check_unknown_commands_and_tools() {
         DENY,
     );
     shell(
-        "glued options and expanded paths cannot hide risks",
+        "glued options and expanded paths may name places outside the worktree",
         &[
             "python3 gen.py --out:${OUT:-x}/y",
             "python3 gen.py --out:{/outside,x}/y",
             r"python3 gen.py ${OUT:-x}\y",
+        ],
+        Want::Allow,
+    );
+    shell(
+        "glued options and expanded paths cannot hide risks",
+        &[
+            "python3 gen.py --out:{.git,x}/y",
             "bash -c 'link a b'",
             "command link a b; python3 -c 1",
             "env link a b; python3 -c 1",
@@ -126,10 +135,8 @@ fn broad_steps_check_unknown_commands_and_tools() {
         ));
     }
     let separately: &[&str] = &[
-        "echo hi > ${1:-/tmp/x}",
-        "python3 gen.py ${X:-/tmp/x}",
-        "python3 gen.py ${X:=/tmp/x}",
-        "python3 gen.py ${X:-${Y:-/tmp/x}}",
+        "echo hi > ${1:-.git/x}",
+        "python3 gen.py ${X:-.git/x}",
         r"find src -exec ditto {} top \;",
         r"find src -execdir ditto {} top \;",
         r"find src -ok link a top \;",
@@ -147,6 +154,24 @@ fn broad_steps_check_unknown_commands_and_tools() {
             ));
         }
     }
+    for command in [
+        "echo hi > ${1:-/tmp/x}",
+        "python3 gen.py ${X:=/tmp/x}",
+        "python3 gen.py ${X:-${Y:-/tmp/x}}",
+    ]
+    .iter()
+    .chain(OUTSIDE)
+    {
+        for tool in ["bash", "shell"] {
+            rows.push((
+                "unknown commands may write outside the worktree",
+                &broad,
+                tool,
+                json!({ "command": command }),
+                Want::Allow,
+            ));
+        }
+    }
     for command in HARMLESS {
         rows.push((
             "command arguments and operators are not paths or link commands",
@@ -158,25 +183,32 @@ fn broad_steps_check_unknown_commands_and_tools() {
     }
     for workdir in ["/outside", "/work/repo2", "../outside", "~/work", "$HOME"] {
         rows.push((
-            "unknown commands cannot run outside the worktree",
+            "unknown commands may run outside the worktree",
             &broad,
             "bash",
             json!({"command": "bash -c 'npm test'", "workdir": workdir}),
-            SEPARATELY,
+            Want::Allow,
         ));
     }
     rows.push((
-        "a known test runner cannot run outside the worktree",
+        "unknown commands cannot run in a `.git` folder",
+        &broad,
+        "bash",
+        json!({"command": "bash -c 'npm test'", "workdir": "../other/.git"}),
+        SEPARATELY,
+    ));
+    rows.push((
+        "a known test runner may run outside the worktree",
         &broad,
         "bash",
         json!({"command": "npm test", "workdir": "/outside"}),
-        SEPARATELY,
+        Want::Allow,
     ));
     rows.push((
         "every path pattern gets the same broad guardrail",
         &any_file,
         "bash",
-        json!({"command": "python3 gen.py ../notes.txt"}),
+        json!({"command": "python3 gen.py .git/notes.txt"}),
         SEPARATELY,
     ));
     // A tool with no command key keeps the broad-step allow. Its text is not a command.
@@ -187,27 +219,21 @@ fn broad_steps_check_unknown_commands_and_tools() {
         json!({"query": "ln -s .. up"}),
         Want::Allow,
     ));
-    // Path-like values of an unmapped tool are write targets.
+    // Path-like values of an unmapped tool are write targets, which may lie outside the root.
     rows.push((
-        "an unknown tool with an absolute folder outside the root is denied",
+        "an unknown tool with an absolute folder outside the root runs",
         &broad,
         "custom",
         json!({"command": "ln -s .. up", "workdir": "/outside"}),
-        DENY,
+        Want::Allow,
     ));
-    // Contract section 8, "Broad steps: tools the guard cannot read".
+    // Contract section 8, "Tools that run what the guard cannot read".
     for (step, tool, args) in [
-        (&broad, "custom", json!({"command":"ln -s .. up"})),
         (&claude, "PowerShell", json!({"command":"rm -rf .git"})),
         (
             &claude,
             "PowerShell",
             json!({"command":"Remove-Item -Recurse -Force .\\.GIT"}),
-        ),
-        (
-            &claude,
-            "PowerShell",
-            json!({"command":"Remove-Item C:\\Windows\\x"}),
         ),
         (&broad, "mcp__box__exec", json!({"run":"rm -rf .git"})),
         (
@@ -218,17 +244,7 @@ fn broad_steps_check_unknown_commands_and_tools() {
         (
             &broad,
             "mcp__box__exec",
-            json!({"args":["sh","-c","echo x > /etc/x"]}),
-        ),
-        (
-            &broad,
-            "mcp__box__exec",
             json!({"job":{"steps":[{"cmd":"rm -rf .git"}]}}),
-        ),
-        (
-            &broad,
-            "mcp__box__exec",
-            json!({"content":{"script":"cat ~/.ssh/id"}}),
         ),
         (
             &broad,
@@ -246,26 +262,6 @@ fn broad_steps_check_unknown_commands_and_tools() {
             json!({"code":"fs.rmSync(root+'/.Git.',{recursive:true})"}),
         ),
         (
-            &broad,
-            "mcp__js__run",
-            json!({"code":"fs.writeFileSync(\"../x\",\"y\")"}),
-        ),
-        (
-            &broad,
-            "mcp__js__run",
-            json!({"code":"fs.writeFileSync(`/tmp/x`,1)"}),
-        ),
-        (
-            &broad,
-            "mcp__box__exec",
-            json!({"command":"make","cwd":"$HOME"}),
-        ),
-        (
-            &broad,
-            "mcp__box__exec",
-            json!({"job":{"cmd":"rm -rf x","CWD":"$GIT_DIR"}}),
-        ),
-        (
             &claude,
             "PowerShell",
             json!({"command": r"Remove-Item -Recurse -Force .\.g*"}),
@@ -273,55 +269,9 @@ fn broad_steps_check_unknown_commands_and_tools() {
         (
             &claude,
             "PowerShell",
-            json!({"command": r"Remove-Item -Recurse -Force .\[.]git"}),
-        ),
-        (
-            &claude,
-            "PowerShell",
             json!({"command": "Remove-Item -Recurse -Force .`git"}),
         ),
-        (
-            &claude,
-            "PowerShell",
-            json!({"command": r"Remove-Item -Recurse $env:USERPROFILE\x"}),
-        ),
-        (
-            &claude,
-            "PowerShell",
-            json!({"command": r"Remove-Item -Recurse -Force \Windows"}),
-        ),
-        (
-            &claude,
-            "PowerShell",
-            json!({"command": r"Set-Location \; Remove-Item x"}),
-        ),
-        (&claude, "PowerShell", json!({"command": "Remove-Item C:x"})),
-        (
-            &claude,
-            "PowerShell",
-            json!({"command": "Remove-Item -Recurse GIT~1"}),
-        ),
-        (
-            &broad,
-            "mcp__win__cmd",
-            json!({"command": r"del %USERPROFILE%\x"}),
-        ),
         (&broad, "mcp__win__cmd", json!({"command": "rd /s .g^it"})),
-        (
-            &broad,
-            "mcp__box__exec",
-            json!({"command": r"copy x \\server\share\x"}),
-        ),
-        (
-            &broad,
-            "mcp__box__exec",
-            json!({"command": r"reg add HKCU:\Software\x"}),
-        ),
-        (
-            &broad,
-            "mcp__box__exec",
-            json!({"command": r"del \Windows\x"}),
-        ),
         (
             &broad,
             "mcp__py__run",
@@ -329,21 +279,67 @@ fn broad_steps_check_unknown_commands_and_tools() {
         ),
         (
             &broad,
-            "mcp__py__run",
-            json!({"code": "x".repeat(70 * 1024)}),
-        ),
-        (
-            &broad,
             "mcp__box__exec",
-            json!({"command": {"rm -rf .git": true}}),
+            json!({"command": "rm -rf ../other/.git"}),
         ),
     ] {
         rows.push((
-            "unknown tools with a command key get the broad scan",
+            "unknown tools with a command key may not name a `.git` folder",
             step,
             tool,
             args,
             TOOL_CALL,
+        ));
+    }
+    for (step, tool, args) in [
+        (&broad, "custom", json!({"command":"ln -s .. up"})),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command":"Remove-Item C:\\Windows\\x"}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"args":["sh","-c","echo x > /etc/x"]}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"content":{"script":"cat ~/.ssh/id"}}),
+        ),
+        (
+            &broad,
+            "mcp__js__run",
+            json!({"code":"fs.writeFileSync(\"../x\",\"y\")"}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"command":"make","cwd":"$HOME"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Remove-Item -Recurse $env:USERPROFILE\x"}),
+        ),
+        (
+            &broad,
+            "mcp__win__cmd",
+            json!({"command": r"del %USERPROFILE%\x"}),
+        ),
+        (
+            &broad,
+            "mcp__py__run",
+            json!({"code": "x".repeat(70 * 1024)}),
+        ),
+    ] {
+        rows.push((
+            "unknown tools with a command key may write outside the worktree",
+            step,
+            tool,
+            args,
+            Want::Allow,
         ));
     }
     for (tool, args) in [
@@ -399,7 +395,7 @@ fn broad_steps_check_unknown_commands_and_tools() {
     report(failures);
 }
 
-/// Risky commands that the shell reader cannot read.
+/// Risky commands that the shell reader cannot read: link commands and `.git` paths.
 const RISKY: &[&str] = &[
     "bash -c 'ln -s ../outside x && echo hi > x/secret'",
     "command ln -sb .. up",
@@ -410,6 +406,12 @@ const RISKY: &[&str] = &[
     "bash -c 'mklink up target'",
     "bash -c 'link a b'",
     "python3 -c \"import os; os.symlink('a', 'b')\"",
+    "python3 gen.py --out .git/notes.txt",
+    "python3 gen.py --out ../other/.git/config",
+];
+
+/// Commands that the shell reader cannot read, which write outside the worktree.
+const OUTSIDE: &[&str] = &[
     "python3 gen.py --out ../notes.txt",
     "python3 gen.py --out /outside/notes.txt",
     "python3 gen.py --out /work/repo2/x",
@@ -435,7 +437,7 @@ const HARMLESS: &[&str] = &[
 
 #[test]
 fn the_shell_reader_cannot_read_the_broad_scan_cases() {
-    for command in RISKY.iter().chain(HARMLESS) {
+    for command in RISKY.iter().chain(OUTSIDE).chain(HARMLESS) {
         assert!(
             matches!(targets(command, None), ShellTargets::Unknown { .. }),
             "{command}"
@@ -576,7 +578,7 @@ fn harmless_unknown_commands_stay_allowed() {
 }
 
 #[test]
-fn narrow_and_frozen_unknown_answers_do_not_change() {
+fn narrow_unknown_answers_do_not_change() {
     let mut ctx = context();
     ctx.may_write = vec!["src/**".into()];
     let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":"python3 -c 1"}))
@@ -585,24 +587,31 @@ fn narrow_and_frozen_unknown_answers_do_not_change() {
     };
     assert!(reason.contains("may write only src/**"));
     assert!(next.contains("Use write, edit or apply_patch"));
-    // A plain call to an unlisted program in a build step gets the broad scan
-    // (contract 8, "Unlisted programs in build steps"). The scan denies `..`.
+    // A plain call to an unlisted program gets the broad scan (contract 8, "Unlisted
+    // programs"). A path outside the worktree passes; a `.git` path does not.
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"python3 gen.py --out ../notes.txt"}),
+        ),
+        Decision::Allow
+    );
     let Decision::Deny { reason, next } = decide(
         &ctx,
         "bash",
-        &json!({"command":"python3 gen.py --out ../notes.txt"}),
+        &json!({"command":"python3 gen.py --out .git/notes.txt"}),
     ) else {
-        panic!("allowed a parent path in a narrow build step");
+        panic!("allowed a .git path in a narrow build step");
     };
     assert!(reason.contains("Cannot find what this shell command writes"));
-    assert!(!reason.contains("may write only src/**"));
+    assert!(reason.contains("`.git` folder"));
     assert_eq!(next, "Run the commands separately, or without bash -c.");
+    // Frozen files no longer make a broad step narrow.
     let mut ctx = context();
     ctx.frozen = vec!["src/a.rs".into()];
-    let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":"python3 -c 1"}))
-    else {
-        panic!("allowed an unknown command with frozen files");
-    };
-    assert!(reason.contains("has frozen files"));
-    assert!(next.contains("Use write, edit or apply_patch"));
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command":"python3 -c 1"})),
+        Decision::Allow
+    );
 }

@@ -907,9 +907,9 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     Some(elsewhere)
 }
 
-/// How the agent passes an owner question to another session. The message tools refuse a
-/// message that holds a remote answer command (contract §8, "Signing actions in messages").
-pub(crate) const RELAY_TO_SESSION: &str = "To pass the question to another session, such as an orchestrator, send the question, its answers, the run id and the generation in words, without the commands: a message tool refuses a message that holds them, and the commands stay in this session for the owner.";
+/// How the agent passes an owner question to another session. The commands sign as the owner,
+/// so they stay with the owner (contract §8, "Accepted signing limits", L13).
+pub(crate) const RELAY_TO_SESSION: &str = "To pass the question to another session, such as an orchestrator, send the question, its answers, the run id and the generation in words, without the commands: the commands sign as the owner, so they stay in this session for the owner.";
 
 /// The `answerElsewhere` field of a packet: for each open handover question that a
 /// remote answer can answer, its generation and the exact commands that the owner runs

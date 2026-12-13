@@ -63,10 +63,22 @@ fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
         &[
             "cp -P src/a/b/up src/up",
             "cp -a src/a/b src/b",
-            "mv -t src src/a/b/up",
             "git mv src/a/b/up src/up",
         ],
         OUTSIDE,
+    );
+    add(
+        "a kept link that leads out of the worktree may be made",
+        src,
+        &[
+            "mv -t src src/a/b/up",
+            "mklink /H src/up src/a/b/up",
+            "ln src/a/b/up src/",
+            "ln -t src src/a/b/up",
+            "ln -T src/a/b/up src/up",
+            "ln src/x src/a/b/up src/",
+        ],
+        Want::Allow,
     );
     add(
         "a same-depth copy is allowed",
@@ -104,7 +116,6 @@ fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
             "cp --link -P src/a/b/up src/up",
             "cp --link src/a/b/up src/up && echo hi > src/up",
             "cp -lR src/a/b src/b",
-            "mklink /H src/up src/a/b/up",
         ],
         OUTSIDE,
     );
@@ -116,7 +127,7 @@ fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
             "cp -lR src/a/b bb && echo hi > bb/up",
             "ln src/a/b/up up && echo hi > up",
         ],
-        OUTSIDE,
+        SEPARATELY,
     );
     add(
         "ln hard links carry existing symlinks",
@@ -127,13 +138,14 @@ fn copies_moves_and_hard_links_check_carried_links_at_their_new_place() {
             "ln -L src/a/b/up src/up",
             "ln --physical src/a/b/up src/up",
             "ln --logical src/a/b/up src/up",
-            "link src/a/b/up src/up && echo hi > src/up",
-            "ln src/a/b/up src/",
-            "ln -t src src/a/b/up",
-            "ln -T src/a/b/up src/up",
-            "ln src/x src/a/b/up src/",
         ],
         OUTSIDE,
+    );
+    add(
+        "a write through a hard-linked symlink needs another call",
+        src,
+        &["link src/a/b/up src/up && echo hi > src/up"],
+        SEPARATELY,
     );
     add(
         "hard links still allow regular files and safe carried links",
@@ -323,7 +335,7 @@ fn hard_link_copies_keep_links_even_with_dereference_flags() {
 }
 
 #[test]
-fn recursive_hard_link_copy_cannot_alias_an_outside_file() {
+fn recursive_hard_link_copy_may_alias_a_file_outside_the_worktree() {
     let (scratch, mut ctx) = repo();
     fs::write(scratch.path.join("outside/secret"), "").unwrap();
     symlink(
@@ -332,8 +344,10 @@ fn recursive_hard_link_copy_cannot_alias_an_outside_file() {
     )
     .unwrap();
     ctx.may_write = vec!["**".into()];
-    let (reason, _) = denied(&ctx, "cp -lRL src/a/b src/e");
-    assert!(reason.contains("outside"), "{reason}");
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command": "cp -lRL src/a/b src/e"})),
+        Decision::Allow
+    );
 }
 
 #[test]

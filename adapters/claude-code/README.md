@@ -131,19 +131,13 @@ that has commits cannot move to a newer base.
 
 In `questions` and `plan-approval`, the run waits for the owner. In these steps:
 
-- The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`. The
-  guard allows this tool by its exact name. See [message tools](../../docs/contract.md#message-tools).
-- A message may name a signing step, a ref or a verb. It may not hold a command that signs, quoted or not. See
-  [signing actions in messages](../../docs/contract.md#signing-actions-in-messages).
-- When the packet dispatches the planner again, the agent can resume the planner it started earlier with
-  `SendMessage`. Other `SendMessage` calls stay denied. See
-  [resuming the run's subagent](../../docs/contract.md#resuming-the-runs-subagent).
+- The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`, and
+  to its subagents with `SendMessage`. See [message tools](../../docs/contract.md#message-tools).
 - The agent can load a deferred tool with `ToolSearch` and read queued messages with `ReadNotifications`. See
   [harness read tools](../../docs/contract.md#harness-read-tools).
-- The agent may push the checked-out branch with `git push origin HEAD`, for example when you want it on origin as
-  the run builds. The guard denies every other push form during a run. The core pushes the run branch itself when the
-  owner needs it. In a cloud session, it also pushes the run branch after each
-  `done`, so commits survive when the container is reclaimed. See
+- The agent may push, for example when you want the branch on origin as the run builds. The guard denies a push
+  that forces. The core pushes the run branch itself when the owner needs it. In a cloud session, it also pushes the
+  run branch after each `done`, so commits survive when the container is reclaimed. See
   [the run branch at done](../../docs/contract.md#the-run-branch-at-done).
 - A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the
   owner, the agent replies that the push waits for a later step of the run, and ends its turn.
@@ -168,7 +162,7 @@ The adapter tells the agent this in two places:
 - The core's end-of-turn nudge in `plan`, `questions`, `plan-approval`, `premortem` and `test-first` names the commit
   that the step allows and how the run branch reaches origin. See
   [nudges](../../docs/contract.md#rules-for-done-nudges).
-- The guard's denial of `git push` names when the run branch reaches origin. See
+- The guard's denial of a push that forces names when the run branch reaches origin. See
   [`git push`](../../docs/contract.md#git-push).
 
 If you can change the environment's Stop hook, make it skip while a run is open. Then the agent loses no turn to it.
@@ -204,7 +198,7 @@ To give a cloud session a judge, set one of these in the cloud environment's set
 ### Update the core in a running cloud session
 
 A cloud session has no terminal or browser for the owner, so `adlc-next update` and the `update-core` page do not
-work there. The agent cannot update the core itself.
+work there.
 
 **A release** installs from another machine. This needs a run in the session, origin, and an SSH key of yours in
 `humanGates.grantKeys`. It also needs a release binary that did not come from npm, so install the release archive in
@@ -218,9 +212,9 @@ the setup script.
    exactly that executable. The decision holds for one hour. See
    [the contract](../../docs/contract.md#remote-decisions).
 
-The agent cannot update the core, and Claude Code's question prompt does not offer an update. The `adlc_next` tool
-has no `confirm` action, so the `update-core` page is not a route either. The guard's denial names only the routes
-in this section.
+Claude Code's question prompt does not offer an update. The `adlc_next` tool has no `confirm` action, so the
+`update-core` page is not a route either. `adlc-next update` without a terminal names only the routes in this
+section.
 
 **A branch build** needs a new session. The owner's machine cannot check a build of a commit on another machine. Build
 the branch in the setup script, then start a new session in that environment:
@@ -379,9 +373,9 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 
 ## When the core is not available
 
-If `hook.mjs` cannot run the core, reads (`Read`, `Glob`, `Grep`, `LS`) still pass. Other tools are denied while a
-run entry exists in the repository, with a message that says how to install the binary. A core that does not answer
-within 45 seconds counts as not available. Restore the core with `adlc-next doctor`.
+If `hook.mjs` cannot run the core, every tool call passes with a warning that says how to install the binary. The
+guard cannot check calls until the core answers. With `ADLC_NEXT_EVAL` set, every call is denied instead. A core that does not
+answer within 45 seconds counts as not available. Restore the core with `adlc-next doctor`.
 
 `hook.mjs` runs `ADLC_NEXT_BIN`, else the path in `binary.json`, else `adlc-next` from an absolute `PATH` folder. It
 never runs a bare program name. Run `adlc-next enable` again after you move the binary.

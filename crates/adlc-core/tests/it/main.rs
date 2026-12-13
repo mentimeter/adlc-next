@@ -29,7 +29,6 @@ mod claude_code_lifecycle;
 mod claude_code_mcp_protocol;
 mod claude_code_setup;
 mod cli;
-mod commit_hooks_confirmation;
 mod commit_plan_files;
 mod completion;
 mod dashboard;

@@ -980,7 +980,7 @@ mod carry_tests {
     fn transfer(command: &str) -> TransferOperands {
         let commands = split_commands(tokenise(command).unwrap()).unwrap();
         let words = &commands[0].words;
-        transfer_operands(words, &program_targets(words, None).unwrap())
+        transfer_operands(words, &program_targets(words).unwrap())
             .unwrap()
             .unwrap()
     }

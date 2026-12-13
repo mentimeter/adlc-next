@@ -129,16 +129,6 @@ impl TestFiles {
     fn is_data(&self, path: &str) -> bool {
         !self.packs.iter().any(|pack| pack.is_test(path)) && self.data.covers(path)
     }
-
-    /// The focus and skip markers of the packs whose test globs match `path`. Test data
-    /// has none.
-    fn markers(&self, path: &str) -> Vec<String> {
-        self.packs
-            .iter()
-            .filter(|pack| pack.is_test(path))
-            .flat_map(|pack| pack.test_focus_skip_markers.iter().cloned())
-            .collect()
-    }
 }
 
 struct ExistingTestChange<'a> {
@@ -291,10 +281,13 @@ fn existing_test_refusal(
         ));
     }
     if has_marker {
-        next.push_str(adlc_paths::existing_tests::MARKER_NEXT);
+        next.push_str(MARKER_NEXT);
     }
     Refusal::new("existing-test-change", message, next)
 }
+
+/// The part of an existing-test refusal for a line that holds a focus or skip marker.
+const MARKER_NEXT: &str = " If a match is not a focus or skip marker, reword the line. Otherwise, list the file with a reason under ## Changed tests.";
 
 /// Check the paths the core found before planning (B..H for existing work).
 pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
@@ -335,7 +328,9 @@ pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal
     ))
 }
 
-/// Record the signal even on a refused check, before a statement can pass.
+/// Raise `existing-test-change` when the committed diff changes an existing test. The
+/// signal adds the tests reviewer. It never refuses the step (contract section 5,
+/// "`existing-test-change`").
 pub(crate) fn check_existing_tests(
     repo: &Repo,
     st: &mut RunState,
@@ -346,8 +341,7 @@ pub(crate) fn check_existing_tests(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let tests = TestFiles::of_run(&repo.top, &dir)?;
     let diff = committed_test_diff(&repo.top, st, head, &tests)?;
-    let paths = existing_test_change_details(&diff, &tests);
-    if paths.is_empty() {
+    if existing_test_change_details(&diff, &tests).is_empty() {
         return Ok(());
     }
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
@@ -358,146 +352,7 @@ pub(crate) fn check_existing_tests(
         run.derived = derived;
         save(&dir, &run, st)?;
     }
-    let mut missing = paths;
-    let approved = approved_changed_tests(&repo.top, st, mode)?;
-    missing.retain(|change| !approved.contains(change.path));
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let (message, next) = unapproved_test_text(st, &run, &display_test_paths(&missing));
-    Err(existing_test_refusal(&missing, message, next))
-}
-
-/// The files that the approved `## Changed tests` names. Without an approval of the
-/// current plan, none.
-fn approved_changed_tests(
-    top: &Path,
-    st: &RunState,
-    mode: Option<&crate::eval::EvalMode>,
-) -> Result<std::collections::BTreeSet<String>, Refusal> {
-    let covered = crate::planning::covered_plan(top, &st.run)?;
-    let named: std::collections::BTreeSet<String> = mentioned_tests(&covered)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    if !named.is_empty()
-        && crate::planning::has_approval_for_digest(top, &st.run, mode, &covered.hash())?
-    {
-        return Ok(named);
-    }
-    Ok(Default::default())
-}
-
-/// The message and next action of the refusal for changed tests at `paths`.
-fn unapproved_test_text(st: &RunState, run: &RunSignals, paths: &str) -> (String, String) {
-    let approval_pending = run
-        .derived
-        .steps
-        .iter()
-        .skip(st.open + 1)
-        .any(|step| step == "plan-approval");
-    let next = if st.existing_work.is_some() {
-        format!(
-            "Use the approved spec if it covers {paths}. Otherwise, start a new run and revise the plan to list each file and its reason under ## Changed tests. Add new tests after the existing ones without focus or skip markers."
-        )
-    } else {
-        let recovery = if approval_pending {
-            "At the scheduled plan-approval, the owner can choose Change to revise the spec. "
-        } else {
-            "Restore the previously approved spec if it covers these changes. "
-        };
-        format!(
-            "Restore the existing tests in {paths}. Add new tests after the existing ones without focus or skip markers, commit and call done. {recovery}If you still need to change these tests, start a new run with each file and its reason under ## Changed tests."
-        )
-    };
-    (
-        format!(
-            "The committed diff changes existing tests without an approved reason in ## Changed tests: {paths}."
-        ),
-        next,
-    )
-}
-
-/// The existing tests that `done` refuses to see changed in the open step, for the guard.
-/// The guard denies such a change before it is made, with the same words as `done`.
-/// When the core cannot read the run, the list is empty and `done` still refuses.
-pub(crate) fn guarded_existing_tests(
-    repo: &Repo,
-    st: &RunState,
-    table: &StepTable,
-    step: &str,
-    mode: Option<&crate::eval::EvalMode>,
-) -> adlc_paths::existing_tests::ExistingTests {
-    let read = || -> Result<_, Refusal> {
-        let default = adlc_paths::existing_tests::ExistingTests::default();
-        if !(crate::statements::checked(step) || crate::second_opinion_step::review_like(step)) {
-            return Ok(default);
-        }
-        let Some(base) = test_base(st) else {
-            return Ok(default);
-        };
-        let dir = state::run_dir(&repo.common_dir, &st.run);
-        let Some(mut run) = load(&dir)? else {
-            return Ok(default);
-        };
-        // `done` records the signal before it words the refusal. Word it the same way.
-        if !run.signals.merge([existing_test_signal()]).is_empty() {
-            let mut derived = derive_run_steps(&run.signals, table, mode)?;
-            derived.steps =
-                adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
-            run.derived = derived;
-        }
-        let tests = TestFiles::of_run(&repo.top, &dir)?;
-        let approved = approved_changed_tests(&repo.top, st, mode)?;
-        let listing = crate::git::git_read(
-            &repo.top,
-            &[
-                "--no-replace-objects",
-                "ls-tree",
-                "-r",
-                "-z",
-                "--name-only",
-                base,
-            ],
-        )?;
-        let files: Vec<_> = listing
-            .split('\0')
-            .filter(|path| !path.is_empty() && !approved.contains(*path))
-            .filter(|path| tests.is_test(path))
-            .map(|path| adlc_paths::existing_tests::ExistingTest {
-                path: path.to_owned(),
-                markers: tests.markers(path),
-                exact: tests.is_data(path),
-                ..Default::default()
-            })
-            .collect();
-        if files.is_empty() {
-            return Ok(default);
-        }
-        let (reason, next) = unapproved_test_text(st, &run, "{paths}");
-        // The guard compares each write with the base text, not the worktree, so
-        // tests appended earlier in the run stay new tests (contract section 8).
-        // Without the base id, the guard keeps the files and denies each write to them.
-        let base = crate::git::git_read(
-            &repo.top,
-            &[
-                "--no-replace-objects",
-                "rev-parse",
-                "--verify",
-                &format!("{base}^{{commit}}"),
-            ],
-        )
-        .ok()
-        .map(|id| id.trim().to_owned());
-        Ok(adlc_paths::existing_tests::ExistingTests {
-            files,
-            reason,
-            next,
-            base,
-            plain_restore: None,
-        })
-    };
-    read().unwrap_or_default()
+    Ok(())
 }
 pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
     match std::fs::read(dir.join("signals.json")) {

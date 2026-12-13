@@ -49,9 +49,8 @@ The agent talks to the core through the `adlc_next` tool. The tool forwards `sta
 
 If the core cannot start, stops, or sends an invalid reply:
 
-- Reads (`read`, `glob`, `grep`, `list`) still work.
-- Other tools stay blocked while any run entry exists in the repository. This includes finished and stopped runs, and
-  runs of other worktrees, because the plugin cannot check their state without the core.
+- Every tool still works, and the session gets one warning that the guard cannot check calls.
+- The `adlc_next` tool needs the core, so it fails. With `ADLC_NEXT_EVAL` set, every call is denied.
 - The plugin tries again on a later call, at least five seconds after the failure.
 - A new core can start slowly. So a request's time limit starts only when the core first answers. The plugin waits up
   to 60 s for that first answer.

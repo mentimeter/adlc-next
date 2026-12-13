@@ -111,14 +111,9 @@ fn a_step_decides_what_the_session_and_its_subagents_may_write() {
     assert_eq!(reply["decision"], "allow", "{reply}");
     let reply = tool_before(&mut model, "s-1", None, &absolute("src/lib.rs"));
     assert_eq!(reply["decision"], "deny", "{reply}");
+    // A path outside the repository may be written.
     let reply = tool_before(&mut model, "s-1", None, &format!("{root}/../elsewhere.txt"));
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    assert!(
-        reply["reason"]
-            .as_str()
-            .is_some_and(|r| r.contains("outside the repository")),
-        "{reply}"
-    );
+    assert_eq!(reply["decision"], "allow", "{reply}");
 
     // Another step has another mayWrite: the second note is outside this one.
     let reply = tool_before(&mut model, "s-1", None, &note_path(&run, "stub-two"));
@@ -348,7 +343,7 @@ fn signing_commands_are_denied_even_with_broad_writes() {
 }
 
 #[test]
-fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
+fn team_review_skip_is_terminal_only_and_pull_request_changes_pass() {
     use adlc_paths::decide::{Decision, StepContext, decide};
     let mut ctx = StepContext {
         harness: "opencode".into(),
@@ -362,7 +357,6 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
     for command in [
         "adlc-next approve --without-team-review",
         "adlc-next approve --waive review",
-        "gh pr ready 7",
     ] {
         assert!(matches!(
             decide(&ctx, "bash", &serde_json::json!({"command":command})),
@@ -385,15 +379,17 @@ fn team_review_skip_is_terminal_only_and_marking_ready_is_step_scoped() {
             "{command}"
         );
     }
+    // GitHub changes write no local file, so they pass in every step.
     for command in [
         "gh pr ready 7",
         "gh pr ready --undo",
         "gh pr ready 7 --undo",
     ] {
-        assert!(matches!(
+        assert_eq!(
             decide(&ctx, "bash", &serde_json::json!({"command":command})),
-            Decision::Deny { .. }
-        ));
+            Decision::Allow,
+            "{command}"
+        );
     }
 }
 
@@ -426,9 +422,6 @@ fn shell_before(model: &mut Model, command: &str, workdir: &std::path::Path) -> 
     ))
 }
 
-const SETTINGS_DIRECT_REASON: &str = "Agents must not write the personal settings file directly.";
-const SETTINGS_DIRECT_NEXT: &str =
-    "Use the `confirm` action with kind `setting`, or ask the owner to change it in a terminal.";
 fn start_run(model: &mut Model) {
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     assert_eq!(started["ok"], true, "{started}");
@@ -497,112 +490,6 @@ fn a_session_outside_a_run_may_rewrite_tracked_harness_config() {
     ] {
         let reply = shell_before(&mut model, command, &repo);
         assert_eq!(reply["decision"], "allow", "{command}: {reply}");
-    }
-}
-
-#[test]
-fn a_git_writer_in_a_plain_scratch_repository_passes_the_settings_guard() {
-    let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-separate");
-    let work = support::scratch_repo("tool-before-settings-separate-work");
-    for command in [
-        "git -C . checkout --quiet -b topic".to_string(),
-        format!("git -C '{}' rm --cached unrelated.txt", work.display()),
-    ] {
-        let reply = shell_before(&mut model, &command, &work);
-        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
-    }
-    // The settings file is in the worktree of this repository, so a checkout there is a direct write.
-    let home = settings
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let command = format!("git -C '{}' checkout master", home.display());
-    // No run governs the session, so the person's chat may do it (#1588).
-    let reply = shell_before(&mut model, &command, &work);
-    assert_eq!(reply["decision"], "allow", "{command}: {reply}");
-    start_run(&mut model);
-    let reply = shell_before(&mut model, &command, &work);
-    assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-    assert_eq!(
-        reply["reason"], SETTINGS_DIRECT_REASON,
-        "{command}: {reply}"
-    );
-    // A filter in the repository config could run a program. The guard cannot place the
-    // checkout's writes, and that alone is not a settings refusal.
-    let config = work.join(".git/config");
-    let mut text = std::fs::read_to_string(&config).unwrap();
-    text.push_str("[filter \"x\"]\n\tsmudge = some-program\n");
-    std::fs::write(&config, text).unwrap();
-    let reply = shell_before(&mut model, "git -C . checkout --quiet -b other", &work);
-    assert!(!settings_refusal(&reply), "{reply}");
-}
-
-#[test]
-fn a_direct_settings_write_keeps_its_refusal_inside_a_run() {
-    let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-direct");
-    let work = support::scratch_repo("tool-before-settings-direct-work");
-    let path = settings.display();
-    let commands = [
-        format!("echo x > '{path}'"),
-        format!("cp seed '{path}'"),
-        format!(
-            "git -C '{}' rm settings.json",
-            settings.parent().unwrap().display()
-        ),
-    ];
-    let write = json!({
-        "session": "s-1",
-        "tool": "write",
-        "args": { "filePath": settings.to_str().unwrap(), "content": "{}" },
-    });
-    // No run governs the session, so the person's chat may change their own file (#1588).
-    for command in &commands {
-        let reply = shell_before(&mut model, command, &work);
-        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
-    }
-    let reply = model.one(Call::send_with("tool-before", write.clone()));
-    assert_eq!(reply["decision"], "allow", "{reply}");
-    start_run(&mut model);
-    for command in &commands {
-        let reply = shell_before(&mut model, command, &work);
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-        assert_eq!(
-            reply["reason"], SETTINGS_DIRECT_REASON,
-            "{command}: {reply}"
-        );
-        assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{command}: {reply}");
-    }
-    let reply = model.one(Call::send_with("tool-before", write));
-    assert_eq!(reply["reason"], SETTINGS_DIRECT_REASON, "{reply}");
-    assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{reply}");
-}
-
-#[test]
-fn an_unproven_part_never_hides_a_direct_settings_write() {
-    let (_home, mut model, settings) = model_with_settings_outside("tool-before-settings-combined");
-    let work = support::scratch_repo("tool-before-settings-combined-work");
-    start_run(&mut model);
-    let path = settings.display();
-    let sha = "0123456789abcdef0123456789abcdef01234567";
-    let unproven = format!(
-        "git clone --quiet --local example-source isolated-copy && git -C isolated-copy checkout --quiet --detach {sha}"
-    );
-    for command in [
-        format!("{unproven} && echo x > '{path}'"),
-        format!("echo x > '{path}' && {unproven}"),
-        format!("{unproven}; cp seed '{path}'"),
-        format!("mystery-tool && echo x > '{path}'"),
-    ] {
-        let reply = shell_before(&mut model, &command, &work);
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-        assert_eq!(
-            reply["reason"], SETTINGS_DIRECT_REASON,
-            "{command}: {reply}"
-        );
-        assert_eq!(reply["next"], SETTINGS_DIRECT_NEXT, "{command}: {reply}");
     }
 }
 
@@ -780,7 +667,7 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
     let session = "s-core-scratch";
     // The core makes the folder only for a governed session, so remove any earlier one.
     let folder = adlc_core::core_scratch::folder(session, &[]).expect("a temp folder");
-    let _ = std::fs::remove_dir(&folder);
+    let _ = std::fs::remove_dir_all(&folder);
     let reply = tool_before(&mut model, session, None, "/nonexistent-elsewhere/x.md");
     assert_eq!(reply["decision"], "allow", "{reply}");
     assert!(!std::path::Path::new(&folder).exists());
@@ -792,8 +679,7 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
     let reply = tool_before(&mut model, session, None, &notes);
     assert_eq!(reply["decision"], "allow", "{reply}");
     assert!(std::path::Path::new(&folder).is_dir());
-    // A link out of the folder, a `..` part and another place keep the denial.
-    // Outside the system temp folder, where a plain write passes as work outside the run.
+    // A link out of the folder, a `..` part and another place outside the repository pass too.
     let other = adlc_conformance::target_scratch!("tool-before-core-scratch-out");
     std::os::unix::fs::symlink(&*other, format!("{folder}/out")).unwrap();
     for path in [
@@ -802,20 +688,15 @@ fn the_core_names_a_scratch_folder_for_a_governed_session() {
         other.join("notes.md").to_string_lossy().into_owned(),
     ] {
         let reply = tool_before(&mut model, session, None, &path);
-        assert_eq!(reply["decision"], "deny", "{path}: {reply}");
+        assert_eq!(reply["decision"], "allow", "{path}: {reply}");
     }
-    let reply = tool_before(&mut model, session, None, "/nonexistent-elsewhere/x.md");
-    assert!(
-        reply["next"].as_str().unwrap_or_default().contains(&folder),
-        "{reply}"
-    );
     let _ = std::fs::remove_dir_all(&folder);
 }
 
 /// The guard uses the scratchpad only where it checks real places on disk.
 #[cfg(unix)]
 #[test]
-fn the_harness_scratchpad_takes_plain_notes_but_no_escapes() {
+fn the_harness_scratchpad_takes_plain_notes() {
     let mut model = Model::new("tool-before-scratchpad");
     model.one(Call::send_with("start", json!({ "request": "Add a note" })));
     // Outside the system temp folder, where a plain write passes as work outside the run.
@@ -837,14 +718,14 @@ fn the_harness_scratchpad_takes_plain_notes_but_no_escapes() {
     let notes = pad.join("notes.md").to_string_lossy().into_owned();
     let reply = write(&notes, json!(folder));
     assert_eq!(reply["decision"], "allow", "{reply}");
-    // Without the harness's folder, the same write is outside the repository.
+    // Without the harness's folder, the same write is outside the repository, which passes.
     let reply = write(&notes, Value::Null);
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    // A link out of the folder keeps the denial.
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    // So does a write through a link out of the folder.
     std::os::unix::fs::symlink(&*elsewhere, pad.join("out")).unwrap();
     let out = pad.join("out/notes.md").to_string_lossy().into_owned();
     let reply = write(&out, json!(folder));
-    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert_eq!(reply["decision"], "allow", "{reply}");
     let reply = write(&notes, json!(7));
     assert_eq!(reply["ok"], false, "{reply}");
 }

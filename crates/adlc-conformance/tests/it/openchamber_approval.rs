@@ -191,10 +191,10 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
 }
 
 #[test]
-fn a_drawn_page_or_reworded_prompt_is_denied_with_the_next_action() {
-    let Some(bin) =
-        core::bin_or_skip("a_drawn_page_or_reworded_prompt_is_denied_with_the_next_action")
-    else {
+fn a_reworded_prompt_is_denied_with_the_next_action_and_a_drawn_page_passes() {
+    let Some(bin) = core::bin_or_skip(
+        "a_reworded_prompt_is_denied_with_the_next_action_and_a_drawn_page_passes",
+    ) else {
         return;
     };
     let repo = setup_repo();
@@ -220,7 +220,7 @@ fn a_drawn_page_or_reworded_prompt_is_denied_with_the_next_action() {
         (
             "openchamber_render",
             json!({"action":"render.page","parameters":{"title":"Plan approval","html":"<p>Plan</p>","awaitAnswer":true}}),
-            "deny",
+            "allow",
         ),
     ]
     .into_iter()

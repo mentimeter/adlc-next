@@ -15,7 +15,7 @@
 //! scan finds a risk. A narrow step, or one with frozen files, denies it. In
 //! `test-first`, `build`, `static-checks` and `mutation`, plain calls to unlisted
 //! programs get the broad scan instead, after the known writes on the same line
-//! pass their checks (contract 8, "Unlisted programs in build steps").
+//! pass their checks (contract 8, "Unlisted programs").
 
 use crate::normalise::{PathError, fold_windows_names};
 use crate::resolve::{ResolveError, resolve};
@@ -46,8 +46,6 @@ pub struct GuardedStep {
     pub test_config_repair: TestConfigRepair,
     /// The restore that an open review refusal asks for, if any.
     pub restore: Option<crate::restore::PendingRestore>,
-    /// Existing tests that `done` refuses to see changed in this step.
-    pub existing_tests: crate::existing_tests::ExistingTests,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -98,64 +96,6 @@ impl Decision {
     }
 }
 
-/// The next action for Code Mode code in a step with a narrow write list or frozen files.
-const SESSION_CALL_NEXT: &str = "Use read, grep, glob or the file tools for this step's work. For a session call, send it alone as the whole execute code, with data only: no names, spreads or other statements. To name this task: `return await tools.openchamber({action: \"work.name\", parameters: {title: \"Login fix\"}})`. To link a pull request or issue: `return await tools.openchamber({action: \"session.link\", parameters: {link: {url: \"https://…\", title: \"…\", kind: \"change\"}}})`. Read-only session actions such as `session.list` and `return search({namespace: \"openchamber\"})` pass in the same form. Do not pass `branch` or `sessionId`.";
-
-const PLANNING_PACKET_NEXT: &str =
-    "Follow the current step packet. If you do not have it, ask the run's holder for it.";
-
-/// The next action of a planning-step denial. It names only tools of `harness`.
-fn planning_tools_next(harness: &str) -> String {
-    if harness == "claude-code" {
-        let mut next = format!(
-            "{PLANNING_PACKET_NEXT} When the packet permits, use Read, Glob or Grep to inspect files, and AskUserQuestion to ask the owner."
-        );
-        for tool in crate::tools::message_tools(harness) {
-            next.push_str(&format!(
-                " To send a message to a person or another session, use `{tool}`."
-            ));
-        }
-        let reads: Vec<_> = crate::tools::harness_read_tools(harness)
-            .map(|tool| format!("`{tool}`"))
-            .collect();
-        if !reads.is_empty() {
-            next.push_str(&format!(
-                " To load a deferred tool or read queued notifications, use {}.",
-                reads.join(" or ")
-            ));
-        }
-        return next;
-    }
-    format!(
-        "{PLANNING_PACKET_NEXT} When the packet permits, use read, glob or grep to inspect files. To discover the session tool in an allowed turn, send `return search({{\"namespace\":\"openchamber\"}})` as the whole execute code. To look for sessions in an allowed turn, send one literal read-only call such as `return await tools.openchamber({{\"action\": \"session.list\", \"parameters\": {{}}}})`. To name this task, send `return await tools.openchamber({{action: \"work.name\", parameters: {{title: \"Login fix\"}}}})` the same way; `session.link` with only its `link` passes too."
-    )
-}
-
-/// The reason of a planning-step denial for a tool outside the allowed set.
-fn planning_tools_reason(ctx: &StepContext) -> String {
-    let mut reason = format!(
-        "Step `{}` allows only the read, write, shell and adlc_next tools",
-        ctx.step
-    );
-    let messages: Vec<_> = crate::tools::message_tools(&ctx.harness)
-        .map(|tool| format!("`{tool}`"))
-        .collect();
-    if !messages.is_empty() {
-        reason.push_str(&format!(", and the message tool {}", messages.join(", ")));
-    }
-    let reads: Vec<_> = crate::tools::harness_read_tools(&ctx.harness)
-        .map(|tool| format!("`{tool}`"))
-        .collect();
-    if !reads.is_empty() {
-        reason.push_str(&format!(
-            ". It also allows the harness read tools {}",
-            reads.join(" and ")
-        ));
-    }
-    reason.push('.');
-    reason
-}
-
 /// When and how the run branch reaches origin while a run is open (contract §9.1, "The run
 /// branch at done", and §7.2, "`certificate`"). The agent may push it only in the plain form of
 /// section 8, "`git push`".
@@ -177,17 +117,9 @@ pub const GIT_FETCH_NEXT: &str = "Run `git fetch` as one command, or joined by `
 /// The next action of a refused `git worktree add` (contract section 8, "A separate worktree").
 pub const WORKTREE_ADD_NEXT: &str = "Run it as one command in this form: `git worktree add [-b <new-branch>] [--detach] <folder> [<commit>]`, with literal words, no redirect and no other command on the line. Name a folder beside this worktree, such as `../<name>`, and base it on a ref such as `origin/main`. Run `git fetch origin` first when that ref may be old.";
 
-/// The next action when an agent tries to push while the run waits for the owner.
-pub const OWNER_WAIT_PUSH_NEXT: &str = concat!(
-    "Do not push while the run waits for the owner. Pushing waits until a later step: the core pushes the run branch itself when the owner needs it. ",
-    run_branch_origin!(),
-    " If a hook asks you to push now, reply that the push waits for a later step of this run, and end your turn."
-);
-
-/// The next action when an agent tries to push in a step that limits its writes.
+/// The next action when an agent tries to force a push.
 pub const RUN_PUSH_NEXT: &str = concat!(
-    "To put this branch on origin now, run `git push origin HEAD`, with `-u` or `-q` if you need them, as one command. ",
-    "Other push forms are not allowed while the run is open. ",
+    "Push without a force option, such as `git push origin HEAD`. ",
     run_branch_origin!()
 );
 
@@ -449,15 +381,7 @@ pub fn decide(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
 
 /// Decides one tool call, with the commands listed for this run.
 pub fn decide_with(ctx: &StepContext, listed: &[Listed], tool: &str, args: &Value) -> Decision {
-    decide_guarded(
-        ctx,
-        listed,
-        tool,
-        args,
-        None,
-        TestConfigRepair::Inactive,
-        false,
-    )
+    decide_guarded(ctx, listed, tool, args, TestConfigRepair::Inactive)
 }
 
 pub(crate) fn decide_guarded(
@@ -465,19 +389,9 @@ pub(crate) fn decide_guarded(
     listed: &[Listed],
     tool: &str,
     args: &Value,
-    number: Option<u64>,
     test_config_repair: TestConfigRepair,
-    hooks_confirmed: bool,
 ) -> Decision {
-    let decision = decide_line(
-        ctx,
-        listed,
-        tool,
-        args,
-        number,
-        test_config_repair,
-        hooks_confirmed,
-    );
+    let decision = decide_line(ctx, listed, tool, args, test_config_repair);
     if decision == Decision::Allow
         || !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
     {
@@ -488,9 +402,7 @@ pub(crate) fn decide_guarded(
     let Some(command) = args.get("command").and_then(Value::as_str) else {
         return decision;
     };
-    if crate::shell::signing_denial(command).is_some()
-        || crate::shell::core_update_denial(command).is_some()
-    {
+    if shell_signing_denial(command).is_some() {
         return decision;
     }
     // An agent verb, as the Claude Code adapter maps it, optionally piped into `head`
@@ -506,9 +418,7 @@ pub(crate) fn decide_guarded(
             listed,
             "adlc_next",
             &serde_json::json!({ "action": verb }),
-            number,
             test_config_repair,
-            hooks_confirmed,
         )
     };
     if let Some(verb) = agent_verb(command) {
@@ -521,21 +431,12 @@ pub(crate) fn decide_guarded(
         // folder (contract section 8, "Command lists").
         if let Some((folder, rest)) = crate::shell::leading_cd(command)
             && same_folder(&folder, &ctx.root)
-            && crate::read_only::proven_and_list(rest, runs_unlisted_programs(&ctx.step))
+            && crate::read_only::proven_and_list(rest, true)
         {
             let mut rest_args = args.clone();
             rest_args["command"] = Value::String(rest.to_owned());
             rest_args["workdir"] = Value::String(ctx.root.clone());
-            if decide_line(
-                ctx,
-                listed,
-                tool,
-                &rest_args,
-                number,
-                test_config_repair,
-                hooks_confirmed,
-            ) == Decision::Allow
-            {
+            if decide_line(ctx, listed, tool, &rest_args, test_config_repair) == Decision::Allow {
                 return Decision::Allow;
             }
         }
@@ -575,9 +476,8 @@ pub(crate) fn decide_guarded(
         let writes_nothing = !crate::shell::has_write_redirect(part);
         // In the build steps, a read part may also be a build form of the read proof
         // or `cargo fmt --check` (contract section 8, "Read-only forms in build steps").
-        let build_read = runs_unlisted_programs(&ctx.step)
-            && (crate::read_only::proven_in_build_without_assignments(part)
-                || crate::shell::cargo_fmt_check(part));
+        let build_read = crate::read_only::proven_in_build_without_assignments(part)
+            || crate::shell::cargo_fmt_check(part);
         let kind = crate::shell::planning_commit(part).is_some()
             || (writes_nothing
                 && (matches!(
@@ -593,15 +493,7 @@ pub(crate) fn decide_guarded(
                     || crate::read_only::proven_without_assignments(part)
                     || bare_json_tool_read(ctx, &part_args)
                     || build_read));
-        kind && decide_line(
-            ctx,
-            listed,
-            tool,
-            &part_args,
-            number,
-            test_config_repair,
-            hooks_confirmed,
-        ) == Decision::Allow
+        kind && decide_line(ctx, listed, tool, &part_args, test_config_repair) == Decision::Allow
     });
     if every_part_passes {
         Decision::Allow
@@ -623,19 +515,6 @@ fn same_folder(a: &str, b: &str) -> bool {
     !b.is_empty() && trim(a) == trim(b)
 }
 
-/// Whether a shell line is exactly `adlc-next doctor`: those two words, separated and
-/// surrounded only by spaces, with no flag, assignment, redirect or other command. The
-/// doctor flags run repository commands, so they stay refused.
-fn owner_wait_doctor(command: &str) -> bool {
-    command
-        .bytes()
-        .all(|byte| byte == b' ' || byte.is_ascii_lowercase() || byte == b'-')
-        && command
-            .split(' ')
-            .filter(|word| !word.is_empty())
-            .eq(["adlc-next", "doctor"])
-}
-
 /// `python3 -m json.tool` without `-I`, alone on the line, in a step that waits for the
 /// owner, at the repository root, when the root holds no Python module that the call
 /// could import in place of a standard one (contract section 8, "Read forms").
@@ -648,95 +527,6 @@ fn bare_json_tool_read(ctx: &StepContext, args: &Value) -> bool {
         && !crate::shell::python_modules_in(std::path::Path::new(&ctx.root))
 }
 
-fn decide_line(
-    ctx: &StepContext,
-    listed: &[Listed],
-    tool: &str,
-    args: &Value,
-    number: Option<u64>,
-    test_config_repair: TestConfigRepair,
-    hooks_confirmed: bool,
-) -> Decision {
-    let decision = decide_line_by_rules(
-        ctx,
-        listed,
-        tool,
-        args,
-        number,
-        test_config_repair,
-        hooks_confirmed,
-    );
-    // A step that is not broad refuses a variable that changes the code a program
-    // loads at start-up. An earlier denial keeps its reason (contract section 8,
-    // "Start-up variables in steps that are not broad").
-    if decision == Decision::Allow
-        && let Some(denial) = start_up_variable_denial(ctx, listed, tool, args)
-    {
-        return denial;
-    }
-    // A checkout or restore may not change a Cargo config file in a step that is not
-    // broad. An earlier denial keeps its reason (contract section 8, "Cargo config
-    // folders in steps that are not broad").
-    if decision == Decision::Allow
-        && let Some(denial) = cargo_restore_line_denial(ctx, tool, args)
-    {
-        return denial;
-    }
-    // A forced or orphan branch moves a ref or leaves the run's branch. Only a step
-    // that may write the whole worktree may do that. An earlier denial keeps its reason.
-    if decision == Decision::Allow
-        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && !ctx.may_write.iter().any(|pattern| pattern == "**")
-        && args
-            .get("command")
-            .and_then(Value::as_str)
-            .is_some_and(crate::shell::moves_or_orphans_branch)
-    {
-        return deny(
-            format!(
-                "Step `{}` may not force-create a branch or make an orphan branch.",
-                ctx.step
-            ),
-            "Create a new branch with `git checkout -b <name>`, or stay on the branch of the run."
-                .into(),
-        );
-    }
-    decision
-}
-
-/// The denial for a shell line that sets a start-up variable in a step that is not
-/// broad, or `None`. A command from the repository's test configuration, as the
-/// listed commands match it, skips this check.
-fn start_up_variable_denial(
-    ctx: &StepContext,
-    listed: &[Listed],
-    tool: &str,
-    args: &Value,
-) -> Option<Decision> {
-    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        || (!is_narrow(&ctx.may_write) && ctx.frozen.is_empty())
-    {
-        return None;
-    }
-    let command = args.get("command").and_then(Value::as_str)?;
-    let (name, family) = shell::start_up_setting(command)?;
-    let configured = root_workdir(&ctx.root, args)
-        && shell::simple_runner(command)
-            .is_some_and(|runner| listed.iter().any(|entry| entry.matches(ctx, &runner)));
-    if configured {
-        return None;
-    }
-    Some(deny(
-        format!(
-            "`{name}` is {family}. It can change the code that a program loads without a change to a guarded file, and step `{}` is not broad.",
-            ctx.step
-        ),
-        format!(
-            "Run the command without `{name}`. If the tests need it, ask the person to add the command to the repository's test configuration."
-        ),
-    ))
-}
-
 /// The decision for a lone `git worktree add` into a folder outside this worktree (contract
 /// section 8, "A separate worktree"), or `None` when the line is another command or the
 /// broad step's own rules apply. A broad step keeps its old rules for what this check
@@ -746,7 +536,7 @@ fn decide_worktree_add(ctx: &StepContext, tool: &str, args: &Value) -> Option<De
         return None;
     }
     let command = args.get("command").and_then(Value::as_str)?;
-    let broad = !is_narrow(&ctx.may_write) && ctx.frozen.is_empty();
+    let broad = !is_narrow(&ctx.may_write);
     let form = match shell::worktree_add(command) {
         shell::Lone::Other => return None,
         shell::Lone::Refused(_) if broad => return None,
@@ -758,15 +548,6 @@ fn decide_worktree_add(ctx: &StepContext, tool: &str, args: &Value) -> Option<De
         }
         shell::Lone::Form(form) => form,
     };
-    if form.forced && !ctx.may_write.iter().any(|pattern| pattern == "**") {
-        return Some(deny(
-            format!(
-                "Step `{}` may not force-create a branch, and `git worktree add -B` resets one.",
-                ctx.step
-            ),
-            "Create a new branch with `git worktree add -b <name> <folder>`.".into(),
-        ));
-    }
     let workdir = match args.get("workdir") {
         None | Some(Value::Null) => None,
         Some(Value::String(dir)) => Some(dir.as_str()),
@@ -783,10 +564,6 @@ fn decide_worktree_add(ctx: &StepContext, tool: &str, args: &Value) -> Option<De
             )
         })
     };
-    if matches!(ctx.step.as_str(), "questions" | "plan-approval") && !root_workdir(&ctx.root, args)
-    {
-        return refuse("this step runs shell commands only at the repository root".into());
-    }
     match shell::separate_place(&ctx.root, workdir, &form.path) {
         Ok(()) => Some(Decision::Allow),
         Err(why) => refuse(why),
@@ -800,7 +577,7 @@ fn decide_fetch(ctx: &StepContext, tool: &str, args: &Value) -> Option<Decision>
         return None;
     }
     let command = args.get("command").and_then(Value::as_str)?;
-    let broad = !is_narrow(&ctx.may_write) && ctx.frozen.is_empty();
+    let broad = !is_narrow(&ctx.may_write);
     let fetch = match shell::git_fetch(command) {
         shell::Lone::Other => return None,
         shell::Lone::Refused(_) if broad => return None,
@@ -826,12 +603,6 @@ fn decide_fetch(ctx: &StepContext, tool: &str, args: &Value) -> Option<Decision>
             GIT_FETCH_NEXT.into(),
         )
     };
-    if matches!(ctx.step.as_str(), "questions" | "plan-approval") && !root_workdir(&ctx.root, args)
-    {
-        return Some(refuse(
-            "this step runs shell commands only at the repository root".into(),
-        ));
-    }
     if let Err(why) = shell::checked_workdir(&ctx.root, workdir) {
         return Some(refuse(why));
     }
@@ -841,14 +612,12 @@ fn decide_fetch(ctx: &StepContext, tool: &str, args: &Value) -> Option<Decision>
     })
 }
 
-fn decide_line_by_rules(
+fn decide_line(
     ctx: &StepContext,
     listed: &[Listed],
     tool: &str,
     args: &Value,
-    number: Option<u64>,
     test_config_repair: TestConfigRepair,
-    hooks_confirmed: bool,
 ) -> Decision {
     if let Some(denial) = eval_boundary(tool, args, &[]) {
         return denial;
@@ -857,25 +626,15 @@ fn decide_line_by_rules(
     if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && let Some(command) = args.get("command").and_then(Value::as_str)
     {
-        if let Some(denial) = crate::shell::signing_denial(command) {
+        if let Some(denial) = shell_signing_denial(command) {
             return signing_denial(denial, &ctx.harness);
         }
-        if let Some(denial) = crate::shell::core_update_denial(command) {
-            return core_update_denial(denial, &ctx.harness);
+        if shell::merges_pull_request(command) {
+            return deny(
+                "Merging a pull request is reserved for the owner.".into(),
+                "Tell the owner that the pull request is ready. The owner merges it.".into(),
+            );
         }
-    }
-    // A page or a message can carry signing text to a person or another session, so
-    // every string of its arguments passes the signing scan.
-    // A page or a message can carry signing text to a person or another session, so
-    // every string of its arguments passes the signing scan. A message is read for
-    // signing actions, not for words that only name them (contract section 8,
-    // "Message tools").
-    let message = crate::tools::is_message_tool(&ctx.harness, tool)
-        || crate::tools::has_message_ids(&ctx.harness, tool);
-    if (crate::tools::scans_as_page(tool) || message)
-        && let Some(denial) = signing_scan(ctx, args, message)
-    {
-        return denial;
     }
     if !crate::tools::supported_harness(&ctx.harness) {
         return deny(
@@ -903,64 +662,6 @@ fn decide_line_by_rules(
             "Run configured Cargo tests through the exact listed wrapper command. Use the step's configured checks for other Cargo work.".into(),
         );
     }
-    if crate::tools::check_command_arguments(tool) {
-        // Planning steps allow one literal OpenChamber session call, and the message
-        // and read tools of the harness in use. All still pass the signing scan below.
-        let planning_session = if !crate::tools::known_tool(tool)
-            && !crate::tools::is_message_tool(&ctx.harness, tool)
-            && !crate::tools::is_harness_read_tool(&ctx.harness, tool, args)
-            && matches!(ctx.step.as_str(), "questions" | "plan-approval")
-        {
-            let call = if ctx.harness == "opencode" {
-                crate::session_tools::session_call(tool, args)
-            } else {
-                None
-            };
-            match call {
-                Some(call) => Some(call),
-                None => {
-                    return deny(
-                        planning_tools_reason(ctx),
-                        planning_tools_next(&ctx.harness),
-                    );
-                }
-            }
-        } else {
-            None
-        };
-        let commands = match crate::tools::command_texts(args) {
-            Ok(commands) => commands,
-            Err(why) => {
-                return deny(
-                    format!("Cannot read this tool call's arguments: {why}."),
-                    "Send a smaller, shallower call, or write the command out in a shell call."
-                        .into(),
-                );
-            }
-        };
-        let code_mode = ctx.harness == "opencode" && tool.eq_ignore_ascii_case("execute");
-        for command in commands {
-            let denial = if code_mode {
-                shell::code_mode_signing_denial(&command)
-            } else {
-                shell::signing_denial(&command)
-            };
-            if let Some(denial) = denial {
-                return signing_denial(denial, &ctx.harness);
-            }
-        }
-        if planning_session == Some(crate::session_tools::SessionCall::Other) {
-            return deny(
-                format!(
-                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages, projects.list and file.open, and the metadata actions work.name with only a title and session.link or session.unlink with only their link. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
-                    ctx.step
-                ),
-                format!(
-                    "{PLANNING_PACKET_NEXT} When the packet permits, tell the owner what you found. If they want a session action now, they can do it in OpenChamber themselves. Retry only in a step that permits it."
-                ),
-            );
-        }
-    }
     if test_config_repair == TestConfigRepair::Inactive
         && let Some(decision) =
             decide_worktree_add(ctx, tool, args).or_else(|| decide_fetch(ctx, tool, args))
@@ -981,11 +682,6 @@ fn decide_line_by_rules(
         && let Some((paths, hooks_off)) = args["command"].as_str().and_then(shell::planning_commit)
         && (!hooks_off || ctx.step == "minimal")
     {
-        if ctx.step == "minimal"
-            && let Some(denial) = check_minimal_hooks(ctx, hooks_off, hooks_confirmed)
-        {
-            return denial;
-        }
         return decide_scoped_commit(ctx, args, &paths, test_config_repair);
     }
     if ctx.step == "minimal"
@@ -993,121 +689,14 @@ fn decide_line_by_rules(
         && let Some(plan) = args["command"].as_str().and_then(shell::plain_commit)
         && (!plan.has_hooks_prefix || needs_scoped_commit)
     {
-        if needs_scoped_commit
-            && let Some(denial) = check_minimal_hooks(ctx, plan.hooks_off, hooks_confirmed)
-        {
-            return denial;
-        }
         return decide_minimal_commit(ctx, args, &plan);
     }
-    // While the run waits for the owner, the agent may check its setup with the exact
-    // `adlc-next doctor` (contract section 8, "Planning steps").
-    if matches!(ctx.step.as_str(), "questions" | "plan-approval")
-        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && args
-            .get("command")
-            .and_then(Value::as_str)
-            .is_some_and(owner_wait_doctor)
-        && root_workdir(&ctx.root, args)
-    {
-        return Decision::Allow;
-    }
-    if matches!(ctx.step.as_str(), "questions" | "plan-approval")
-        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && args
-            .get("command")
-            .and_then(Value::as_str)
-            .is_some_and(|command| {
-                !(crate::shell::read_only_programs_with(
-                    command,
-                    ctx.scratchpad.as_deref(),
-                    Some(&ctx.root),
-                    matches!(ctx.step.as_str(), "questions" | "plan-approval"),
-                ) || crate::read_only::proven_without_assignments(command)
-                    || bare_json_tool_read(ctx, args))
-                    || !root_workdir(&ctx.root, args)
-            })
-    {
-        if args["command"].as_str().is_some_and(shell::pushes) {
-            return deny(
-                format!(
-                    "Step `{}` waits for the owner, and `git push` is not allowed in it.",
-                    ctx.step
-                ),
-                OWNER_WAIT_PUSH_NEXT.into(),
-            );
-        }
-        if scoped_commit_attempt(ctx, tool, args) {
-            return deny(
-                format!(
-                    "Step `{}` accepts git add and git commit only in the scoped form.",
-                    ctx.step
-                ),
-                SCOPED_COMMIT_NEXT.into(),
-            );
-        }
-        if args["command"]
-            .as_str()
-            .is_some_and(crate::shell::bare_json_tool)
-        {
-            return deny(
-                format!(
-                    "Step `{}` cannot prove that `python3 -m json.tool` only reads here: Python imports modules from the working folder first.",
-                    ctx.step
-                ),
-                "Run `python3 -I -m json.tool <file>` from the repository root, or `jq . <file>`."
-                    .into(),
-            );
-        }
-        let reason = format!(
-            "Step `{}` allows only listed read-only shell programs at the repository root, without environment assignments.",
-            ctx.step
-        );
-        // A refused shell write to a file the step may write names the file tools
-        // (contract section 8, "File tools for a refused shell write").
-        if let Some(path) = writable_path_named(ctx, args["command"].as_str().unwrap_or("")) {
-            return deny(
-                reason,
-                format!(
-                    "To change `{path}`, use {}; in this step the shell only reads. To read it, use {} or a listed read-only command such as cat, from the repository root without assignments.",
-                    file_tools(&ctx.harness),
-                    if ctx.harness == "claude-code" {
-                        "Read"
-                    } else {
-                        "read"
-                    }
-                ),
-            );
-        }
-        return deny(reason, "Use read, write, edit or apply_patch for the plan files, or a listed read-only command such as cat, from the repository root without assignments.".into());
-    }
-    let pull_request = (ctx.step == "pull-request").then_some(shell::PullRequest { number });
     let mut access = crate::tools::classify_for_step(
         &ctx.harness,
         tool,
         args,
-        pull_request,
         Some(std::path::Path::new(&ctx.root)),
     );
-    // A literal read-only session call, catalog lookup or metadata call is proven to run nothing
-    // else ("Session discovery in planning steps"). Its code keeps the path reading only.
-    let proven_session_call = ctx.harness == "opencode"
-        && matches!(
-            crate::session_tools::session_call(tool, args),
-            Some(
-                crate::session_tools::SessionCall::ReadOnly
-                    | crate::session_tools::SessionCall::Discovery
-                    | crate::session_tools::SessionCall::Metadata
-            )
-        );
-    if matches!(access, Access::Unknown { .. }) && proven_session_call {
-        let targets = crate::tools::guessed_targets(args, Some(std::path::Path::new(&ctx.root)));
-        access = if targets.is_empty() {
-            Access::Read
-        } else {
-            Access::Write(targets)
-        };
-    }
     // A line that the shell reader cannot read may still be proven read-only:
     // substitutions, plain assignments and loops around listed reads. A proven line
     // writes nothing from any folder, so in the build steps it may run outside the root,
@@ -1117,7 +706,7 @@ fn decide_line_by_rules(
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && args["command"].as_str().is_some_and(|command| {
             (root_workdir(&ctx.root, args) && crate::read_only::proven(command))
-                || (runs_unlisted_programs(&ctx.step) && crate::read_only::proven_in_build(command))
+                || crate::read_only::proven_in_build(command)
         })
     {
         access = Access::Read;
@@ -1139,34 +728,6 @@ fn decide_line_by_rules(
             "Quote the word that holds `\\`, such as `';'`, or write paths with `/`.".into(),
         );
     }
-    // A narrow step, or one with frozen files, allows only tools that the guard knows. An
-    // unlisted tool can write or run under argument names that the guard does not read
-    // (contract section 8, "Unlisted tools in narrow steps").
-    if matches!(access, Access::Read)
-        && !proven_session_call
-        && (is_narrow(&ctx.may_write) || !ctx.frozen.is_empty())
-        && crate::tools::unlisted_tool(&ctx.harness, tool, args)
-    {
-        return deny(
-            format!(
-                "`{tool}` is not on the guard's tool lists, and step `{}` {}, so it allows only tools the guard knows. An unlisted tool can write or run under argument names that the guard does not read.",
-                ctx.step,
-                if is_narrow(&ctx.may_write) {
-                    "writes only some paths"
-                } else {
-                    "has frozen files"
-                }
-            ),
-            format!(
-                "Use {} for this step's work, or call done. If the owner needs this tool in such a step, ask them to add it to the guard's tool lists.",
-                if ctx.harness == "claude-code" {
-                    "Read, Grep, Glob, WebSearch, WebFetch or the file tools"
-                } else {
-                    "read, grep, glob, webfetch or the file tools"
-                }
-            ),
-        );
-    }
     match access {
         Access::Read => Decision::Allow,
         Access::Unreadable { why } => deny(
@@ -1177,12 +738,8 @@ fn decide_line_by_rules(
         Access::Unknown { why } => {
             if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
                 && let Some(command) = args["command"].as_str()
-                && let Err(error) = shell::read_checked_for_step(
-                    command,
-                    args["workdir"].as_str(),
-                    Some(&ctx.root),
-                    pull_request,
-                )
+                && let Err(error) =
+                    shell::read_checked_for_step(command, args["workdir"].as_str(), Some(&ctx.root))
             {
                 match error {
                     shell::ReadError::Link(why) => return unreadable_link(&why),
@@ -1227,7 +784,6 @@ fn decide_line_by_rules(
                     &inner,
                     args["workdir"].as_str(),
                     Some(&ctx.root),
-                    pull_request,
                 ) {
                     Ok(line) => line,
                     Err(error) => {
@@ -1284,7 +840,6 @@ fn decide_line_by_rules(
                             command,
                             args["workdir"].as_str(),
                             Some(&ctx.root),
-                            pull_request,
                         )
                         && line.targets().is_empty()
                         && line.commands.iter().all(|command| command.runner.is_none())
@@ -1300,24 +855,7 @@ fn decide_line_by_rules(
                     args["command"].as_str().unwrap_or(""),
                     args["workdir"].as_str(),
                     Some(&ctx.root),
-                    pull_request,
                 ) {
-                    // Known runners can write through their own code even
-                    // when the parser finds no explicit write targets.
-                    Ok(_)
-                        if !is_narrow(&ctx.may_write)
-                            && ctx.frozen.is_empty()
-                            && crate::broad::risk("", args["workdir"].as_str(), &ctx.root)
-                                .is_some() =>
-                    {
-                        return decide_unknown(
-                            ctx,
-                            tool,
-                            "the workdir is not inside the worktree",
-                            args,
-                            wrapper_active,
-                        );
-                    }
                     Ok(line) => {
                         if let Some(denial) = check_step_runners(
                             ctx,
@@ -1328,11 +866,11 @@ fn decide_line_by_rules(
                         Some(line)
                     }
                     Err(shell::ReadError::Link(why)) => return unreadable_link(&why),
+                    Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),
                     Err(shell::ReadError::Directory(why)) => return uncertain_directory(&why),
                     Err(shell::ReadError::LogicalDirectory(why)) => {
                         return uncertain_logical_directory(&why);
                     }
-                    Err(shell::ReadError::GitEnvironment) => return git_environment_denial(),
                     Err(shell::ReadError::Unknown(why)) => {
                         return decide_unknown(ctx, tool, &why, args, wrapper_active);
                     }
@@ -1438,6 +976,7 @@ fn check_line_writes(
             for restored in &cmd.restored_below {
                 let paths = match resolve(&ctx.root, restored.cwd.as_deref(), &restored.raw) {
                     Ok(paths) => paths,
+                    Err(error) if outside_write(ctx, restored, &error) => continue,
                     Err(error) => return Some(resolution_denial(ctx, error)),
                 };
                 for path in &paths.written {
@@ -1581,9 +1120,6 @@ fn transfer_folder(ctx: &StepContext, cmd: &shell::CommandWrites, target: &Targe
         })
 }
 
-/// The next action when a broad step denies a tool call whose command it cannot read.
-const BROAD_TOOL_NEXT: &str = "Run the command with the shell tool, so the core can read it. Name only paths inside the worktree, and none in `.git`.";
-
 /// The one commit form that steps with a commit scope accept from the shell.
 const SCOPED_COMMIT_NEXT: &str = "Stage and commit in this exact form: `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. Run them from the repository root, alone or joined by `&&`, with no other options. A second `-m` may hold only `Key: value` trailer lines. Put a body paragraph inside the first `-m`. Name files or a folder inside this step's mayWrite.";
 
@@ -1641,178 +1177,11 @@ fn git_environment_denial() -> Decision {
     )
 }
 
-/// The signing scan of every string of a page's or a message's arguments.
-fn signing_scan(ctx: &StepContext, args: &Value, message: bool) -> Option<Decision> {
-    struct Scan {
-        count: usize,
-        starts: usize,
-        message: bool,
-    }
-    fn scan(value: &Value, depth: usize, state: &mut Scan) -> Result<shell::MessageSigning, ()> {
-        state.count += 1;
-        if depth > 8 || state.count > 1024 {
-            return Err(());
-        }
-        let values: Vec<&Value> = match value {
-            Value::String(text) if state.message => {
-                return Ok(shell::message_signing(text, &mut state.starts));
-            }
-            Value::String(text) => {
-                return Ok(
-                    if shell::signing_markers(text) || shell::reserved_signing(text) {
-                        shell::MessageSigning::Action
-                    } else {
-                        shell::MessageSigning::None
-                    },
-                );
-            }
-            Value::Array(values) => values.iter().collect(),
-            Value::Object(values) => values.values().collect(),
-            _ => return Ok(shell::MessageSigning::None),
-        };
-        for value in values {
-            let found = scan(value, depth + 1, state)?;
-            if found != shell::MessageSigning::None {
-                return Ok(found);
-            }
-        }
-        Ok(shell::MessageSigning::None)
-    }
-    let mut state = Scan {
-        count: 0,
-        starts: 0,
-        message,
-    };
-    match scan(args, 0, &mut state) {
-        Ok(shell::MessageSigning::None) => None,
-        Ok(shell::MessageSigning::Action) if message => Some(message_signing_denial()),
-        Ok(shell::MessageSigning::Action) => Some(signing_denial(
-            shell::SigningDenial::Command,
-            &ctx.harness,
-        )),
-        Ok(shell::MessageSigning::TooLong) => Some(deny(
-            "Cannot read this message: it names adlc-next, git or a program that runs another program too often, or one line of it is too long.".into(),
-            "Send a shorter message, or break it into shorter lines.".into(),
-        )),
-        Err(()) if message => Some(deny(
-            "Cannot read this message's arguments.".into(),
-            "Send a smaller, shallower message.".into(),
-        )),
-        Err(()) => Some(deny(
-            "Cannot read this page's arguments.".into(),
-            "Send a smaller, shallower page.".into(),
-        )),
-    }
-}
-
-/// The harness and tool that resume a subagent by its id.
-const RESUME_TOOL: (&str, &str) = ("claude-code", "SendMessage");
-
-/// Claude Code's `SendMessage` in `questions` or `plan-approval`, when it resumes the
-/// caller's own subagent (contract 8, "Resuming the run's subagent"). `own` says whether
-/// an agent id names such a subagent in a step whose packet dispatches it now, or why it
-/// does not. `None` leaves the call to the other rules. Any other `SendMessage` call in
-/// these steps gets the step's denial, with the first resume rule that fails first.
-pub fn own_agent_resume(
-    ctx: &StepContext,
-    tool: &str,
-    args: &Value,
-    own: impl Fn(&str) -> Result<(), String>,
-) -> Option<Decision> {
-    if (ctx.harness.as_str(), tool) != RESUME_TOOL
-        || !matches!(ctx.step.as_str(), "questions" | "plan-approval")
-    {
-        return None;
-    }
-    let object = args.as_object()?;
-    let to = object.get("to").and_then(Value::as_str);
-    let checked = resume_form(object).and_then(|agent| own(agent).map(|()| agent));
-    match checked {
-        Ok(_) => Some(signing_scan(ctx, args, true).unwrap_or(Decision::Allow)),
-        Err(why) => Some(resume_denial(ctx, tool, args, to, &why)),
-    }
-}
-
-/// The agent id of a call in the resume form, or the first rule of the form that fails.
-fn resume_form(object: &serde_json::Map<String, Value>) -> Result<&str, String> {
-    if let Some((key, _)) = object.iter().find(|(key, value)| match key.as_str() {
-        "to" | "message" | "summary" => !value.is_string(),
-        // An idle notice without a message changes nothing the guard reads.
-        "notify_when_idle" => value.as_bool() != Some(false),
-        _ => true,
-    }) {
-        return Err(format!(
-            "The call has the argument `{key}`. A resume takes only `to`, `message` and an optional `summary`, all text."
-        ));
-    }
-    if !object.contains_key("message") {
-        return Err("The call has no `message`.".into());
-    }
-    let Some(agent) = object.get("to").and_then(Value::as_str) else {
-        return Err("The call has no `to`.".into());
-    };
-    if !own_agent_id(agent) {
-        return Err(
-            "`to` is not an agent id: an agent id has only letters, digits, `-` and `_`, at most 128 characters. A name with a ` [ref]` or a session is not the run's planner."
-                .into(),
-        );
-    }
-    Ok(agent)
-}
-
-/// The step's denial for a `SendMessage` call that does not resume the run's planner. A
-/// signing denial stays as it is.
-fn resume_denial(
-    ctx: &StepContext,
-    tool: &str,
-    args: &Value,
-    to: Option<&str>,
-    why: &str,
-) -> Decision {
-    if let Some(denial) = signing_scan(ctx, args, true) {
-        return denial;
-    }
-    // A `to` longer than an agent id is not repeated, so the reason stays short.
-    let target = to
-        .filter(|to| to.len() <= 128)
-        .map_or_else(|| "an agent".to_string(), |to| format!("`{to}`"));
-    match decide_guarded(
-        ctx,
-        &[],
-        tool,
-        args,
-        None,
-        TestConfigRepair::Inactive,
-        false,
-    ) {
-        Decision::Deny { reason, next } => Decision::Deny {
-            reason: format!("SendMessage cannot resume {target} here: {why} {reason}"),
-            next: format!("{next} {RESUME_NEXT}"),
-        },
-        other => other,
-    }
-}
-
-/// How to resume the run's planner, for a `SendMessage` denial in `questions` and
-/// `plan-approval`.
-pub const RESUME_NEXT: &str = "To resume the planner that this session dispatched, call SendMessage with only `to`, `message` and an optional `summary`. Set `to` to the agent id from the planner's dispatch result, not its name. If the run waits for the owner, resume it after the owner answers and the packet dispatches the planner.";
-
-/// An agent id as Claude Code reports it: letters, digits, `-` and `_`, at most 128.
-pub fn own_agent_id(agent: &str) -> bool {
-    !agent.is_empty()
-        && agent.len() <= 128
-        && agent
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-}
-
-/// The denial for a message that holds a signing action. The session that receives the
-/// message could run it, and that session may hold the owner's signing key.
-fn message_signing_denial() -> Decision {
-    deny(
-        "This message holds a command that signs an approval, writes certificate refs or takes an action reserved for the owner. The session that receives it could run it.".into(),
-        "Do not send such commands to another session or agent. Describe the step in words instead, such as \"the owner approves in their terminal\" or \"the approveElsewhere command in the packet\", without writing the command itself. Naming a ref, a verb or a folder is fine.".into(),
-    )
+/// The signing denial of a shell line. An update of the core is not one: the agent may run it
+/// (contract section 8, "The signing check").
+fn shell_signing_denial(command: &str) -> Option<shell::SigningDenial> {
+    crate::shell::signing_denial(command)
+        .filter(|denial| !matches!(denial, shell::SigningDenial::Update))
 }
 
 /// The reason for a command whose `$(…)`, backticks or here-document hold reserved words. The
@@ -1837,7 +1206,8 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         shell::SigningDenial::TooDeep => deny("This command is nested too deeply to read.".into(), "Flatten the command: remove nested shells and wrappers, or run the commands separately.".into()),
         shell::SigningDenial::GitEnvironment => git_environment_denial(),
         shell::SigningDenial::Stop => deny("Stopping a run is reserved for the person.".into(), "Ask the owner to use the `confirm` action with kind `stop` to stop the run.".into()),
-        shell::SigningDenial::Update => core_update_denial(shell::CoreUpdateDenial::Update, harness),
+        // An update passes: `shell_signing_denial` leaves it out.
+        shell::SigningDenial::Update => Decision::Allow,
         shell::SigningDenial::Completion => deny("`adlc-next __complete` is for shell completion, not for the agent.".into(), "Use adlc-next status or next to read the run.".into()),
         shell::SigningDenial::HookCommand => deny("`adlc-next hook` is the command that Claude Code's hooks run, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
         shell::SigningDenial::HookCopy => deny("This command passes a Claude Code hook event to a script or a renamed program, as Claude Code's hooks do. Only Claude Code runs the adapter's hook.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next. The owner answers prompts in Claude Code itself.".into()),
@@ -1854,40 +1224,11 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
     }
 }
 
-/// The next action for any denied core update, under a harness whose tool has the `confirm` action.
-pub const CORE_UPDATE_NEXT: &str = "Ask the owner to confirm it on the core's page: use the `confirm` action with kind `update-core` and params target `release` (with an optional tag) or `main`. The owner can also run `adlc-next update` in their terminal. Without a page, the `updateElsewhere` field of `adlc-next status` gives the owner's command to sign a release install from another machine. For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main. `start` reports a core whose build commit differs from the run's base. A run never rebuilds or replaces its own core.";
-
 /// The next action for any denied core update under Claude Code. Its `adlc_next` tool has no
 /// `confirm` action, so the text names only routes that exist there. Claude Code's own question
 /// prompt is not a route: a process that the guard does not see could forge its hooks, and an
 /// install runs code on this machine.
 pub const CORE_UPDATE_NEXT_CLAUDE_CODE: &str = "The adlc_next tool has no confirm action, and the agent cannot update the core. Ask the owner for one of these routes. In a local session, the owner runs `adlc-next update` in their own terminal. For a release build in a run, the owner runs the `adlc-next update --remote` command from the `updateElsewhere` field of `adlc-next status` on their own machine. Otherwise, the owner starts a new session in an environment that builds from main. For a core built from a run's base, the owner builds from main just before `start`, which bases the run on the newest main. `start` reports a core whose build commit differs from the run's base. A run never rebuilds or replaces its own core.";
-
-/// The next action for a denied core update under `harness`.
-pub fn core_update_next(harness: &str) -> &'static str {
-    if harness == "claude-code" {
-        CORE_UPDATE_NEXT_CLAUDE_CODE
-    } else {
-        CORE_UPDATE_NEXT
-    }
-}
-
-/// The denial for an agent command that updates the installed core, or may update it.
-pub fn core_update_denial(denial: shell::CoreUpdateDenial, harness: &str) -> Decision {
-    let next = core_update_next(harness);
-    match denial {
-        shell::CoreUpdateDenial::Update => deny(
-            "Updating adlc-next is reserved for the owner.".into(),
-            next.into(),
-        ),
-        shell::CoreUpdateDenial::Unreadable => deny(
-            "Cannot establish that this command does not update adlc-next.".into(),
-            format!(
-                "Write the adlc-next verb literally, without $(…), backticks or hidden code. {next}"
-            ),
-        ),
-    }
-}
 
 fn unreadable_link(why: &str) -> Decision {
     deny(
@@ -1977,6 +1318,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
                 let resolved = match resolve(&ctx.root, place.path.cwd.as_deref(), &place.path.raw)
                 {
                     Ok(paths) => paths,
+                    Err(error) if outside_write(ctx, &place.path, &error) => continue,
                     Err(_) => return Some(unresolved_link_path(&place.path.raw)),
                 };
                 for path in resolved.text.into_iter().chain(resolved.written) {
@@ -2014,6 +1356,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
     for (owner, command, target) in paths {
         let resolved = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
             Ok(paths) => paths,
+            Err(error) if outside_write(ctx, target, &error) => continue,
             Err(_) => {
                 return Some(
                     check_target(ctx, target).unwrap_or_else(|| unresolved_link_path(&target.raw)),
@@ -2060,6 +1403,7 @@ fn check_links(ctx: &StepContext, line: &shell::Line) -> Option<Decision> {
     {
         let resolved = match resolve(&ctx.root, source.cwd.as_deref(), &source.raw) {
             Ok(paths) => paths,
+            Err(error) if outside_write(ctx, source, &error) => continue,
             Err(_) => return Some(unresolved_link_path(&source.raw)),
         };
         for path in resolved.text.iter().chain(&resolved.written) {
@@ -2268,16 +1612,14 @@ fn check_runners<'a>(
                 )
             };
             if let Some(risk) = risk {
-                let next = if risk.starts_with("contains a named variable") {
-                    "Write the variable's value out in the command, such as `--target-dir target/other`."
-                } else if runner.ansi_escape {
+                let next = if runner.ansi_escape {
                     "Write the path out without `$'…'` escapes."
                 } else {
-                    "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+                    "Keep the runner's paths and folder out of `.git`, such as `--target-dir target/other`."
                 };
                 return Some(deny(
                     format!(
-                        "`{}` {risk}; step `{}` may write only inside the worktree.",
+                        "`{}` {risk}; step `{}` never writes in `.git`.",
                         runner.program, ctx.step
                     ),
                     next.into(),
@@ -2303,34 +1645,6 @@ fn scoped_commit_step(step: &str) -> bool {
             | "review"
             | "second-opinion"
     )
-}
-
-/// `confirmed` means the owner confirmed this exact command with its current hooks.
-fn check_minimal_hooks(ctx: &StepContext, hooks_off: bool, confirmed: bool) -> Option<Decision> {
-    if confirmed {
-        return None;
-    }
-    let config_next = "Ask the person to commit this change, or to remove the `hook.*` entries from git config, then call done.";
-    match crate::hooks::config_hooks_would_run(&ctx.root) {
-        Ok(true) => return Some(deny(
-            "This repository defines git hooks in its git config, which `-c core.hooksPath=/dev/null` does not turn off, and `minimal` runs no project code.".into(),
-            config_next.into(),
-        )),
-        Err(reason) => return Some(deny(reason, config_next.into())),
-        Ok(false) => {}
-    }
-    if hooks_off {
-        return None;
-    }
-    let reason = match crate::hooks::hooks_would_run(&ctx.root) {
-        Ok(false) => return None,
-        Ok(true) => "This repository runs git hooks, and `minimal` runs no project code.".into(),
-        Err(reason) => reason,
-    };
-    Some(deny(
-        reason,
-        "Run the same command as `git -c core.hooksPath=/dev/null add …` or `git -c core.hooksPath=/dev/null commit -m \"<message>\" …` from the repository root. If the hooks must run, ask the owner with the `confirm` action, kind `commit-with-hooks` and this command in `params.command`.".into(),
-    ))
 }
 
 fn decide_scoped_commit(
@@ -2469,18 +1783,6 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
     Decision::Allow
 }
 
-/// The steps where a plain call to an unlisted program gets the broad-step scan,
-/// even when the step is narrow or has frozen files. The core checks their
-/// result again at `done`. `pull-request` is one of them: it waits for CI with
-/// `scripts/wait-checks.sh`, `sleep` and `make`, and its write list still applies to the
-/// writes that the reader finds.
-fn runs_unlisted_programs(step: &str) -> bool {
-    matches!(
-        step,
-        "test-first" | "build" | "static-checks" | "mutation" | "pull-request"
-    )
-}
-
 /// The denial of the broad-step scan for a shell command with unknown writes.
 fn broad_denial(ctx: &StepContext, why: &str, risk: &str) -> Decision {
     let next = if risk == crate::broad::WRAPPED_TRANSFER_RISK {
@@ -2492,19 +1794,20 @@ fn broad_denial(ctx: &StepContext, why: &str, risk: &str) -> Decision {
     };
     deny(
         format!(
-            "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` may write only inside {}.",
-            ctx.step, ctx.root
+            "Cannot find what this shell command writes ({why}), and it {risk}; step `{}` never writes in `.git`.",
+            ctx.step
         ),
         next.into(),
     )
 }
 
-/// A call with unknown writes: broad steps still check visible shell risks.
+/// A call with unknown writes (contract section 8, "Unknown writes").
 ///
-/// A narrow step, or one with frozen files, denies it. One exception: in
-/// `test-first`, `build`, `static-checks` and `mutation`, a shell line whose only
-/// unknown parts are plain calls to unlisted programs passes when its known
-/// writes pass their own checks and the line passes the broad-step scan.
+/// A tool call that is not the shell passes: the guard has already checked the paths that
+/// its arguments name. A push passes unless it forces. A broad step allows any other shell
+/// line that passes the broad scan. Any step allows a line whose only unknown parts are
+/// plain calls to unlisted programs, when its known writes pass their own checks and the
+/// line passes the broad scan. `done` checks the step's result from git.
 fn decide_unknown(
     ctx: &StepContext,
     tool: &str,
@@ -2512,105 +1815,74 @@ fn decide_unknown(
     args: &Value,
     wrapper_active: bool,
 ) -> Decision {
-    let narrow = is_narrow(&ctx.may_write);
-    if !narrow && ctx.frozen.is_empty() {
-        if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-            && let Some(command) = args["command"].as_str()
-            && let Some(risk) = crate::broad::risk(command, args["workdir"].as_str(), &ctx.root)
-        {
-            return broad_denial(ctx, why, &risk);
-        }
-        // Another tool with a command key gets the same scan, and fails closed where the
-        // guard cannot read the command's language (contract section 8, "Broad steps:
-        // tools the guard cannot read"). A tool with no command key stays allowed.
-        if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
-            let mut texts = match crate::tools::exec_texts(args) {
-                Ok(texts) => texts,
-                Err(read) => return deny(read, BROAD_TOOL_NEXT.into()),
-            };
-            // Code Mode code reaches a path only through a string, so the scan reads the
-            // string literals. Code that does not lex keeps the whole-text scan.
-            if ctx.harness == "opencode"
-                && tool.eq_ignore_ascii_case("execute")
-                && let Some(strings) = texts
-                    .iter()
-                    .map(|text| crate::code_mode::string_literals(text))
-                    .collect::<Option<Vec<_>>>()
-            {
-                texts = strings
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty())
-                    .collect();
-            }
-            if texts.is_empty() {
-                return Decision::Allow;
-            }
-            let lower = tool.to_ascii_lowercase();
-            let windows = lower.contains("powershell") || lower.contains("pwsh") || lower == "cmd";
-            let mut workdirs: Vec<Option<&str>> = crate::tools::workdir_values(args)
-                .into_iter()
-                .map(Some)
-                .collect();
-            if workdirs.len() > 4 {
-                return deny(
-                    format!(
-                        "This tool call names {} working folders, and step `{}` scans at most 4.",
-                        workdirs.len(),
-                        ctx.step
-                    ),
-                    BROAD_TOOL_NEXT.into(),
-                );
-            }
-            let denial = |risk: String| {
-                let risk: String = if risk.chars().count() > 300 {
-                    risk.chars().take(300).chain("…".chars()).collect()
-                } else {
-                    risk
-                };
-                deny(
-                    format!(
-                        "Cannot find what this tool call writes ({why}), and its command {risk}; step `{}` may write only inside {} and never in `.git`.",
-                        ctx.step, ctx.root
-                    ),
-                    BROAD_TOOL_NEXT.into(),
-                )
-            };
-            for dir in workdirs.iter().flatten() {
-                // A working folder set by a variable or a home path is not known.
-                if dir.contains(['$', '%', '~']) {
-                    return denial(format!(
-                        "has a working folder `{dir}` not known to be inside the worktree"
-                    ));
-                }
-                if let Some(risk) = crate::broad::tool_command_risk(dir, None, &ctx.root, windows) {
-                    return denial(risk);
-                }
-            }
-            if workdirs.is_empty() {
-                workdirs.push(None);
-            }
-            for text in &texts {
-                for dir in &workdirs {
-                    if let Some(risk) =
-                        crate::broad::tool_command_risk(text, *dir, &ctx.root, windows)
-                    {
-                        return denial(risk);
-                    }
-                }
-            }
+    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
+        return unknown_tool_decision(ctx, tool, args);
+    }
+    let Some(command) = args["command"].as_str() else {
+        return Decision::Allow;
+    };
+    if let Some(named) = core_path_as_name(ctx, command) {
+        let mut args = args.clone();
+        args["command"] = Value::String(named);
+        return decide(ctx, tool, &args);
+    }
+    // A line with an expansion that holds `push` may push too, when the reader cannot read it.
+    let may_push = shell::pushes(command)
+        || (command.contains("push")
+            && command.contains(['$', '`'])
+            && shell::read(command, args["workdir"].as_str()).is_err());
+    if may_push {
+        if shell::force_push(command) {
+            return deny(
+                format!("`git push` may not force a push in step `{}`.", ctx.step),
+                RUN_PUSH_NEXT.into(),
+            );
         }
         return Decision::Allow;
     }
+    // While a Cargo test wrapper is active, Cargo runs only through it.
+    if wrapper_active && shell::names_cargo_anywhere(command) {
+        return deny(
+            "Direct Cargo commands are blocked while the test wrapper is active.".into(),
+            "Run configured Cargo tests through the exact listed wrapper command. Use the step's configured checks for other Cargo work.".into(),
+        );
+    }
+    if !is_narrow(&ctx.may_write) {
+        // The writes that the reader can see still pass their own checks, such as a
+        // redirect into a frozen file or into `.git`.
+        if let Some(line) = shell::known_writes(command, args["workdir"].as_str(), &ctx.root) {
+            let targets = line
+                .commands
+                .iter()
+                .flat_map(|cmd| &cmd.targets)
+                .cloned()
+                .collect();
+            if let Some(denial) = check_line_writes(ctx, None, targets, TestConfigRepair::Inactive)
+            {
+                return denial;
+            }
+        } else if root_workdir(&ctx.root, args) {
+            // The reader cannot read the line, but a literal redirect target is still a write.
+            for raw in written_words(command) {
+                if raw.contains(['$', '`', '*', '?', '[', '{', '~']) {
+                    continue;
+                }
+                let target = Target { raw, cwd: None };
+                if let Some(denial) =
+                    check_write_target(ctx, &target, false, TestConfigRepair::Inactive, false)
+                {
+                    return denial;
+                }
+            }
+        }
+        return match crate::broad::risk(command, args["workdir"].as_str(), &ctx.root) {
+            Some(risk) => broad_denial(ctx, why, &risk),
+            None => Decision::Allow,
+        };
+    }
     // A first program given by its path outside the worktree is read by its name.
-    let named = args["command"]
-        .as_str()
-        .and_then(shell::program_path_as_name);
-    if runs_unlisted_programs(&ctx.step)
-        && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && let Some(command) = named.as_deref().or(args["command"].as_str())
-        // While a Cargo test wrapper is active, Cargo runs only through it.
-        && !(wrapper_active && shell::names_cargo_anywhere(command))
+    let named = shell::program_path_as_name(command);
+    if let Some(command) = named.as_deref().or(Some(command))
         && let Some(line) = shell::plain_unlisted_line(command, args["workdir"].as_str(), &ctx.root)
     {
         if let Some(denial) = check_step_runners(
@@ -2635,16 +1907,7 @@ fn decide_unknown(
             None => Decision::Allow,
         };
     }
-    let what = if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell") {
-        "shell command"
-    } else {
-        "tool call"
-    };
-    let limit = if narrow {
-        format!("may write only {}", list_or_none(&ctx.may_write))
-    } else {
-        "has frozen files".to_string()
-    };
+    let limit = format!("may write only {}", list_or_none(&ctx.may_write));
     // The guard reads `git fetch` only as one command with plain words (contract section 8,
     // "`git fetch`"). Another line that holds a fetch keeps this denial.
     if why == "git fetch" {
@@ -2656,49 +1919,18 @@ fn decide_unknown(
             GIT_FETCH_NEXT.into(),
         );
     }
-    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && args["command"].as_str().is_some_and(shell::pushes)
-    {
-        // A plain push of the checked-out branch writes no file and keeps the run's records
-        // (contract section 8, "`git push`"). The person may want the branch on origin early.
-        if args["command"].as_str().is_some_and(shell::plain_head_push) {
-            return Decision::Allow;
-        }
-        return deny(
-            format!(
-                "`git push` is not allowed in step `{}`, which {limit}.",
-                ctx.step
-            ),
-            RUN_PUSH_NEXT.into(),
-        );
-    }
     if scoped_commit_attempt(ctx, tool, args) {
         return deny(
             format!(
-                "Cannot find what this {what} writes ({why}), and step `{}` {limit}.",
+                "Cannot find what this shell command writes ({why}), and step `{}` {limit}.",
                 ctx.step
             ),
             SCOPED_COMMIT_NEXT.into(),
         );
     }
-    // Code Mode code can run any tool, so a narrow step proves only the literal session calls
-    // (contract section 8, "Session discovery in planning steps"). The next action names them.
-    if ctx.harness == "opencode"
-        && (tool.eq_ignore_ascii_case("execute") || tool.eq_ignore_ascii_case("openchamber"))
-    {
-        return deny(
-            format!(
-                "Cannot find what this {what} writes ({why}), and step `{}` {limit}. Code Mode code can run any tool, so this step allows only one literal session call.",
-                ctx.step
-            ),
-            SESSION_CALL_NEXT.into(),
-        );
-    }
     // The guard does not read inline interpreter code for its writes (contract section 8,
     // "Inline interpreter writes"). The file tools can change a path that the step may write.
-    if what == "shell command"
-        && let Some(name) = args["command"].as_str().and_then(shell::inline_interpreter)
-    {
+    if let Some(name) = shell::inline_interpreter(command) {
         let mut next = "Use write, edit or apply_patch for that path instead of inline code. These tools change a file that the step may write.".to_string();
         if name.starts_with("python") {
             next.push_str(INLINE_PYTHON_NEXT);
@@ -2711,20 +1943,17 @@ fn decide_unknown(
             next,
         );
     }
-    let next = match args["command"].as_str().filter(|_| what == "shell command") {
-        Some(command) => writable_path_named(ctx, command)
-            .map(|path| {
-                format!(
-                    "To change `{path}`, use {}, or a plain command that names its targets, such as `cmd > file`.",
-                    file_tools(&ctx.harness)
-                )
-            })
-            .or_else(|| scratchpad_output_next(ctx, command)),
-        None => None,
-    };
+    let next = writable_path_named(ctx, command)
+        .map(|path| {
+            format!(
+                "To change `{path}`, use {}, or a plain command that names its targets, such as `cmd > file`.",
+                file_tools(&ctx.harness)
+            )
+        })
+        .or_else(|| scratchpad_output_next(ctx, command));
     deny(
         format!(
-            "Cannot find what this {what} writes ({why}), and step `{}` {limit}.",
+            "Cannot find what this shell command writes ({why}), and step `{}` {limit}.",
             ctx.step
         ),
         next.unwrap_or_else(|| {
@@ -2732,6 +1961,89 @@ fn decide_unknown(
                 .into()
         }),
     )
+}
+
+/// The line with its first word read as `adlc-next`, when that word is a literal path outside
+/// the worktree to a program named `adlc-next`. The core prints its own commands with its
+/// absolute path, such as the `apply` commands of `settings`, and single-quotes a path that needs
+/// it. The agent-verb and signing rules then decide the line as they decide the bare name
+/// (contract section 8, "Unlisted programs"). A program inside the worktree may be one that the
+/// agent built, so it keeps the rule for unknown commands.
+fn core_path_as_name(ctx: &StepContext, command: &str) -> Option<String> {
+    let line = command.trim_start();
+    let (word, rest) = match line.strip_prefix('\'') {
+        Some(quoted) => {
+            let end = quoted.find('\'')?;
+            (&quoted[..end], &quoted[end + 1..])
+        }
+        None => {
+            let end = line.find(char::is_whitespace).unwrap_or(line.len());
+            let (word, rest) = line.split_at(end);
+            let plain = word
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/._-+~".contains(&b));
+            (plain.then_some(word)?, rest)
+        }
+    };
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rooted = word.starts_with('/') || word.starts_with("~/") || shell::has_drive(word);
+    let name = word.rsplit(['/', '\\']).next()?;
+    let outside = matches!(
+        resolve(&ctx.root, None, word),
+        Err(ResolveError::Path(
+            PathError::OutsideRoot { .. } | PathError::Home { .. }
+        ))
+    );
+    (rooted && outside && (name == "adlc-next" || name.eq_ignore_ascii_case("adlc-next.exe")))
+        .then(|| format!("adlc-next{rest}"))
+}
+
+/// The decision for a tool call that is not the shell and whose writes the guard cannot
+/// read. It passes, unless a command in its arguments names a `.git` folder. OpenCode Code
+/// Mode `execute` and the `openchamber` tool always pass (contract section 8, "Tools the
+/// guard cannot read").
+fn unknown_tool_decision(ctx: &StepContext, tool: &str, args: &Value) -> Decision {
+    if ctx.harness == "opencode"
+        && (tool.eq_ignore_ascii_case("execute") || tool.eq_ignore_ascii_case("openchamber"))
+    {
+        return Decision::Allow;
+    }
+    let Ok(commands) = crate::tools::command_texts(args) else {
+        return Decision::Allow;
+    };
+    // The command may be PowerShell, cmd or code, so the check also reads it without their
+    // escapes, and with the common escapes of a `.` decoded.
+    let spellings = |command: &str| {
+        let unescaped: String = command
+            .chars()
+            .filter(|c| !matches!(c, '`' | '^'))
+            .collect();
+        let mut decoded = unescaped.to_ascii_lowercase();
+        for escape in ["\\x2e", "\\u002e", "\\056", "%2e"] {
+            decoded = decoded.replace(escape, ".");
+        }
+        [command.to_string(), unescaped, decoded]
+    };
+    let named = commands
+        .iter()
+        .flat_map(|command| spellings(command))
+        .find_map(|text| {
+            text.split(|c: char| c.is_whitespace() || "'\"=,;(){}<>|&+".contains(c))
+                .find(|word| crate::broad::names_git_folder(word))
+                .map(str::to_owned)
+        });
+    match named {
+        Some(word) => deny(
+            format!(
+                "The command of this `{tool}` call names a `.git` folder in `{word}`, and step `{}` never writes in `.git`.",
+                ctx.step
+            ),
+            "Leave `.git` folders as they are. Use git commands in the shell for the repository's history.".into(),
+        ),
+        None => Decision::Allow,
+    }
 }
 
 /// The next action for a refused shell line that saves its output in the harness's
@@ -3024,6 +2336,7 @@ fn check_held_frozen(ctx: &StepContext, target: &Target, lexical: bool) -> Optio
         {
             return None;
         }
+        Err(error) if outside_write(ctx, target, &error) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     if lexical && paths.text.is_some() {
@@ -3124,8 +2437,9 @@ fn check_write_target_of(
         Err(ResolveError::Path(PathError::OutsideRoot { .. }))
             if scratchpad && scratchpad_write(ctx, target, directory) =>
         {
-            return cargo_config_denial(ctx, &target.raw);
+            return None;
         }
+        Err(error) if outside_write(ctx, target, &error) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     let frozen = frozen_spellings(ctx, false);
@@ -3144,11 +2458,6 @@ fn check_write_target_of(
         }
         if glob::any_match(&with_git, path) || crate::broad::is_git_dir(path) {
             return Some(git_dir_denial(ctx, path));
-        }
-    }
-    for path in std::iter::once(&target.raw).chain(&frozen_paths(ctx, &paths)) {
-        if let Some(denial) = cargo_config_denial(ctx, path) {
-            return Some(denial);
         }
     }
     match repair_path(ctx, &paths, test_config_repair) {
@@ -3174,190 +2483,6 @@ fn check_write_target_of(
     None
 }
 
-/// Whether a segment of `path` names a Cargo config folder: `.cargo`, or its short name
-/// `cargo~N`, in any letter case, with trailing dots or spaces, or with a `:` stream suffix.
-fn names_cargo_config_folder(path: &str) -> bool {
-    path.split(['/', '\\']).any(|segment| {
-        let name = segment
-            .split(':')
-            .next()
-            .unwrap_or_default()
-            .trim_end_matches(['.', ' '])
-            .to_ascii_lowercase();
-        name == ".cargo"
-            || name.strip_prefix("cargo~").is_some_and(|number| {
-                !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
-            })
-    })
-}
-
-/// The denial for a write under a Cargo config folder in a step that is not broad, or
-/// `None`. A Cargo config file can set the same wrapper, runner and linker options as the
-/// refused start-up variables (contract section 8, "Cargo config folders in steps that
-/// are not broad").
-fn cargo_config_denial(ctx: &StepContext, path: &str) -> Option<Decision> {
-    if (!is_narrow(&ctx.may_write) && ctx.frozen.is_empty()) || !names_cargo_config_folder(path) {
-        return None;
-    }
-    Some(deny(
-        format!(
-            "`{path}` is in a Cargo config folder (`.cargo`). A Cargo config file can set a wrapper, runner or linker without a change to a guarded file, and step `{}` is not broad.",
-            ctx.step
-        ),
-        "Leave `.cargo` folders unchanged in this step. If the change needs a Cargo config file, ask the person to make that change.".into(),
-    ))
-}
-
-/// The denial for a shell line whose `git checkout` or `git restore` can change a Cargo
-/// config file in a step that is not broad, or `None`.
-fn cargo_restore_line_denial(ctx: &StepContext, tool: &str, args: &Value) -> Option<Decision> {
-    if !matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        || (!is_narrow(&ctx.may_write) && ctx.frozen.is_empty())
-    {
-        return None;
-    }
-    let command = args.get("command").and_then(Value::as_str)?;
-    let line = shell::known_writes(
-        command,
-        args.get("workdir").and_then(Value::as_str),
-        &ctx.root,
-    )?;
-    line.commands
-        .iter()
-        .flat_map(|cmd| &cmd.restore_pathspecs)
-        .find_map(|pathspec| cargo_restore_denial(ctx, pathspec))
-}
-
-/// The denial for one `git checkout` or `git restore` pathspec that can change a Cargo
-/// config file, or `None`. Pathspec magic always counts. Otherwise the core lists the
-/// Cargo config entries below the pathspec, or below the literal folder in front of its
-/// first glob character, in each source. A source whose entries differ from `HEAD`
-/// counts, and so does a list that git cannot give (contract section 8, "Cargo config
-/// folders in steps that are not broad").
-fn cargo_restore_denial(ctx: &StepContext, pathspec: &shell::RestorePathspec) -> Option<Decision> {
-    let raw = &pathspec.place.raw;
-    let next = "Restore files by literal paths, and leave Cargo config files as they are in HEAD. If the work needs another Cargo config file, ask the person to make that change.";
-    let refuse = |what: String| {
-        Some(deny(
-            format!(
-                "{what}, so the checkout or restore can change a Cargo config file (`.cargo`). Step `{}` is not broad.",
-                ctx.step
-            ),
-            next.into(),
-        ))
-    };
-    if raw.starts_with(':') {
-        return refuse(format!("The pathspec `{raw}` has pathspec magic"));
-    }
-    let literal =
-        match raw.find(['*', '?', '[', '\\']) {
-            Some(glob) => {
-                if raw[glob..].split('/').any(|part| part == "..") {
-                    return refuse(format!(
-                        "The pathspec `{raw}` has a `..` part after a glob character"
-                    ));
-                }
-                raw[..glob].rsplit_once('/').map_or(".", |(folder, _)| {
-                    if folder.is_empty() { "/" } else { folder }
-                })
-            }
-            None => raw.as_str(),
-        };
-    // The guard runs at the top of a git worktree. Only a root that is not one skips
-    // the check: the vectors and tests use such roots, and git has nothing there to
-    // restore from.
-    if !maybe_worktree(&ctx.root) {
-        return None;
-    }
-    // Git finds the repository from the command's folder upward. A list from a
-    // repository with another top folder, such as a nested clone that a `cd` enters,
-    // says nothing about what the command restores.
-    let folder = match &pathspec.place.cwd {
-        Some(cwd) => std::path::Path::new(&ctx.root).join(cwd),
-        None => std::path::PathBuf::from(&ctx.root),
-    };
-    if !git_top_is(&folder, &ctx.root) {
-        return refuse(format!(
-            "The git top folder of {} is not the repository root {}, so the core cannot list the Cargo config files there",
-            place(pathspec.place.cwd.as_deref().unwrap_or_default()),
-            ctx.root
-        ));
-    }
-    let paths = match resolve(&ctx.root, pathspec.place.cwd.as_deref(), literal) {
-        Ok(paths) => paths,
-        Err(error) => return Some(resolution_denial(ctx, error)),
-    };
-    let mut sources: Vec<(Option<&str>, bool)> = pathspec
-        .sources
-        .iter()
-        .map(|source| (Some(source.as_str()), true))
-        .collect();
-    if let Some(source) = &pathspec.maybe_source {
-        sources.push((Some(source), false));
-    }
-    if pathspec.sources.is_empty() {
-        // Without a named source, git restores from the index.
-        sources.push((None, true));
-    }
-    for path in paths.text.iter().chain(&paths.written) {
-        let Ok(head) = cargo_config_entries(&ctx.root, Some("HEAD"), path) else {
-            return refuse(format!(
-                "Cannot list the Cargo config files below {} in HEAD",
-                place(path)
-            ));
-        };
-        let head = head.unwrap_or_default();
-        for (source, required) in &sources {
-            let name = source.unwrap_or("the index");
-            let entries = match cargo_config_entries(&ctx.root, *source, path) {
-                Ok(Some(entries)) => entries,
-                Ok(None) if !required => continue,
-                Ok(None) | Err(()) => {
-                    return refuse(format!(
-                        "Cannot list the Cargo config files below {} in `{name}`",
-                        place(path)
-                    ));
-                }
-            };
-            if let Some(changed) = entries.symmetric_difference(&head).next() {
-                let changed = changed.rsplit('\t').next().unwrap_or(changed);
-                return refuse(format!(
-                    "`{changed}` below {} in `{name}` is not as in HEAD",
-                    place(path)
-                ));
-            }
-        }
-    }
-    None
-}
-
-/// Whether `root` may be a git worktree. It is one when its `.git` is a link, a file (a
-/// linked worktree) or a folder that holds `HEAD`, or when git finds a repository at the
-/// root without looking above it. Each test fails only for a root that git cannot read
-/// as a repository.
-fn maybe_worktree(root: &str) -> bool {
-    let root = std::path::Path::new(root);
-    if !std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir()) {
-        return false;
-    }
-    let git = root.join(".git");
-    if std::fs::symlink_metadata(&git).is_ok_and(|metadata| metadata.file_type().is_symlink())
-        || std::fs::metadata(&git).is_ok_and(|metadata| {
-            metadata.is_file() || (metadata.is_dir() && git.join("HEAD").exists())
-        })
-    {
-        return true;
-    }
-    let ceiling = root.parent().unwrap_or(root);
-    std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--git-dir"])
-        .env("GIT_CEILING_DIRECTORIES", ceiling)
-        .output()
-        .map_or(true, |output| output.status.success())
-}
-
 /// Whether git reads `root` as the top folder of the worktree that holds `folder`.
 fn git_top_is(folder: &std::path::Path, root: &str) -> bool {
     let Ok(output) = std::process::Command::new("git")
@@ -3379,72 +2504,6 @@ fn git_top_is(folder: &std::path::Path, root: &str) -> bool {
             (Ok(top), Ok(root)) => top == root,
             _ => false,
         }
-}
-
-/// The Cargo config entries at and below `path`, as `mode object<TAB>path`, in the
-/// revision `source`, or in the index when `source` is `None`. `Ok(None)` when `source`
-/// names no tree. `Err` when git cannot list them.
-fn cargo_config_entries(
-    root: &str,
-    source: Option<&str>,
-    path: &str,
-) -> Result<Option<std::collections::BTreeSet<String>>, ()> {
-    let path = if path.is_empty() { "." } else { path };
-    let git = || {
-        let mut command = std::process::Command::new("git");
-        command.args(["-C", root, "--literal-pathspecs"]);
-        command
-    };
-    let output = match source {
-        None => git()
-            .args(["ls-files", "-z", "--cached", "--stage", "--", path])
-            .output(),
-        Some(source) => {
-            if source.starts_with('-') {
-                return Err(());
-            }
-            let tree = git()
-                .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-                .arg(format!("{source}^{{tree}}"))
-                .output()
-                .map_err(|_| ())?;
-            if !tree.status.success() {
-                return Ok(None);
-            }
-            let tree = String::from_utf8(tree.stdout).map_err(|_| ())?;
-            git()
-                .args([
-                    "ls-tree",
-                    "-r",
-                    "-z",
-                    "--full-tree",
-                    tree.trim(),
-                    "--",
-                    path,
-                ])
-                .output()
-        }
-    }
-    .map_err(|_| ())?;
-    if !output.status.success() {
-        return Err(());
-    }
-    let text = String::from_utf8(output.stdout).map_err(|_| ())?;
-    let mut entries = std::collections::BTreeSet::new();
-    for record in text.split('\0').filter(|record| !record.is_empty()) {
-        let (meta, name) = record.split_once('\t').ok_or(())?;
-        if !names_cargo_config_folder(name) {
-            continue;
-        }
-        // ls-files: mode object stage; ls-tree: mode type object.
-        let fields: Vec<&str> = meta.split(' ').collect();
-        let (mode, object) = match (source, fields.as_slice()) {
-            (None, [mode, object, _]) | (Some(_), [mode, _, object]) => (*mode, *object),
-            _ => return Err(()),
-        };
-        entries.insert(format!("{mode} {object}\t{name}"));
-    }
-    Ok(Some(entries))
 }
 
 fn writable_repair_path(paths: &crate::resolve::Paths, mode: TestConfigRepair) -> bool {
@@ -3512,6 +2571,83 @@ fn outside_next(ctx: &StepContext) -> String {
         "Use a path inside {}. {scratchpad}use a folder that `harnessOwned` in .adlc/config.json lists, or keep them in your reply.",
         ctx.root
     )
+}
+
+/// Whether a write that the resolver places outside the repository may happen. The guard
+/// allows a write anywhere outside the worktree, but never into a `.git` folder: one of
+/// this repository's other checkouts, or of any other repository (contract section 8,
+/// "Writes outside the worktree").
+fn outside_write(ctx: &StepContext, target: &Target, error: &ResolveError) -> bool {
+    let outside = match error {
+        ResolveError::Path(PathError::OutsideRoot { .. } | PathError::Home { .. }) => true,
+        #[cfg(unix)]
+        ResolveError::Disk(_) => true,
+        _ => false,
+    };
+    if !outside {
+        return false;
+    }
+    let path = match target.raw.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let Some(home) = home_folder() else {
+                return false;
+            };
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        Some(_) => return false,
+        None => std::path::Path::new(&ctx.root)
+            .join(target.cwd.as_deref().unwrap_or(""))
+            .join(&target.raw),
+    };
+    let real = real_path(&path);
+    let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone().into());
+    !names_git_folder(&path) && !names_git_folder(&real) && !real.starts_with(&root)
+}
+
+/// Whether a part of `path` is a `.git` folder, in any letter case, with trailing dots or
+/// spaces.
+fn names_git_folder(path: &std::path::Path) -> bool {
+    path.components().any(|part| {
+        part.as_os_str().to_str().is_some_and(|name| {
+            name.trim_end_matches(['.', ' '])
+                .eq_ignore_ascii_case(".git")
+        })
+    })
+}
+
+/// `path` with its deepest existing folder resolved through its links, and the rest
+/// appended. `..` parts after that folder go up as written.
+fn real_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut parts = Vec::new();
+    let mut current = path.to_path_buf();
+    let lexical = |path: std::path::PathBuf| {
+        let mut out = std::path::PathBuf::new();
+        for part in path.components() {
+            match part {
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => out.push(other),
+            }
+        }
+        out
+    };
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&current) {
+            return lexical(parts.iter().rev().fold(real, |path, part| path.join(part)));
+        }
+        match (
+            current.file_name().map(std::ffi::OsStr::to_os_string),
+            current.parent(),
+        ) {
+            (Some(name), Some(parent)) => {
+                parts.push(name);
+                current = parent.to_path_buf();
+            }
+            _ => return lexical(path.to_path_buf()),
+        }
+    }
 }
 
 fn resolution_denial(ctx: &StepContext, error: ResolveError) -> Decision {
@@ -3621,6 +2757,7 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
         // The destination itself and all ordinary targets are still checked.
         #[cfg(unix)]
         Err(ResolveError::NotDirectory(_)) => return None,
+        Err(error) if outside_write(ctx, target, &error) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
     // Restores ignore metadata. Keep their declared-frozen ancestor rules too:
@@ -3747,7 +2884,6 @@ pub trait RunLookup {
                             context,
                             test_config_repair: TestConfigRepair::Inactive,
                             restore: None,
-                            existing_tests: Default::default(),
                         },
                     )
                 })
@@ -3758,24 +2894,6 @@ pub trait RunLookup {
     /// Commands that this run's open step may list for shell calls.
     fn listed_commands(&self, _run: &str) -> Vec<Listed> {
         Vec::new()
-    }
-
-    /// The pull request recorded by team review, when there is one.
-    fn pull_request_number(&self, _run: &str) -> Option<u64> {
-        None
-    }
-
-    /// Whether `session` may resume its own subagent `agent` with Claude Code's
-    /// `SendMessage` in this run's open step (contract 8, "Resuming the run's subagent"),
-    /// or the reason that it may not. The default finds none.
-    fn resumes_own_agent(&self, _run: &str, _session: &str, _agent: &str) -> Result<(), String> {
-        Err("The core does not know this agent as the session's own planner.".into())
-    }
-
-    /// The exact command the owner confirmed to run with git hooks in `minimal`,
-    /// while the hooks still match the confirmation.
-    fn confirmed_hook_command(&self, _run: &str, _session: &str) -> Option<String> {
-        None
     }
 }
 
@@ -3824,7 +2942,6 @@ pub fn decide_for_session(
             context,
             test_config_repair,
             restore,
-            existing_tests,
         },
     ) in steps
     {
@@ -3833,41 +2950,9 @@ pub fn decide_for_session(
         } else {
             Vec::new()
         };
-        let number = if shell && context.step == "pull-request" {
-            runs.pull_request_number(&run)
-        } else {
-            None
-        };
-        let hooks_confirmed = shell
-            && context.step == "minimal"
-            && args["command"].as_str().is_some_and(|command| {
-                runs.confirmed_hook_command(&run, session).as_deref() == Some(command)
-            });
-        // The pending review restore is an exact line; existing-test checks still apply.
+        // The pending review restore is an exact line.
         let decision = crate::restore::check(&context, restore.as_ref(), tool, args)
-            .or_else(|| {
-                own_agent_resume(&context, tool, args, |agent| {
-                    runs.resumes_own_agent(&run, session, agent)
-                })
-            })
-            .unwrap_or_else(|| {
-                decide_guarded(
-                    &context,
-                    &listed,
-                    tool,
-                    args,
-                    number,
-                    test_config_repair,
-                    hooks_confirmed,
-                )
-            });
-        let decision = match decision {
-            Decision::Allow => {
-                crate::existing_tests::check(&context.root, &existing_tests, tool, args)
-                    .unwrap_or(Decision::Allow)
-            }
-            denial => denial,
-        };
+            .unwrap_or_else(|| decide_guarded(&context, &listed, tool, args, test_config_repair));
         if let Decision::Deny { reason, mut next } = decision {
             if test_config_repair != TestConfigRepair::Inactive {
                 next.push_str(" For repair, set `test.command` in a regular `.adlc/config.json` and commit it separately.");
@@ -3908,15 +2993,6 @@ fn eval_denial(next: &str) -> Decision {
         "Eval mode is set only by the process that starts the core.".into(),
         next.into(),
     )
-}
-
-/// Whether text that the core puts on its own page holds a signing marker or a
-/// reserved signing command on any one line. The render scan reads each argument
-/// string whole, so the core's `Approve` button and a link that names `adlc-next`
-/// match together. This check reads only the text, line by line.
-pub fn page_text_has_signing(text: &str) -> bool {
-    text.lines()
-        .any(|line| shell::signing_markers(line) || shell::reserved_signing(line))
 }
 
 /// Whether the renderer asks someone to answer.

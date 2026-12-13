@@ -3,12 +3,11 @@
 // It forwards the hook to `adlc-next hook <event>` and prints the core's output unchanged.
 // The only logic here is the outage rule of contract section 8, because then the core is down, failed or too slow.
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const event = process.argv[2] ?? "";
-const READS = new Set(["Read", "Glob", "Grep", "LS"]);
 const INSTALL =
   "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on the next call.";
 // The core must answer before Claude Code cancels this hook: settings.json gives the hook 60 seconds,
@@ -73,30 +72,16 @@ function answered(core) {
 }
 
 // The outage rule of contract section 8. Other hooks pass over a failed core. The tool guard lets
-// known reads pass, and other tools when no run entry exists, except in eval mode.
+// every call pass with a warning, except in eval mode, where it denies every call.
 function outage(failure) {
   if (!guard) {
     process.stderr.write(`${failure}\n`);
     process.exit(1);
   }
-  let tool = "";
-  try {
-    tool = JSON.parse(input).tool_name ?? "";
-  } catch {
-    // An unknown tool is not a known read.
-  }
-  if (!evalMode && (READS.has(tool) || !openRun(process.env.CLAUDE_PROJECT_DIR || process.cwd()))) {
-    process.exit(0);
-  }
-  process.stdout.write(
-    `${JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: failure,
-      },
-    })}\n`,
-  );
+  const reply = evalMode
+    ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: failure } }
+    : { systemMessage: `${failure} Tool calls still pass, but the guard cannot check them until adlc-next answers.` };
+  process.stdout.write(`${JSON.stringify(reply)}\n`);
   process.exit(0);
 }
 
@@ -151,37 +136,3 @@ function guardReply(stdout) {
   }
 }
 
-// True when a run entry exists, or when the check cannot prove that none does. The first .git entry
-// must lead to a real Git folder, one with a HEAD file.
-function openRun(start) {
-  const present = (path) => !!lstatSync(path, { throwIfNoEntry: false });
-  const text = (path) => {
-    if (!statSync(path).isFile()) throw new Error("Not a file");
-    return readFileSync(path, "utf8").trim();
-  };
-  const directory = (base, path) => {
-    if (!path) throw new Error("Missing Git directory");
-    const dir = realpathSync(resolve(base, path));
-    if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory");
-    return dir;
-  };
-  try {
-    if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
-    let dir = realpathSync(start);
-    let dot = join(dir, ".git");
-    while (!present(dot)) {
-      const up = dirname(dir);
-      if (up === dir) return false;
-      dir = up;
-      dot = join(dir, ".git");
-    }
-    const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
-    // An empty folder or a .git file that names no Git folder is not a repository: fail closed.
-    if (!statSync(join(git, "HEAD")).isFile()) return true;
-    const common = join(git, "commondir");
-    const runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
-    return present(runs) && readdirSync(runs).some((name) => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name));
-  } catch {
-    return true;
-  }
-}

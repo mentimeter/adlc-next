@@ -79,11 +79,6 @@ impl Review {
         }
     }
 
-    pub(crate) fn pull_request_number(&self) -> Option<u64> {
-        self.number
-            .or_else(|| self.draft.as_ref().map(|draft| draft.number))
-    }
-
     pub(crate) fn open_for(&self, st: &RunState) -> bool {
         st.questions.iter().any(|q| self.matches_question(&q.id))
     }

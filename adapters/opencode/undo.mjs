@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -56,7 +56,7 @@ export function plugin(ctx, url) {
   const chat = chatCommand(bin, opts);
   const titles = sessionTitles(ctx, abort.signal);
   const undo = undoReports(ctx, core.ask, titles);
-  const guarded = guard(ctx, { core, look, calls, undo, notices, cwd });
+  const guarded = guard(ctx, { core, look, calls, undo, notices });
   // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
   // nonce of a later reply, so an old prompt cannot pass for a newer one with the same text.
   const asked = new Map();
@@ -292,9 +292,9 @@ function toolCalls() {
   };
 }
 
-// The `execute.before` hook: the core allows or denies every tool call. While the core is down, reads still
-// work, and other tools work only when no run entry exists in the repository (contract section 8).
-function guard(ctx, { core, look, calls, undo, notices, cwd }) {
+// The `execute.before` hook: the core allows or denies every tool call. While the core is down, every tool
+// works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8).
+function guard(ctx, { core, look, calls, undo, notices }) {
   const parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
   return async e => {
@@ -317,13 +317,13 @@ function guard(ctx, { core, look, calls, undo, notices, cwd }) {
     } catch (error) {
       const down = c?.failure && error === c.failure;
       const read = isRead(tool) && !evalMode;
-      if (!down || evalMode || (!read && (tool === "adlc_next" || runEntry(cwd)))) {
+      if (!down || evalMode || tool === "adlc_next") {
         calls.finish(e);
         throw error;
       }
       if (!read && !notices.has(sessionID)) {
         notices.add(sessionID);
-        const text = `${error.message} Tools still work because no adlc-next run is open here.`;
+        const text = `${error.message} Tools still work, but the guard cannot check them until adlc-next answers.`;
         void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
       }
     }
@@ -792,31 +792,3 @@ function text(path) {
   return readFileSync(path, "utf8").trim();
 }
 
-// True when a run entry exists in the repository that holds `start`, or when the check cannot prove
-// that none does. The first `.git` entry above `start` must lead to a real Git folder, one with a
-// HEAD file; an empty folder or a `.git` file that names no Git folder fails closed.
-export function runEntry(start) {
-  const present = path => !!lstatSync(path, { throwIfNoEntry: false });
-  const directory = (base, path) => {
-    if (!path) throw new Error("Missing Git directory");
-    const dir = realpathSync(resolve(base, path));
-    if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory");
-    return dir;
-  };
-  try {
-    if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
-    let dir = realpathSync(start), dot = join(dir, ".git");
-    while (!present(dot)) {
-      const up = dirname(dir);
-      if (up === dir) return false;
-      dir = up;
-      dot = join(dir, ".git");
-    }
-    const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
-    if (!statSync(join(git, "HEAD")).isFile()) return true;
-    const common = join(git, "commondir"), runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
-    return present(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name));
-  } catch {
-    return true;
-  }
-}

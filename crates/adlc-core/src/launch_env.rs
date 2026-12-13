@@ -262,28 +262,6 @@ pub fn claude_config_files(
     unique
 }
 
-/// Denies a tool call that names a write to a Claude Code config file, with or without an
-/// open run. An agent could otherwise rewire the hooks or the `adlc-next` MCP server.
-pub(crate) fn claude_config_write_denial(
-    root: &Path,
-    files: &[PathBuf],
-    tool: &str,
-    args: &Value,
-) -> Option<Decision> {
-    files
-        .iter()
-        .any(|file| {
-            matches!(
-                adlc_paths::decide::protected_file_write(root, file, tool, args),
-                Some(adlc_paths::decide::ProtectedWrite::Named)
-            )
-        })
-        .then(|| Decision::Deny {
-            reason: "Agents must not write Claude Code's settings or MCP server config. These files set the hooks and the adlc-next MCP server that guard the session.".into(),
-            next: "Leave the file as it is. Ask the person to change it outside the agent, then restart Claude Code.".into(),
-        })
-}
-
 /// The files and folders of the installed adapters and the OpenCode config that loads them.
 /// The files are `commands/adlc-next.md` in each Claude Code folder, and `opencode.json`,
 /// `opencode.jsonc` and `config.json` in each OpenCode config folder, in each project folder
@@ -345,41 +323,6 @@ pub fn adapter_paths(
         unique
     };
     (unique(files), unique(folders))
-}
-
-/// Denies a tool call that names a write to an adapter file, below an adapter folder, or to
-/// a folder that holds one, for a session that an open run governs. An agent could otherwise
-/// replace the hook script, the plugin or the core binary that it runs, or the config that
-/// loads it. `home` is the folder that `~` and `$HOME` name in a shell line.
-pub(crate) fn adapter_write_denial(
-    root: &Path,
-    home: Option<&Path>,
-    files: &[PathBuf],
-    folders: &[PathBuf],
-    tool: &str,
-    args: &Value,
-) -> Option<Decision> {
-    use adlc_paths::decide::{
-        ProtectedWrite, protected_file_write_with_home, protected_folder_write_with_home,
-    };
-    let writes = files
-        .iter()
-        .map(|file| protected_file_write_with_home(root, home, file, tool, args))
-        .chain(
-            folders
-                .iter()
-                .map(|folder| protected_folder_write_with_home(root, home, folder, tool, args)),
-        )
-        .flatten()
-        .collect::<Vec<_>>();
-    // A write the scan cannot place, such as one to `$DEST`, passes: the guard is not a trust
-    // boundary, and refusing every unread target blocked ordinary work (#1588).
-    writes
-        .contains(&ProtectedWrite::Named)
-        .then(|| Decision::Deny {
-            reason: "Agents must not write the adlc-next adapter files or the harness config that loads them. They hold the hook script, the plugin and the core binary that guard the session.".into(),
-            next: "Leave the files as they are. Ask the person to run adlc-next enable or adlc-next doctor outside the agent, or to change the config themselves.".into(),
-        })
 }
 
 /// The transcript that the session-start hook of `session` recorded. `Err` says why there is

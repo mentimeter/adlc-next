@@ -1035,100 +1035,6 @@ fn core_path(path: PathBuf) -> Result<String, Refusal> {
     Ok(text)
 }
 
-/// A core inside the repository can be rebuilt or rewritten by a step.
-/// An unreadable path counts as inside.
-fn core_in_repository(exe: &str, roots: &[&Path]) -> bool {
-    let Ok(core) = fs::canonicalize(exe) else {
-        return true;
-    };
-    roots
-        .iter()
-        .any(|root| fs::canonicalize(root).map_or(true, |root| core.starts_with(root)))
-}
-
-pub(crate) enum LiteralCommand {
-    List,
-    Set(&'static str, Value),
-}
-
-/// Only literal settings calls bypass the open step's repository-write scope.
-/// Do not parse arbitrary shell text here: assignments, wrappers and chains stay guarded.
-/// `roots` are the repository's working trees. A core inside one gets no allowance.
-pub(crate) fn literal_command(tool: &str, args: &Value, roots: &[&Path]) -> Option<LiteralCommand> {
-    let exe = current_core().ok()?;
-    if core_in_repository(&exe, roots) {
-        return None;
-    }
-    literal_command_for(&exe, tool, args)
-}
-
-fn literal_command_for(exe: &str, tool: &str, args: &Value) -> Option<LiteralCommand> {
-    if !matches!(tool, "bash" | "shell") {
-        return None;
-    }
-    let command = args.get("command")?.as_str()?.trim();
-    let exe = exe.to_owned();
-    if let Some(words) = adlc_paths::shell::literal_words(command)
-        && let [program, sub, action, key, answer] = words.as_slice()
-        && program == &exe
-        && sub == "settings"
-        && action == "set"
-        && matches!(
-            key.as_str(),
-            "owner.away" | "approval.express" | "planReview.team"
-        )
-    {
-        let definition = definitions().into_iter().find(|def| def.key == key)?;
-        return match_answer(&definition, answer)
-            .map(|value| LiteralCommand::Set(definition.key, value));
-    }
-    let mut prefixes = vec![shell_quote(&exe), single_quote(&exe)];
-    // A double-quoted path is literal only when it cannot expand or escape.
-    if !exe.contains(['$', '`', '\\', '"']) {
-        prefixes.push(format!("\"{exe}\""));
-    }
-    let rest = prefixes
-        .iter()
-        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings")));
-    let Some(rest) = rest else {
-        // Doctor may pin the absolute symlink used to start this process,
-        // even when the OS reports its resolved path as current_exe.
-        let pin = command.strip_suffix(" settings")?;
-        let invoked = std::env::args_os().next()?.into_string().ok()?;
-        return (Path::new(&invoked).is_absolute()
-            && pin == single_quote(&invoked)
-            && fs::canonicalize(&invoked).ok()? == fs::canonicalize(&exe).ok()?)
-        .then_some(LiteralCommand::List);
-    };
-    if rest.is_empty() {
-        return Some(LiteralCommand::List);
-    }
-    let rest = rest.strip_prefix(" set ")?;
-    let (key, token) = rest.split_once(' ')?;
-    let definition = definitions()
-        .into_iter()
-        .find(|definition| definition.key == key)?;
-    if definition.is_text() {
-        let text = token
-            .strip_prefix('\'')?
-            .strip_suffix('\'')?
-            .replace("'\\''", "'");
-        return (single_quote(&text) == token)
-            .then(|| LiteralCommand::Set(definition.key, json!(text)));
-    }
-    let answer = if (token.starts_with('\'') && token.ends_with('\''))
-        || (token.starts_with('"') && token.ends_with('"'))
-    {
-        token.get(1..token.len().checked_sub(1)?)?
-    } else {
-        if token.chars().any(char::is_whitespace) {
-            return None;
-        }
-        token
-    };
-    match_answer(&definition, answer).map(|value| LiteralCommand::Set(definition.key, value))
-}
-
 fn shell_quote(text: &str) -> String {
     if !text.is_empty()
         && text
@@ -1142,12 +1048,6 @@ fn shell_quote(text: &str) -> String {
 }
 pub(crate) fn single_quote(text: &str) -> String {
     adlc_paths::quote::shell_quote(text)
-}
-pub(crate) fn terminal_set_command(key: &str, value: &Value) -> String {
-    let value = value
-        .as_str()
-        .map_or_else(|| value.to_string(), single_quote);
-    format!("adlc-next settings set {key} {value}")
 }
 fn option_text(option: &OptionValue) -> String {
     option
@@ -1408,56 +1308,6 @@ fn atomic_write(path: &Path, original: Option<&str>, bytes: &[u8]) -> std::io::R
 mod allowance_tests {
     use super::*;
 
-    fn allowed(exe: &str, command: &str) -> Option<&'static str> {
-        match literal_command_for(exe, "bash", &json!({"command":command}))? {
-            LiteralCommand::List => Some("list"),
-            LiteralCommand::Set(key, _) => Some(key),
-        }
-    }
-
-    #[test]
-    fn a_double_quoted_core_path_counts_only_without_expansions() {
-        let plain = "/opt/adlc next/adlc-next";
-        assert_eq!(
-            allowed(
-                plain,
-                &format!("\"{plain}\" settings set worktree.mode new")
-            ),
-            Some("worktree.mode")
-        );
-        assert_eq!(
-            allowed(
-                plain,
-                &format!("\"{plain}\" settings set approval.express false")
-            ),
-            Some("approval.express")
-        );
-        assert_eq!(
-            allowed(plain, &format!("\"{plain}\" settings")),
-            Some("list")
-        );
-        for exe in [
-            "/opt/$HOME/adlc-next",
-            "/opt/a$b/adlc-next",
-            "/opt/a`b`/adlc-next",
-            "/opt/a\"b/adlc-next",
-        ] {
-            for command in [
-                format!("\"{exe}\" settings set worktree.mode new"),
-                format!("\"{exe}\" settings set approval.express false"),
-                format!("\"{exe}\" settings"),
-            ] {
-                assert_eq!(allowed(exe, &command), None, "{command}");
-            }
-            let quoted = single_quote(exe);
-            assert_eq!(
-                allowed(exe, &format!("{quoted} settings set worktree.mode new")),
-                Some("worktree.mode"),
-                "{quoted}"
-            );
-        }
-    }
-
     #[test]
     fn a_replaced_core_path_is_refused() {
         let refusal = core_path(PathBuf::from("/opt/adlc/adlc-next (deleted)")).unwrap_err();
@@ -1471,35 +1321,5 @@ mod allowance_tests {
             core_path(PathBuf::from("/opt/adlc/adlc-next")).unwrap(),
             "/opt/adlc/adlc-next"
         );
-    }
-
-    #[test]
-    fn a_core_inside_the_repository_gets_no_allowance() {
-        let root = crate::testutil::temp_dir("settings-core-in-repository");
-        let repo = root.join("repo");
-        let outside = root.join("installed");
-        fs::create_dir_all(repo.join("target/debug")).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        let inside_core = repo.join("target/debug/adlc-next");
-        let outside_core = outside.join("adlc-next");
-        fs::write(&inside_core, "").unwrap();
-        fs::write(&outside_core, "").unwrap();
-        let roots = [repo.as_path()];
-        assert!(core_in_repository(inside_core.to_str().unwrap(), &roots));
-        assert!(!core_in_repository(outside_core.to_str().unwrap(), &roots));
-        // A path that cannot be resolved counts as inside.
-        let missing = outside.join("missing");
-        assert!(core_in_repository(missing.to_str().unwrap(), &roots));
-        assert!(core_in_repository(
-            outside_core.to_str().unwrap(),
-            &[missing.as_path()]
-        ));
-        #[cfg(unix)]
-        {
-            // A link outside the repository to a core inside it still counts as inside.
-            let link = outside.join("linked-core");
-            std::os::unix::fs::symlink(&inside_core, &link).unwrap();
-            assert!(core_in_repository(link.to_str().unwrap(), &roots));
-        }
     }
 }

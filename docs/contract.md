@@ -838,7 +838,7 @@ The starting list of signals:
 | `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
-| `existing-test-change` | `plan-approval`, `review` with reviewer `tests` |
+| `existing-test-change` | `review` with reviewer `tests` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
@@ -1843,32 +1843,14 @@ reads it as a person's approval. When the grant opened a gate, the event also ha
 #### Changes to existing tests
 
 Before each checked step, the core records any `existing-test-change`. This includes fixes checked at
-`static-checks`, `review` or `second-opinion`. The core refuses the step when the approved `## Changed tests` does not
-name each affected file and give a reason.
+`static-checks`, `review` or `second-opinion`. The signal adds `review` with the `tests` reviewer. It does not refuse
+the step, and the guard does not deny the write.
 
-The next action after this refusal:
+The `tests` reviewer checks each change to an existing test against the approved `## Changed tests`, when the plan has
+that section, and against the request (see the `tests` reviewer, below).
 
-1. Restore the existing tests and put new tests after them.
-2. Commit, then call done.
-3. Retry the refused check.
-4. Finish the remaining steps. These include any mid-run `plan-approval` that the signal scheduled.
-
-Before the commit, the guard denies a write that would cause this refusal, with the same message and next action
-(§8, "Existing tests").
-
-Restoring the tests does not drop the signal. At the mid-run approval, the owner can choose Change to revise the spec.
-The ticket and the frozen tests stay locked.
-
-A build that changes only listed test files passes this check. It schedules no further `plan-approval`, because the
-approval that covered `## Changed tests` already covers those files. The `tests` reviewer then checks each listed reason
-against that file's diff (see the `tests` reviewer, below).
-
-To rewrite a test that approval does not cover, start a new run and get the change approved. Other rules:
-
-- For existing work, `plan` refuses before approval unless it names each affected test file in `B..H`. Revise the plan,
-  not the tests.
-- A `minimal` run with this signal must name the affected files in its plan, get approval, and build before it can
-  close.
+For existing work, `plan` refuses before approval unless it names each affected test file in `B..H`. Revise the plan,
+not the tests.
 
 #### One builder across steps
 
@@ -6566,52 +6548,11 @@ source `default`, and `person` for every human gate. An invalid section refuses 
 
 #### The shell guard for settings
 
-The shell guard (§8) allows an agent's `settings set` command only when all of these are true:
+The shell guard (§8) does not decide `settings set` commands or writes to the personal settings file. An agent may
+change any personal setting, as the person asks. A line that also writes a file keeps the open step's rules for that
+write.
 
-- It names the exact core path, quoted or unquoted.
-- It names a known key.
-- Its value or label matches the CLI, ignoring case. A multiword label needs quotes.
-- For a text setting, it has any single quoted value.
-
-A double-quoted core path never counts when it holds `$`, `` ` `` or `"`. The shell can expand or end the quote
-there.
-
-The guard withholds this allowance when the canonical core path is inside the repository's working tree, or inside
-the main working tree of a linked worktree. It also withholds it when it cannot resolve either path. A step could
-rebuild or rewrite such a core. The command then gets the usual guard.
-
-The guard reads the unquoted shell words of a `settings set` command. Bare binary names, assignments, wrappers and
-chained commands keep the usual guard. The same check covers shell wrappers and command-like arguments of unmapped
-tools.
-
-The guard keeps a run's records, not the person's machine. A session that no open run governs (§8) may change any
-personal setting and write the personal settings file, as the person asks. The rules below hold for a session that
-an open run governs, and for every session while a run's state does not load.
-
-When the agent may change a setting:
-
-| Setting | Rule for the agent |
-|---|---|
-| `worktree.mode` | Allowed. |
-| `pullRequest.hold`, `owner.away off`, text settings | Denied. |
-| `settings set owner.away` | Denied for any value but `off`. |
-| `settings set approval.express` | Denied for any value but `false`. |
-| `settings set planReview.team` | Denied for any value but `true`. |
-
-More rules:
-
-- A session with a parent cannot change any personal setting.
-- The guard denies a named agent write to the resolved personal settings file. It reads the home folder in a shell
-  line as for [the adapter files](#the-adapter-files). A write whose target the guard cannot place, such as one to
-  `$DEST`, is left to the open step.
-- A setting name counts only in a command that holds the `settings set` verb. A search or another read that names a
-  key is data, so the open step decides it as it decides the same command with another word.
-- Settings that weaken a check belong to the owner, like `owner.away`. Their denials name the `confirm` action and
-  the owner's terminal command.
-- Other denials name `confirm`, the terminal command, or retrying without an open run.
-
-The guard reads command text. The agent runs as the same user, so the guard is not a trust boundary. The trust
-boundaries are these:
+The guard is not where these settings are trusted. The trust boundaries are these:
 
 - An away answer is marked `by: away`. The approval request lists it, and the owner still signs that request.
 - The gate's `gate.allowExpress` (§10) and the `by: express` record.
@@ -6852,9 +6793,7 @@ cannot use chat approval or confirmations.
 
 **Rendered pages.** While the approval question of the current covered plan is open, the rules are:
 
-- The tool guard refuses every rendered page that asks for an answer. This holds whether or not the harness reported
-  `approvalPage`. The refusal points the agent to the packet's `approvalPrompt`, or to the chat approval path when
-  the packet has none. It says that this overrides harness advice to draw a page.
+- The tool guard lets a rendered page pass, also one that asks for an answer.
 - A page's arguments and its answer never count as consent. An answered page signs nothing, whatever its title.
 - An OpenChamber answer that arrives as a chat message, such as a later or inline page answer, is not forwarded and
   signs nothing. An approval in a chat message outside the current prompt signs only when the agent relays it with
@@ -8275,26 +8214,6 @@ Limits:
   output.
 - A success replies `installed: true`, the executable, the new version line, `doctor: passed` and, for `main`, the
   built `commit`. Its text names that commit and holds the restart notice.
-
-Commits with git hooks (kind `commit-with-hooks`, §8 "Hooks and filters in commit forms"):
-
-- `params.command` is the exact commit command that the guard refused. It must be a commit form that `minimal`
-  accepts. Otherwise the request refuses `bad-request`.
-- The run must be open at `minimal`, and git must have at least one hook to run. Otherwise the request refuses
-  `confirmation-step`. The requesting session follows the same rule as for `stop`.
-- The page shows the run, the branch, HEAD, the command, each hook and the reason. A hook is a file in the hooks folder
-  that does not end in `.sample`, or a `hook.<name>.command` entry in git config.
-- The buttons are `Yes, run this commit with its hooks` and `Do not run the hooks`.
-- Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
-- The click refuses `confirmation-stale` when the run state, a hook, the branch or HEAD changed after the page was
-  shown. A hook changes when its file content or its config value changes.
-- A confirmed page saves a permission in the run folder and appends
-  `{"op":"confirm","kind":"commit-with-hooks","hooks":…}` to the log. `hooks` is the digest of the hooks, the
-  branch and HEAD shown.
-- The permission is for the requesting session and the exact command, and it is single use. `tool-before` allows
-  that command once while every hook, the branch and HEAD are unchanged. The allow removes the permission and appends
-  `{"event":"commit-with-hooks-used"}` to the log.
-- An unused permission expires after 24 hours. A newer confirmed page replaces it.
 
 #### Remote run actions
 
@@ -9939,8 +9858,7 @@ cannot record the question's generation.
   says that a command holds only for this question at this generation, and asks the agent to call `next` after the
   owner signs. The instruction ends with `text`.
 - `text` also says how to pass the question to another session, such as an orchestrator: the question, its answers,
-  the run id and the generation in words, without the commands. A message tool refuses a message that holds them
-  (§8, "Signing actions in messages").
+  the run id and the generation in words, without the commands.
 - The `status` reply holds the same `answerElsewhere` under the same conditions.
 
 #### Status field: `updateElsewhere`
@@ -10753,7 +10671,7 @@ answers. A work frame or a reply for a pending request counts as an answer.
 
 When the oldest request misses its limit, the adapter keeps the core. What it does next depends on the request:
 
-- **`tool-before`**: the adapter denies the call, with or without a run entry. A late core is still running, so the
+- **`tool-before`**: the adapter denies the call. A late core is still running, so the
   outage rule of §8 does not apply. The denial says that the core is still running. It names the operation, a retry,
   `adlc-next doctor` and an OpenCode restart.
 - **`done` or `turn-ended`**: the adapter waits for the actual reply or for the core to stop. So a late wake or nudge
@@ -11388,8 +11306,7 @@ At `start`, the adapter reports the harness's **capabilities**: `toolHook`, `sub
 
 - A run on a harness that lacks a capability still runs. The certificate lists what was missing.
 - A policy can require capabilities where the gate enforces.
-- The adapter does not report `innerToolHooks`. The Code Mode restriction of the planning steps stays in force. See
-  "Session discovery in planning steps" below.
+- The adapter does not report `innerToolHooks`. The guard does not see the tool calls inside Code Mode code.
 
 Some capabilities need more detail:
 
@@ -11710,7 +11627,6 @@ in a second terminal, and a new OpenCode chat in the same folder.
   session's call until the owner repairs it.
 - After `next` adopts the session, or after a confirmed resume and `next`, the session is in the run's tree. The open
   step's normal rules then apply.
-- A literal settings command keeps the rules of "The shell guard for settings" (§7.1).
 
 The `claude-code.other-session-passes` and `claude-code.unknown-step-guards-only-the-run-tree`
 [vectors](../conformance/vectors/adapter/claude-code.jsonl) and the `serve.unrelated-session-passes`
@@ -11718,45 +11634,23 @@ The `claude-code.other-session-passes` and `claude-code.unknown-step-guards-only
 
 #### When the core cannot start
 
-When the core cannot start or fails, known reads (`read`, `glob`, `grep`, `list`) still pass. Other tools pass or block
-by the check below. The adapter holds this logic because the core is down.
+When the core cannot start or fails, the adapter cannot ask the guard. The adapter holds this rule because the core is
+down.
 
-When `ADLC_NEXT_EVAL` is set in the adapter's environment, the adapter denies every guarded call during an outage,
-reads included, with or without a run entry. Without the core it cannot apply the rules of eval mode (§7.5).
-The `claude-code.binary-missing.eval-denies-reads` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
-rule.
-
-The adapter cannot validate saved run state without the core. So it fails closed: it blocks other tools whenever a run
-entry exists, whatever that run's status or branch. It reads only these facts:
-
-- The Git common directory. It starts at the real path of `ctx.location.directory`, the core's working directory. It
-  does not start at each session's folder.
-- The names of the entries in the `adlc-next/runs` folder there. A **run entry** is an entry whose name is a ticket id.
-
-The adapter does not read `GIT_CEILING_DIRECTORIES`. It blocks other tools when:
-
-- a run entry exists, as a folder or as any other kind of entry;
-- `GIT_DIR` or `GIT_COMMON_DIR` is set, because the adapter does not guess which Git directory the core would use;
-- the project path or the `.git` entry does not resolve, or the runs folder is unreadable;
-- the first `.git` entry above the project path does not lead to a Git folder with a `HEAD` file, such as an empty
-  `.git` folder or a `.git` file that names another kind of folder.
-
-Otherwise other tools pass. This trades availability for safety:
-
-| Case during an outage | Other tools |
+| Case during an outage | Tool calls |
 |---|---|
-| No Git checkout, no runs folder, or only entries that are not ticket ids | Pass |
-| An open run, on any branch, for any session | Blocked |
-| Only finished or stopped runs | Blocked |
-| A run that belongs to another worktree of the same repository | Blocked |
-| A run entry or state that is unreadable or invalid | Blocked |
-| A `.git` entry that does not lead to a Git folder with a `HEAD` file | Blocked |
+| A call outside eval mode | Pass, with a warning |
+| A call to the `adlc_next` tool or a `/adlc-next` command | Fail, because they need the core |
+| Any call while `ADLC_NEXT_EVAL` is set in the adapter's environment | Denied, reads included |
 
-The owner restores the core, for example with `adlc-next doctor`, to use other tools again. The adapter shows one repair
-notice per session per outage when it lets other tools pass.
-
-- The `adlc_next` tool and the `/adlc-next` commands still need the core.
-- The adapter retries the core on a later call, at least five seconds after the failure.
+- The warning says that the guard cannot check calls until the core answers. The OpenCode adapter shows it once per
+  session per outage, and not for known reads (`read`, `glob`, `grep`, `list`). The Claude Code adapter adds it to the
+  reply of each call.
+- In eval mode the adapter cannot apply the rules of eval mode (§7.5) without the core, so it fails closed. The
+  `claude-code.binary-missing.eval-denies-reads` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
+  rule.
+- The owner restores the core, for example with `adlc-next doctor`. The adapter retries the core on a later call, at
+  least five seconds after the failure.
 
 #### Native owner questions
 
@@ -12924,8 +12818,7 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 #### How `tool-before` reads a call
 
 - The core, not the adapter, knows which argument of which tool is a path.
-- The core checks paths, not content. A content match gives false blocks. The one exception is a write to an existing
-  test (see "Existing tests", below).
+- The core checks paths, not content. A content match gives false blocks.
 - The core parses shell commands and patches.
 - Another reader of a patch can trim more than the core does. So the core denies a patch when a file path in a header
   holds a control, zero-width or byte-order-mark character. It also denies a patch when a line that is not a header in
@@ -12958,16 +12851,12 @@ guard reads its path-like values as write targets and judges them by the normal 
   - argument lists: `args`, `argv`, `arguments`, `params` and `parameters`;
   - input to a terminal or a running process: `input`, `stdin`, `keys`, `data`, `line` and `lines`. A tool that feeds
     text to a terminal can run a command there, so such text is a command, not a read.
-- The signing check, this reading and the broad-step scan use the same list. The signing check also reads `text`.
+- The eval-folder check and this reading use the same list.
 - The list of command keys is a heuristic. A tool can name its command with a key that is not on the list.
 - A string or an object key under a command key that is not empty or blank makes the call a command whose writes the
-  guard cannot read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules
-  first. Then a step with frozen files or a narrow `mayWrite` denies the call. A broad step scans its command (see
-  "Broad steps: tools the guard cannot read").
-- An OpenCode read-only session call, metadata call or catalog lookup ("Session discovery in planning steps") is the
-  one exception. The guard proves that its `code` runs nothing else, in every step.
-- An unmapped tool writes nothing only when its arguments hold no path-like value and no command. A narrow step still
-  denies it when it is on none of the guard's lists (see "Unlisted tools in narrow steps").
+  guard cannot read. Its path-like values pass the normal rules first. Then the call passes unless its command text
+  names a `.git` folder ("Tools that run what the guard cannot read").
+- An unmapped tool with no path-like value and no command writes nothing, and it passes ("Unlisted tools").
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
 - Tools on the read list of the map stay reads. The eval-folder check applies to every tool.
 - A tool name must match a mapped name exactly, without regard to letter case. A tool that only starts or ends like
@@ -13020,18 +12909,28 @@ the reason names the form. The proof of "Read-only substitutions and loops" refu
 `tool-before.arithmetic-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
 this rule.
 
+#### Writes outside the worktree
+
+A write outside the repository passes in every step. This includes another checkout or worktree of the same
+repository, another repository, the home folder and the system temp folder. A run guards its worktree and its
+records, not the work that the person asks for in the chat that started it.
+
+- A part of the path that names `.git` denies the write, as written and at its real place on disk. So the `.git`
+  folder of another repository stays closed ("The `.git` folder").
+- A write whose real place on disk is inside the repository gets the repository's rules. So does a path that a link
+  leads back into the repository.
+- A path that the guard cannot place on disk, such as one below an unreadable folder, passes when its text names no
+  `.git` folder.
+- On Windows the guard does not check real places on disk. There it reads only the text of the path.
+
 #### Agent notes
 
-The guard denies every write outside the repository, except in the harness's scratchpad and in the system temp folder
-(both below). A run guards its worktree and its records, not the work that the person asks for in the chat that started
-it. An agent keeps notes, such as a friction log, in one of these places:
+An agent keeps notes, such as a friction log, in one of these places:
 
 - its reply in the chat;
 - a path that the open step may write;
-- the session's scratch folder: the harness's scratchpad when the harness names one, and otherwise a folder that the
-  core names (below). Every step may write it;
-- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it;
-- the system temp folder, with the limits below. Every step may write it.
+- a path outside the repository ("Writes outside the worktree"), such as the session's scratch folder;
+- a folder that the owner lists under `harnessOwned` in `.adlc/config.json`. Every step may write it.
 
 The guard reads the `harnessOwned` list as the run started:
 
@@ -13042,62 +12941,26 @@ The guard reads the `harnessOwned` list as the run started:
   config reader refuses any other pattern, such as `**` or `*/notes/**`.
 
 The owner adds a `harnessOwned` folder to the committed `.gitignore` too, so notes stay out of the change. A `..` part
-or a link that leads out of the folder gets the normal rules for its real place. The denial of a write outside the
-repository names these places in its next action.
+or a link that leads out of the folder gets the normal rules for its real place.
 
-The scratchpad is a per-session folder outside the repository. The harness names it, in the `scratchpad` field
-of `tool-before`. No config file, tool argument or environment variable names it.
-
-When the request names none, as OpenCode's does, the core names a folder for the session, but only for a session that
-an open run governs:
+The session's scratch folder is the harness's scratchpad when the harness names one, in the `scratchpad` field of
+`tool-before`. The Claude Code adapter fills the field from the `scratchpad_dir` field of its hook input. When the
+request names none, as OpenCode's does, the core names a folder for a session that an open run governs:
 
 - It is `adlc-next-scratch-<uid>/<session>-<hash>` inside the system temp folder, where `<uid>` is the effective user id
   and `<session>` holds the safe characters of the session id. The core creates both folders with mode `0700`.
 - The core uses the folder only when both folders are real folders, not links, owned by the user, and closed to the
   group and to others. Otherwise the session has no scratch folder. On Windows it has none.
-- The next action of a denial for a path outside the repository names the folder, as it does for a harness's scratchpad.
-  The folder is kept after the run. It holds no run state.
+- The folder is kept after the run. It holds no run state.
 
-The Claude Code adapter fills the field from the `scratchpad_dir` field of its hook input. The guard uses the folder
-only when all of these hold:
+The next action of a refused write names the scratch folder for notes. A shell line whose writes the guard cannot find
+stays denied when it saves its output in the scratch folder, such as `adlc-next next > <scratchpad>/next.txt`. The
+next action of that denial names the folder and the file tools. The agent runs the command without saving its output,
+then writes the output there with a file tool.
 
-- the path is absolute;
-- the folder exists as a real folder, not a link, and other users cannot write it;
-- the folder does not hold the repository, and the repository does not hold it;
-- the guard checks real places on disk. On Windows it does not, so there the guard never uses the folder.
-
-A write passes in the scratchpad only when it is a plain write, such as a file tool write, a redirect or `mkdir`. Its
-real place on disk must also be inside the folder. These writes keep the denial for a path outside the repository:
-
-- a path with a `..` part, or one that a link leads out of the folder. A path that leads into the repository gets the
-  repository's rules;
-- a broken link, or an existing file with more than one hard link;
-- a part named `.git` or ending in `.git`;
-- a part that starts with `adlc-next-mutants-`, the name of the mutant worker copies (see "Mutation: parallel workers");
-- a link or hard link made in the folder, and a removal or move of a path in it;
-- any write during the test config repair, as for `harnessOwned`.
-
-The system temp folder is the folder that the core process sees as its temp folder (`TMPDIR`), and also `/tmp`. A
-plain write passes there in every step, with the same checks of the real place on disk as in the scratchpad. These
-writes keep the denial for a path outside the repository:
-
-- a write whose real place is inside the repository, or a temp folder that is inside the repository;
-- a write inside a folder that holds a `.git` entry, such as another checkout or worktree;
-- a part that starts with `adlc-`, the start of the names of the core's own temp files, locks and mutant worker
-  copies, and a part named `.adlc`;
-- every other case of the scratchpad list above, such as a `..` part, a link out of the folder or a hard link.
-
-On Windows the guard does not check real places on disk, so it never uses the temp folder. The
-`tool-before.test-first-temp-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
-
-Plain writes in the scratch folder also pass in the planning steps: a redirect, `tee` and the file tools. A shell line
-whose writes the guard cannot find stays denied when it saves its output in the scratchpad, such as
-`adlc-next next > <scratchpad>/next.txt`. The next action of that denial names the scratchpad folder and the file tools.
-The agent runs the command without saving its output, then writes the output to the scratchpad with a file tool.
-
-Nothing in the folder is run by the guard's permission: a program that a line starts from it, in a step that runs
-unlisted programs, gets the rules of "Unlisted programs in build steps". The `tool-before.relax-scratch-*` and
-`tool-before.notes-*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
+Nothing in the folder is run by the guard's permission: a program that a line starts from it gets the rules of
+"Unlisted programs". The `tool-before.relax-scratch-*` and `tool-before.notes-*`
+[vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
 The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
 device or a folder at that path is refused before a read can wait on it. Then the guard holds no `harnessOwned`
@@ -13619,60 +13482,18 @@ pin. A later change refuses again, and a decision covers only the offer that it 
 
 #### Claude Code's config files
 
-For a session that an open run governs, the guard denies a tool call that names a write to a file that sets Claude
-Code's hooks, MCP servers or launch environment. An agent could otherwise rewire the hooks or the `adlc-next` MCP
-server during the run. A session that no open run governs may change these files, as the person asks: the guard keeps
-a run's records, not the person's machine. The files are:
-
-- each settings file that doctor reads: the user's `settings.json`, the project's `.claude/settings.json` and
-  `.claude/settings.local.json`, and the managed settings file;
-- `.claude/settings.local.json` in the home folder;
-- `.claude.json` in `CLAUDE_CONFIG_DIR` and in the home folder;
-- `.mcp.json` in the repository root and in `CLAUDE_PROJECT_DIR`.
-
-- The guard reads a write as it reads a write to the personal settings file. File tools name their target. In a shell
-  command, a redirect, a copy, a move, a link or a removal names it. A removal of a folder that holds one of the files
-  counts too.
-- Reads stay allowed. A `settings.json` outside a `.claude` folder stays writable.
-- The denial says "Agents must not write Claude Code's settings or MCP server config." Its next action asks the person
-  to change the file outside the agent.
-- In a step whose write scope also denies the call, the step's reason comes first.
-
-The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
+The guard has no rule for Claude Code's settings files, `.claude.json` or `.mcp.json`. A write to one of them gets the
+rules of any other path. The `claude-code.config-write-*` [vectors](../conformance/vectors/adapter/claude-code.jsonl)
+pin this rule.
 
 #### The adapter files
 
-For a session that an open run governs, and under both harnesses, the guard also denies a tool call that names a
-write to the installed adapter files or to the OpenCode config that loads them. An agent could otherwise replace the
-hook script, the plugin or the core binary that it runs. A session that no open run governs may change them. The guard
-reads a write as above. The protected paths are:
-
-| Kind | Paths |
-|---|---|
-| Folders, with every path below them | `adlc-next` in `CLAUDE_CONFIG_DIR` and in `.claude` of the home folder; `plugins` and `plugin` in each OpenCode config folder |
-| Files | `commands/adlc-next.md` in each Claude Code folder; `opencode.json`, `opencode.jsonc` and `config.json` in each OpenCode config folder; `opencode.json` and `opencode.jsonc` in the repository root and in `CLAUDE_PROJECT_DIR`; the file that `OPENCODE_CONFIG` names |
-
-- The OpenCode config folders are `OPENCODE_CONFIG_DIR`, `opencode` in `XDG_CONFIG_HOME`, `.config/opencode` in the
-  home folder, and `.opencode` in the repository root and in `CLAUDE_PROJECT_DIR`.
-- A write to a folder that holds a protected path counts, as a removal of the folder does.
-- Reads stay allowed. A `plugins` folder elsewhere in the repository stays writable.
-- The denial says "Agents must not write the adlc-next adapter files or the harness config that loads them." Its next
-  action asks the person to run `adlc-next enable` or `adlc-next doctor`, or to change the config themselves.
-
-The guard reads the home folder in a shell line as the shell does:
-
-- A leading `~`, a leading `~/` in a word, and `$HOME` or `${HOME}`, bare or in double quotes, name the home folder.
-  The home folder is `HOME`, or `USERPROFILE` when `HOME` is not set.
-- On Windows, the guard writes the home folder as a shell does, without a `\\?\` prefix and with `/`, such as
-  `C:/Users/x`. It compares each path in both forms, so `\\?\C:\x` and `C:\x` name the same file.
-- A line that names `HOME` in any other way, such as an assignment, keeps these spellings unresolved.
-- A write target with an unresolved expansion, such as `$DEST`, `${DEST:-x}` or `~user`, is unproven. The guard does
-  not deny an unproven write: it is not a trust boundary, and refusing every unread target blocked ordinary work. The
-  open step still decides the call.
-- A read with an expansion, or an expansion outside the write targets, stays allowed.
+The guard has no rule for the installed adapter files, the core binary or the OpenCode config that loads them. A write
+to one of them gets the rules of any other path. An agent can therefore change the hooks that guard it. The guard is
+not a security boundary ("Not a security boundary").
 
 The `claude-code.config-write-adapter-files` and `claude-code.config-write-adapter-home-spellings`
-[vectors](../conformance/vectors/adapter/claude-code.jsonl), and their `-in-run` forms, pin this rule.
+[vectors](../conformance/vectors/adapter/claude-code.jsonl) pin this rule.
 
 #### Stopping a run and the dashboard
 
@@ -13692,90 +13513,29 @@ The run list only reads, so agent tool calls can run `adlc-next runs` with liter
 
 #### Updating the core
 
-Only the owner updates the installed core: on the core's confirmation page (`confirm` kind `update-core`, §7.2), in
-their terminal, or with a signed remote decision from another machine (§7.2, "Remote decisions"). So the core denies agent tool calls that update it in a session that an open run governs, for
-shell calls and for command-like arguments of unmapped tools. A session that no open run governs may update the core,
-as the person asks.
+The guard has no rule for updating the core. An agent may run `adlc-next update`, an install with `cargo install` or a
+package manager, and a write to the installed executable, as the person asks. A line that also writes in the worktree
+keeps the open step's rules for that write.
 
-The core denies these forms:
-
-- `adlc-next update` with any arguments, a release tag included. This holds through the shell and environment
-  wrappers of "The signing check".
-- Inline code in another language that names `adlc-next` and `update`.
-- `cargo install` that names `adlc-core` or the core's repository.
-- `npm`, `pnpm`, `yarn` or `bun` with an install word that names the core's npm package.
-- A command whose program gives another program a terminal, such as `script`, `unbuffer`, `expect`, `tmux` or
-  `screen`, when the command names `update`. `adlc-next update` reads a terminal as proof of a person.
-- A named write to the running executable, such as `cp`, `mv` or a redirect. A named write to an `adlc-next` on
-  PATH that is a link to the executable counts too.
-- A shell command that names one of those paths, or its folder, with a writing program or as a redirect target.
-  The writing programs are `cp`, `mv`, `install`, `ln`, `tee`, `dd`, `curl`, `wget`, `tar`, `bsdtar`, `unzip`,
-  `rsync`, `scp`, `gh`, `ditto`, `rename`, `truncate`, `sponge`, `sed`, `perl`, `patch`, `rm`, `unlink`, `chmod` and
-  `cargo`. `~/`, `$HOME/` and `${HOME}/` count as the home folder, quoted or not. After a `cd` or `pushd`, a
-  writing program counts too when the command names the folder below the home folder, or a word whose last part is
-  `adlc-next` or the executable's file name. The folder that `cd` or `pushd` names is not such a word. So a
-  repository folder or a run folder whose path contains `adlc-next` does not count. Running the core by its path
-  stays allowed.
-- A program that a command runs is not a write target. Such a word starts a command: it is the first word of a line,
-  or it follows a `;`, `&` or `|` operator. The word before the operator must hold no quote, backslash, `$`, redirect
-  or glob. The word itself must be plain: letters, digits and `/`, `.`, `_`, `-`, `+` or `,`.
-  - So `/usr/local/bin/node --version` does not name the core's folder, and `cd <repo> && adlc-next doctor` does
-    not name the core.
-  - A program word in the folder still counts when it is the executable, a link to it, or a name that starts with
-    `adlc` in any case. A name with a further `/` counts too.
-  - The same path as an argument, such as `cp x /usr/local/bin/node`, still counts.
-- A named write to the executable's folder, when that folder is inside the working tree, or inside the main working
-  tree of a linked worktree.
-- An `adlc-next` command with a dynamic verb or a dynamic global option value before the verb, and a command that
-  names `adlc-next` and `update` that the guard cannot read. A literal verb other than `update` with dynamic
-  arguments is not an update. In a run, "Arguments to `adlc-next`" still denies it.
-
-Rules for the denials:
-
-- The denial says "Updating adlc-next is reserved for the owner." Its next action names the `confirm` kind
-  `update-core`, the owner's `adlc-next update`, and the `updateElsewhere` field of `status` for a run without a
-  page.
-- Under Claude Code, the `adlc_next` tool has no `confirm` action, so the next action names no page. It says "The
-  adlc_next tool has no confirm action, and the agent cannot update the core." It names the owner's
-  `adlc-next update` in their own terminal for a local session, and the `adlc-next update --remote` command from
-  `updateElsewhere` for a release build in a run. Otherwise, the owner starts a new session in an environment that
-  builds from main. `adlc-next update` without a terminal gives the same next action when it runs under Claude Code.
-- Under every harness, the next action also says how to get a core for a run's base: "For a core built from a run's
-  base, the owner builds from main just before `start`, which bases the run on the newest main." It adds that `start`
-  reports a core whose build commit differs from the run's base, and that a run never rebuilds or replaces its own
-  core.
-- Claude Code's question prompt does not offer a core update. A process that the guard does not see could forge
-  its hooks (§8, "Plan approval through the prompt"), and an install runs code on the machine.
-- A denial of a named write adds the part of the call that matched, after "Updating adlc-next is reserved for the
-  owner.": "It names `<word>` with the writing program `<program>`.", "It redirects output into `<target>`.",
-  "After `cd` or `pushd`, it names the core's folder or file with the writing program `<program>`.", or "It writes
-  `<path>`." for a file tool.
-- An unreadable form says "Cannot establish that this command does not update adlc-next."
-- `adlc-next update --help` and `adlc-next help update` stay allowed. So does `update` as an argument of another verb,
-  such as `answer handover-build update`.
-- The guard reads command text. An agent that runs as the same user can still replace the file by other means.
+`adlc-next update` itself reads a terminal as proof of a person (§7.2). Under Claude Code without a terminal, it
+refuses with the routes that exist there: "The adlc_next tool has no confirm action, and the agent cannot update the
+core." It names the owner's `adlc-next update` in their own terminal for a local session, and the
+`adlc-next update --remote` command from `updateElsewhere` for a release build in a run.
 
 #### Arguments to `adlc-next`
 
-The guard denies a dynamic verb, a substitution, or an ambiguous global option value. Other shell and scope checks
-still apply.
+Every `adlc-next` verb passes in every step, with any literal arguments and global options. The exceptions are the
+verbs that sign, decide for the owner or belong to the harness ("The signing check"): `approve`, `stop`,
+`grant`, `archive`, `reopen`, `delegate`, `countersign`, `repin`, `answer --remote`, `hook`, `mcp`, `serve`,
+`__complete` and the live dashboard.
 
-- For a verb not on the read-only list, the guard denies any non-literal argument. This includes an inherited
-  variable, and a variable with a known value. The denial says "Cannot establish that this adlc-next command avoids
-  a reserved action." For the literal verb `update`, it says "Updating adlc-next is reserved for the owner."
-- Only the early-exit `help`, `--help`, `-h`, `--version` and `-V` options allow simple variable arguments. The
-  variable must have no recorded value or an unknown value.
+- A dynamic verb, a substitution in the arguments, or an ambiguous global option value is denied when the guard cannot
+  establish that the command avoids those verbs. The denial says "Cannot establish that this adlc-next command
+  avoids a reserved action."
+- Only the early-exit `help`, `--help`, `-h`, `--version` and `-V` options allow simple variable arguments.
 - Known values that name a reserved action or signing text stay denied.
-
-These verbs are not on the read-only list:
-
-- `status` and `why` can write run state. The literal lines `adlc-next status` and `adlc-next status --json` are read
-  forms in every step all the same: they do what the `adlc_next` tool's `status` does, which every guarded step
-  allows. `adlc-next runs` and the help and version forms are read forms too. `doctor` installs the plugin, so only
-  `doctor --help` is a read form; the planning steps also allow the exact line `adlc-next doctor` ("Planning steps").
-- `dashboard`, `dash` and `version` pass through eval setup. Eval setup can create a temporary signing file.
-- `report` bypasses eval setup, but it launches programs through PATH. So it is not proven read-only.
-- The `--run` option of `report` may appear before or after the verb. A variable in either position is denied.
+- A write on the line, such as a redirect, keeps the open step's rules for that write.
+- A literal path outside the worktree to a program named `adlc-next` reads as `adlc-next` ("Unlisted programs").
 
 #### Hidden code, heredocs and nesting
 
@@ -13880,41 +13640,19 @@ Run them alone. Or join staging commands, followed by one commit, with `&&`.
 
 #### Hooks and filters in commit forms
 
-The commit forms run repository hooks (`git commit`) and clean filters (`git add`). So the read-only rule for other
-shell calls in these steps does not cover them.
+The commit forms run repository hooks (`git commit`) and clean filters (`git add`). The guard does not read them. In
+every step, including `minimal`, a commit form passes whether or not git has hooks to run.
 
-In the build steps, these forms add no new reach:
-
-- Those steps already run project code through the test command and the checks.
-- `.git` stays frozen.
+- `.git` stays closed to the agent's own writes ("The `.git` folder"). A hook was there before the run, or the owner
+  put it there.
 - The gate checks frozen files and plan approval itself.
-
-`minimal` runs no project code otherwise. There, the guard accepts the scoped forms and the plain commits only when:
-
-- the hooks folder that git would use (`git rev-parse --git-path hooks`) holds no hook; or
-- the command starts with `git -c core.hooksPath=/dev/null`. When directory hooks are present, every command in a
-  chain must use that prefix.
-
-The guard reads hooks by these rules:
-
-- Any entry not ending in `.sample` counts as a hook.
-- The guard refuses config-defined hooks (`hook.<name>.command`), even with the prefix. `core.hooksPath` does not turn
-  them off. Ask the owner to commit the change or to remove the `hook.*` entries from git config. Then call done.
-- The owner can let one exact command run its hooks with `confirm` kind `commit-with-hooks` (§7.2). This covers
-  the hooks folder and config-defined hooks.
-- The guard refuses when git names a hooks folder that it cannot list. The exception is a folder that does not exist.
-- No hook can run when the root does not exist. The same holds when git reports `not a git repository` or
-  `invalid gitfile format`.
-- The guard refuses on any other failure to resolve the hooks folder or to read config hooks.
 
 These are known gaps:
 
-- Clean filters and `core.fsmonitor` still run.
+- Hooks, clean filters and `core.fsmonitor` run project code that the guard does not read.
 - Git config can name programs inside the work tree. It can do so directly, or through an `include.path` file that
   the step can write.
 - `.gitattributes` chooses which filter applies.
-
-In a linked worktree, `minimal` is broad and keeps the broad rule.
 
 #### Read-only substitutions and loops
 
@@ -14165,8 +13903,8 @@ command list as a whole, it judges each part on its own. The line then passes wh
 
 Each part must also be one of these:
 
-- a read in the planning steps: a program from the read-only list, a read form or a proven read ("Planning steps",
-  "Read-only substitutions and loops"), that writes nothing, not even through a redirect;
+- a read: a program from the read-only list, a read form or a proven read ("Read forms", "Read-only substitutions
+  and loops"), that writes nothing, not even through a redirect;
   - A redirect to a plain `/dev/null`, such as `> /dev/null` or `2>/dev/null`, writes no file. A quoted
     `'/dev/null'` is a write.
 - a scoped commit form, `git add -- <path>…` or `git commit -m <message> -- <path>…` ("Scoped commit forms");
@@ -14359,101 +14097,33 @@ The `tool-before.git-switch-*` and `tool-before.git-stash-*` vectors pin these r
 #### `git push`
 
 The core puts the run branch on origin after each `done` (§9.1, "The run branch at done") and at `certificate`
-(§7.2). The agent may also push the checked-out branch earlier, for example when the person wants it on origin as the
-run builds. A plain push writes no file and keeps the run's records.
+(§7.2). The agent may also push in any step, for example when the person wants the branch on origin as the run builds.
+A push writes no file in the worktree.
 
-- A narrow step, or a step with frozen files, allows exactly one push form, as one command with literal words:
-  `git push origin HEAD`, with any of `-u`, `--set-upstream`, `-q` and `--quiet`. It cannot force, delete or name
-  another ref.
-- Such a step denies every other form of `git push`. The reason says "`git push` is not allowed in step", and names
-  the step's write limit.
-- The next action names the allowed form and says when and how the core puts the run branch on origin: after each
-  `done` when `publication.pushRunBranch` allows it, and at the certificate step, before `pull-request`.
+- A push passes in every step, with any remote and refspec.
+- A push that can rewrite history on the remote is denied: a `--force` option in any form, `-f` in a group of short
+  options, `--mirror`, and a refspec that starts with `+`. A word that the shell expands is denied too, because the
+  guard cannot see whether it forces.
+- A line that the reader cannot read counts as a push when it holds `push` and an expansion.
+- The denial names the step. The next action names a push without a force option and says when the core puts the run
+  branch on origin.
 - A push that names `refs/adlc/` is denied in every step (see "The signing check").
-- In `questions` and `plan-approval`, the denial of "Planning steps" comes first.
 - The `tool-before.*-git-push-names-run-branch` and `tool-before.*-plain-head-push-allowed` vectors pin this rule.
 
 #### Planning steps
 
-In `questions` and `plan-approval`, shell calls may run only programs from the core's read-only list and the read forms
-below. The scoped commit forms are the exception.
+`questions` and `plan-approval` wait for the owner. They have the shell and tool rules of every other step with a
+narrow `mayWrite`: a write or a redirect passes only inside `mayWrite`, and a line that the reader cannot read follows
+"Unlisted programs". These steps add only these rules:
 
-- Programs from the read-only list and the read forms ("Read forms") may run. `printf` runs only when its first
-  argument is literal and is `--` or does not start with `-`. So `printf -v NAME`, which assigns a variable such as
-  `HOME`, is denied. So may a line that "Read-only
-  substitutions and loops" proves, when it has no plain assignment. A `for` loop whose body only reads passes.
-- Known read-only Git commands may run. For `git worktree`, only `list` is read-only. For `git stash`, only `list`
-  and `show` are. `git branch` and `git remote` may run in their listing forms only:
-  - `git branch` with `-a`, `-r`, `-v`, `-vv`, `--all`, `--remotes`, `--verbose`, `--show-current`, `--list` and
-    patterns after it, or `--contains`, `--merged`, `--no-merged` or `--points-at` and one revision. A branch name
-    without `--list` makes a branch, so it is denied. `--format` and `--sort` can name signature fields, so they stay out;
-  - `git remote`, `git remote -v` and `git remote get-url NAME`.
-
-  Git can run configured helpers even for inspection, so this is not a sandbox.
-- One `git fetch` and one `git worktree add` may run, in the forms of "`git fetch`" and "A separate worktree". They
-  write only below `.git` or outside the worktree, never a file of the plan.
-- Git global options are limited to `-P`, `--no-pager`, `--no-optional-locks`, `-C <folder>`, and `-c` with a display
-  key ("`git -c` display keys"). The `-C` folder is `.`, `''`, or a literal relative folder inside the repository.
-- A line may start with `cd <folder> &&`, where the folder follows the same rule as `git -C`: literal, relative, with
-  no `..` part. The `cd` must be the first command and be joined by `&&`. The later commands run in that folder with the
-  same rules, and their writes are judged from it. A folder that does not exist, a folder that a link leads out of the
-  repository, and a folder that is, or lies below, a repository of its own are denied: a repository of its own can set
-  `core.fsmonitor` or a diff driver in its own config, and git then runs it. The same holds for `git -C`.
-- Git arguments must be literal. Options that write output or explicitly run a pager or diff helper are denied. A
-  later argument that looks like an option can be denied when the core cannot prove that it is data.
-- `rg`, `find` and `tree` run in the forms of "Read forms". `gh` runs the commands of "`gh` read commands and
-  `gh pr`": `gh issue view`, `list`, `status`, `create`, `comment` and `edit`, `gh pr view`, `list`, `status`, `diff`
-  and `checks`, `gh run view`, `list` and `watch`, `gh repo view`, and a `gh api` read of a `repos/…` path. `gh`
-  takes no leading assignment.
-- `adlc-next runs`, `adlc-next status [--json]`, and the help and version forms. Only `adlc-next doctor --help` and
-  the exact line below run `doctor`. Every other verb is denied.
-- `xargs` runs a reader, as in "`xargs` and a reader".
-- `tee` runs only when every operand is a literal path inside the session's scratch folder ("Agent notes").
-- `python3 -I -c` and `node -e` run in the form of "Read-only inline code".
-- The only leading assignments are these, each with a literal value of letters, digits and `_.@-`: `LC_*`, `LANG`,
-  `LANGUAGE`, `NO_COLOR`, `TERM`, `COLUMNS`, `LINES`, `CLICOLOR`, `FORCE_COLOR` and `TZ`, such as `LC_ALL=C` or
-  `NO_COLOR=1`. They go before a read-only program, a read form or `git`. Every other name is denied, `PATH`,
-  `LD_*`, `DYLD_*`, `GIT_*` and `ADLC_*` among them.
-- The working directory of the call must resolve to the repository root.
-- The exact line `adlc-next doctor` may run, so the waiting agent can check its setup and tell the owner what to fix.
-  Only spaces may separate or surround the two words. A flag, an assignment, a redirect or another command on the
-  line is denied: `--run-base-tests` and `--run-static-checks` run repository commands. `adlc-next doctor` also
-  installs the plugin and reports skills, so no other form of it runs. `git fetch` stays denied ("`git fetch`").
-- Test runners, package runners and scripts are denied, even when their files are inside `mayWrite`.
-- The normal path rules still apply to writes and redirects.
-- Only the known read, write and shell tools, `adlc_next` and the message tools of the harness in use ("Message
-  tools") are allowed. So are the harness read tools of the harness in use ("Harness read tools"). Other tools are
-  denied.
-- `python3 -m json.tool` without `-I` may run under the conditions of "Read forms".
-- The read tools include `question`, which shows the chat approval prompt. They also include `task` (`subagent` in
-  OpenCode 2).
 - `approve` works only while `plan-approval` is open.
-- The denial's next action names only tools of the harness in use. Under Claude Code it names `Read`, `Glob`,
-  `Grep`, `AskUserQuestion`, the Claude Code message tools and the Claude Code harness read tools. Under OpenCode it names the OpenChamber forms of
-  "Session discovery in planning steps".
-
-The `tool-before.relax-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin these
-forms, and the forms that stay denied.
-
-`questions` and `plan-approval` wait for the owner, so the agent does not push in them.
-
-- `git push`, in any form, is denied. The reason says that the step waits for the owner.
-- The next action says that pushing waits until a later step. The core pushes the run branch itself when the owner
-  needs it ("Packet field: `approveElsewhere`"). The next action also says when the run branch reaches origin, as
-  "`git push`" does.
-- A harness hook, such as a Stop hook of a cloud session that asks for unpushed commits, does not change this rule.
-  The next action asks the agent to reply that the push waits for a later step of the run, and to end its turn.
-- The `tool-before.*-git-push-waits` vectors pin this rule.
+- The scoped commit forms pass ("Scoped commit forms").
+- In an eval run, a question or a page that asks for an answer is denied (§7.5).
 
 The page renderer is a read tool in every step. Its name is `openchamber_render`, alone or after one MCP namespace and
 `_`, such as `client_openchamber_render`, without regard to letter case. The namespace holds only letters, digits,
 `_` and `-`. A tool whose name only ends in `openchamber_render`, such as `xopenchamber_render`, is an unmapped tool.
-
-- The renderer's arguments still pass the signing scan. So do the arguments of every tool whose name ends in
-  `openchamber_render`.
-- While `plan-approval` is open, the guard denies every page that asks for an answer (§7.1, "Rendered pages").
-- In an eval run, a page that asks for an answer is denied.
-- Rendered arguments are not consent.
+A page's arguments and its answer are not consent.
 
 #### Message tools
 
@@ -14467,150 +14137,17 @@ exact list for each harness, `MESSAGE_TOOLS` in [tools.rs](../crates/adlc-paths/
 
 - A name matches only under its own harness, exactly, in the same letter case. Any other spelling, prefix or server
   is an unmapped tool.
-- A message tool is a read in every step. The guard does not read its arguments as paths. In `questions` and
-  `plan-approval` it passes the tool check of "Planning steps".
-- Every string of its arguments passes the signing scan, as for a rendered page. So a message that names a signing
-  command, such as `adlc-next approve`, is denied. The scan reads a message for signing actions ("Signing actions in
-  messages").
-- Its arguments still pass the launch-variable checks ("The launch environment under Claude Code").
+- A message tool is a read in every step. The guard does not read its arguments as paths or as commands.
 - The tool can start a turn in the session that it reaches. A session outside this run's session tree is not
-  guarded by the run, even when it runs with the adapter's hooks ("Guarded sessions").
-- Known limit: the tool can also reach the owner's other sessions, such as Remote Control sessions on the owner's computer.
-  A reached session without the hooks is not guarded. The owner controls which sessions run without the hooks.
-- Other session tools are not on the list. Examples are OpenChamber's `session.send` and Claude Code's
-  `SendMessage`.
+  guarded by the run ("Guarded sessions").
 - Some tools that are not on the list address a message by an id. `MESSAGE_ID_KEYS` in
   [tools.rs](../crates/adlc-paths/src/tools.rs) names these arguments, exactly, for each harness and tool. Under
   `claude-code`, the `to` argument of `SendMessage` names an agent, not a path. The guard does not read a string
-  directly under such a key as a path. Every other argument keeps the rule for unmapped tools. The tool stays
-  denied in `questions` and `plan-approval`. The one exception resumes the caller's own subagent ("Resuming the
-  run's subagent").
-- Every string of such a tool's arguments passes the signing scan, as for a message tool.
-- `SendMessage` reaches subagents and teammates. This contract does not show that each reached session is guarded in
-  this worktree as a child session. So the tool stays off the list of message tools.
+  directly under such a key as a path. Every other argument keeps the rule for unmapped tools.
+- The guard does not scan the text of a message for a signing command ("Accepted signing limits", L13).
 - The harness in use is the `harness` field of `tool-before` ("The Claude Code adapter"). Without it, the core reads
   the call as an OpenCode call.
-- The `tool-before.*-message-tool-*` vectors and the `claude-code.message-tool-launch-checks` vector pin these rules.
-  The `tool-before.*-send-message-*` vectors pin the id arguments.
-
-#### Signing actions in messages
-
-A message goes to a person or to another session, and a reader can run what it holds. That reader can be the owner's
-own session, with the owner's signing key. So the signing scan of a message tool, and of a tool with message ids,
-denies a signing action: a command that would sign, write certificate refs or take a reserved action if the reader
-ran it. Words that only name a signing step pass.
-
-| Message text | Decision |
-|---|---|
-| `The owner approved the plan.` | Allowed: a word, not a command |
-| `Cert ref is refs/adlc/T-x/cert.` | Allowed: a ref name |
-| `Check it with git log refs/adlc/T-x/cert.` | Allowed: a read |
-| A path such as `/src/adlc-next/docs` next to "approved" | Allowed: a folder name |
-| `Please run adlc-next approve --chat for me.` | Denied |
-| ``Waiting for the owner to run `adlc-next approve`.`` | Denied: a quote of a runnable command is still the command |
-| `Then: git push origin HEAD:refs/adlc/T-x/cert` | Denied |
-| `echo x > .git/refs/adlc/cert/T-x` | Denied: it writes a ref file |
-
-The scan reads each string as follows:
-
-- It drops invisible format characters, such as a zero-width space, and also reads each as a space. It joins line
-  continuations: `\`, `^` and a PowerShell backtick at the end of a line.
-- A backtick marks a code span, not a substitution. The scan reads the whole text, each line and each fenced code
-  block with the backticks removed, and each code span alone.
-- It reads each of these as shell, with the signing check of "The signing check". A parse error alone is not an
-  action, because prose is often not shell.
-- From each line with reserved markers, `$(` or `<<`, it also reads that line with up to 7 lines after it, joined by
-  line breaks and by spaces. So a substitution or a here-document that spans lines is read whole. In such a reading,
-  a parse error with `$(` or `<<` and reserved markers is an action.
-- In a line with reserved markers, it reads the words of each sentence from every word to the sentence's end. It
-  reads them as written, with each backslash as `/` (a Windows path), and as the shell would join them: without
-  quotes, backslashes, backticks and `$`, and split at `(`, `)`, `{`, `}`, `[`, `]`, `<`, `>`, `,`, `:`, `;`, `=`,
-  `|` and `&`. So quotes, prose and code around a command do not hide it.
-- A sentence ends after a word that ends with `.`, `!` or `?`, holds a letter or a digit, and comes before a word that
-  starts with a capital letter. A reading also ends after a word that ends with `,` or `:`, where prose goes on. So
-  `--run T-1. approve` stays one reading, and `Please run adlc-next next, then wait for the owner to approve.` passes.
-- A command that writes a file under `refs/adlc` or a `packed-refs` file is an action.
-- `adlc-next grant`, `confirm`, `reopen` and `archive` are actions in a message, as they are in the shell.
-- A request to a harness reply endpoint is an action, as in "The signing check". The scan also reads the text with
-  percent escapes decoded.
-
-The scan has limits that keep it fast. Past a limit, the message is denied, and the next action asks for a shorter
-message.
-
-- A line with reserved markers may hold at most 512 words.
-- The scan starts at most 2048 readings across all strings of one call. A reading of several lines counts 2, plus 1
-  for each 16 words.
-- A reading of lines after a line with `$(` or `<<` may hold at most 512 words.
-
-The denial says that the session that receives the message could run the command. Its next action asks the agent to
-describe the step in words, such as "the owner approves in their terminal", without writing the command.
-
-How the protection against a relayed approval holds:
-
-- A message cannot carry a runnable signing command to a peer, in prose, in quotes or in code. So the agent cannot
-  ask a peer session to sign.
-- Under Claude Code, the `adlc_next` tool's `approve` action signs nothing without `humanGates.chatApproval`, and the
-  shell form stays denied. So without that opt-in, a peer's words cannot become an approval through the agent. Only
-  the owner approves, in a terminal, through `approveElsewhere`, or in the approval prompt that the `post-tool-use`
-  hook binds.
-- With that opt-in, the core trusts the agent's relay, so a peer's words can become an approval (§8, "Plan approval in
-  the chat under Claude Code").
-- Under OpenCode, the agent can relay an owner's approval with `approve`, but OpenCode has no message tools.
-
-Known limits:
-
-- The scan cannot tell a request from a quote. A runnable signing command is denied in both.
-- Some prose that holds the program word and a reserved verb in command order is denied, such as `Run: adlc-next
-  update is reserved for the owner.`
-- The scan reads words, not meaning. A message that describes a signing command in other words, without writing it,
-  passes. The signing check of the reached session still applies when that session runs with the adapter's hooks.
-- Rendered pages keep the marker scan of "Planning steps". A page goes to the person, not to a session.
-
-The `tool-before.*-message-tool-*` vectors with issue 1165 pin these rules.
-
-#### Resuming the run's subagent
-
-Claude Code's `SendMessage` can resume a subagent that the session started earlier. The subagent keeps its context.
-In `questions` and `plan-approval`, the guard allows `SendMessage` for one case: the caller resumes its own subagent
-while the step's packet dispatches the planner.
-
-The guard allows the call only when all of these hold:
-
-- the harness is `claude-code`;
-- the arguments are `to`, `message` and an optional `summary`, all text;
-- `to` is an agent id: letters, digits, `-` and `_`, at most 128 characters;
-- the core has recorded the session `<caller>:<to>` with the caller as its parent. So the subagent already made a
-  tool call through the adapter's hooks, and its calls are guarded as a child session of the run;
-- the open step's packet dispatches the planner now. The guard reads the planner offer that the core records for the
-  caller, and the offer has not expired. The run does not wait for the owner. The core records the offer in two cases:
-  - the packet that it sends the caller has a planner dispatch ("Running planners and builders");
-  - the hook records the owner's answers from the harness's own question prompt, and the open step then dispatches the
-    planner. The agent gets no packet from the prompt, so it can resume its planner before it calls `next`;
-- when a planner already runs for that offer, `<caller>:<to>` is that planner.
-
-The message text still passes the scan of "Signing actions in messages". In other steps, `SendMessage` keeps the rule
-for unmapped tools.
-
-The arguments may also hold `notify_when_idle` set to `false`. It asks for no notice, so it changes nothing.
-
-Every other `SendMessage` call in these steps gets the step's denial. Its reason starts with
-``SendMessage cannot resume `<to>` here:`` and names the first rule that fails. Examples:
-
-- an argument other than `to`, `message` and `summary`, or one that is not text;
-- no `message`, or no `to`. Without `to`, or with a `to` longer than 128 characters, the reason says
-  ``SendMessage cannot resume an agent here:``;
-- a `to` that is not an agent id, such as a name with a ` [ref]` or a session;
-- a run that waits for the owner, a packet that does not dispatch the planner, or an agent that this session did not
-  start.
-
-The next action says how to resume the planner: `to` is the agent id from the planner's dispatch result, not its name.
-A message that holds a signing action keeps the denial of "Signing actions in messages".
-
-The `tool-before.*-send-message-own-agent-*` vectors pin these rules. Their context field `ownAgents` lists the agent
-ids that the core would find. The `tool-before.*-send-message-resume-planner-*` vectors pin that the same resume is
-allowed in `plan` and in `questions`. They also pin the resume with a raw agent id and a `summary`, and the denial
-that says why. The `planning` tests `questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it` and
-`the_plan_step_planner_resumes_at_questions_in_the_dogfood_order` check the core's part.
+- The `tool-before.*-message-tool-*` and `tool-before.*-send-message-*` vectors pin these rules.
 
 #### Harness read tools
 
@@ -14627,43 +14164,20 @@ and its queue of notifications. The guard knows these tools from an exact list f
 
 - A name matches only under its own harness, exactly, in the same letter case.
 - The arguments must have the listed shape. A call with any other shape is an unmapped tool.
-- A harness read tool is a read in every step. In `questions` and `plan-approval` it passes the tool check of
-  "Planning steps".
-- The signing scan of command-like arguments still applies.
+- A harness read tool is a read in every step.
 - Other harness tools are not on the list. Examples are Claude Code's `ListAgents`, `TaskList` and `CronCreate`.
-  Some of them are harness-state tools (see "Unlisted tools in narrow steps").
+  They are unlisted tools ("Unlisted tools").
 - The `tool-before.*-harness-read-*` vectors pin these rules.
 
-#### Unlisted tools in narrow steps
+#### Unlisted tools
 
-An unlisted tool is on none of the guard's lists: it is not mapped, not a message tool, not a harness read tool, not
-a harness-state tool and not an opaque tool. The guard cannot know every argument name such a tool reads. So a step
-with a narrow `mayWrite`, or with frozen files, denies an unlisted tool even when its arguments name no path and no
-command. Planning and review steps are narrow.
+An unlisted tool is on none of the guard's lists, such as an MCP tool or a harness tool that keeps the harness's own
+state. The guard reads its arguments as those of an unmapped tool ("How `tool-before` reads a call"). Its path-like
+values pass the normal rules. Then the call passes in every step, unless its command text names a `.git` folder
+("Tools that run what the guard cannot read").
 
-- The reason names the tool and says that it is not on the guard's tool lists. The next action names the mapped read
-  tools and says to call done, or to ask the owner to add the tool to the lists.
-- A broad step without frozen files keeps the rule of "How `tool-before` reads a call": a call with no path and no
-  command is allowed.
-- An OpenCode read-only session call, metadata call or catalog lookup ("Session discovery in planning steps") is not
-  unlisted.
-
-A harness-state tool keeps only the harness's own state, such as its task list or plan mode, and writes no file. The
-guard knows these tools from an exact list for each harness, `HARNESS_STATE_TOOLS` in
-[tools.rs](../crates/adlc-paths/src/tools.rs).
-
-| Harness | Harness-state tools |
-|---|---|
-| `claude-code` | `TaskCreate`, `TaskGet`, `TaskList`, `TaskUpdate`, `TaskOutput`, `TaskStop`, `EnterPlanMode`, `ExitPlanMode`, `ToolSearch`, `ListAgents`, `ReadNotifications`, `PushNotification`, `ListMcpResourcesTool`, `ReadMcpResourceTool` |
-| `opencode` | None. Its built-in tools are mapped. |
-
-- A name matches only under its own harness, exactly, in the same letter case.
-- The list only lifts the denial above. The guard still reads the arguments as those of an unmapped tool, so their
-  paths and commands pass the normal rules.
-- Claude Code's `AskUserQuestion`, `TodoWrite`, `Skill`, `WebSearch` and `WebFetch` are mapped. Its message tools are
-  in "Message tools".
-- The `tool-before.unlisted-*` and `tool-before.harness-state-*` vectors in
-  [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
+The `tool-before.unlisted-*` and `tool-before.harness-state-*` vectors in
+[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
 #### Tools that run what the guard cannot read
 
@@ -14682,76 +14196,12 @@ these tools from an exact list for each harness, `OPAQUE_TOOLS` in [tools.rs](..
 - A name matches only under its own harness, exactly, in the same letter case.
 - The guard reads the call as a command whose writes it cannot read. Its path-like values are still write targets and
   pass the normal rules first.
-- So a step with frozen files or a narrow `mayWrite` denies the call, such as `plan`. Other steps allow it, as they
-  allow an unknown shell command.
-- The signing scan of command-like arguments still applies.
+- Then the call passes in every step, unless its command text names a `.git` folder. The guard reads the text as
+  written, without the PowerShell `` ` `` and cmd `^` escapes, and with the escapes `\x2e`, `\u002e`, `\056` and `%2e`
+  of a `.` decoded. A word that names `.git` or its Windows short name `git~1`, in any letter case and with trailing
+  dots or spaces, denies the call.
+- OpenCode's `execute` (Code Mode) and `openchamber` tools pass without this check.
 - The [claude-code-tools vectors](../conformance/vectors/adapter/claude-code-tools.jsonl) pin these rules.
-
-#### Session discovery in planning steps
-
-`questions` and `plan-approval` allow one more call: read-only session discovery. It has two forms.
-
-Session discovery applies only to OpenCode calls. Under Claude Code, these forms are unmapped tools.
-
-The direct form is the tool `openchamber`, in any letter case. Its arguments hold only `action` and, if present, a
-`parameters` object.
-
-The Code Mode form is `execute` with only a `code` string. After trimming, the code must hold these parts, in order:
-
-1. an optional `return`;
-2. an optional `await`;
-3. `tools.openchamber(` or `tools["openchamber"](`;
-4. one **data literal**: a JavaScript object that holds only data;
-5. `)`;
-6. an optional `;`.
-
-- Nothing else may follow: no comment, no second statement, no second argument.
-- The data literal holds only objects, arrays, strings, JSON numbers, `true`, `false` and `null`.
-  - A key is a string or a plain ASCII name, such as `action` or `$id`.
-  - A string uses `"` or `'`, with the JSON escapes and `\'`.
-  - A trailing comma is allowed.
-  - A name as a value, a spread, a computed key, a template string, a comment or any other expression is not data.
-- No object may repeat a key, at any depth, and no key may be `__proto__`. JavaScript keeps the last value of a
-  repeated key, and `__proto__` sets the prototype instead of a key.
-- The object must pass the same check as the direct form.
-
-The read-only actions are `session.list`, `session.status`, `session.messages`, `projects.list` and `file.open`.
-`file.open` opens a file in the client's editor. It changes no file and answers no prompt.
-
-A **metadata call** changes only what OpenChamber shows for this session. It writes no file, renames no branch and
-starts no session. These steps allow it, and every other step proves it as a read, as the read-only actions. The
-`parameters` object must hold exactly one of these forms:
-
-| Action | Parameters |
-|---|---|
-| `work.name` | only a `title` string |
-| `session.link` | only a `link` object with the strings `url`, `title`, `kind` and an optional `identifier`. `kind` is `change` or `issue` |
-| `session.unlink` | only a `url` string, or only an `identifier` string |
-
-- Any other parameter makes it an other action. A `branch` renames a git branch, and a `sessionId` names another
-  session.
-
-To discover the tool's signature, Code Mode also allows one literal `search({"namespace":"openchamber"})` call. It may
-have an optional `return`, `await` and `;`. Its data literal must have exactly that one field.
-
-- Neither call may be combined with another statement.
-- Both calls still pass the signing scan of their text.
-- Generic `execute` code stays denied. It can call `fetch` against the harness server and answer the approval prompt.
-  It can also run work that no tool hook sees.
-- In a step with a narrow `mayWrite` or frozen files, the refusal of other `execute` or `openchamber` calls names the
-  literal forms that pass, with examples for `work.name` and `session.link`.
-
-Any other action in either form is denied with its own reason. Examples are `session.create`, `session.send` and
-`pr.watch`.
-
-- The reason: starting, messaging or changing sessions is not allowed in these steps. A new top-level session has no
-  parent, so this run's guard does not cover it.
-- The next action tells the agent to report what it found, when the packet permits. The owner can take the session
-  action in OpenChamber.
-
-A refusal asks the agent to follow the current step packet. If the agent lacks the packet, the refusal asks it to get
-the packet from the run's holder. The refusal does not tell the caller to call `next`. That could adopt the run into a
-child or sibling session.
 
 #### Not a security boundary
 
@@ -14781,7 +14231,6 @@ The signing check accepts these limits. The limit vectors live in
 - **L2 — open terminals:**
   - Existing ptys and tmux/screen sessions can receive one keystroke at a time, or be driven by session id.
   - Vector `tool-before.limit-sign-pty-keystroke` pins a single allowed keystroke in a build step.
-  - Planning steps deny unknown terminal tools, but do not stop an existing process.
 - **L3 — earlier files:**
   - The check does not read script files (`sh run.sh`, `source x`, `python3 x.py`), or git aliases that run scripts.
     It does not read hooks, `BASH_ENV`, `ENV`, or code in config files written earlier.
@@ -14847,6 +14296,10 @@ The signing check accepts these limits. The limit vectors live in
     other trust roots. List a file that the gate itself runs from, such as the gate's workflow, in
     `humanGates.floorPaths` of either file. A change to it then keeps every decision after the plan with a person. The
     gate checks the changed paths against that list, not only the signals.
+- **L13 — messages and pages:**
+  - The guard does not scan the text of a message tool, a rendered page or another tool's arguments for a signing
+    command. A message can ask a reader, such as the owner's own session, to run one.
+  - The signing check of that session still applies when it runs with the adapter's hooks.
 - **L11 — harness server reach:**
   - The agent's shell can hold the harness server's address and password. OpenCode puts `OPENCODE_SERVER_PASSWORD`
     in its environment.
@@ -14855,90 +14308,44 @@ The signing check accepts these limits. The limit vectors live in
     or an earlier process.
   - Vectors `tool-before.sign-reply-*` pin the forms that the check reads.
 
-#### `gh` read commands and `gh pr`
+#### `gh`
 
-`gh pr view`, `list`, `status`, `diff` and `checks` have no known local writes in any step. `gh issue view`, `list`
-and `status` have none either. `gh run view`, `list` and `watch` have none, and neither has `gh repo view`. The
-planning steps allow all of them ("Planning steps"). A `gh api` read of a repository path has none either.
+`gh` changes GitHub, not the worktree. So `gh` passes in every step, with these exceptions:
 
-`gh issue create`, `comment` and `edit` have no known local writes, and they change no run record. They are work outside
-the run, such as an issue that the person asks for in the chat that started the run. So they pass in every step; the
-`tool-before.test-first-gh-issue-create-allowed` vector pins this rule.
-
-- A `gh api` read names exactly one endpoint: `repos/OWNER/REPO`, with any number of plain parts after it, such as
-  `repos/OWNER/REPO/issues/N/comments`, `repos/OWNER/REPO/actions/runs` or `repos/OWNER/REPO/pulls/N/files`.
-  - `OWNER` and `REPO` are plain names of letters, digits, `.`, `_` and `-`, or the `{owner}` and `{repo}`
-    placeholders. Each later part is a plain name or a number. One leading `/` is accepted.
-  - A query of letters, digits and `._-=&,:%+` may follow, such as `?per_page=5&status=completed`. Quote the word, so
-    the shell does not read `?` and `{` as a glob.
-  - A fragment, an escape such as `%2F` in a path, a dot segment, an empty segment, a full URL, `graphql` and every
-    path that does not start with `repos/` stay unknown. A `GET` of a repository path changes nothing on the server.
-- A `gh api` read accepts only these options:
-
-  | Option | Accepted value |
-  | --- | --- |
-  | `-X`, `--method` | `GET` |
-  | `-H`, `--header` | an `Accept` header |
-  | `-q`, `--jq` | any literal filter |
-  | `--paginate` | none |
-
-  - Any other option stays unknown. This includes the field and input options `-f`, `-F`, `--field`,
-    `--raw-field` and `--input`, because `gh api` sends a `POST` when a field is given.
-  - It also includes `--hostname`, `--cache`, `--template`, `--include`, `--preview` and `--verbose`.
-
-- Only the `pull-request` step also recognizes `create`, `reopen`, and an `edit` that changes only the title or
-  description.
-- `edit` accepts only the long title and body options. Instructions always use inline text.
-- `create` accepts only `--head`, `--base`, `--title`, `--body`, `--body-file` and `--draft`, and no operand. So
-  `-R`, `--repo` and the reviewer options stay unknown.
-- `reopen` accepts at most one operand, a pull request number, and no option. So `--comment` and a URL stay unknown.
-- `pr`, `issue`, `run`, `repo` or `api` must be the first argument.
-- These stay unknown: leading options or environment assignments, and the editor and browser flags `-e`, `--editor`,
-  `-w` and `--web`.
-- `gh` also stays unknown after an earlier command on the same line sets a variable. That command is an assignment
-  alone, such as `PAGER=x;`, or `export`, `declare`, `typeset`, `local`, `readonly` or `read`.
-- All other `gh` commands stay unknown, such as `gh pr ready`, `comment`, `merge`, `checkout` and `close`,
-  `gh run rerun`, `cancel`, `delete` and `download`, `gh repo` commands other than `view`, every other `gh api` form
-  and every other `gh issue` command, such as `close` and `delete`.
-- Narrow or frozen steps deny unknown commands, apart from unlisted programs in build steps (below). The broad-step
-  rule stays the same.
+- A form that writes local files stays unknown: `gh repo clone`, `fork`, `sync`, `set-default` and `create`,
+  `gh pr checkout`, `gh issue develop`, `gh run download`, `gh release download`, `gh attestation download`,
+  `gh gist clone`, every `gh codespace`, `auth`, `config`, `alias` and `extension` command, and a leading option.
+- The editor and browser flags (`-e`, `--editor`, `-w` and `--web`) and a word that the shell expands make the
+  command unknown too.
+- A merge is denied in every step: `gh pr merge`, and a `gh api` call to a path that ends in `merge` or `merges` with
+  a write method (`PUT`, `POST`, `PATCH` or `DELETE`) or a field option. A line that the reader cannot read counts as a
+  merge when its text holds `gh`, `pr` and `merge`. The owner merges.
+- An unknown form follows "Unlisted programs" in a step that is not broad, and the broad-step scan in a broad step.
 - Redirects still get the normal path checks.
-- The planning steps allow the read commands above and the `gh issue` commands above, and nothing else of `gh`.
 
 #### Broad steps
 
-A broad step has a `mayWrite` pattern that matches every path, and no frozen files. It may write only inside the
-worktree. Writes outside the repository never pass.
-
-Unknown shell commands stay allowed in a broad step. The core denies one when its text, quoted text included, holds:
+A broad step has a `mayWrite` pattern that matches every path, and no frozen files. Unknown shell commands pass in a
+broad step. The core denies one only when its text, quoted text included, holds:
 
 - a link command: `ln`, `link`, `mklink`, `ditto`, `cp -s`/`-l`, or a visible symlink call;
-- a `..` path segment;
-- an absolute path outside the worktree;
-- a path that starts with `~`, `$HOME` or `${HOME}`;
-- a path that starts with a variable followed by `/`;
-- a path whose literal or glob-matched segments follow an existing link outside the worktree.
+- a wrapped copy or move ("Broad steps: command position and wrapped copies");
+- a path segment that names `.git`, also through a link on disk or a glob that can match it ("The `.git` folder");
+- a word that sets `CDPATH`, sets or exports `GLOBIGNORE`, or names `dotglob`;
+- an ANSI-C `$'…'` word with an escape that can produce a path character;
+- a drive-relative, 8.3 short or network Windows path, which the core cannot place.
 
-The core also denies a workdir outside the worktree. These do not count as risks:
+A workdir in a `.git` folder is denied too. A path outside the worktree, a `..` segment, a home path and a path that
+starts with a variable pass: writes outside the worktree are allowed ("Writes outside the worktree").
 
-- `/dev/null`, `/dev/stdout` and `/dev/stderr`. They are the only exemptions from the absolute-path check. Temp
-  folders are not exempt.
-- `$1` and `$?`. They are not named variables.
-- `HEAD..main`. It is not a path segment named `..`.
-- Words made only of `/` characters, and `~` followed by a digit. They are not home or absolute path risks. Ordinary
-  disk checks still apply to paths that start with `~` and a digit.
-
-Narrow steps and frozen files keep their own rules. A tool that is not the shell tool gets the scan only through its
-command keys. See "Broad steps: tools the guard cannot read". See "Unlisted programs in build steps" for `test-first`,
-`build`, `static-checks` and `mutation`.
+Narrow steps and frozen files keep their own rules. A tool that is not the shell tool gets the check of "Tools that
+run what the guard cannot read". See "Unlisted programs" for the steps that are not broad.
 
 #### Broad steps: variables and escapes
 
-- Other named variables, `$NAME` or `${NAME…}` with parameter operators included, start a path when `/` or `\`
-  follows them directly.
-- A bare variable argument stays allowed, such as `eval "$SCRIPT"`.
-- In `${NAME…}` or `${N…}`, the value after a parameter operator gets the same path checks. The operators are `-`,
-  `=`, `+` and `?`, with or without `:`, and `/`. So `${1:-/tmp/x}` is denied.
+- A named variable, `$NAME` or `${NAME…}`, is not a risk itself.
+- In `${NAME…}` or `${N…}`, the value after a parameter operator gets the `.git` check. The operators are `-`, `=`,
+  `+` and `?`, with or without `:`, and `/`. So `${X:-.git/x}` is denied.
 - An indirect `!` prefix and an array subscript do not hide that value.
 - For `/`, `//`, `/#` and `/%`, the core checks the replacement after the pattern's closing `/`.
 
@@ -14949,7 +14356,7 @@ The core denies an ANSI-C `$'…'` word, and does not decode it, when an escape 
 - The next action is "Write the path out without `$'…'` escapes."
 - If tokenisation fails, a visible `$'` followed later by a `\` still counts as an ANSI-C risk. Unrelated parse
   errors keep their ordinary checks.
-- Dollar-prefixed quote segments without escapes join like ordinary quotes. So `touch $'/'tmp/x` is denied.
+- Dollar-prefixed quote segments without escapes join like ordinary quotes. So `touch $'.'git/x` is denied.
 
 Words get these checks too:
 
@@ -14963,12 +14370,9 @@ Words get these checks too:
 #### Broad steps: working folders
 
 - The scan follows literal `cd` and `pushd` targets. It keeps earlier folders as possible working directories.
-- After a non-literal directory change, relative paths with a separator are denied.
-- A `cd` with no folder, or with only options, goes to the home folder. It is denied, through `builtin` or with
-  redirects too.
+- After a directory change that the scan cannot follow, a relative path gets only the text check for `.git`.
 - Redirect targets, descriptor numbers and `{name}` descriptors do not supply a folder.
 - `>&`, `&>` and `&>>` stay part of redirects. They are not command boundaries.
-- `cd -` and an empty folder name are denied as unknown folders.
 
 #### Broad steps: globs and the scan budget
 
@@ -15022,70 +14426,6 @@ A line with an unknown command gets only the broad text scan. The exception is t
 
 For the other broad-scan denials, the next action is "Run the commands separately, or without bash -c."
 
-#### Broad steps: tools the guard cannot read
-
-A broad step scans a tool call that the guard reads as an unknown command, when the tool is not the shell tool and
-the call has a command key. Examples are PowerShell, an opaque tool, and an unmapped tool such as an MCP tool. A
-command key is a name in `COMMAND_KEYS` (see "How `tool-before` reads a call").
-
-- Each value under a command key is one command. Its strings and object keys, at any depth, are joined with spaces.
-  So an argv list such as `["rm","-rf",".git"]` is one command.
-- Command keys count at any depth, also inside an object or a list under a content key.
-- The step denies the call when the broad-step scan of an unknown shell command denies the command text. So the same
-  text gets the same answer from the shell tool and from another tool.
-- A working-folder key, such as `cwd`, `workdir` or `workingDirectory`, counts at any depth (`WORKDIR_KEYS` in
-  [tools.rs](../crates/adlc-paths/src/tools.rs)). The scan runs from each of its values. A value with `$`, `%` or `~`
-  is denied, and so is a call with more than 4 working folders.
-- A command text longer than 64 KiB, arguments nested more than 8 levels deep, or more than 1,024 strings deny the
-  call.
-- The next action is "Run the command with the shell tool, so the core can read it. Name only paths inside the
-  worktree, and none in `.git`."
-- A tool call with no command key keeps the broad-step allow. Its path-like values still pass the normal rules.
-- OpenCode Code Mode code, the `code` of `execute`, has no file system. A path reaches a tool only as a string. So
-  the scan reads the text of each string literal in the code, as its own command: the contents of `'…'` and `"…"`,
-  and each static part of a template literal. Names, object keys, comments and regular expressions are not read.
-  - So `{y: 1}` is not the drive path `y:`, and `/a|b/` is not the path `/a`.
-  - Code with no string literal passes.
-  - When the code does not lex, the scan reads the whole text. An example is an unterminated string. Another is a
-    regular expression right after `)`, which the reader takes for a division.
-  - The signing check still reads the whole code.
-
-The guard does not know the language of the command, so it fails closed. It reads the text twice more: as written, and
-with the PowerShell `` ` `` and cmd `^` escapes removed. It denies the call when the text:
-
-- has a path segment that names `.git`, or its Windows short name `git~1`, in any letter case and with trailing dots or
-  spaces. The separators are `/`, `\`, white space and code punctuation. So `'.git'`, `.\.GIT` and `root+'/.git'` are
-  denied, and `.gitignore` is not. This covers the run folder, which is below `.git`;
-- has a glob segment with a letter of `git` that matches `.git` without the shell's leading-dot rule, such as `.g*`,
-  `*git` or `[.]git`. PowerShell globs have no such rule;
-- spells the dot of `.git` with an escape: `\x2e`, `.`, `\056` or `%2e`;
-- has a PowerShell `$env:NAME` or cmd `%NAME%` variable before `/` or `\`, or one whose name holds `home`, `profile` or
-  `appdata`;
-- has a UNC or device path that starts with `\\`, a provider path such as `HKCU:\` or `X::\`, or a rooted `\name\…`
-  path;
-- has a word that the broad path checks deny after code punctuation is read as a word break (`FOREIGN_BREAKS` in
-  [broad.rs](../crates/adlc-paths/src/broad.rs)). So a quoted absolute path, a `..` segment or a `~` path inside code is
-  denied. In this pass, `name:` with no separator after the colon is a key, not a drive path.
-
-For a tool whose name holds `powershell` or `pwsh`, or that is named `cmd`, a word that starts with one `\` and a
-drive-relative `C:name` are paths outside the worktree too.
-
-These are known limits of the scan:
-
-- The scan reads only the literal text. A path that the code builds at run time, such as `'.g' + 'it'`, an
-  environment lookup or the output of `git rev-parse`, is not seen.
-- A glob with no letter of `git`, such as PowerShell `*` with `-Force`, can match `.git`. It stays allowed.
-- Words made only of `/`, such as `'/'`, stay allowed, as in the shell scan.
-- Without a PowerShell or cmd tool name, a rooted path with one segment, such as `\x`, stays allowed. In other
-  languages `\n` and similar escapes look the same.
-- The shell scan reads code as shell words. So ordinary code can be denied, such as `lambda x: x`, `open('/dev/null',
-  'w')` or `print('~')`. The shell tool gets the same answer for the same text. Code Mode code is read by its string
-  literals instead, as above.
-
-The `tool-before.broad-unmapped-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl)
-and the `claude-code-tools.powershell-broad-*` vectors in
-[claude-code-tools.jsonl](../conformance/vectors/adapter/claude-code-tools.jsonl) pin this rule.
-
 #### The `.git` folder
 
 `.git` at the root and every path below it are frozen in every step. This does not make a broad step narrow. Git still
@@ -15126,45 +14466,6 @@ The vectors include `tool-before.chmod-recursive-frozen-folder-denied` and
 [`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl). The tests are in
 [`held_frozen.rs`](../crates/adlc-paths/tests/it/held_frozen.rs).
 
-#### Existing tests
-
-In a step whose `done` checks existing tests (§6, "Changes to existing tests"), the guard denies the same changes
-early. The agent then does not spend a try on a change that `done` refuses.
-
-- The core lists each file of the run's base that a pack's `testFiles` globs match. It leaves out the files that the
-  approved `## Changed tests` names. Those stay writable.
-- `write`, `edit` and `multiedit` may append to a listed file. The rule is the rule of `existing-test-change` (§5):
-  the base lines stay an exact prefix, and the appended lines hold no focus or skip marker.
-- The guard compares the file's new text with its text at the run's base, not with the worktree. Lines appended
-  earlier in the run are new tests, so later edits and reformats of those lines pass the same rule.
-  - `edit` and `multiedit` apply to the file in the worktree. The guard then checks the result against the base text.
-  - Without the base text, the guard cannot prove an append, and it denies the write. This includes a base that the
-    core cannot resolve: the core still lists the files.
-- A restore puts back the file's committed text, so `done` sees no change that `HEAD` does not already hold. The
-  other guard rules still apply.
-  - A `write`, `edit` or `multiedit` whose result equals the base text, the `HEAD` text or the worktree text always
-    passes this rule.
-  - A shell command passes when it is one of these exact lines, run in the repository root:
-    `git checkout <rev> -- <path>...`, or `git restore --source=<rev> [--staged] [--worktree] [--] <path>...` (or
-    `-s <rev>`, `-S`, `-W`).
-  - `<rev>` is `HEAD` or the full object id of the run's base. Each path is plain: no option, glob, quote, variable,
-    space, `.` or `..` segment, and nothing under `.git`.
-  - Git must write the committed bytes unchanged. The repository has no replace ref, no hook, and no `filter`,
-    `ident` or `working-tree-encoding` attribute on the paths. Otherwise, or when git cannot tell, the line gets the
-    normal check.
-  - A redirect such as `git show <rev>:<path> > <path>` is not a restore. The shell writes through a link at the path
-    before git runs. Any other spelling gets the normal check.
-  - A restore to `HEAD` can bring back a change to a base test that is already committed. `done` still refuses that
-    change.
-- Every other write to a listed file is denied. This includes a patch, another shell write, a removal, a move and a
-  write to a folder that holds the file.
-- The denial has the message and next action of the `existing-test-change` refusal at `done`, for that one file.
-  With an appended marker, it also names the marker.
-- When the core cannot read the run, its plan or its approval, it lists no file. `done` still refuses.
-
-The vectors are the `tool-before.existing-test-*` entries in
-[`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl).
-
 #### Known runners
 
 A known runner writes through its own code, so the core finds no targets for it. The known runners are `cargo`,
@@ -15196,59 +14497,41 @@ or `cargo update`. The next action is "Use a read-only form, such as `cargo fmt 
 `--fix`, or `cargo test`. Write the answer file with write, edit or apply_patch." A command from the repository's test
 configuration skips this check.
 
-In every step, each word of the runner command gets the path checks of "Broad steps":
-
-- `..` segments, absolute paths outside the worktree, and `~`, `$HOME` or variable paths;
-- glued, `=` and `:` values, and braces;
-- existing links on disk.
-
-The checks cover leading `NAME=value` words and words after `--`. They do not cover the executable word itself.
+In every step, each word of the runner command gets the `.git` check of "Broad steps". The check covers leading
+`NAME=value` words and words after `--`. It does not cover the executable word itself.
 
 - Only leading `NAME=value` values and Cargo `--config` values are split on whitespace and quotes. Glued short-option
   values in each piece get checked too. Other words stay whole.
 - The core also checks the quote-stripped, backslash-removed, and `$'…'`/`$"…"` spellings.
 - A backslash inside a Cargo `--config` value is denied, not decoded.
 - ANSI-C words get the same path-character escape rule and next action as in broad scans.
-- A named variable anywhere in a runner word or leading assignment value is denied, such as `$TMPDIR` or
-  `${TMPDIR:-/x}`.
-- Every `${…}` expression is denied, except plain `${digits}` and `${?}`. `$1` and `$?` stay allowed.
 - A final glob segment in a runner word is matched on disk too.
 - Only unquoted, unescaped wildcard characters expand in runner disk scans and in the `.git` glob check. Quoted or
   escaped patterns keep their literal path checks.
 - All runners and their possible folders share one scan budget per call.
-- Each folder that the runner may run from, after a literal `cd`, must be inside the worktree and outside `.git`.
+- Each folder that the runner may run from, after a literal `cd`, must be outside `.git`.
 - The core does not check link-command names or `CDPATH` words in runner words. So `cargo test symlink` stays allowed.
-- Visible program arguments count too. So `cargo run -- ../x` is denied.
-- In Go runner words, a segment spelled exactly `...` is a package wildcard. It is exempt only from the dots-only
-  check. Every other path and disk check still applies to the word.
+- Visible program arguments count too. So `cargo run -- .git/x` is denied.
 
-The next actions:
+The next action for a path or folder denial is "Keep the runner's paths and folder out of `.git`, such as
+`--target-dir target/other`."
 
-- For a path or folder denial: "Keep the runner's paths and folder inside the worktree, such as
-  `--target-dir target/other`."
-- For a variable denial: "Write the variable's value out in the command, such as `--target-dir target/other`."
-
-Known gaps: config-file options, inherited environment values, and encoded separators such as the 0x1F of
-`CARGO_ENCODED_RUSTFLAGS`.
-
-#### Unlisted programs in build steps
+#### Unlisted programs
 
 A **listed program** has a rule in the guard: `cd`, `pushd`, `popd`, the link commands, the file writers, `git`,
 `gh`, `adlc-next`, the known runners and the read-only programs. An **unlisted program** has no rule, such as `node`,
 `make` or a repository script.
 
-`test-first`, `build`, `static-checks`, `mutation` and `pull-request` are narrow or have frozen files. The core checks their result
-again at `done`, from git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in these steps a
-shell line with unlisted programs passes when all of these hold. `pull-request` follows the same rule, so it can wait for
-CI with `scripts/wait-checks.sh`, `sleep` or `make`. Its write list is empty, so a write that the guard finds still
-denies, and `git push` and `gh pr merge` keep their own rules:
+A step that is not broad is narrow or has frozen files. The core checks the result of each step again at `done`, from
+git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in every step that is not broad, a shell line
+with unlisted programs passes when all of these hold. A write that the guard finds still needs the step's `mayWrite`,
+and `git push` and `gh pr merge` keep their own rules:
 
 - The core can read the whole line.
 - Each unlisted program is a **plain call**: a literal name or a literal path, with its arguments.
 - Every other command on the line passes its own rule. Redirects, file writers, links, runners and `cd` get the
   checks they get on any line.
-- The line passes the scan of "Broad steps": no link command, no `..` segment, no path outside the worktree, no
-  home or variable path, and no `.git` path.
+- The line passes the scan of "Broad steps": no link command and no `.git` path, among the others.
 
 These are not plain calls. They stay unknown:
 
@@ -15269,12 +14552,15 @@ Other rules:
   `npm install`.
 - A program called by a path outside the system folders is judged by its last path segment. So `./scripts/check.sh`
   is a plain call, and `./tools/git` stays unknown.
+- A literal absolute or home path outside the worktree to a program named `adlc-next`, quoted with `'` or not, reads
+  as `adlc-next`. The core prints its own commands that way, such as the `apply` commands of `settings`. A path
+  inside the worktree keeps the rule for unknown commands, because the agent may have built that program. The rules of "Arguments to
+  `adlc-next`" and "The signing check" then decide the line. The `tool-before.core-path-*` vectors pin this rule.
 - The first program of the line may be a literal absolute or home path outside the worktree, such as
   `~/tools/slot.sh`. Running a program reads its file and does not write it. So the scan reads that word as the
   program's file name, and the rest of the line keeps every check. `/usr/bin/git stash pop` is read as `git stash pop`.
 - While `ADLC_NEXT_CARGO_TEST_WRAPPER` is active, a line with any word that names Cargo is not a plain call, such as
-  `slot.sh cargo test`. Cargo then runs only through the listed wrapper form ("Listed commands in review steps").
-- Every other step keeps the rule that a narrow step, or one with frozen files, denies unknown commands.
+  `slot.sh cargo test`. Cargo then runs only through the listed wrapper form ("The Cargo test wrapper").
 - The test-command repair guard (§6) still denies.
 - A scan denial uses the reason and the next actions of "Broad steps".
 
@@ -15288,138 +14574,22 @@ This rule accepts these limits:
 The `tool-before.unlisted-*` vectors in
 [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
 
-#### Start-up variables in steps that are not broad
+#### The Cargo test wrapper
 
-A **start-up variable** changes the code that a program loads when it starts. A runner, such as `cargo` or `npm`, can
-then run other code without a change to a guarded file. So a step that is not broad denies a shell line that sets
-one, also in front of a known runner or a plain call.
+When `ADLC_NEXT_CARGO_TEST_WRAPPER` is set, the guard lists the exact wrapper form of each configured Cargo test
+command in `test-first`, `build`, `mutation`, `review` and `second-opinion`. While the wrapper is active, the shell
+guard refuses direct Cargo commands in those steps. This blocks aliases that could run tests; core-run checks stay
+unchanged.
 
-| Family | Variables |
-|---|---|
-| Dynamic loader | Every name that starts with `LD_` or `DYLD_`, and `GCONV_PATH`. |
-| Program search path | `PATH`. |
-| Shell start-up | `BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS`, `PROMPT_COMMAND`, `PS4`, and every name that starts with `BASH_FUNC_`. |
-| Interpreter and runner options | `NODE_OPTIONS`, `NODE_PATH`, `NPM_CONFIG_NODE_OPTIONS`, `NPM_CONFIG_SCRIPT_SHELL`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `PYTHONUSERBASE`, `PYTEST_PLUGINS`, `PYTEST_DISABLE_PLUGIN_AUTOLOAD`, `PERLLIB`, every name that starts with `PERL5`, `RUBYOPT`, `RUBYLIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`. |
-| Rust compiler and Cargo tools | `RUSTC`, `RUSTDOC`, `CARGO_BUILD_RUSTC`, `CARGO_BUILD_RUSTDOC`, `CARGO_HOST_LINKER`, `CARGO_HOME`, `RUSTUP_TOOLCHAIN`, `RUSTUP_HOME`, and every name that starts with `CARGO_TARGET_` and ends with `_RUNNER` or `_LINKER`. |
-| Rust flags with a linker or tool option | `RUSTFLAGS`, `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_BUILD_RUSTDOCFLAGS`, `CARGO_HOST_RUSTFLAGS`, and every name that starts with `CARGO_TARGET_` and ends with `_RUSTFLAGS`. The value counts only when it holds `link`, `extern`, `sysroot`, `codegen-backend`, `plugin`, `runtool`, `test-builder` or `@`, or when a word of it starts with `-L` or `-l`. |
-| Go flags with a tool-exec option | `GOFLAGS`. The value counts only when it holds `exec`, `overlay` or `extld`. |
-| pytest options | `PYTEST_ADDOPTS`. The value counts unless every word of it is a known safe option: `-q`, `-qq`, `--quiet`, `-v`, `-vv`, `-vvv`, `--verbose`, `-x`, `--exitfirst`, `-s`, `-l`, `--showlocals`, `--capture=` with `no`, `sys`, `fd` or `tee-sys`, `--tb=` with `auto`, `long`, `short`, `line`, `native` or `no`, `-ra`, `-rf`, `-rfE`, `-rs`, `--no-header`, `--no-summary`, `--disable-warnings`, `--strict-markers`, `--color=` with `yes`, `no` or `auto`, `--lf`, `--last-failed`, `--ff` and `--failed-first`. |
-| C and C++ compilers | `CC`, `CXX`, `HOST_CC`, `HOST_CXX`, `TARGET_CC`, `TARGET_CXX`, and every name that starts with `CC_` or `CXX_`. |
-
-- The names match without regard to letter case, and a `-` in a name counts as `_`.
-- A value condition matches without regard to letter case. The words of a value are split at white space, at the
-  separator of encoded flags, and at the quotes, brackets and commas of a TOML list. A value that the shell expands,
-  or one that the line does not show, such as after `export NAME`, always counts.
-- A line sets a variable when a `NAME=value` or `NAME+=value` word sets it: in front of a command, as a command of its
-  own, or after `env`. A builtin that sets or exports a variable by its name, such as `export`, `declare`, `read` or
-  `printf -v`, counts when it names one.
-- The check reads every command of the line, whatever its program.
-- A Cargo `--config` option after a `cargo` word, before `--`, counts when it can set a wrapper, runner or linker. That
-  is a file (a value without `=`, or one that ends with `.toml`), a value that the shell expands, a `KEY=VALUE` whose
-  text holds `wrapper`, `runner`, `link`, `rustc` or `rustdoc`, a key under `env`, an `include` key, an `alias` key whose value holds `--config`, or a flags key whose value holds a
-  word of the Rust flags row.
-- A line that the reader cannot read, or one with a command substitution, is read as text. Any `NAME=` or `NAME+=` of
-  the table counts, whatever its value, and so does a `--config` after `cargo`.
-- The check runs after the other rules, so an earlier denial keeps its reason.
-- A command from the repository's test configuration, as "Listed commands in review steps" matches it, skips this
-  check.
-- The denial names the variable, or the `--config` option and its key, and its family. The next action asks the agent
-  to run the command without it, or to ask the person to add the command to the repository's test configuration.
-
-A broad step keeps its rules. The `tool-before.start-up-*` vectors in
-[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
-
-#### Cargo config folders in steps that are not broad
-
-A Cargo config file can set the same wrapper, runner, linker and flags options as the start-up variables above. Cargo
-reads `.cargo/config.toml` and `.cargo/config` in its working folder and in each parent folder. So a step that is not
-broad denies a write to any path under a `.cargo` folder, and a checkout or restore that changes a Cargo config file.
-
-**Writes.** The guard denies a write when a segment of the path names a `.cargo` folder.
-
-- The rule reads each segment of the path as written and of the resolved path. A segment counts when it is `.cargo`
-  without regard to letter case, also with trailing dots or spaces, or with a `:` stream suffix. The Windows short
-  name `cargo~N` counts too, where `N` is one or more digits.
-- The rule covers every write that the guard reads: file tools, redirects, file writers, the destinations of `cp` and
-  `mv`, both operands of a link command, and writes to the harness's scratchpad folder.
-- A frozen path or a `.git` path keeps its own denial.
-- Writes outside the repository, such as to a parent folder or to the Cargo home, stay denied by the path rules.
-
-**Checkouts and restores.** The check reads each pathspec of `git checkout` and `git restore`. It runs after the other
-rules, so an earlier denial keeps its reason.
-
-- A pathspec that starts with `:` (pathspec magic) counts.
-- A pathspec with a glob character (`*`, `?`, `[` or `\`) counts as the literal folder in front of its first glob
-  character, such as `src` for `src/.carg*`. A `..` part after a glob character counts.
-- The sources are the `--source` of `git restore` and the tree-ish of `git checkout`. Without a named source, the
-  source is the index. The first operand of `git checkout` without `--` is a source too when it names a tree. A lone
-  operand that names a tree switches the whole worktree, so its pathspec is the repository root.
-- The core lists the entries below the pathspec, or below its literal folder, in each source and in `HEAD`. A path
-  with a `.cargo` segment is a Cargo config entry. A source whose Cargo config entries, with their modes and objects,
-  differ from those of `HEAD` counts.
-- The call counts when git cannot give a list: a named source that names no tree, or an unreadable `.git`.
-- The call counts when the git top folder of the command's folder is not the root. So a checkout or restore after a
-  `cd` into a nested repository, such as a submodule or a vendored clone, counts.
-- The check skips a root that is not a git worktree. That is a root where `.git` is not a link, is not a file, and is
-  not a folder that holds `HEAD`, and where git finds no repository without looking above the root.
-
-**Command-line config.** A Cargo `--config` alias whose value holds `--config` counts as a `--config` option (see
-"Start-up variables in steps that are not broad").
-
-The denial names the path or the pathspec. The next action asks the agent to leave Cargo config files as they are in
-`HEAD`, and to ask the person to make a Cargo config change that the work needs.
-
-This rule accepts these limits:
-
-- In `test-first`, `build`, `static-checks` and `mutation`, an unlisted program can write a Cargo config file. This
-  includes a script file, an archive tool such as `tar` or `unzip`, and `patch` (see "Unlisted programs in build
-  steps"). The guard does not see that write.
-- The segment check compares ASCII letters only. A spelling with invisible or other non-ASCII characters does not
-  count. Cargo also does not read such a folder as `.cargo`.
-- A Cargo config file that the run base already holds stays as it is. Its options apply.
-
-A broad step keeps its rules. The `tool-before.cargo-config-*` vectors in
-[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
-
-#### Listed commands in review steps
-
-In `review` and `second-opinion`, a shell call may also run a listed command. The list holds:
-
-- `test.command`;
-- every `test.scopes` command;
-- the static check commands of every built-in pack. They are selected by the same base and working-tree rule as the
-  static check step (§11.1). A lint check is listed only if `staticChecks` overrides it.
-
-When `ADLC_NEXT_CARGO_TEST_WRAPPER` is set, the list also holds the exact wrapper form of configured Cargo test
-commands in `test-first`, `build`, `mutation`, `review` and `second-opinion`. While the wrapper is active, the shell
-guard refuses direct Cargo commands in those steps. This blocks aliases that could run tests; core-run checks stay unchanged.
-
-Before the config freezes, the current test commands must match those committed at `HEAD`. After the freeze, they must
-match its record.
-
-The call must:
-
-- be one simple command whose words, after quote removal, equal the listed command's words, leading `NAME=value`
-  words included;
-- have no chaining, pipes, redirects, substitutions or `cd`;
-- have a working directory that resolves to the repository root;
-- use the exact absolute wrapper path from `ADLC_NEXT_CARGO_TEST_WRAPPER` when the wrapper form is listed.
-
-In a static check, `{files}` matches one or more words. Each word must be a relative path to an existing file inside
-the worktree. The word must not:
-
-- start with `-`, `@` or `+`;
-- have a `..` segment;
-- be under `.git`;
-- name a file that is frozen, writable by the step, or harness-owned.
-
-A hard link to a frozen file is a known gap. `{files}` can still match the link.
-
-- A listed command gets known-runner path checks over its literal words, including Cargo arguments after the wrapper.
-- Review lists use only readable config that matches the run's frozen record. Without a matching frozen config, no review command is listed.
-- Before the `test-first` freeze, wrapper commands are listed only when the current test commands match `HEAD`.
+- The configured test commands are `test.command` and every `test.scopes` command. They come from the run's frozen
+  config. Before the `test-first` freeze, they come from the config committed at `HEAD`.
+- The call must be one simple command whose words, after quote removal, equal the listed form: the exact absolute
+  wrapper path, the Cargo program that the command resolves to, and the command's arguments. Leading `NAME=value`
+  words count.
+- The call has no chaining, pipes, redirects, substitutions or `cd`, and its working directory resolves to the
+  repository root.
+- A listed command gets the runner checks over its literal words, Cargo arguments after the wrapper included.
 - A command that does not split is not listed.
-- A listed command is only as safe as the config, scripts and other files it reads.
 - The verifier runs it through the harness shell, not through the core's isolated run.
 
 #### Restores that a review refusal asks for
@@ -15453,8 +14623,6 @@ Then:
 
 - A frozen listed path denies the call, and the next action asks the owner.
 - Any other call gets the normal decision.
-- The restore does not widen `mayWrite`: file tools and other commands still may not write the listed paths.
-- The "Existing tests" check still runs after the restore line is allowed.
 
 #### `pushd` and `popd`
 
@@ -15847,7 +15015,7 @@ The path rules accept these limits:
 - A move through a wrapper or a find action is denied, because it moves links as they are.
 - The core does not decode ANSI-C escapes inside `bash -c`, `eval`, backticks or `$(…)` text.
 - Unix roots compare frozen paths in the case written. Disk roots canonicalize existing paths.
-- In build steps, an unlisted program's own writes are not read. See "Unlisted programs in build steps".
+- An unlisted program's own writes are not read. See "Unlisted programs".
 ## 9. Statements and the certificate
 
 ### 9.1 Refs
@@ -20413,7 +19581,7 @@ The human gates, in the order of the table, with the value of each level preset:
 | `handover` | A handover to a person | `person` | `policy` | `policy` |
 | `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
 | `planApproval.existing-work` | Plan approval for `existing-work` | `person` | `person` | `grant` |
-| `planApproval.existing-test-change` | Plan approval for `existing-test-change` | `person` | `person` | `grant` |
+| `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |
 | `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
 | `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
 | `ownershipChange` | Plan approval for `ownership-change`, a change to CODEOWNERS files only | `person` | `person` | `person` |
@@ -20716,15 +19884,7 @@ No gate enforces a worktree mode. Outside git, only personal choices and default
   off.
 - The wait counts from the first asked time, even when the owner enables `owner.away` later.
 
-#### Settings guard and confirmed changes
-
-The settings guard may treat a guarded key as data in a narrowly parsed shell command. This skips only the extra
-key-mention match. The normal tool guard still checks the command, its workdir, runners, links and write scope.
-
-This does not prove that the command has no side effects. These do not qualify: unknown commands, Git options,
-redirects, assignments and shell expansions. A GitHub CLI call qualifies only as `gh issue list` or `gh pr list` with
-no operand and only these options, each with a value: `--search`, `--state`, `--limit`, `--label`, `--author`,
-`--assignee`, `--json`, `--jq`, `--repo` and their short forms.
+#### Confirmed setting changes
 
 A confirmed setting change uses the same settings writer and policy checks as the terminal command. A change to
 the shown setting or its lock after the prompt refuses.

@@ -3,7 +3,6 @@
 
 mod backups;
 mod broad_unknown;
-mod cargo_config_writes;
 mod carried;
 mod cdpath;
 mod commit_trailers;
@@ -43,7 +42,6 @@ mod runners;
 mod separate_repository_settings_scan;
 mod shell;
 mod shell_environment;
-mod start_up_variables;
 mod subagent;
 mod table;
 mod tools;

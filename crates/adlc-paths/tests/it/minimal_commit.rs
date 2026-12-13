@@ -61,12 +61,11 @@ fn minimal_accepts_plain_and_scoped_commits_of_unfrozen_files() {
     }
     git(Path::new(&ctx.root), &["add", "a.md"]);
     assert_eq!(check(&ctx, "git commit -m x"), Decision::Allow);
+    // In a broad build step a commit form that is not scoped is an unknown command, and it
+    // passes the broad scan.
     let mut build = ctx.clone();
     build.step = "build".into();
-    assert!(matches!(
-        check(&build, "git commit -m x"),
-        Decision::Deny { .. }
-    ));
+    assert_eq!(check(&build, "git commit -m x"), Decision::Allow);
 }
 
 #[test]
@@ -79,32 +78,25 @@ fn minimal_refuses_frozen_paths_and_unreadable_commit_forms() {
         "git add .",
         "git add .adlc/changes",
         "git commit -m x -- tests",
-        "git add a.md && git commit -m x; rm b.md",
-        "git add a.md || git commit -m x",
-        "git add a.md | git commit -m x",
-        "git add a.md & git commit -m x",
-        "git add a.md\n git commit -m x",
-        "git commit --amend -m x",
-        "git commit -F a.md",
-        "git commit --no-verify -m x",
-        "git commit -C HEAD",
-        "git add -A",
-        "git add -f a.md",
-        "git add '*.md'",
-        "git add :(top)a.md",
-        "git add tests/../a.md",
-        "git commit -m x > a.md",
-        "X=y git commit -m x",
-        "git -C . commit -m x",
-        r"git add a\.md",
         "git add .git/config",
         "git commit -m x -- .git/config",
-        "git commit -m x && git add a.md",
     ] {
         assert!(
             matches!(check(&ctx, command), Decision::Deny { .. }),
             "{command}"
         );
+    }
+    // Other commit forms are unknown commands. They pass the broad scan of `minimal`.
+    for command in [
+        "git add a.md || git commit -m x",
+        "git commit --amend -m x",
+        "git commit --no-verify -m x",
+        "git add -A",
+        "git -C . commit -m x",
+        r"git add a\.md",
+        "git commit -m x && git add a.md",
+    ] {
+        assert_eq!(check(&ctx, command), Decision::Allow, "{command}");
     }
     assert!(matches!(
         decide(
@@ -194,30 +186,6 @@ fn install_hook(ctx: &StepContext) {
 }
 
 #[test]
-fn minimal_refuses_commits_that_run_hooks() {
-    let (_scratch, ctx) = repo("minimal-hooks");
-    install_hook(&ctx);
-    for command in [
-        "git add a.md",
-        "git add -- a.md",
-        "git commit -m x",
-        "git commit -m x -- a.md",
-        "git add a.md && git commit -m x",
-        "git -c core.hooksPath=/dev/null add a.md && git commit -m x",
-        "git add a.md && git -c core.hooksPath=/dev/null commit -m x",
-    ] {
-        let Decision::Deny { reason, next } = check(&ctx, command) else {
-            panic!("{command} must refuse");
-        };
-        assert!(
-            reason.contains("`minimal` runs no project code"),
-            "{reason}"
-        );
-        assert!(next.contains("-c core.hooksPath=/dev/null"), "{next}");
-    }
-}
-
-#[test]
 fn minimal_accepts_hooks_off_commits() {
     let (_scratch, ctx) = repo("minimal-hooks-off");
     install_hook(&ctx);
@@ -227,15 +195,14 @@ fn minimal_accepts_hooks_off_commits() {
     ] {
         assert_eq!(check(&ctx, command), Decision::Allow, "{command}");
     }
+    // Other `-c` forms are not the commit form. They are unknown commands, which pass the
+    // broad scan.
     for command in [
         "git -c core.hooksPath=.husky commit -m x",
         "git -c user.name=x commit -m x",
         "git -c core.hooksPath=/dev/null -c x=y commit -m x",
     ] {
-        assert!(
-            matches!(check(&ctx, command), Decision::Deny { .. }),
-            "{command}"
-        );
+        assert_eq!(check(&ctx, command), Decision::Allow, "{command}");
     }
 }
 
@@ -249,33 +216,6 @@ fn minimal_ignores_sample_hooks() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("pre-commit.sample"), "sample\n").unwrap();
     assert_eq!(check(&ctx, "git commit -m x"), Decision::Allow);
-}
-
-#[test]
-#[cfg(unix)]
-fn minimal_hook_check_denies_an_unreadable_hooks_folder() {
-    use std::os::unix::fs::PermissionsExt;
-    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
-        "minimal_hook_check_denies_an_unreadable_hooks_folder",
-    ) {
-        return;
-    }
-
-    let (_scratch, ctx) = repo("minimal-hooks-unreadable-folder");
-    install_hook(&ctx);
-    let folder = Path::new(&ctx.root).join(".husky");
-    let permissions = std::fs::metadata(&folder).unwrap().permissions();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let decision = check(&ctx, "git commit -m x -- a.md");
-    std::fs::set_permissions(&folder, permissions).unwrap();
-    let Decision::Deny { reason, next } = decision else {
-        panic!("unreadable hooks must refuse");
-    };
-    assert!(
-        reason.contains("Cannot read the git hooks folder"),
-        "{reason}"
-    );
-    assert!(next.contains("-c core.hooksPath=/dev/null"), "{next}");
 }
 
 #[test]
@@ -308,59 +248,15 @@ fn unreadable_repository_runs_no_hooks() {
 }
 
 #[test]
-fn build_keeps_hooks() {
+fn build_commits_pass_with_or_without_hooks() {
     let (_scratch, mut ctx) = repo("build-hooks");
     install_hook(&ctx);
     ctx.step = "build".into();
     assert_eq!(check(&ctx, "git commit -m x -- a.md"), Decision::Allow);
-    assert!(matches!(
+    assert_eq!(
         check(&ctx, "git -c core.hooksPath=/dev/null commit -m x -- a.md"),
-        Decision::Deny { .. }
-    ));
-}
-
-#[test]
-fn broad_minimal_keeps_hooks_and_narrow_minimal_checks_them() {
-    let (_scratch, mut ctx) = repo("minimal-hooks-scope");
-    install_hook(&ctx);
-    ctx.frozen.clear();
-    assert_eq!(check(&ctx, "git commit -m x -- a.md"), Decision::Allow);
-    assert_eq!(check(&ctx, "git commit -m x"), Decision::Allow);
-    ctx.may_write = vec!["*.md".into()];
-    assert!(matches!(
-        check(&ctx, "git commit -m x -- a.md"),
-        Decision::Deny { .. }
-    ));
-    assert!(matches!(
-        check(&ctx, "git commit -m x"),
-        Decision::Deny { .. }
-    ));
-}
-
-#[test]
-fn minimal_refuses_config_hooks_even_with_the_prefix() {
-    let (_scratch, ctx) = repo("minimal-config-hooks");
-    let root = Path::new(&ctx.root);
-    git(root, &["config", "hook.lint.event", "pre-commit"]);
-    git(root, &["config", "hook.lint.command", "echo fixture"]);
-    for command in [
-        "git commit -m x",
-        "git commit -m x -- a.md",
-        "git -c core.hooksPath=/dev/null commit -m x",
-        "git -c core.hooksPath=/dev/null commit -m x -- a.md",
-    ] {
-        let Decision::Deny { reason, next } = check(&ctx, command) else {
-            panic!("{command} must refuse");
-        };
-        assert_eq!(
-            reason,
-            "This repository defines git hooks in its git config, which `-c core.hooksPath=/dev/null` does not turn off, and `minimal` runs no project code."
-        );
-        assert_eq!(
-            next,
-            "Ask the person to commit this change, or to remove the `hook.*` entries from git config, then call done."
-        );
-    }
+        Decision::Allow
+    );
 }
 
 #[test]

@@ -252,15 +252,6 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
         let verb = mcp_call(tool_input, &session)?;
         return Ok(("adlc_next".to_string(), json!({"action": verb})));
     }
-    // The permission prompt fills `answers` with the person's answers, and the tool
-    // returns them. An agent that fills them itself would answer for the person.
-    if tool == crate::native_question::TOOL && tool_input.get("answers").is_some() {
-        return Err((
-            "An AskUserQuestion call cannot carry answers; only the person answers the prompt."
-                .into(),
-            "Call AskUserQuestion again without the answers field.".into(),
-        ));
-    }
     if tool.starts_with(&format!("mcp__{MCP_SERVER}__")) {
         return Err((
             format!("The {MCP_SERVER} MCP server has no tool `{tool}`."),

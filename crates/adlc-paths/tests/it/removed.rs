@@ -144,8 +144,9 @@ fn recursive_removal_requires_coverage_below_the_folder() {
 }
 
 #[test]
-fn unreadable_git_removal_options_stay_unknown() {
-    let (_scratch, ctx) = context();
+fn unreadable_git_removal_options_stay_unknown_in_a_narrow_step() {
+    let (_scratch, mut ctx) = context();
+    ctx.may_write = vec!["src/**".into()];
     for option in [
         "--pathspec-from-file=l",
         "--pathspec-from=l",

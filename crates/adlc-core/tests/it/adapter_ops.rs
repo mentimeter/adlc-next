@@ -1441,107 +1441,47 @@ fn an_agent_outside_a_run_may_set_away_answers_when_asked() {
 }
 
 #[test]
-fn settings_set_is_allowed_during_planning_without_allowing_other_shell_writes() {
+fn settings_set_passes_in_a_run_without_allowing_other_shell_writes() {
     let (_repo, e) = engine();
     started(&e);
-    // Only the running core's exact path may bypass the shell guard, never PATH lookup.
     let exe = std::env::current_exe().unwrap();
     let exe = exe.to_str().unwrap();
     for (suffix, expected) in [
         ("worktree.mode new", "allow"),
-        ("worktree.mode NEW", "allow"),
-        ("worktree.mode 'NeW'", "allow"),
-        ("pullRequest.hold true", "deny"),
-        ("owner.away 5m", "deny"),
-        ("owner.away off", "deny"),
-        ("pullRequest.hold 'Hold pull request'", "deny"),
+        ("pullRequest.hold true", "allow"),
+        ("owner.away 5m", "allow"),
+        ("owner.away off", "allow"),
         ("worktree.mode new; touch src/lib.rs", "deny"),
         ("worktree.mode $(touch src/lib.rs)", "deny"),
         ("worktree.mode new && touch src/lib.rs", "deny"),
     ] {
         let command = format!("'{exe}' settings set {suffix}");
-        let reply = ask(
-            &e,
-            "s-1",
-            "tool-before",
-            json!({"tool":"bash", "args":{"command":command}}),
-        );
-        assert_eq!(reply["decision"], expected, "{command}: {reply}");
-        if suffix.starts_with("pullRequest.hold") {
-            assert_eq!(
-                reply["reason"],
-                "An open run must not change pullRequest.hold."
-            );
-            assert_eq!(
-                reply["next"],
-                "Ask the owner with the `confirm` action and kind `setting`, ask them to run `adlc-next settings set pullRequest.hold true` in their terminal, or retry when no run is open."
-            );
-        }
-    }
-    for command in [
-        "adlc-next settings set worktree.mode new".to_string(),
-        format!("ADLC_NEXT_SETTINGS=src/lib.rs '{exe}' settings set worktree.mode new"),
-    ] {
-        let reply = ask(
-            &e,
-            "s-1",
-            "tool-before",
-            json!({"tool":"bash", "args":{"command":command}}),
-        );
-        assert_eq!(reply["decision"], "deny", "{reply}");
-    }
-    // A session outside the run, and its child, may change any setting (#1588).
-    for key in [
-        "worktree.mode new",
-        "pullRequest.hold true",
-        "owner.away 5m",
-        "owner.away '5 minutes'",
-        "owner.away off",
-    ] {
-        let command = format!("'{exe}' settings set {key}");
-        for (session, parent) in [("unbound", None), ("unbound-child", Some("unbound"))] {
+        for (session, parent) in [("s-1", None), ("child", Some("s-1"))] {
             let reply = ask(
                 &e,
                 session,
                 "tool-before",
                 json!({"parentSession":parent, "tool":"bash", "args":{"command":command}}),
             );
-            assert_eq!(reply["decision"], "allow", "{session}: {reply}");
+            assert_eq!(reply["decision"], expected, "{session}: {command}: {reply}");
         }
-    }
-    // A child of the run's session cannot change a setting.
-    for key in ["worktree.mode new", "owner.away off"] {
-        let command = format!("'{exe}' settings set {key}");
-        let reply = ask(
-            &e,
-            "child",
-            "tool-before",
-            json!({"parentSession":"s-1", "tool":"bash", "args":{"command":command}}),
-        );
-        assert_eq!(reply["decision"], "deny", "{reply}");
-        assert_eq!(
-            reply["reason"],
-            "Child sessions cannot change personal settings."
-        );
-        let reply = ask(
-            &e,
-            "child",
-            "tool-before",
-            json!({"tool":"bash", "args":{"command":command}}),
-        );
-        assert_eq!(reply["decision"], "deny", "recorded parent: {reply}");
     }
     let reply = ask(
         &e,
-        "child",
+        "s-1",
         "tool-before",
-        json!({"tool":"bash", "args":{"command":"adlc-next settings set owner.away '5 minutes'"}}),
+        json!({"tool":"bash", "args":{"command":"adlc-next settings set approval.express true"}}),
+    );
+    assert_eq!(reply["decision"], "allow", "{reply}");
+    // A launch variable stays reserved for the process that starts the core.
+    let command = format!("ADLC_NEXT_SETTINGS=src/lib.rs '{exe}' settings set worktree.mode new");
+    let reply = ask(
+        &e,
+        "s-1",
+        "tool-before",
+        json!({"tool":"bash", "args":{"command":command}}),
     );
     assert_eq!(reply["decision"], "deny", "{reply}");
-    assert_eq!(
-        reply["next"],
-        "Ask the owner with the `confirm` action and kind `setting`, or to run `adlc-next settings set owner.away <value>` in their terminal."
-    );
 }
 
 #[test]
@@ -1567,43 +1507,6 @@ fn working_tree_settings_policy_never_blocks_or_changes_a_run() {
         );
     }
     started(&e);
-}
-
-#[test]
-fn settings_guard_and_cli_share_every_value_and_label() {
-    let (_repo, e) = engine();
-    started(&e);
-    let exe = std::env::current_exe().unwrap();
-    let listed = adlc_core::settings::list(std::path::Path::new("/")).unwrap();
-    for setting in listed["settings"].as_array().unwrap() {
-        for option in setting["options"].as_array().unwrap() {
-            let value = option["value"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| option["value"].to_string());
-            let label = option["label"].as_str().unwrap();
-            for answer in [value.to_uppercase(), label.to_uppercase()] {
-                for quote in ["'", "\""] {
-                    let command = format!(
-                        "'{}' settings set {} {quote}{answer}{quote}",
-                        exe.display(),
-                        setting["key"].as_str().unwrap()
-                    );
-                    let reply = ask(
-                        &e,
-                        "child-matcher",
-                        "tool-before",
-                        json!({"parentSession":"s-1", "tool":"shell", "args":{"command":command}}),
-                    );
-                    assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-                    assert!(
-                        reply["reason"].as_str().unwrap().contains("Child sessions"),
-                        "{reply}"
-                    );
-                }
-            }
-        }
-    }
 }
 
 #[test]
