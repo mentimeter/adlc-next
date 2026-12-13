@@ -439,17 +439,24 @@ fn a_relayed_re_pin_needs_a_base_that_allows_chat_approval() {
 /// Runs `adlc-next args` in `repo` in a pseudo-terminal from `script`, as the owner does, and
 /// types `word`. Returns the JSON reply, or `None` when `script` is not installed.
 fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
-    use std::io::Write;
-    if adlc_conformance::test_env::skip_without_script("the terminal re-pin test") {
+    use std::io::{BufRead, BufReader, Read, Write};
+    if !cfg!(target_os = "macos")
+        && adlc_conformance::test_env::skip_without_script("the terminal re-pin test")
+    {
         return None;
     }
-    let mut line = adlc_paths::quote::shell_quote(support::BIN);
-    for arg in args {
-        line.push(' ');
-        line.push_str(&adlc_paths::quote::shell_quote(arg));
+    let mut command = adlc_conformance::core::clean_command("script");
+    if cfg!(target_os = "macos") {
+        command.args(["-q", "/dev/null", support::BIN]).args(args);
+    } else {
+        let mut line = adlc_paths::quote::shell_quote(support::BIN);
+        for arg in args {
+            line.push(' ');
+            line.push_str(&adlc_paths::quote::shell_quote(arg));
+        }
+        command.args(["-q", "-e", "-c", &line, "/dev/null"]);
     }
-    let mut child = adlc_conformance::core::clean_command("script")
-        .args(["-q", "-e", "-c", &line, "/dev/null"])
+    let mut child = command
         .current_dir(repo)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -459,14 +466,32 @@ fn owner_terminal(repo: &Path, args: &[&str], word: &str) -> Option<Value> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(format!("{word}\n").as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout).replace('\r', "");
+    let mut stdin = child.stdin.take();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut output = String::new();
+    loop {
+        let mut line = String::new();
+        if stdout.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        output.push_str(&line);
+        if line.contains("Type repin to accept this re-pin:") {
+            stdin
+                .as_mut()
+                .unwrap()
+                .write_all(format!("{word}\n").as_bytes())
+                .unwrap();
+            break;
+        }
+        if serde_json::from_str::<Value>(line.trim()).is_ok() {
+            drop(stdin.take());
+            break;
+        }
+    }
+    stdout.read_to_string(&mut output).unwrap();
+    drop(stdin);
+    child.wait().unwrap();
+    let text = output.replace('\r', "");
     Some(
         text.lines()
             .rev()
