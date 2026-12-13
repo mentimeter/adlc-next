@@ -47,7 +47,8 @@ Boundary: branches that are not merged keep today's behavior.
 - origin — tip lacks the change, such as an unmerged pull request: start keeps today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`
 - origin — change merged, then reverted: start keeps today's path, because a merge would change files. Test: `crates/adlc-core/tests/it/merged_branch.rs`
 - origin — merge would conflict with the tip: start keeps today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`
-- origin — fetch fails or times out: the check uses the local ref and the notice tells the owner to fetch origin. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — fetch fails or times out: the check uses the local ref and adds no new notice. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — origin has no default branch yet, such as a new empty remote: the check uses the local ref and adds no new notice. Test: `crates/adlc-core/tests/it/merged_branch.rs`
 - origin — no remote or no local default-branch ref: today's entry refusals apply before any fetch. Cannot happen: the existing-work entry decision refuses or falls back first.
 
 ---
@@ -56,11 +57,11 @@ Boundary: branches that are not merged keep today's behavior.
 
 ### Changes
 
-- `crates/adlc-core/src/existing_work/merged.rs` (new): `fn merged(repo, default) -> Merged`. It fetches with `git fetch --quiet --no-write-fetch-head --refmap= origin refs/heads/<default>` under `worktree::FETCH_LIMIT`. It reads the tip with `git ls-remote origin refs/heads/<default>`, the same read as the §9.3 probe, then runs `git merge-tree --write-tree <tip> HEAD`. Merged when the exit is 0 and the tree equals `<tip>^{tree}`. Returns `{merged: bool, tip, notice: Option<String>}`.
-- `crates/adlc-core/src/existing_work/local.rs`: `gather` keeps its order. After a successful entry decision, it calls `merged`. A merged branch returns `Refusal("branch-merged", …)` for `start` to read.
-- `crates/adlc-core/src/engine/start.rs`: in the request branch, `branch-merged` skips `relation::classify` and the pending question. It calls `worktree::hand_off_on(host, cwd, Work::New, mode, text, now)` and returns `Engine::decision_reply`. `Decision::Here(_)` becomes the `branch-merged` refusal. With no request, `branch-merged` maps to `no-existing-work` with the merged message.
+- `crates/adlc-core/src/existing_work/merged.rs` (new): `fn merged(repo, default) -> Merged`. It reads the tip with `git ls-remote origin refs/heads/<default>`, the same read as the §9.3 probe. When the clone lacks that commit, it fetches with `git fetch --quiet --no-write-fetch-head --refmap= origin refs/heads/<default>` under `worktree::FETCH_LIMIT`. Then it runs `git merge-tree --write-tree <tip> HEAD`. Merged when the exit is 0 and the tree equals `<tip>^{tree}`. Returns `{merged: bool, tip, notice: Option<String>}`.
+- `crates/adlc-core/src/existing_work/local.rs` and its `gather` stay unchanged. `next`, `status`, the adapter's resume text, `dispatch` and the pending question keep calling `gather` as today.
+- `crates/adlc-core/src/engine/start.rs`: after `gather` succeeds, start calls `merged`. In the request branch, a merged branch skips `relation::classify` and the pending question. It calls `worktree::hand_off_on(host, cwd, Work::New, mode, text, now)` and returns `Engine::decision_reply`. `Decision::Here(_)` becomes the `branch-merged` refusal. With no request, a merged branch refuses `no-existing-work` with the merged message.
 - `crates/adlc-core/src/worktree.rs`: `facts` allows `Host::OpenChamber` with `Work::New` from a linked worktree, only for a merged branch. `decide_on` checks `merged` before `about(request)`; merged gives `Work::New`.
-- `crates/adlc-core/src/engine/adapter.rs`: make `decision_reply` reachable from `start`.
+- `crates/adlc-core/src/engine/adapter.rs`: make `Engine::decision_reply` reachable from `start`. Its replies do not change.
 - `docs/contract.md`: §7.1 "New work in a worktree" (merged branch row and the linked-worktree exception), §7.2 "Existing work: selecting it" and the entry refusal table (`branch-merged`), §9.3 "A stale default branch at `start`" (the one ref-less fetch).
 
 ### Implementation choices
@@ -68,7 +69,9 @@ Boundary: branches that are not merged keep today's behavior.
 - `--refmap=` with an explicit refspec stops Git from moving `refs/remotes/origin/<default>`, so §9.3 "start never moves the run base" holds.
 - `git merge-tree --write-tree` needs Git 2.38. The core already requires 2.39.
 - The fetch runs with the person's git config, no prompt and `GIT_TERMINAL_PROMPT=0`, as hand-off step 1.
-- The check runs only when the entry decision would select existing work, so ordinary starts make no extra fetch.
+- The check runs only when `gather` would select existing work, so ordinary starts make no extra fetch.
+- The fetch follows the probe's origin rules in §9.3: trusted git, the same pins, and no read for an SSH push URL. It runs only when the clone lacks origin's tip.
+- A failed fetch adds no notice. The §9.3 probe already says when origin was not read, and existing replies keep their text.
 
 ### Test plan
 
@@ -81,9 +84,18 @@ Test: `crates/adlc-core/tests/it/merged_branch.rs`. Fixtures reuse the bare-orig
 - `a_merged_branch_without_a_hand_off_refuses`: table rows for `off`, eval, and a linked worktree outside OpenChamber.
 - `a_merged_branch_in_openchamber_moves_from_a_linked_worktree`: `OPENCHAMBER_RUNTIME` set, `move.startRef` is `origin/main`.
 - `a_merged_branch_command_skips_the_branch_question`.
-- `a_merged_branch_fetch_failure_uses_the_local_ref`: origin path removed, notice names `git fetch origin`.
+- `a_merged_branch_fetch_failure_uses_the_local_ref`: rows for a removed origin path and an empty origin; the reply has no new notice.
 
 CI installs cargo and git. Filters reject `--`.
+
+Unchanged: `crates/adlc-core/tests/it/cli.rs`, `crates/adlc-core/tests/it/existing_work_setup.rs`, `crates/adlc-core/tests/it/existing_work_text.rs`: their `no-existing-work` cases have no commits ahead, an unborn HEAD or only setup changes, so the entry decision refuses before the merged check runs.
+Unchanged: `crates/adlc-core/tests/it/existing_work.rs`: its origin is absent or a synthetic GitHub URL that the fetch cannot read, so the check falls back to the local ref. The topic branch adds a commit that the local ref lacks, so no merge is found and replies keep their text.
+Unchanged: `crates/adlc-core/tests/it/start_request_relation.rs`, `crates/adlc-core/tests/it/existing_work_regressions.rs`, `crates/adlc-core/tests/it/existing_work_steps.rs`, `crates/adlc-core/tests/it/existing_work_vectors.rs`, `crates/adlc-core/tests/it/run_passes_gate.rs`: their branches are not merged, `gather` and the entry vectors do not change, and a failed fetch adds no notice.
+Unchanged: `crates/adlc-core/tests/it/worktree.rs`: its fixture branches are not merged, so `decide_on`, `facts` and the `startRef` and `OPENCHAMBER_RUNTIME` replies behave as today; it only lends its fixture pattern.
+Unchanged: `crates/adlc-core/tests/it/report.rs`, `crates/adlc-core/tests/it/learn_propose.rs`: they read `OPENCHAMBER_RUNTIME` for the harness line and learn proposals, which the plan does not touch.
+Unchanged: `adapters/opencode/test/confirmation-forward.test.mjs`, `crates/adlc-conformance/tests/it/openchamber_approval.rs`, `crates/adlc-core/tests/support/session_discovery.rs`: they cover OpenChamber plan approval and session pages, which the plan does not touch.
+Unchanged: `crates/adlc-paths/tests/it/tools.rs`: `OpenChamber_Render` is a tool name in the path rules, unrelated to worktrees.
+Unchanged: `crates/adlc-signals/tests/it/vectors.rs`: it calls `remote_decision_reply`, a different function from `Engine::decision_reply`.
 
 ### Checks
 
