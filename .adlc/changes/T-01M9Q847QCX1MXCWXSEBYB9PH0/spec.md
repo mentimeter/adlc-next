@@ -47,7 +47,7 @@ Boundary: branches that are not merged keep today's behavior.
 - origin — tip lacks the change, such as an unmerged pull request: start keeps today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`
 - origin — change merged, then reverted: start keeps today's path, because a merge would change files. Test: `crates/adlc-core/tests/it/merged_branch.rs`
 - origin — merge would conflict with the tip: start keeps today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`
-- origin — fetch fails or times out: the check uses the local ref and the notice names `git fetch origin`. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — fetch fails or times out: the check uses the local ref and the notice tells the owner to fetch origin. Test: `crates/adlc-core/tests/it/merged_branch.rs`
 - origin — no remote or no local default-branch ref: today's entry refusals apply before any fetch. Cannot happen: the existing-work entry decision refuses or falls back first.
 
 ---
