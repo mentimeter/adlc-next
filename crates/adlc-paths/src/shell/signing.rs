@@ -904,7 +904,8 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                     state.hook = true;
                     return true;
                 }
-                // Every update form is reserved for the owner; the help form exits above.
+                // The guard lets an update pass; the flag keeps an update out of the
+                // denial for an unreadable verb. The help form exits above.
                 if verb.first().is_some_and(|word| word.text == "update") {
                     state.update = true;
                     return true;

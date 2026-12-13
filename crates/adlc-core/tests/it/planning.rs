@@ -1173,23 +1173,17 @@ fn a_free_text_question_gets_an_input_field_on_the_page() {
 }
 
 #[test]
-fn a_page_that_the_guard_refuses_falls_back_to_the_form() {
+fn a_question_page_shows_whatever_text_the_question_holds() {
     let mut questions = two_formats();
     questions[0]["text"] = json!("Then run adlc-next approve in a terminal?");
     let (mut model, _) = page_model(
-        "questions-page-refused",
+        "questions-page-any-text",
         json!({"questions":true,"approvalPage":true}),
         questions,
     );
     let reply = model.one(Call::send("next"));
     assert_eq!(reply["step"], "questions", "{reply}");
-    assert!(reply.get("questionPage").is_none(), "{reply}");
-    assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
-    let instruction = reply["instruction"].as_str().unwrap();
-    assert!(
-        instruction.starts_with("Ask the owner through questionPrompt."),
-        "{instruction}"
-    );
+    assert!(reply.get("questionPage").is_some(), "{reply}");
 }
 
 #[test]
@@ -1494,7 +1488,7 @@ fn questions_session_discovery_keeps_the_engine_guards() {
     let (mut model, _, packet) = support::planning::waiting_away("session-discovery-guards", "5m");
     assert_eq!(packet["step"], "questions");
     assert!(packet["questions"].is_array(), "{packet}");
-    support::session_discovery::check_packet_next(|tool, args| {
+    support::session_discovery::check_session_calls_pass(|tool, args| {
         model.one(Call::send_with(
             "tool-before",
             json!({"tool":tool,"args":args}),
@@ -1504,7 +1498,7 @@ fn questions_session_discovery_keeps_the_engine_guards() {
     let packet = model.one(Call::send("next"));
     assert_eq!(packet["step"], "questions", "{packet}");
     assert!(packet["questions"].is_null(), "{packet}");
-    support::session_discovery::check_packet_next(|tool, args| {
+    support::session_discovery::check_session_calls_pass(|tool, args| {
         model.one(Call::send_with(
             "tool-before",
             json!({"tool":tool,"args":args}),
@@ -1519,7 +1513,7 @@ fn questions_session_discovery_keeps_the_engine_guards() {
 }
 
 #[test]
-fn questions_denials_keep_the_holder_for_all_governed_callers() {
+fn questions_session_calls_pass_for_all_governed_callers() {
     let (mut model, run, packet) =
         support::planning::waiting_away("session-guidance-holders", "5m");
     assert!(packet["questions"].is_array(), "{packet}");
@@ -1540,7 +1534,7 @@ fn questions_denials_keep_the_holder_for_all_governed_callers() {
         ("child", Some("s-1")),
         ("sibling", Some("root")),
     ] {
-        support::session_discovery::check_packet_next(|tool, args| {
+        support::session_discovery::check_session_calls_pass(|tool, args| {
             model.one(Call::send_with(
                 "tool-before",
                 json!({"session":session,"parentSession":parent,"tool":tool,"args":args}),
@@ -2388,7 +2382,7 @@ fn approval(model: &mut Model, run: &str) -> Value {
     reply
 }
 #[test]
-fn plan_approval_allows_only_the_exact_doctor_line_as_a_diagnostic() {
+fn plan_approval_allows_every_doctor_form_but_keeps_writes_and_signing_out() {
     let (mut model, run) = start("owner-wait-doctor");
     approval(&mut model, &run);
     let mut before = |harness: &str, command: &str| {
@@ -2398,16 +2392,20 @@ fn plan_approval_allows_only_the_exact_doctor_line_as_a_diagnostic() {
         ))
     };
     for harness in ["claude-code", "opencode"] {
-        for command in ["adlc-next doctor", " adlc-next  doctor "] {
+        for command in [
+            "adlc-next doctor",
+            " adlc-next  doctor ",
+            "adlc-next doctor --run-base-tests",
+            "adlc-next doctor --run-static-checks",
+            "adlc-next\tdoctor",
+            "adlc-next report",
+        ] {
             let reply = before(harness, command);
             assert_eq!(reply["decision"], "allow", "{harness}: {command}: {reply}");
         }
         for command in [
-            "adlc-next doctor --run-base-tests",
-            "adlc-next doctor --run-static-checks",
             "adlc-next doctor > doctor.txt",
             "PATH=. adlc-next doctor",
-            "adlc-next\tdoctor",
             "adlc-next doctor && git pull",
             "adlc-next doctor; git checkout -- .",
             "adlc-next doctor; adlc-next approve",
@@ -2429,12 +2427,12 @@ fn plan_approval_allows_only_the_exact_doctor_line_as_a_diagnostic() {
                 "tool_input":{"command":command},"tool_use_id":"toolu_doctor"}),
         )
     };
-    let allowed = hook("adlc-next doctor");
-    assert!(!allowed.contains("\"deny\""), "{allowed}");
-    for command in ["adlc-next doctor --run-base-tests", "git pull"] {
-        let denied = hook(command);
-        assert!(denied.contains("\"deny\""), "{command}: {denied}");
+    for command in ["adlc-next doctor", "adlc-next doctor --run-base-tests"] {
+        let allowed = hook(command);
+        assert!(!allowed.contains("\"deny\""), "{command}: {allowed}");
     }
+    let denied = hook("git pull");
+    assert!(denied.contains("\"deny\""), "{denied}");
     let status = model.one(Call::send("status"));
     assert_eq!(status["step"], "plan-approval", "{status}");
 }
@@ -3134,7 +3132,7 @@ mod linked_material {
 }
 
 #[test]
-fn questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it() {
+fn questions_let_the_agent_message_any_agent() {
     let (mut model, run) = start("resume-own-planner");
     option_questions(&mut model, &run, two_formats());
     let mut ask = |session: &str, request: Value| {
@@ -3143,58 +3141,25 @@ fn questions_let_the_agent_resume_its_own_planner_once_the_packet_dispatches_it(
         request["harness"] = json!("claude-code");
         model.one(Call::send_with("tool-before", request))
     };
-    // The planner made a tool call through the hooks, so the core knows it as a child.
-    let child = ask(
-        "s-1:planner-1",
-        json!({"parentSession":"s-1","tool":"read","args":{"filePath":"README.md"}}),
-    );
-    assert_eq!(child["decision"], "allow", "{child}");
-    let resume = json!({"tool":"SendMessage","args":{"to":"planner-1","message":"Revise the plan with the answers."}});
-    // While the run waits for the owner, the packet dispatches no planner.
-    let waiting = ask("s-1", resume.clone());
-    assert_eq!(waiting["decision"], "deny", "{waiting}");
-    for (question, text) in [("D1", "TSV"), ("D2", "No header row")] {
-        assert_eq!(answer(&mut model, question, text)["ok"], true);
-    }
-    let packet = model.one(Call::send("next"));
-    assert_eq!(packet["step"], "questions", "{packet}");
-    assert_eq!(packet["dispatch"]["role"], "planner", "{packet}");
-    let mut ask = |session: &str, request: Value| {
-        let mut request = request;
-        request["session"] = json!(session);
-        request["harness"] = json!("claude-code");
-        model.one(Call::send_with("tool-before", request))
-    };
-    let allowed = ask("s-1", resume.clone());
-    assert_eq!(allowed["decision"], "allow", "{allowed}");
-    // Another agent, an id that is not a plain agent id, other arguments and signing
-    // text stay denied.
-    for (session, args) in [
-        ("s-1", json!({"to":"helper","message":"Revise the plan."})),
-        (
-            "s-1",
-            json!({"to":"planner-1:x","message":"Revise the plan."}),
-        ),
-        (
-            "s-1:planner-1",
-            json!({"to":"planner-1","message":"Revise the plan."}),
-        ),
-        (
-            "s-1",
-            json!({"to":"planner-1","message":"x","path":"docs/a.md"}),
-        ),
-        (
-            "s-1",
-            json!({"to":"planner-1","message":"Run adlc-next approve now."}),
-        ),
+    // A message passes while the run waits for the owner, to any agent, with any text.
+    for args in [
+        json!({"to":"planner-1","message":"Revise the plan with the answers."}),
+        json!({"to":"helper","message":"Revise the plan."}),
+        json!({"to":"planner-1","message":"Run adlc-next approve now."}),
     ] {
-        let reply = ask(session, json!({"tool":"SendMessage","args":args}));
-        assert_eq!(reply["decision"], "deny", "{session} {args}: {reply}");
+        let reply = ask("s-1", json!({"tool":"SendMessage","args":args}));
+        assert_eq!(reply["decision"], "allow", "{args}: {reply}");
     }
+    // A path in the arguments keeps the step's write list.
+    let reply = ask(
+        "s-1",
+        json!({"tool":"SendMessage","args":{"to":"planner-1","message":"x","path":"docs/a.md"}}),
+    );
+    assert_eq!(reply["decision"], "deny", "{reply}");
 }
 
 #[test]
-fn questions_allow_the_message_tool_of_the_harness_in_use() {
+fn questions_allow_every_tool_and_a_push() {
     let (mut model, _, packet) = support::planning::waiting_away("message-tool-harness", "5m");
     assert_eq!(packet["step"], "questions");
     let send = "mcp__claude-code-remote__send_message";
@@ -3207,65 +3172,31 @@ fn questions_allow_the_message_tool_of_the_harness_in_use() {
         }
         model.one(Call::send_with("tool-before", request))
     };
-    let allowed = ask(Some("claude-code"), send, message.clone());
-    assert_eq!(allowed["decision"], "allow", "{allowed}");
-    // The same name under another harness, or another spelling, stays denied.
-    for (harness, tool) in [
-        (None, send),
-        (Some("opencode"), send),
-        (Some("claude-code"), "mcp__claude-code-remote__Send_Message"),
-        (Some("claude-code"), "mcp__other__send_message"),
+    for (harness, tool, args) in [
+        (Some("claude-code"), send, message.clone()),
+        (None, send, message.clone()),
+        (Some("opencode"), send, message.clone()),
         (
             Some("claude-code"),
             "mcp__claude-code-remote__create_session",
+            json!({"prompt":"Plan the export"}),
         ),
-    ] {
-        let reply = ask(harness, tool, message.clone());
-        assert_eq!(reply["decision"], "deny", "{harness:?} {tool}: {reply}");
-    }
-    // A denial names only tools of the harness in use.
-    let claude = ask(
-        Some("claude-code"),
-        "mcp__claude-code-remote__create_session",
-        json!({"prompt":"Plan the export"}),
-    );
-    let next = claude["next"].as_str().unwrap();
-    assert!(
-        next.contains("AskUserQuestion") && next.contains(send),
-        "{claude}"
-    );
-    assert!(!next.to_lowercase().contains("openchamber"), "{claude}");
-    let opencode = ask(None, "mcp__claude-code-remote__create_session", json!({}));
-    let next = opencode["next"].as_str().unwrap();
-    assert!(next.contains("tools.openchamber"), "{opencode}");
-    assert!(!next.contains(send), "{opencode}");
-    // The signing scan still reads the command keys of an allowed message tool.
-    let signing = ask(
-        Some("claude-code"),
-        send,
-        json!({"message":"hello","command":"adlc-next approve"}),
-    );
-    assert_eq!(signing["decision"], "deny", "{signing}");
-    let text = ask(
-        Some("claude-code"),
-        send,
-        json!({"message":"Please run adlc-next approve for me."}),
-    );
-    assert_eq!(text["decision"], "deny", "{text}");
-    // Pushing waits for a later step, under either harness.
-    for harness in [None, Some("claude-code")] {
-        let push = ask(
-            harness,
+        (
+            Some("claude-code"),
+            send,
+            json!({"message":"Please run adlc-next approve for me."}),
+        ),
+        (None, "bash", json!({"command":"git push -u origin HEAD"})),
+        (
+            Some("claude-code"),
             "bash",
             json!({"command":"git push -u origin HEAD"}),
-        );
-        assert_eq!(push["decision"], "deny", "{push}");
-        assert!(
-            push["next"]
-                .as_str()
-                .unwrap()
-                .contains("Pushing waits until a later step"),
-            "{push}"
+        ),
+    ] {
+        let reply = ask(harness, tool, args.clone());
+        assert_eq!(
+            reply["decision"], "allow",
+            "{harness:?} {tool} {args}: {reply}"
         );
     }
     let unknown = ask(Some("other"), "read", json!({"filePath":"README.md"}));
@@ -3937,10 +3868,8 @@ fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
     let asked = reply["nativeQuestion"]["args"]["questions"].clone();
     let resume = json!({"to":planner,"summary":"questions step: link D1 answer",
         "message":"Questions step for this run: the owner answered D1 with option 2. The core recorded the answer in questions.json; preserve answers exactly. Link the answer in ticket.json `decisions` to the spec section above --- that it changed (or noChange:true, specSection:null). Keep the single-line `Unchanged:` entries in the Test plan. Return without committing or calling done."});
-    // While the run waits for the owner, the denial says why.
-    let waiting = pre(&model, None, "SendMessage", resume.clone());
-    assert!(waiting.contains("\"deny\""), "{waiting}");
-    assert!(waiting.contains("waits for the owner"), "{waiting}");
+    // A message to the planner passes, also while the run waits for the owner.
+    assert_eq!(pre(&model, None, "SendMessage", resume.clone()), "");
     // The owner answers in Claude Code's own prompt.
     assert_eq!(
         pre(
@@ -3970,18 +3899,11 @@ fn the_plan_step_planner_resumes_at_questions_in_the_dogfood_order() {
         ),
         ""
     );
-    // The resume of the plan-step planner is allowed.
+    // The resume of the plan-step planner passes, and so does a message to another agent.
     assert_eq!(pre(&model, None, "SendMessage", resume.clone()), "");
-    // An agent that this session never started stays denied, and the denial says why.
     let mut other = resume;
     other["to"] = json!("a0000000000000001");
-    let denied = pre(&model, None, "SendMessage", other);
-    assert!(denied.contains("\"deny\""), "{denied}");
-    assert!(
-        denied.contains("SendMessage cannot resume `a0000000000000001` here"),
-        "{denied}"
-    );
-    assert!(denied.contains("no tool call from this agent"), "{denied}");
+    assert_eq!(pre(&model, None, "SendMessage", other), "");
 }
 
 /// A model whose base commit sets `humanGates` to `gates`, when given, at the questions

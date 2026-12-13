@@ -3843,8 +3843,6 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             opt("eval", Ty::Bool),
             opt("testConfigRepair", Ty::Bool),
             opt("restore", Ty::Obj),
-            opt("existingTests", Ty::Obj),
-            opt("ownAgents", Ty::StrList),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),
@@ -3865,33 +3863,6 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             ],
             "context.restore",
         )?;
-    }
-    if let Some(tests) = v["context"].get("existingTests") {
-        check_fields(
-            tests,
-            &[
-                req("files", Ty::List),
-                req("reason", Ty::NonEmptyStr),
-                req("next", Ty::NonEmptyStr),
-                opt("base", Ty::NonEmptyStr),
-                opt("plainRestore", Ty::Bool),
-            ],
-            "context.existingTests",
-        )?;
-        for file in tests["files"].as_array().into_iter().flatten() {
-            check_fields(
-                file,
-                &[
-                    req("path", Ty::NonEmptyStr),
-                    req("markers", Ty::StrList),
-                    opt("text", Ty::Str),
-                    opt("head", Ty::Str),
-                    opt("current", Ty::Str),
-                    opt("exact", Ty::Bool),
-                ],
-                "context.existingTests.files[]",
-            )?;
-        }
     }
     check_request(&v["request"])?;
     check_fields(
@@ -4173,7 +4144,10 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
             check_fields(
                 &step["expect"],
                 &[
-                    req("output", Ty::OneOf(&["silent", "deny", "block", "context"])),
+                    req(
+                        "output",
+                        Ty::OneOf(&["silent", "deny", "block", "message", "context"]),
+                    ),
                     opt("includes", Ty::StrList),
                     opt("excludes", Ty::StrList),
                     opt("envIncludes", Ty::StrList),

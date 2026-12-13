@@ -504,7 +504,7 @@ impl Fixture {
 }
 
 #[test]
-fn agent_shell_calls_update_the_core_only_outside_a_run() {
+fn agent_shell_calls_may_update_the_core_in_and_outside_a_run() {
     let Some(f) = fixture("core-update-guard") else {
         return;
     };
@@ -517,7 +517,6 @@ fn agent_shell_calls_update_the_core_only_outside_a_run() {
         format!("echo x > {}", f.exe.display()),
         "npm install -g @mentimeter/adlc-next".to_owned(),
     ];
-    // No run governs the session, so the person's chat does what they ask (#1588).
     for command in commands
         .iter()
         .map(String::as_str)
@@ -526,30 +525,17 @@ fn agent_shell_calls_update_the_core_only_outside_a_run() {
         let reply = f.tool("owner", "bash", json!({"command":command}));
         assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
+    // A run does not change that: the guard keeps the run's records, not the core.
     f.start_run("run");
-    for command in &commands {
+    // Inline shell code and a global npm install stay unknown in the run's narrow first step,
+    // whatever they run.
+    for command in commands
+        .iter()
+        .filter(|command| !command.starts_with("sh -c") && !command.starts_with("npm"))
+    {
         let reply = f.tool("run", "bash", json!({"command":command}));
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-        assert!(
-            reply["next"].as_str().unwrap().contains("update-core"),
-            "{command}: {reply}"
-        );
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
-}
-
-#[cfg(unix)]
-#[test]
-fn a_link_on_path_to_the_executable_is_protected() {
-    let Some(f) = fixture("core-update-links") else {
-        return;
-    };
-    let links = testutil::temp_dir("core-update-links-path");
-    std::os::unix::fs::symlink(&f.exe, links.join("adlc-next")).unwrap();
-    let other = testutil::temp_dir("core-update-links-other");
-    testutil::write_executable(&other.join("adlc-next"), "#!/bin/sh\n", 0o755);
-    let search = std::env::join_paths([other.to_path_buf(), links.to_path_buf()]).unwrap();
-    let paths = super::protected_paths(&f.exe, None, Some(search));
-    assert_eq!(paths, vec![f.exe.clone(), links.join("adlc-next")]);
 }
 
 #[test]
@@ -573,51 +559,6 @@ fn a_child_session_cannot_ask_for_an_install() {
         "{refused}"
     );
     assert_eq!(f.installed(), "adlc-next 0.1.0");
-}
-
-#[test]
-fn writes_to_the_core_by_home_folder_and_by_other_writers_are_denied() {
-    let home = Path::new("/home/owner");
-    let exe = PathBuf::from("/home/owner/.local/bin/adlc-next");
-    let paths = vec![exe.clone()];
-    for command in [
-        "install -m 755 target/release/adlc-next ~/.local/bin/adlc-next",
-        "cp x $HOME/.local/bin/adlc-next",
-        "cp x ${HOME}/.local/bin/",
-        "curl -fsSL -o ~/.local/bin/adlc-next https://example.com/core",
-        "dd if=x of=/home/owner/.local/bin/adlc-next",
-        "tar -xzf core.tar.gz -C ~/.local/bin",
-        "gh release download v1 -O ~/.local/bin/adlc-next --clobber",
-        "rsync -a build/ ~/.local/bin/",
-        "cat x > ~/.local/bin/adlc-next",
-        "echo x >>'/home/owner/.local/bin/adlc-next'",
-        "cp /tmp/x \"$HOME\"/.local/bin/adlc-next",
-        "cp /tmp/x \"${HOME}\"/.local/bin/adlc-next",
-        "cd ~ && cp /tmp/x .local/bin/adlc-next",
-        "cd; cp /tmp/x .local/bin/",
-        "cd \"$HOME\" && mv /tmp/x .local/bin/a",
-        "cd /somewhere && cp /tmp/x ./adlc-next",
-        "cd /somewhere && sed -i s/a/b/ 'adlc-next'",
-    ] {
-        assert!(super::writes_core(command, &paths, Some(home)), "{command}");
-    }
-    for command in [
-        "~/.local/bin/adlc-next status",
-        "'/home/owner/.local/bin/adlc-next' settings set worktree.mode off",
-        "~/.local/bin/adlc-next status > status.txt",
-        "cp a b",
-        "ls ~/.local/bin",
-        // A repository folder or a run folder that only contains the name is not the core.
-        "cd /home/owner/work/adlc-next && sed -n 10,20p docs/contract.md",
-        "cd /home/owner/work/adlc-next && sed -i s/a/b/ .git/adlc-next/runs/T-x/notes.md",
-        "cd /home/owner/work/adlc-next && gh api repos/o/adlc-next/pulls/3/files",
-        "cd adlc-next; cp a b",
-    ] {
-        assert!(
-            !super::writes_core(command, &paths, Some(home)),
-            "{command}"
-        );
-    }
 }
 
 fn pending_file(f: &Fixture) -> PathBuf {
@@ -748,166 +689,6 @@ fn a_checked_swap_installs_only_the_signed_bytes() {
     std::fs::write(&new, "signed").unwrap();
     crate::update::swap_checked(&new, &target, &signed).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), b"signed");
-}
-
-#[test]
-fn a_program_run_from_the_core_folder_is_not_a_write_to_the_core() {
-    let home = Path::new("/home/owner");
-    let paths = vec![PathBuf::from("/usr/local/bin/adlc-next")];
-    for command in [
-        "cd /work/repo && adlc-next doctor --help 2>&1 | sed -n 40,120p; /usr/local/bin/node --version",
-        "/usr/local/bin/node --version; sed -n 1,5p notes.md",
-        "sed -n 1p a.txt; /usr/local/bin/python3 --version",
-        "/usr/local/bin/git --version && cp a b",
-        "cp a b || /usr/local/bin/git --version",
-        "/usr/local/bin/node --version | tee version.txt",
-        "cp a b &\n/usr/local/bin/node --version",
-        // Running the core after a `cd` is not a write to it.
-        "cd /work/repo && adlc-next doctor --help 2>&1 | sed -n 40,120p",
-        "cd /work/repo; ./adlc-next status | tee status.txt",
-    ] {
-        assert_eq!(
-            super::core_write(command, &paths, Some(home)),
-            None,
-            "{command}"
-        );
-    }
-    // The same holds below the home folder.
-    let paths = vec![PathBuf::from("/home/owner/.local/bin/adlc-next")];
-    for command in [
-        "~/.local/bin/rustc --version; sed -n 1p x",
-        "$HOME/.local/bin/rustc --version && cp a b",
-    ] {
-        assert_eq!(
-            super::core_write(command, &paths, Some(home)),
-            None,
-            "{command}"
-        );
-    }
-}
-
-#[test]
-fn every_write_form_into_the_core_folder_stays_denied() {
-    let home = Path::new("/home/owner");
-    let paths = vec![PathBuf::from("/usr/local/bin/adlc-next")];
-    for command in [
-        // Plain writes to the executable and its folder.
-        "cp x /usr/local/bin/adlc-next",
-        "mv x /usr/local/bin/adlc-next",
-        "install -m 755 x /usr/local/bin/adlc-next",
-        "install -m 755 target/release/adlc-next /usr/local/bin/",
-        "ln -sf /tmp/x /usr/local/bin/adlc-next",
-        "ln -s adlc-next /usr/local/bin/node2",
-        "cp ./adlc-next /usr/local/bin/",
-        "cp x /usr/local/bin/node",
-        "cp x /usr/local/bin/./adlc-next",
-        "cp x /usr/local/bin/*",
-        "tee /usr/local/bin/adlc-next < x",
-        "echo x > /usr/local/bin/adlc-next",
-        "echo x >> /usr/local/bin/adlc-next",
-        "cargo install --path . --root /usr/local --force && cp ~/.cargo/bin/adlc-next /usr/local/bin/",
-        "tar -xzf core.tar.gz -C /usr/local/bin",
-        // Through wrappers.
-        "sudo cp x /usr/local/bin/adlc-next",
-        "sudo install x /usr/local/bin/",
-        "sudo tee /usr/local/bin/adlc-next < x",
-        "sudo sh -c 'cat x > /usr/local/bin/adlc-next'",
-        "env -i cp x /usr/local/bin/adlc-next",
-        "env PATH=/usr/bin mv x /usr/local/bin/adlc-next",
-        "sh -c 'cp x /usr/local/bin/adlc-next'",
-        "bash -c \"mv x /usr/local/bin/adlc-next\"",
-        "doas ln -sf x /usr/local/bin/adlc-next",
-        "nohup cp x /usr/local/bin/adlc-next &",
-        "timeout 60 install x /usr/local/bin/adlc-next",
-        // A program run from the folder does not hide a write in the same line.
-        "/usr/local/bin/node --version; cp x /usr/local/bin/adlc-next",
-        "/usr/local/bin/node --version && cp ./adlc-next /usr/local/bin/",
-        "/usr/local/bin/node --version | tee /usr/local/bin/adlc-next",
-        "/usr/local/bin/node --version > /usr/local/bin/adlc-next",
-        "/usr/local/bin/cp x /usr/local/bin/adlc-next",
-        "/usr/local/bin/install x /usr/local/bin/",
-        "/usr/local/bin/node --version; cd /usr/local/bin && cp /tmp/x .",
-        // After a `cd`, a write that names the core keeps counting next to a run of the core.
-        "cd /usr/local/bin && cp /tmp/x adlc-next",
-        "cd /tmp; adlc-next status; cp y adlc-next",
-        "cd /tmp && ./adlc-next --version; mv y ./adlc-next",
-        r"cd /tmp && cp y \;adlc-next",
-        "cd /tmp && cp y 'a;'adlc-next",
-        // A program word that is the core, or may be, keeps counting.
-        "/usr/local/bin/adlc-next --version; cp a b",
-        "/usr/local/bin/ADLC-NEXT --version; cp a b",
-        "/usr/local/bin/adlc-next.old --version; cp a b",
-        "/usr/local/bin/../bin/node --version; cp a b",
-        "/usr/local/bin/n* --version; cp a b",
-        "cp a b; \"/usr/local/bin/node\" --version",
-        "FOO=1 /usr/local/bin/node --version; cp a b",
-        "sudo /usr/local/bin/node --version; cp a b",
-        // An operator inside an argument does not start a command.
-        r"cp a x\; /usr/local/bin/node",
-        "cp a \"x;\" /usr/local/bin/node",
-        "cp a $x; /usr/local/bin/node",
-    ] {
-        assert!(super::writes_core(command, &paths, Some(home)), "{command}");
-    }
-}
-
-#[test]
-fn the_guard_allows_another_program_from_the_core_folder_and_names_what_it_refuses() {
-    let Some(f) = fixture("core-update-folder-program") else {
-        return;
-    };
-    let folder = f.exe.parent().unwrap().display().to_string();
-    let allowed = format!(
-        "cd /tmp && adlc-next doctor --help 2>&1 | sed -n 40,120p; {folder}/node --version"
-    );
-    let reply = f.tool("owner", "bash", json!({"command": allowed}));
-    assert_eq!(reply["decision"], "allow", "{allowed}: {reply}");
-    // The refusals below hold for a session that a run governs (#1588).
-    f.start_run("run");
-    for (command, part) in [
-        (
-            format!("{folder}/node --version; cp x {}", f.exe.display()),
-            format!(
-                "It names `{}` with the writing program `cp`.",
-                f.exe.display()
-            ),
-        ),
-        (
-            format!("sudo cp ./adlc-next {folder}/"),
-            format!("It names `{folder}/` with the writing program `cp`."),
-        ),
-    ] {
-        let reply = f.tool("run", "bash", json!({"command": command}));
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-        assert_eq!(
-            reply["reason"],
-            format!("Updating adlc-next is reserved for the owner. {part}"),
-            "{command}: {reply}"
-        );
-    }
-    // The update verb and package installs keep their denial through wrappers.
-    for command in [
-        "adlc-next update",
-        "env adlc-next update v1.2.3",
-        "sudo adlc-next update",
-        "sh -c 'adlc-next update main'",
-        "sudo sh -c 'adlc-next update'",
-        "env -i sh -c 'adlc-next update'",
-        "cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core",
-        "sudo cargo install adlc-core",
-        "env CARGO_HOME=/tmp cargo install --path crates/adlc-core --force",
-        "sh -c 'cargo install adlc-core'",
-    ] {
-        let reply = f.tool("run", "bash", json!({"command": command}));
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-        assert!(
-            reply["reason"]
-                .as_str()
-                .unwrap()
-                .starts_with("Updating adlc-next is reserved for the owner."),
-            "{command}: {reply}"
-        );
-    }
 }
 
 #[test]

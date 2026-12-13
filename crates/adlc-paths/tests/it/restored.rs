@@ -222,9 +222,9 @@ fn restores_and_checkouts_get_the_right_decision() {
             "unreadable git long options use the broad text scan",
             all,
             none,
-            &[format!("git restore {option} ../outside")],
+            &[format!("git restore {option} ../other/.git/config")],
             Want::Deny {
-                reason: &["Cannot find"],
+                reason: &["Cannot find", "`.git` folder"],
                 next: &["Run the commands separately, or without bash -c."],
             },
         );

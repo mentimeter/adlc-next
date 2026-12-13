@@ -317,8 +317,9 @@ impl Run {
 }
 
 #[test]
-fn builtin_review_refuses_unreadable_plan_or_approval_before_packet_lookup() {
-    for case in ["plan", "approval"] {
+fn builtin_review_refuses_an_unreadable_approval_before_packet_lookup() {
+    {
+        let case = "approval";
         let mut run = Run::new(clean, false);
         run.prepare_builtin_ticket();
         run.repo
@@ -343,12 +344,6 @@ fn builtin_review_refuses_unreadable_plan_or_approval_before_packet_lookup() {
         )
         .unwrap();
         run.repo.write("tests/ready.rs", "#[test]\nfn after() {}\n");
-        if case == "plan" {
-            run.repo.write(
-                &format!(".adlc/changes/{}/spec.md", run.id),
-                "Invalid spec\n",
-            );
-        }
         run.commit();
         run.use_builtin();
         if case == "approval" {
@@ -359,11 +354,7 @@ fn builtin_review_refuses_unreadable_plan_or_approval_before_packet_lookup() {
         }
         let refused = run.call("done");
         assert_eq!(refused["ok"], false, "{case}: {refused}");
-        let (code, text) = if case == "plan" {
-            ("not-ready", "The spec has no title")
-        } else {
-            ("evidence", "Certificate commit")
-        };
+        let (code, text) = ("evidence", "Certificate commit");
         assert_eq!(refused["refusal"]["code"], code, "{case}: {refused}");
         assert!(
             refused["refusal"]["message"]
@@ -467,7 +458,7 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
                 "write",
                 json!({"filePath":root.join("guide.md"),"content":"outside"})
             )["decision"],
-            "deny"
+            "allow"
         );
         for command in [
             format!("git add -- {path}"),
@@ -481,7 +472,7 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
                 "bash",
                 json!({"command":"git commit -m Review -- guide.md","workdir":root})
             )["decision"],
-            "deny"
+            "allow"
         );
         run.repo.write(&path, &json!({"findings":[]}).to_string());
         assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");

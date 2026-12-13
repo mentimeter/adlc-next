@@ -164,11 +164,17 @@ fn link_and_transfer_commands_get_the_right_decision() {
         r,
         Broad,
         texts(&[
-            "ln -s .. up",
             "ln -s .. up && echo hi > up/outside/secret",
             "ln -s . here && echo hi > here/../outside/secret",
         ]),
         DENY,
+    ));
+    all.extend(rows(
+        "a link to a folder outside the worktree may be made",
+        r,
+        Broad,
+        texts(&["ln -s .. up"]),
+        Want::Allow,
     ));
     all.extend(rows(
         "moving or copying a new link's parent is denied",

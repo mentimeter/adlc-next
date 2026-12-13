@@ -16,32 +16,32 @@ fn context() -> StepContext {
 }
 
 #[test]
-fn git_directory_and_named_variable_denials_use_runner_checks() {
-    for (command, marker) in [
-        ("pytest --basetemp=.git/adlc-next", ".git"),
-        ("go test -c -o .git/hooks/pre-commit ./pkg", ".git"),
-        ("cargo build --target-dir $TMPDIR", "variable"),
-        ("cargo build --target-dir=${TMPDIR:-/x}", "variable"),
-        ("CARGO_TARGET_DIR=$TMPDIR cargo build", "variable"),
-        ("cargo build --target-dir \"$T\"", "variable"),
+fn git_directory_denials_use_runner_checks() {
+    for command in [
+        "pytest --basetemp=.git/adlc-next",
+        "go test -c -o .git/hooks/pre-commit ./pkg",
     ] {
         let Decision::Deny { reason, next } =
             decide(&context(), "bash", &json!({"command": command}))
         else {
             panic!("allowed {command}");
         };
-        assert!(reason.contains(marker), "{command}: {reason}");
-        let expected = if marker == "variable" {
-            "Write the variable's value out in the command, such as `--target-dir target/other`."
-        } else {
-            "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
-        };
-        assert_eq!(next, expected, "{command}");
+        assert!(reason.contains(".git"), "{command}: {reason}");
+        assert_eq!(
+            next,
+            "Keep the runner's paths and folder out of `.git`, such as `--target-dir target/other`.",
+            "{command}"
+        );
     }
+    // A variable may name a place outside the worktree, where the runner may write.
     for command in [
         "cargo test $1",
         "cargo test $?",
         "RUST_LOG=debug cargo test",
+        "cargo build --target-dir $TMPDIR",
+        "cargo build --target-dir=${TMPDIR:-/x}",
+        "CARGO_TARGET_DIR=$TMPDIR cargo build",
+        "cargo build --target-dir \"$T\"",
     ] {
         assert_eq!(
             decide(&context(), "bash", &json!({"command": command})),
@@ -53,7 +53,7 @@ fn git_directory_and_named_variable_denials_use_runner_checks() {
 
 #[cfg(unix)]
 #[test]
-fn runner_final_glob_denials_name_the_runner() {
+fn runner_final_globs_may_follow_a_link_out_of_the_worktree() {
     let scratch = adlc_conformance::fixture::Scratch::temp("runner-final-glob");
     std::fs::create_dir(scratch.path.join("repo")).unwrap();
     std::fs::create_dir(scratch.path.join("outside")).unwrap();
@@ -70,35 +70,26 @@ fn runner_final_glob_denials_name_the_runner() {
     for command in [
         "cargo build --target-dir o*",
         "cargo build --target-dir o?t",
+        "cargo build --target-dir t*",
     ] {
-        let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command": command}))
-        else {
-            panic!("allowed {command}");
-        };
-        assert!(reason.starts_with("`cargo` "), "{reason}");
-        assert!(reason.contains("not known to be inside"), "{reason}");
-        assert!(next.starts_with("Keep the runner's paths"), "{next}");
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
     }
-    assert_eq!(
-        decide(
-            &ctx,
-            "bash",
-            &json!({"command": "cargo build --target-dir t*"})
-        ),
-        Decision::Allow
-    );
 }
 
 #[test]
 fn runner_denials_name_the_program_and_the_next_action() {
     for (program, command) in [
-        ("cargo", "CARGO_TARGET_DIR=/outside/t cargo build"),
-        ("cargo", "cargo build --target-dir=/outside/t"),
-        ("cargo", "cargo run -- ../x"),
-        ("pnpm", "pnpm run gen -- --out ../x"),
-        ("yarn", "yarn test --out:../x"),
-        ("go", "go test -coverprofile=/outside/c ./..."),
-        ("pytest", "pytest --junitxml=/outside/r.xml"),
+        ("cargo", "CARGO_TARGET_DIR=.git/t cargo build"),
+        ("cargo", "cargo build --target-dir=.git/t"),
+        ("cargo", "cargo run -- .git/x"),
+        ("pnpm", "pnpm run gen -- --out .git/x"),
+        ("yarn", "yarn test --out:.git/x"),
+        ("go", "go test -coverprofile=.git/c ./..."),
+        ("pytest", "pytest --junitxml=../other/.git/r.xml"),
     ] {
         let decision = decide(&context(), "bash", &json!({"command": command}));
         let Decision::Deny { reason, next } = decision else {
@@ -106,49 +97,52 @@ fn runner_denials_name_the_program_and_the_next_action() {
         };
         assert!(reason.starts_with(&format!("`{program}` ")), "{reason}");
         assert!(
-            reason.contains("step `build` may write only inside the worktree"),
+            reason.contains("step `build` never writes in `.git`"),
             "{reason}"
         );
         assert_eq!(
             next,
-            "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+            "Keep the runner's paths and folder out of `.git`, such as `--target-dir target/other`."
         );
     }
 }
 
 #[test]
-fn runner_workdirs_are_checked_in_narrow_and_frozen_steps() {
+fn runner_workdirs_may_be_outside_the_worktree_but_not_in_git() {
     let mut ctx = context();
     for narrow in [false, true] {
         if narrow {
             ctx.may_write = vec!["src/**".into()];
         }
         for workdir in ["/outside", "../outside", "~/work", "$HOME"] {
-            let decision = decide(
-                &ctx,
-                "bash",
-                &json!({"command": "cargo build", "workdir": workdir}),
-            );
-            assert!(
-                matches!(decision, Decision::Deny { .. }),
-                "{workdir}: {decision:?}"
-            );
-        }
-        for command in [
-            "cd /outside && cargo build",
-            "cd /outside; cargo build",
-            "cd /outside || cargo build",
-        ] {
-            let decision = decide(&ctx, "bash", &json!({"command": command}));
-            assert!(
-                matches!(decision, Decision::Deny { .. }),
-                "{command}: {decision:?}"
+            assert_eq!(
+                decide(
+                    &ctx,
+                    "bash",
+                    &json!({"command": "cargo build", "workdir": workdir}),
+                ),
+                Decision::Allow,
+                "{workdir}"
             );
         }
+        for command in ["cd /outside && cargo build", "cd /outside; cargo build"] {
+            assert_eq!(
+                decide(&ctx, "bash", &json!({"command": command})),
+                Decision::Allow,
+                "{command}"
+            );
+        }
+        let decision = decide(
+            &ctx,
+            "bash",
+            &json!({"command": "cargo build", "workdir": ".git"}),
+        );
+        assert!(matches!(decision, Decision::Deny { .. }), "{decision:?}");
     }
 }
+
 #[test]
-fn reviewed_runner_words_keep_the_broad_path_checks() {
+fn runner_words_may_name_places_outside_the_worktree() {
     for command in [
         "cargo build --target-dir $'/x'",
         "cargo build --target-dir $'..'/x",
@@ -157,7 +151,6 @@ fn reviewed_runner_words_keep_the_broad_path_checks() {
         "cargo build --config 'build.target-dir=\"/x\"'",
         "PYTEST_ADDOPTS=\"--basetemp /x\" pytest",
         "GOFLAGS='-o /x' go test ./...",
-        "cargo build --config 'build.target-dir=.\"\"./x'",
         "CARGO_TARGET_DIR=$'/x' /usr/bin/cargo build",
     ] {
         for narrow in [false, true] {
@@ -166,10 +159,10 @@ fn reviewed_runner_words_keep_the_broad_path_checks() {
             if narrow {
                 ctx.may_write = vec!["src/**".into()];
             }
-            let decision = decide(&ctx, "bash", &json!({"command": command}));
-            assert!(
-                matches!(decision, Decision::Deny { .. }),
-                "{command}: {decision:?}"
+            assert_eq!(
+                decide(&ctx, "bash", &json!({"command": command})),
+                Decision::Allow,
+                "{command}"
             );
         }
     }
@@ -190,9 +183,13 @@ fn executable_paths_are_not_runner_write_paths() {
 }
 
 #[test]
-fn non_system_executables_stay_unknown() {
+fn non_system_executables_stay_unknown_in_a_narrow_step() {
+    let ctx = StepContext {
+        may_write: vec!["src/**".into()],
+        ..context()
+    };
     let decision = decide(
-        &context(),
+        &ctx,
         "bash",
         &json!({"command": "MODE=fast /tools/release=v1/cargo build"}),
     );
@@ -238,15 +235,11 @@ fn ordinary_runner_filters_are_not_split_on_whitespace() {
 #[test]
 fn runner_option_values_check_glued_and_escaped_paths() {
     for command in [
-        "RUSTFLAGS=-o/x cargo build",
-        "RUSTFLAGS='-v -o/x' cargo build",
-        r"PYTEST_ADDOPTS='--basetemp \/x' pytest",
-        r"PYTEST_ADDOPTS='--basetemp .\./x' pytest",
-        r#"cargo build --config 'build.target-dir="\u002fx"'"#,
-        r#"cargo build --config='build.target-dir="\u002fx"'"#,
         r"cargo build --target-dir $'\x2fx'",
         r"cargo build --target-dir $'\057x'",
         r"CARGO_TARGET_DIR=$'\x2fx' cargo build",
+        "RUSTFLAGS=-o.git/x cargo build",
+        "RUSTFLAGS='-v -o.git/x' cargo build",
     ] {
         for narrow in [false, true] {
             let mut ctx = context();
@@ -258,7 +251,7 @@ fn runner_option_values_check_glued_and_escaped_paths() {
                 panic!("allowed {command}");
             };
             assert!(
-                reason.contains("may write only inside the worktree"),
+                reason.contains("never writes in `.git`"),
                 "{command}: {reason}"
             );
         }
@@ -294,8 +287,8 @@ fn lockfile_installs_keep_the_runner_path_checks() {
         ..context()
     };
     for args in [
-        json!({"command": "npm ci --prefix ../other"}),
-        json!({"command": "npm ci", "workdir": "/outside"}),
+        json!({"command": "npm ci --prefix .git/other"}),
+        json!({"command": "npm ci", "workdir": ".git"}),
     ] {
         let Decision::Deny { reason, next } = decide(&ctx, "bash", &args) else {
             panic!("allowed {args}");
@@ -303,8 +296,16 @@ fn lockfile_installs_keep_the_runner_path_checks() {
         assert!(reason.starts_with("`npm` "), "{args}: {reason}");
         assert_eq!(
             next,
-            "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`.",
+            "Keep the runner's paths and folder out of `.git`, such as `--target-dir target/other`.",
             "{args}"
         );
     }
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command": "npm ci --prefix ../other"})
+        ),
+        Decision::Allow
+    );
 }

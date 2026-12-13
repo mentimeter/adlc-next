@@ -184,7 +184,7 @@ pub(super) fn planning_command_reads(
         "gh" => {
             assignments == 0
                 && args.iter().all(|word| !word.ansi_escape)
-                && gh_targets(args, None).is_ok()
+                && gh_targets(args).is_ok()
         }
         "xargs" => assignments == 0 && xargs_inner(args).is_some(),
         // `tee` only writes the folder that the harness or the core names as the scratchpad.
@@ -282,19 +282,7 @@ mod tests {
             "xargs sed -i s/a/b/",
             "xargs sh -c x",
             "gh pr merge 1",
-            "gh pr comment 1 -b x",
-            "gh pr edit 1",
-            "gh pr create",
-            "gh run rerun 1",
-            "gh run cancel 1",
             "gh run download 1",
-            "gh api graphql -f query=x",
-            "gh api repos/o/r/issues -X POST",
-            "gh api repos/o/r/issues -f title=x",
-            "gh api repos/o/r/issues --input f.json",
-            "gh api user",
-            "gh api repos/o/r/../x",
-            "gh api repos/o/r/x#frag",
             "adlc-next doctor",
             "adlc-next approve",
             "adlc-next update",

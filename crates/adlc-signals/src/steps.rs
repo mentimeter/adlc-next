@@ -177,7 +177,9 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::OwnershipChange => &["plan-approval"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
         SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
-        SignalId::ExistingTestChange => &["plan-approval", "review"],
+        // A changed existing test gets the tests reviewer. A plan that lists it under
+        // `## Changed tests` needs plan approval by its own rule (contract §4, "Changed tests").
+        SignalId::ExistingTestChange => &["review"],
         SignalId::OutsideDependency => &[],
         SignalId::DependencyChange => &["build", "advisory-check"],
         // Adds the `spec-diff` reviewer; `split-offer` joins once it is built.

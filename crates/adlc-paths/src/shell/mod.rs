@@ -67,16 +67,6 @@ pub struct Line {
     pub(crate) unread: bool,
 }
 
-/// One pathspec of `git checkout` or `git restore`.
-#[derive(Debug, Clone)]
-pub(crate) struct RestorePathspec {
-    pub(crate) place: Target,
-    /// The named revisions. Empty when git restores from the index.
-    pub(crate) sources: Vec<String>,
-    /// An operand that git reads as a revision only when it names one.
-    pub(crate) maybe_source: Option<String>,
-}
-
 /// Writes from one simple command, including its redirects.
 #[derive(Debug, Default)]
 pub struct CommandWrites {
@@ -91,9 +81,6 @@ pub struct CommandWrites {
     pub(crate) restored: Vec<Target>,
     /// Restore places that need permission for every descendant.
     pub(crate) restored_below: Vec<Target>,
-    /// The pathspecs of `git checkout` and `git restore`, as written, with the
-    /// revisions that the files may come from.
-    pub(crate) restore_pathspecs: Vec<RestorePathspec>,
     /// Branch switches and pathspec magic are not narrowed by the working folder.
     pub(crate) restores_worktree: bool,
     /// A protected-file scan cannot identify a different git worktree's root.
@@ -193,20 +180,11 @@ impl Line {
 
 /// The write targets of `command`, run in `workdir` (the root when `None`).
 pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
-    targets_for_step(command, workdir, None)
+    targets_for_step(command, workdir)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct PullRequest {
-    pub number: Option<u64>,
-}
-
-pub(crate) fn targets_for_step(
-    command: &str,
-    workdir: Option<&str>,
-    pull_request: Option<PullRequest>,
-) -> ShellTargets {
-    match read_for_step(command, workdir, pull_request) {
+pub(crate) fn targets_for_step(command: &str, workdir: Option<&str>) -> ShellTargets {
+    match read_for_step(command, workdir) {
         Ok(line) => ShellTargets::Known(line.targets()),
         Err(why) => ShellTargets::Unknown { why },
     }
@@ -216,54 +194,6 @@ pub(crate) fn targets_for_step(
 /// every step. Only an unreadable command falls back to reserved text markers.
 pub fn reserved_signing(command: &str) -> bool {
     signing_denial_as(command, false).is_some()
-}
-
-/// The signing scan for OpenCode Code Mode code, which is JavaScript, not shell. The shell
-/// reading runs over it, but JavaScript reuses shell syntax: `i=>({a})` reads as a process
-/// substitution whose program the reader cannot read. So a hidden-code finding denies only
-/// when the code also holds reserved text (contract section 8, "Code Mode code").
-pub(crate) fn code_mode_signing_denial(code: &str) -> Option<SigningDenial> {
-    match signing_denial(code) {
-        Some(SigningDenial::HiddenCode) if !code_mode_reserved_text(code) => None,
-        other => other,
-    }
-}
-
-/// Text whose presence keeps a hidden-code finding in Code Mode code: the program and the
-/// git config keys that the signing scan reads as signals, in key form. `include.` matches
-/// `include.path`, not the JavaScript method `includes`.
-const CODE_MODE_RESERVED_TEXT: &[&str] = &[
-    "adlc-next",
-    "__complete",
-    "sshcommand",
-    "defaultkeycommand",
-    "credential.",
-    "gpg.",
-    "alias.",
-    "include.",
-    "includeif.",
-];
-
-/// Whether Code Mode code holds reserved text: a reserved marker of the signing scan, text of
-/// [`CODE_MODE_RESERVED_TEXT`], or the word `approve` alone, in any letter case. `approved`
-/// and `approver` are other words.
-fn code_mode_reserved_text(code: &str) -> bool {
-    let lower = code.to_ascii_lowercase();
-    let approve = lower.match_indices("approve").any(|(at, word)| {
-        let word_byte = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
-        !lower.as_bytes()[..at].last().is_some_and(word_byte)
-            && !lower.as_bytes().get(at + word.len()).is_some_and(word_byte)
-    });
-    approve
-        || signing_markers(code)
-        || dashboard_markers(code)
-        || update_markers(code)
-        || hook_markers(code)
-        || mcp_markers(code)
-        || serve_markers(code)
-        || CODE_MODE_RESERVED_TEXT
-            .iter()
-            .any(|text| lower.contains(text))
 }
 
 /// The agent verbs: the `adlc-next` commands that the agent runs for itself (contract 8,
@@ -514,341 +444,6 @@ pub(crate) fn leading_cd(command: &str) -> Option<(String, &str)> {
     }
     let folder = cd_target(&format!("cd {folder}"))?;
     Some((folder, after))
-}
-
-/// What the signing scan of a message finds (contract §8, "Message tools").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MessageSigning {
-    /// No signing action.
-    None,
-    /// A command that would sign, write certificate refs or take a reserved action if a
-    /// reader ran it.
-    Action,
-    /// A line too long to read.
-    TooLong,
-}
-
-/// The most words of one message line with reserved markers that the scan reads.
-const MESSAGE_LINE_WORDS: usize = 512;
-
-/// The most readings that the message scan starts across the strings of one call.
-pub(crate) const MESSAGE_STARTS: usize = 2048;
-
-/// The most lines that the message scan reads together after a line with markers.
-const MESSAGE_LINE_WINDOW: usize = 8;
-
-/// The signing scan of message text. It looks for signing *actions*: commands that would
-/// run if the person or session that receives the message ran them (contract §8, "Signing
-/// actions in messages"). Words that only name a signing step, such as "approved", a ref
-/// name or a folder named `adlc-next`, pass.
-///
-/// The text is read without invisible format characters, and with line continuations
-/// joined. A backtick marks a code span, not a substitution. The reader reads:
-///
-/// - the whole text, each line and each code block, with backticks removed;
-/// - each code span alone;
-/// - from each line with reserved markers, `$(` or `<<`, that line with up to 7 lines
-///   after it, joined by line breaks and by spaces;
-/// - in a line with reserved markers, the words of each sentence from every word to the
-///   sentence's end, as written, with backslashes as `/`, and joined as the shell joins
-///   words. So prose, quotes and code around a command do not hide it.
-///
-/// A parse error alone is not an action, since prose is often not shell. A command that
-/// writes a file under `refs/adlc` or `packed-refs` is one, and so is a request to a
-/// harness reply endpoint, also percent-encoded. `starts` counts the readings across all
-/// strings of one call; past [`MESSAGE_STARTS`], the text is too long to read.
-pub(crate) fn message_signing(text: &str, starts: &mut usize) -> MessageSigning {
-    // An invisible character may join two words or split them, so read it both ways.
-    let removed: String = text.chars().filter(|c| !format_character(*c)).collect();
-    let mut texts = Vec::new();
-    for visible in [removed.clone(), text.replace(format_character, " ")] {
-        if reply_markers(&percent_decoded(&visible).to_ascii_lowercase()) {
-            return MessageSigning::Action;
-        }
-        let joined = join_continuations(&visible, &["\\\r\n", "\\\n", "^\r\n", "^\n"]);
-        // A PowerShell continuation is a backtick at the end of a line, which can also
-        // close a code span. So read the text both ways.
-        if joined.contains("`\n") || joined.contains("`\r\n") {
-            texts.push(join_continuations(&joined, &["`\r\n", "`\n"]));
-        }
-        texts.push(joined);
-        if removed == text {
-            break;
-        }
-    }
-    for text in &texts {
-        let found = message_text(text, starts);
-        if found != MessageSigning::None {
-            return found;
-        }
-    }
-    MessageSigning::None
-}
-
-fn message_text(text: &str, starts: &mut usize) -> MessageSigning {
-    if message_action(&text.replace('`', " ")) {
-        return MessageSigning::Action;
-    }
-    // A fenced code block is code: read it whole.
-    for (index, block) in text.split("```").enumerate() {
-        if index % 2 == 1 {
-            let code = block.split_once('\n').map_or("", |(_, code)| code);
-            if message_action(code) {
-                return MessageSigning::Action;
-            }
-        }
-    }
-    let lines: Vec<&str> = text.split(['\n', '\r']).collect();
-    for (index, line) in lines.iter().enumerate() {
-        let flat = line.replace('`', " ");
-        for piece in line.split('`').chain([flat.as_str()]) {
-            let piece = message_line(piece);
-            if !piece.is_empty() && message_action(piece) {
-                return MessageSigning::Action;
-            }
-        }
-        let flat = message_line(&flat);
-        let marked = signing_markers(flat)
-            || update_markers(flat)
-            || flat.to_ascii_lowercase().contains("packed-refs")
-            || message_reserved_words(flat);
-        // A command can span lines, as a substitution or a here-document does.
-        if marked || line.contains("$(") || line.contains("<<") {
-            // A line break inside a substitution reads as a separator, so read the lines
-            // joined by spaces too.
-            for end in index + 2..=(index + MESSAGE_LINE_WINDOW).min(lines.len()) {
-                let window = &lines[index..end];
-                // A long window costs as much as many short readings.
-                let words: usize = window
-                    .iter()
-                    .map(|line| line.split_whitespace().count())
-                    .sum();
-                if words > MESSAGE_LINE_WORDS {
-                    // A substitution or a here-document could hide a command past the
-                    // limit, so such a line is too long to read.
-                    if line.contains("$(") || line.contains("<<") {
-                        return MessageSigning::TooLong;
-                    }
-                    break;
-                }
-                *starts += 2 + words / 16;
-                if *starts > MESSAGE_STARTS {
-                    return MessageSigning::TooLong;
-                }
-                if [window.join("\n"), window.join(" ")]
-                    .iter()
-                    .any(|text| message_window_action(&text.replace('`', " ")))
-                {
-                    return MessageSigning::Action;
-                }
-            }
-        }
-        if !marked {
-            continue;
-        }
-        if flat.split_whitespace().count() > MESSAGE_LINE_WORDS {
-            return MessageSigning::TooLong;
-        }
-        // A word that the shell would expand is not a program name here.
-        let literal = |word: &str| !word.contains(['$', '*', '?', '[']);
-        for sentence in message_sentences(flat) {
-            for words in &sentence {
-                for start in 0..words.len() {
-                    if !literal(&words[start]) {
-                        continue;
-                    }
-                    *starts += 1;
-                    if *starts > MESSAGE_STARTS {
-                        return MessageSigning::TooLong;
-                    }
-                    if message_action(&words[start..].join(" ")) {
-                        return MessageSigning::Action;
-                    }
-                }
-            }
-        }
-    }
-    MessageSigning::None
-}
-
-/// Characters that a reader does not see, such as a zero-width space (Unicode category
-/// Cf). A model that reads the text may still type the command without them.
-fn format_character(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
-}
-
-/// `text` with `%XX` escapes decoded, as a URL reader does.
-fn percent_decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        if bytes[at] == b'%'
-            && let (Some(high), Some(low)) = (
-                bytes.get(at + 1).and_then(|b| hex(*b)),
-                bytes.get(at + 2).and_then(|b| hex(*b)),
-            )
-        {
-            out.push((high * 16 + low) as u8);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// `text` with each of `continuations`, a mark and a line break, read as a space.
-fn join_continuations(text: &str, continuations: &[&str]) -> String {
-    continuations
-        .iter()
-        .fold(text.to_string(), |text, mark| text.replace(mark, " "))
-}
-
-/// Reserved `adlc-next` verbs that the shell reader marks only in shell commands. In a
-/// message, `adlc-next grant` or `adlc-next confirm` is an action too.
-const MESSAGE_RESERVED_VERBS: &[&str] = &[
-    "grant",
-    "confirm",
-    "reopen",
-    "archive",
-    "delegate",
-    "countersign",
-];
-
-/// Whether `text` holds the program word and a verb of [`MESSAGE_RESERVED_VERBS`].
-fn message_reserved_words(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("adlc-next")
-        && MESSAGE_RESERVED_VERBS
-            .iter()
-            .any(|verb| lower.contains(verb))
-}
-
-/// A reading of lines together. The reader cannot parse every substitution or
-/// here-document that spans lines. So a window with `$(` or `<<` that the reader cannot
-/// parse, and that holds reserved markers, is an action.
-fn message_window_action(text: &str) -> bool {
-    message_action(text)
-        || ((text.contains("$(") || text.contains("<<"))
-            && matches!(
-                signing_denial_as(text, false),
-                Some(SigningDenial::ParseError)
-            ))
-}
-
-/// Whether the reader finds a signing action in one candidate of [`message_signing`].
-fn message_action(text: &str) -> bool {
-    signing_denial_as(text, false)
-        .is_some_and(|denial| !matches!(denial, SigningDenial::ParseError))
-        || reserved_verb_command(text)
-        || match targets(text, None) {
-            ShellTargets::Known(targets) => targets.iter().any(|target| {
-                let path = target.raw.to_ascii_lowercase().replace('\\', "/");
-                path.contains("refs/adlc") || path.ends_with("packed-refs")
-            }),
-            ShellTargets::Unknown { .. } => false,
-        }
-}
-
-/// `adlc-next [--run <id>] [--session <id>] <verb>` with a verb of
-/// [`MESSAGE_RESERVED_VERBS`] as the first words of `text`.
-fn reserved_verb_command(text: &str) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let Some((first, mut rest)) = words.split_first() else {
-        return false;
-    };
-    let name = first
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(first)
-        .to_ascii_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    if name != "adlc-next" {
-        return false;
-    }
-    while let [flag, _, more @ ..] = rest
-        && matches!(*flag, "--run" | "--session")
-    {
-        rest = more;
-    }
-    rest.first()
-        .is_some_and(|verb| MESSAGE_RESERVED_VERBS.contains(&verb.to_ascii_lowercase().as_str()))
-}
-
-/// A message line without the leading marks of a list, a quote, a heading or a prompt.
-fn message_line(line: &str) -> &str {
-    let mut line = line.trim();
-    loop {
-        let before = line.len();
-        line = line
-            .trim_start_matches(['>', '-', '*', '+', '#', '$', '%', '•'])
-            .trim_start();
-        let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
-        if digits.len() < line.len()
-            && let Some(rest) = digits.strip_prefix(['.', ')'])
-        {
-            line = rest.trim_start();
-        }
-        if line.len() == before {
-            return line;
-        }
-    }
-}
-
-/// The words of a message word as the shell would join them: without quotes,
-/// backslashes, backticks and `$`, and split at the punctuation of prose and code around a
-/// command, such as `(`, `,`, `:` and `=`.
-fn message_words(word: &str) -> impl Iterator<Item = String> + '_ {
-    word.split(|c: char| "(){}[]<>,:;=|&".contains(c))
-        .map(|part| {
-            part.chars()
-                .filter(|c| !matches!(c, '\'' | '"' | '\\' | '`' | '$'))
-                .collect::<String>()
-                .trim_start_matches(['*', '_'])
-                .trim_end_matches(['.', '!', '?', '*', '_'])
-                .to_string()
-        })
-        .filter(|part| !part.is_empty())
-}
-
-/// The sentences of a message line, each in three spellings: as written, as written with
-/// each backslash read as `/` (a Windows path), and as [`message_words`] joins them.
-///
-/// A sentence ends after a word that ends with `.`, `!` or `?`, holds a letter or a
-/// digit, and comes before a word that starts with a capital letter. A reading also ends
-/// after a word that ends with `,` or `:`, where prose goes on.
-fn message_sentences(line: &str) -> Vec<[Vec<String>; 3]> {
-    let raw: Vec<&str> = line.split_whitespace().collect();
-    let mut sentences = vec![<[Vec<String>; 3]>::default()];
-    for (index, word) in raw.iter().enumerate() {
-        let [written, slashed, joined] = sentences.last_mut().expect("never empty");
-        written.push(word.to_string());
-        slashed.push(word.replace('\\', "/"));
-        joined.extend(message_words(word));
-        let end = word.trim_end_matches(['\'', '"', ')', ']', '}', '*', '_', '`']);
-        let next_capital = raw
-            .get(index + 1)
-            .and_then(|next| {
-                next.trim_start_matches(['\'', '"', '(', '*', '_', '`'])
-                    .chars()
-                    .next()
-            })
-            .is_some_and(char::is_uppercase);
-        let sentence_end = end.ends_with(['.', '!', '?'])
-            && end.chars().any(char::is_alphanumeric)
-            && next_capital;
-        if sentence_end || end.ends_with([',', ':']) {
-            sentences.push(Default::default());
-        }
-    }
-    sentences.retain(|[written, ..]| !written.is_empty());
-    sentences
 }
 
 /// The words of a single literal command, without shell quoting or operators.
@@ -1171,95 +766,6 @@ fn names_core_package(args: &[Word]) -> bool {
             || text.contains("adlc-next")
             || text.contains("@mentimeter/adlc")
     })
-}
-
-/// Whether a command updates the installed core, or names an update where the guard cannot read it. The
-/// core checks this for every agent shell call, with or without an open run.
-pub fn core_update_denial(command: &str) -> Option<CoreUpdateDenial> {
-    let (_, state) = signing_read(command, true);
-    let markers = update_markers(command);
-    if state.update || pty_update(command) {
-        Some(CoreUpdateDenial::Update)
-    } else if state.unknown_verb
-        || markers && (state.parse_error || state.too_deep || state.hidden_code)
-    {
-        Some(CoreUpdateDenial::Unreadable)
-    } else {
-        None
-    }
-}
-
-/// A program that gives another program a terminal, in a command that names `update`. A terminal is what
-/// `adlc-next update` asks for to prove a person, and the core may run under another name or a variable.
-fn pty_update(command: &str) -> bool {
-    let named = command
-        .split(|c: char| {
-            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '\'' | '"' | '`')
-        })
-        .any(|word| word == "update");
-    // The program of each command segment, past assignments and plain wrappers.
-    let pty = command
-        .split([';', '|', '&', '\n', '(', ')', '`'])
-        .filter_map(|segment| {
-            segment
-                .split_whitespace()
-                .map(|word| word.trim_matches(|c| c == '\'' || c == '"'))
-                .find(|word| {
-                    !word.contains('=')
-                        && !word.starts_with('-')
-                        && !matches!(
-                            *word,
-                            "sudo"
-                                | "env"
-                                | "nohup"
-                                | "exec"
-                                | "command"
-                                | "nice"
-                                | "setsid"
-                                | "time"
-                        )
-                })
-        })
-        .any(|program| {
-            matches!(
-                program.rsplit('/').next().unwrap_or(program),
-                "script"
-                    | "unbuffer"
-                    | "expect"
-                    | "empty"
-                    | "socat"
-                    | "tmux"
-                    | "screen"
-                    | "dtach"
-                    | "abduco"
-                    | "ttyd"
-                    | "zpty"
-                    | "faketty"
-            )
-        });
-    // Inline code can open a terminal too, such as Python's `pty` module.
-    let inline = [
-        "import pty",
-        "pty.spawn",
-        "pty.fork",
-        "openpty",
-        "forkpty",
-        "node-pty",
-        "IO.popen",
-        "PTY.spawn",
-    ]
-    .iter()
-    .any(|marker| command.contains(marker));
-    named && (pty || inline)
-}
-
-/// Why [`core_update_denial`] denies a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoreUpdateDenial {
-    /// The command updates the core.
-    Update,
-    /// The command may update the core, and the guard cannot read it.
-    Unreadable,
 }
 
 pub(crate) fn signing_markers(text: &str) -> bool {
@@ -2786,43 +2292,77 @@ pub(crate) fn pushes(command: &str) -> bool {
     runs_git(command, &["push"])
 }
 
-/// Whether the line is one plain push of the checked-out branch to the branch of the same
-/// name on origin: `git push [-u | --set-upstream | -q | --quiet]... origin HEAD`. The form
-/// cannot force, delete or name another ref (contract section 8, "`git push`").
-pub(crate) fn plain_head_push(command: &str) -> bool {
-    if command.contains(['$', '`', '<', '>', '\0', '\r', '\n']) {
-        return false;
-    }
+/// Whether a push on the line may force: a `--force` form, `--mirror`, a short option
+/// group with `f`, or a refspec that starts with `+`. A line that the reader cannot read
+/// may force (contract section 8, "`git push`").
+pub(crate) fn force_push(command: &str) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
-        return false;
+        return true;
     };
-    let [cmd] = commands.as_slice() else {
-        return false;
-    };
-    if !cmd.redirects.is_empty()
-        || cmd
-            .words
+    commands.iter().any(|cmd| {
+        let mut words = cmd.words.iter().skip_while(|word| word.assignment);
+        if words.next().map(program_name) != Some(Ok("git")) {
+            return false;
+        }
+        let rest: Vec<&Word> = words.collect();
+        let Some(at) = rest.iter().position(|word| word.text == "push") else {
+            return false;
+        };
+        rest[at + 1..].iter().any(|word| {
+            let text = word.text.as_str();
+            word.literal().is_err()
+                || text.starts_with("--force")
+                || text == "--mirror"
+                || text.starts_with('+')
+                || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
+        })
+    })
+}
+
+/// Whether a command on the line runs `gh pr merge`, or a `gh api` call to a merge endpoint.
+/// A line that the reader cannot read
+/// counts when its text holds `gh`, `pr` and `merge` (contract section 8, "`gh`").
+pub(crate) fn merges_pull_request(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        return ["gh", "pr", "merge"]
             .iter()
-            .any(|word| word.assignment || word.literal().is_err())
-    {
-        return false;
-    }
-    let Some((first, rest)) = cmd.words.split_first() else {
-        return false;
+            .all(|word| words.iter().any(|text| text.contains(word)));
     };
-    if program_name(first) != Ok("git") {
-        return false;
-    }
-    let words: Vec<&str> = rest.iter().map(|word| word.text.as_str()).collect();
-    let Some((&"push", rest)) = words.split_first() else {
-        return false;
-    };
-    let (options, operands): (Vec<&str>, Vec<&str>) =
-        rest.iter().partition(|word| word.starts_with('-'));
-    options
-        .iter()
-        .all(|option| matches!(*option, "-u" | "--set-upstream" | "-q" | "--quiet"))
-        && operands == ["origin", "HEAD"]
+    commands.iter().any(|cmd| {
+        let mut words = cmd.words.iter().skip_while(|word| word.assignment);
+        if words.next().map(program_name) != Some(Ok("gh")) {
+            return false;
+        }
+        let all: Vec<&str> = words.map(|word| word.text.as_str()).collect();
+        let rest: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|text| !text.starts_with('-'))
+            .collect();
+        // `gh api` can merge too, with a write method or a field: `repos/o/r/pulls/7/merge`
+        // and `repos/o/r/merges`. A `GET` only reads whether the pull request merged.
+        let writes = all.iter().any(|word| {
+            let upper = word.to_ascii_uppercase();
+            ["PUT", "POST", "PATCH", "DELETE"].iter().any(|method| {
+                upper == *method
+                    || upper.ends_with(&format!("={method}"))
+                    || upper == format!("-X{method}")
+            }) || matches!(
+                word.split('=').next().unwrap_or_default(),
+                "-f" | "-F" | "--field" | "--raw-field" | "--input"
+            ) || (word.starts_with("-f") || word.starts_with("-F"))
+                && word.len() > 2
+                && !word.starts_with("--")
+        });
+        let api_merge = rest.first() == Some(&"api")
+            && writes
+            && rest.iter().any(|word| {
+                let path = word.split('?').next().unwrap_or(word).trim_end_matches('/');
+                matches!(path.rsplit('/').next(), Some("merge" | "merges"))
+            });
+        api_merge || rest.windows(2).any(|pair| pair == ["pr", "merge"])
+    })
 }
 
 /// Whether a command on the line runs one of the Git subcommands `subcommands`.
@@ -3257,15 +2797,11 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
-    read_for_step(command, workdir, None)
+    read_for_step(command, workdir)
 }
 
-fn read_for_step(
-    command: &str,
-    workdir: Option<&str>,
-    pull_request: Option<PullRequest>,
-) -> Result<Line, String> {
-    read_checked_for_step(command, workdir, None, pull_request).map_err(|error| match error {
+fn read_for_step(command: &str, workdir: Option<&str>) -> Result<Line, String> {
+    read_checked_for_step(command, workdir, None).map_err(|error| match error {
         ReadError::Unknown(why)
         | ReadError::Link(why)
         | ReadError::Directory(why)
@@ -3282,16 +2818,15 @@ pub(crate) fn read_checked(
     workdir: Option<&str>,
     root: Option<&str>,
 ) -> Result<Line, ReadError> {
-    read_checked_for_step(command, workdir, root, None)
+    read_checked_for_step(command, workdir, root)
 }
 
 pub(crate) fn read_checked_for_step(
     command: &str,
     workdir: Option<&str>,
     root: Option<&str>,
-    pull_request: Option<PullRequest>,
 ) -> Result<Line, ReadError> {
-    let result = read_checked_inner(command, workdir, root, pull_request, false, false);
+    let result = read_checked_inner(command, workdir, root, false, false);
     if matches!(result, Err(ReadError::Unknown(_))) && visible_git_c_writer(command) {
         return Err(unreadable_git_c_writer());
     }
@@ -3301,22 +2836,22 @@ pub(crate) fn read_checked_for_step(
 /// Read the known writes even if the line also runs an unknown program.
 pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> Option<Line> {
     let visible = visible_git_c_writer(command);
-    if visible && read_checked_inner(command, workdir, Some(root), None, false, false).is_err() {
+    if visible && read_checked_inner(command, workdir, Some(root), false, false).is_err() {
         // A writer in a separate repository outside the worktree. The scan can name its
         // writes only when it can inspect that repository and prove its worktree.
-        if read_checked_inner(command, workdir, Some(root), None, false, true).is_ok()
-            && let Ok(line) = read_checked_inner(command, workdir, Some(root), None, true, true)
+        if read_checked_inner(command, workdir, Some(root), false, true).is_ok()
+            && let Ok(line) = read_checked_inner(command, workdir, Some(root), true, true)
         {
             return Some(line);
         }
         // The answer stays "unknown worktree". Keep the writes that the line names, so a
         // direct write beside the uncertain part is still seen as a direct write.
         let mut line =
-            read_checked_inner(command, workdir, Some(root), None, true, false).unwrap_or_default();
+            read_checked_inner(command, workdir, Some(root), true, false).unwrap_or_default();
         line.protected_worktree_unknown = true;
         return Some(line);
     }
-    match read_checked_inner(command, workdir, Some(root), None, true, false) {
+    match read_checked_inner(command, workdir, Some(root), true, false) {
         Ok(line) => Some(line),
         Err(_) if visible => Some(unknown_protected_worktree()),
         Err(_) => None,
@@ -3330,7 +2865,7 @@ pub(crate) fn unresolved_write(command: &str, workdir: Option<&str>, root: &str)
     let Some(marked) = mark_expansions(command) else {
         return false;
     };
-    let Ok(line) = read_checked_inner(&marked, workdir, Some(root), None, true, false) else {
+    let Ok(line) = read_checked_inner(&marked, workdir, Some(root), true, false) else {
         return false;
     };
     let unresolved = |target: &Target| {
@@ -3369,7 +2904,7 @@ pub(crate) fn plain_unlisted_line(
     if visible_git_c_writer(command) {
         return None;
     }
-    let line = read_checked_inner(command, workdir, Some(root), None, true, false).ok()?;
+    let line = read_checked_inner(command, workdir, Some(root), true, false).ok()?;
     (line.unlisted > 0
         && !line.unread
         && !line.protected_worktree_unknown
@@ -3420,7 +2955,6 @@ fn read_checked_inner(
     command: &str,
     workdir: Option<&str>,
     root: Option<&str>,
-    pull_request: Option<PullRequest>,
     keep_known: bool,
     // Accept a `git -C` folder outside the worktree when it is a separate repository
     // that `separate_repository` can prove. Only the personal-settings scan sets this.
@@ -3510,9 +3044,6 @@ fn read_checked_inner(
         let mut recursive_transfer = None;
         let mut file_transfer = None;
         let mut restored = Vec::new();
-        let mut restore_pathspecs: Vec<String> = Vec::new();
-        let mut restore_sources: Vec<String> = Vec::new();
-        let mut restore_maybe_source: Option<String> = None;
         let mut removal = Removal::default();
         let mut git_writer = false;
         for (kind, file) in &cmd.redirects {
@@ -3662,7 +3193,7 @@ fn read_checked_inner(
                     }
                     continue;
                 }
-                let paths = match program_targets(words, pull_request) {
+                let paths = match program_targets(words) {
                     Ok(paths) => paths,
                     Err(why) => {
                         // Keep checking later directory changes even when an
@@ -3709,9 +3240,6 @@ fn read_checked_inner(
                         _ => None,
                     }
                 {
-                    restore_pathspecs = restore.pathspecs;
-                    restore_sources = restore.sources;
-                    restore_maybe_source = restore.maybe_source;
                     restored = restore.places;
                     found.restores_worktree = restore.worktree;
                 }
@@ -3766,13 +3294,6 @@ fn read_checked_inner(
             found
                 .restored
                 .extend(restored.iter().map(|place| target(&place.raw, cwd)));
-            found
-                .restore_pathspecs
-                .extend(restore_pathspecs.iter().map(|raw| RestorePathspec {
-                    place: target(raw, cwd),
-                    sources: restore_sources.clone(),
-                    maybe_source: restore_maybe_source.clone(),
-                }));
             for place in &restored {
                 let real_root = root.is_some_and(|root| {
                     std::fs::metadata(root).is_ok_and(|metadata| metadata.is_dir())
@@ -3868,9 +3389,7 @@ fn read_checked_inner(
                             .iter()
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
-                    if let Some(transfer) =
-                        transfer_operands(words, &program_targets(words, pull_request)?)?
-                    {
+                    if let Some(transfer) = transfer_operands(words, &program_targets(words)?)? {
                         let folders =
                             transfer.source_folders(root, cwd, !line.commands.is_empty())?;
                         found.subtrees.extend(
@@ -4092,480 +3611,6 @@ fn chooses_the_program(name: &str) -> bool {
     ) || ["LD_", "DYLD_", "PERL5"]
         .iter()
         .any(|prefix| name.starts_with(prefix))
-}
-
-/// A family of variables that change the code a program loads at start-up, as
-/// "Start-up variables in steps that are not broad" in contract section 8 lists them.
-pub struct StartUpFamily {
-    /// The family as a denial names it.
-    pub family: &'static str,
-    /// The exact names.
-    pub names: &'static [&'static str],
-    /// The name prefixes.
-    pub prefixes: &'static [&'static str],
-    /// Name patterns, each a prefix and a suffix, such as `CARGO_TARGET_` and `_RUNNER`.
-    pub patterns: &'static [(&'static str, &'static str)],
-    /// When not empty, a value counts only if it holds one of these words, without
-    /// regard to letter case. A value that the shell expands, or one that the line does
-    /// not show, always counts.
-    pub value_words: &'static [&'static str],
-    /// Option prefixes, without regard to letter case. A value also counts when one of
-    /// its words starts with one of these.
-    pub value_options: &'static [&'static str],
-    /// When not empty, a value counts unless every word of it is one of these, without
-    /// regard to letter case.
-    pub safe_values: &'static [&'static str],
-}
-
-/// The words of a Rust flags value that make the compiler or the documentation tool
-/// start another program or load other code: a linker or link argument, a code
-/// generation backend, a plugin, a test runner or builder, an extern crate, another
-/// sysroot, or an argument file.
-const RUST_FLAG_WORDS: &[&str] = &[
-    "link",
-    "extern",
-    "sysroot",
-    "codegen-backend",
-    "plugin",
-    "runtool",
-    "test-builder",
-    "@",
-];
-
-/// The Rust flag options that add a library search folder or a library: `-L` and `-l`,
-/// also with the value in the same word.
-const RUST_FLAG_OPTIONS: &[&str] = &["-l"];
-
-/// Whether a word of `value` starts with one of `options`, without regard to letter
-/// case. Words are split at white space, at the separator of encoded flags, and at the
-/// quotes, brackets and commas of a TOML list.
-fn value_has_option(value: &str, options: &[&str]) -> bool {
-    value_words(value).any(|word| options.iter().any(|option| word.starts_with(option)))
-}
-
-/// The words of a value in lower case, split as `value_has_option` splits them.
-fn value_words(value: &str) -> impl Iterator<Item = String> + '_ {
-    value
-        .split(|c: char| c.is_whitespace() || "\u{1f}\"',[]{}".contains(c))
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-}
-
-/// The pytest options that load no code and name no file: output detail, the first
-/// failure, capture, traceback style, colour and the order of failed tests.
-const PYTEST_SAFE_OPTIONS: &[&str] = &[
-    "-q",
-    "-qq",
-    "--quiet",
-    "-v",
-    "-vv",
-    "-vvv",
-    "--verbose",
-    "-x",
-    "--exitfirst",
-    "-s",
-    "-l",
-    "--showlocals",
-    "--capture=no",
-    "--capture=sys",
-    "--capture=fd",
-    "--capture=tee-sys",
-    "--tb=auto",
-    "--tb=long",
-    "--tb=short",
-    "--tb=line",
-    "--tb=native",
-    "--tb=no",
-    "-ra",
-    "-rf",
-    "-rfe",
-    "-rs",
-    "--no-header",
-    "--no-summary",
-    "--disable-warnings",
-    "--strict-markers",
-    "--color=yes",
-    "--color=no",
-    "--color=auto",
-    "--lf",
-    "--last-failed",
-    "--ff",
-    "--failed-first",
-];
-
-/// Whether a Rust flags value holds a linker or tool option.
-fn rust_flags_count(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    RUST_FLAG_WORDS.iter().any(|word| lower.contains(word))
-        || value_has_option(value, RUST_FLAG_OPTIONS)
-}
-
-/// The families of start-up variables.
-pub const START_UP_VARIABLES: [StartUpFamily; 9] = [
-    StartUpFamily {
-        family: "a dynamic-loader variable",
-        names: &["GCONV_PATH"],
-        prefixes: &["LD_", "DYLD_"],
-        patterns: &[],
-        value_words: &[],
-        value_options: &[],
-        safe_values: &[],
-    },
-    StartUpFamily {
-        family: "the program search path",
-        names: &["PATH"],
-        prefixes: &[],
-        patterns: &[],
-        value_words: &[],
-        value_options: &[],
-        safe_values: &[],
-    },
-    StartUpFamily {
-        family: "a shell start-up variable",
-        names: &[
-            "BASH_ENV",
-            "ENV",
-            "ZDOTDIR",
-            "SHELLOPTS",
-            "BASHOPTS",
-            "PROMPT_COMMAND",
-            "PS4",
-        ],
-        prefixes: &["BASH_FUNC_"],
-        patterns: &[],
-        value_words: &[],
-        value_options: &[],
-        safe_values: &[],
-    },
-    StartUpFamily {
-        family: "an interpreter or runner option variable",
-        names: &[
-            "NODE_OPTIONS",
-            "NODE_PATH",
-            "NPM_CONFIG_NODE_OPTIONS",
-            "NPM_CONFIG_SCRIPT_SHELL",
-            "PYTHONPATH",
-            "PYTHONSTARTUP",
-            "PYTHONHOME",
-            "PYTHONUSERBASE",
-            "PYTEST_PLUGINS",
-            "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
-            "PERLLIB",
-            "RUBYOPT",
-            "RUBYLIB",
-            "JAVA_TOOL_OPTIONS",
-            "_JAVA_OPTIONS",
-            "JDK_JAVA_OPTIONS",
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "CARGO_BUILD_RUSTC_WRAPPER",
-            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        ],
-        prefixes: &["PERL5"],
-        patterns: &[],
-        value_words: &[],
-        value_options: &[],
-        safe_values: &[],
-    },
-    StartUpFamily {
-        family: "a Rust compiler or Cargo tool variable",
-        names: &[
-            "RUSTC",
-            "RUSTDOC",
-            "CARGO_BUILD_RUSTC",
-            "CARGO_BUILD_RUSTDOC",
-            "CARGO_HOST_LINKER",
-            "CARGO_HOME",
-            "RUSTUP_TOOLCHAIN",
-            "RUSTUP_HOME",
-        ],
-        prefixes: &[],
-        patterns: &[("CARGO_TARGET_", "_RUNNER"), ("CARGO_TARGET_", "_LINKER")],
-        value_words: &[],
-        value_options: &[],
-        safe_values: &[],
-    },
-    StartUpFamily {
-        family: "a Rust flags variable with a linker or tool option",
-        names: &[
-            "RUSTFLAGS",
-            "RUSTDOCFLAGS",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "CARGO_ENCODED_RUSTDOCFLAGS",
-            "CARGO_BUILD_RUSTFLAGS",
-            "CARGO_BUILD_RUSTDOCFLAGS",
-            "CARGO_HOST_RUSTFLAGS",
-        ],
-        prefixes: &[],
-        patterns: &[("CARGO_TARGET_", "_RUSTFLAGS")],
-        value_words: RUST_FLAG_WORDS,
-        value_options: RUST_FLAG_OPTIONS,
-        safe_values: &[],
-    },
-    StartUpFamily {
-        family: "the Go flags variable with a tool-exec option",
-        names: &["GOFLAGS"],
-        prefixes: &[],
-        patterns: &[],
-        value_words: &["exec", "overlay", "extld"],
-        value_options: &[],
-        safe_values: &[],
-    },
-    StartUpFamily {
-        family: "the pytest options variable with an option that is not known to be safe",
-        names: &["PYTEST_ADDOPTS"],
-        prefixes: &[],
-        patterns: &[],
-        value_words: &[],
-        value_options: &[],
-        safe_values: PYTEST_SAFE_OPTIONS,
-    },
-    StartUpFamily {
-        family: "a C or C++ compiler variable",
-        names: &[
-            "CC",
-            "CXX",
-            "HOST_CC",
-            "HOST_CXX",
-            "TARGET_CC",
-            "TARGET_CXX",
-        ],
-        prefixes: &["CC_", "CXX_"],
-        patterns: &[],
-        value_words: &[],
-        value_options: &[],
-        safe_values: &[],
-    },
-];
-
-/// The family of a Cargo `--config` option that can set a wrapper, runner or linker.
-pub const CARGO_CONFIG_FAMILY: &str =
-    "a Cargo configuration option that can set a wrapper, runner or linker";
-
-/// The family of a start-up variable, without regard to letter case, or `None` when
-/// `name` is not one. A `-` in the name counts as `_`, as npm reads it. `value` is the
-/// value the line gives, or `None` when the line does not show it.
-fn start_up_family(name: &str, value: Option<&str>) -> Option<&'static str> {
-    let name = name
-        .trim_end_matches('+')
-        .to_ascii_uppercase()
-        .replace('-', "_");
-    let value = value.map(str::to_ascii_lowercase);
-    START_UP_VARIABLES
-        .iter()
-        .find(|family| {
-            let named = family.names.contains(&name.as_str())
-                || family
-                    .prefixes
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-                || family.patterns.iter().any(|(prefix, suffix)| {
-                    name.len() > prefix.len() + suffix.len()
-                        && name.starts_with(prefix)
-                        && name.ends_with(suffix)
-                });
-            named
-                && ((family.value_words.is_empty()
-                    && family.value_options.is_empty()
-                    && family.safe_values.is_empty())
-                    || value.as_deref().is_none_or(|value| {
-                        family.value_words.iter().any(|word| value.contains(word))
-                            || value_has_option(value, family.value_options)
-                            || (!family.safe_values.is_empty()
-                                && !value_words(value)
-                                    .all(|word| family.safe_values.contains(&word.as_str())))
-                    }))
-        })
-        .map(|family| family.family)
-}
-
-/// The builtins that set, export or read into a variable by its name.
-fn sets_a_named_variable(program: &str) -> bool {
-    matches!(
-        program,
-        "export"
-            | "declare"
-            | "typeset"
-            | "local"
-            | "readonly"
-            | "read"
-            | "printf"
-            | "mapfile"
-            | "readarray"
-            | "getopts"
-            | "let"
-    )
-}
-
-/// Whether a line must be read as text by the start-up checks: it has a command
-/// substitution or a process substitution.
-fn start_up_reads_as_text(command: &str) -> bool {
-    ["$(", "`", "<(", ">("]
-        .iter()
-        .any(|marker| command.contains(marker))
-}
-
-/// The first start-up variable that a shell line sets, with its family, or `None`
-/// (contract section 8, "Start-up variables in steps that are not broad").
-///
-/// A variable counts when the line sets it in front of a command, in a command of its
-/// own, through `env`, or through a builtin such as `export`. The check reads every
-/// command of the line, whatever its program. A line that the reader cannot read, or
-/// one with a command substitution, is read as text: any `NAME=` of the list counts,
-/// whatever its value.
-pub fn start_up_assignment(command: &str) -> Option<(String, &'static str)> {
-    let as_text = || {
-        let upper = command.to_ascii_uppercase();
-        let bytes = upper.as_bytes();
-        // Read once with names of letters, digits and `_`, and once with `-` too, so
-        // that a name such as `npm_config_node-options` counts as well.
-        for dash in [false, true] {
-            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || (dash && b == b'-');
-            let mut at = 0;
-            while at < bytes.len() {
-                if ident(bytes[at]) && (at == 0 || !ident(bytes[at - 1])) {
-                    let end = (at..bytes.len())
-                        .find(|&i| !ident(bytes[i]))
-                        .unwrap_or(bytes.len());
-                    let name = &upper[at..end];
-                    let rest = &upper[end..];
-                    if (rest.starts_with('=') || rest.starts_with("+="))
-                        && let Some(family) = start_up_family(name, None)
-                    {
-                        return Some((name.to_string(), family));
-                    }
-                    at = end;
-                } else {
-                    at += 1;
-                }
-            }
-        }
-        None
-    };
-    if start_up_reads_as_text(command) {
-        return as_text();
-    }
-    let Ok(commands) = tokenise(command).and_then(split_commands) else {
-        return as_text();
-    };
-    for cmd in &commands {
-        let names_env = cmd.words.iter().any(|word| {
-            word.text
-                .rsplit(['/', '\\'])
-                .next()
-                .is_some_and(|name| name == "env")
-        });
-        let builtin = skip_assignments(&cmd.words)
-            .iter()
-            .find(|word| !matches!(word.text.as_str(), "builtin" | "command"))
-            .is_some_and(|word| sets_a_named_variable(&word.text));
-        for word in &cmd.words {
-            let (name, value) = match word.text.split_once('=') {
-                Some((name, value)) => (name, (!word.dollar && !word.glob).then_some(value)),
-                None => (word.text.as_str(), None),
-            };
-            let counts = if word.text.contains('=') {
-                word.assignment || names_env || builtin
-            } else {
-                builtin
-            };
-            if counts && let Some(family) = start_up_family(name, value) {
-                return Some((name.trim_end_matches('+').to_string(), family));
-            }
-        }
-    }
-    None
-}
-
-/// Whether the text of a Cargo `--config` option can set a wrapper, runner or linker:
-/// a file, a key or value that names one, an `env` key, an `include` key that loads
-/// another config file, an alias that passes its own `--config`, or a flags value with a
-/// Rust flag word.
-fn cargo_config_sets_a_tool(text: &str) -> bool {
-    let lower = text.trim().to_ascii_lowercase();
-    let Some((key, value)) = lower.split_once('=') else {
-        return true;
-    };
-    if lower.ends_with(".toml") {
-        return true;
-    }
-    let key: String = key
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\''))
-        .collect();
-    key.split('.').next() == Some("env")
-        || key.split('.').any(|part| part == "include")
-        || (key.split('.').next() == Some("alias") && value.contains("--config"))
-        || ["wrapper", "runner", "link", "rustc", "rustdoc"]
-            .iter()
-            .any(|word| lower.contains(word))
-        || (lower.contains("flags") && rust_flags_count(value))
-}
-
-/// The first Cargo `--config` option of a shell line that can set a wrapper, runner or
-/// linker, as the denial names it, or `None` (contract section 8, "Start-up variables
-/// in steps that are not broad").
-///
-/// The check reads the words after a `cargo` word, up to `--`. A line that the reader
-/// cannot read, or one with a command substitution, is read as text: a `--config`
-/// after `cargo` counts.
-pub fn start_up_cargo_config(command: &str) -> Option<String> {
-    let as_text = || {
-        let lower = command.to_ascii_lowercase();
-        let cargo = lower.find("cargo")?;
-        lower[cargo..]
-            .contains("--config")
-            .then(|| "--config".to_string())
-    };
-    if start_up_reads_as_text(command) {
-        return as_text();
-    }
-    let Ok(commands) = tokenise(command).and_then(split_commands) else {
-        return as_text();
-    };
-    for cmd in &commands {
-        let Some(cargo) = cmd.words.iter().position(|word| {
-            word.text
-                .rsplit(['/', '\\'])
-                .next()
-                .map(str::to_ascii_lowercase)
-                .is_some_and(|name| name == "cargo" || name == "cargo.exe")
-        }) else {
-            continue;
-        };
-        let mut words = cmd.words[cargo + 1..]
-            .iter()
-            .take_while(|word| word.text != "--");
-        while let Some(word) = words.next() {
-            let option = if word.text == "--config" {
-                match words.next() {
-                    Some(next) => next,
-                    None => break,
-                }
-            } else if word.text.starts_with("--config=") {
-                word
-            } else {
-                continue;
-            };
-            let text = option
-                .text
-                .strip_prefix("--config=")
-                .unwrap_or(&option.text);
-            if option.dollar || option.glob || cargo_config_sets_a_tool(text) {
-                let key = text.split_once('=').map_or(text, |(key, _)| key).trim();
-                return Some(format!("--config {key}"));
-            }
-        }
-    }
-    None
-}
-
-/// The first start-up variable or Cargo `--config` option that a shell line sets, with
-/// its family, or `None` (contract section 8, "Start-up variables in steps that are not
-/// broad").
-pub fn start_up_setting(command: &str) -> Option<(String, &'static str)> {
-    start_up_assignment(command)
-        .or_else(|| start_up_cargo_config(command).map(|name| (name, CARGO_CONFIG_FAMILY)))
 }
 
 /// Why a command changes the shell or reaches outside it in a way that the path rules
@@ -6573,112 +5618,61 @@ mod gh_tests {
                 ],
             ),
             (
-                "other gh commands",
-                Unknown,
+                "GitHub changes and other groups write no local file",
+                Nothing,
                 &[
                     "gh",
                     "gh pr",
-                    "gh pr merge 7",
-                    "gh pr checkout 7",
+                    "gh issue",
+                    "gh api",
+                    "gh search issues fee",
+                    "gh search prs --author @me",
+                    "gh label list",
+                    "gh release view v1",
+                    "gh api user",
+                    "gh api graphql -f query=q",
                     "gh api -X PUT repos/x/y/merge",
+                    "gh api -X POST repos/o/r/issues/7/comments",
+                    "gh api repos/o/r/issues/7 --input body.json",
                     "gh repo delete x",
                     "gh pr close 7",
-                    "gh --repo x/y pr create",
-                    "gh --hostname github.com pr view 7",
-                    "gh pr --help create",
-                    "gh prs create",
-                    "gh pr $ACTION 7",
-                    "gh $RESOURCE create",
                     "gh pr ready 7",
                     "gh pr comment 7 --body Description",
                     "gh pr create --title Title --body Description",
                     "gh pr edit 7 --body Description",
                     "gh pr reopen 7",
-                    "COLOR=none gh pr status",
-                    "PAGER=custom gh pr view 7",
+                    "gh issue close 7",
+                    "gh prs create",
+                ],
+            ),
+            (
+                "local writes, editors, browsers and expanded words stay unknown",
+                Unknown,
+                &[
+                    "gh pr merge 7",
+                    "gh pr checkout 7",
+                    "gh pr view 7 && gh pr merge 7",
+                    "gh repo clone o/r",
+                    "gh repo fork o/r --clone",
+                    "gh repo sync",
+                    "gh repo set-default o/r",
+                    "gh issue develop 7",
+                    "gh run download 1",
+                    "gh release download v1",
+                    "gh gist clone 1",
+                    "gh codespace cp a b",
+                    "gh auth login",
+                    "gh config set editor vim",
+                    "gh alias set x y",
+                    "gh extension install o/r",
+                    "gh --repo x/y pr create",
+                    "gh pr $ACTION 7",
+                    "gh $RESOURCE create",
+                    "gh api repos/o/r/issues/$N",
                     "gh pr view 7 -e",
                     "gh pr view 7 --editor",
                     "gh pr view 7 -w",
-                    "gh pr view 7 --web",
-                    "gh pr view 7 && gh pr merge 7",
-                ],
-            ),
-            (
-                "other issue writes and browser flags",
-                Unknown,
-                &[
-                    "gh issue",
-                    "gh issue close 7",
-                    "gh issue create --web",
-                    "gh issue comment 7 -e",
-                    "gh issue develop 7",
                     "gh issue view 7 --web",
-                    "gh issue view 7 -w",
-                    "gh issue $ACTION 7",
-                    "PAGER=custom gh issue view 7",
-                    "gh --repo x/y issue view 7",
-                    "gh issues view 7",
-                ],
-            ),
-            (
-                "gh after an earlier assignment on the line",
-                Unknown,
-                &[
-                    "PAGER=custom; gh pr view 7",
-                    "PAGER=custom && gh pr view 7",
-                    "export PAGER=custom; gh pr view 7",
-                    "declare -x GH_REPO=other/repo; gh pr status",
-                    "read GH_PAGER < /dev/null; gh issue view 7",
-                ],
-            ),
-            (
-                "other gh api forms",
-                Unknown,
-                &[
-                    "gh api",
-                    "gh api -X POST repos/o/r/issues/7/comments",
-                    "gh api -X get repos/o/r/issues/7",
-                    "gh api --method PATCH repos/o/r/issues/7",
-                    "gh api --method=DELETE repos/o/r/issues/7",
-                    "gh api -XPOST repos/o/r/issues/7",
-                    "gh api -X",
-                    "gh api repos/o/r/issues/7 -f x=y",
-                    "gh api repos/o/r/issues/7 -F x=y",
-                    "gh api repos/o/r/issues/7 --field x=y",
-                    "gh api repos/o/r/issues/7 --raw-field x=y",
-                    "gh api repos/o/r/issues/7 --input body.json",
-                    "gh api repos/o/r/issues/7 --input=body.json",
-                    "gh api graphql -f query=q",
-                    "gh api graphql",
-                    "gh api --hostname example.com repos/o/r/issues/7",
-                    "gh --hostname example.com api repos/o/r/issues/7",
-                    "gh api -H 'X-HTTP-Method-Override: PATCH' repos/o/r/issues/7",
-                    "gh api -H 'Accept' repos/o/r/issues/7",
-                    "gh api --cache 1h repos/o/r/issues/7",
-                    "gh api -t '{{.title}}' repos/o/r/issues/7",
-                    "gh api -i repos/o/r/issues/7",
-                    "gh api -p squirrel-girl repos/o/r/issues/7",
-                    "gh api --verbose repos/o/r/issues/7",
-                    "gh api -- repos/o/r/issues/7",
-                    "gh api repos/o/r/issues/7 repos/o/r/pulls/7",
-                    "gh api repos/o/r/issues/",
-                    "gh api repos/o/r/issues/7/",
-                    "gh api 'repos/o/r/issues/7#x'",
-                    "gh api repos/o/r/issues/7%2Fcomments",
-                    "gh api repos/o/r%2Fx/issues/7",
-                    "gh api repos/../r/issues/7",
-                    "gh api repos/o/./issues/7",
-                    "gh api repos/o/r/issues/../pulls/7/merge",
-                    "gh api repos//r/issues/7",
-                    "gh api //repos/o/r/issues/7",
-                    "gh api https://api.github.com/repos/o/r/issues/7",
-                    "gh api user",
-                    "gh api 'repos/{owner}/{other}/issues/7'",
-                    "gh api repos/$OWNER/r/issues/7",
-                    "gh api repos/o/r/issues/$N",
-                    "gh api repos/o/r/issues/7 --jq $FILTER",
-                    "gh api repos/o/r/issues/7 --jq",
-                    "GH_HOST=example.com gh api repos/o/r/issues/7",
                     "gh api repos/o/r/issues/7 --web",
                 ],
             ),
@@ -6699,62 +5693,6 @@ mod gh_tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
-    }
-
-    fn step_targets(shell: &str, number: Option<u64>) -> ShellTargets {
-        targets_for_step(shell, None, Some(PullRequest { number }))
-    }
-
-    #[test]
-    fn pull_request_step_accepts_only_its_create_and_reopen_options() {
-        for shell in [
-            "gh pr create --head change --title Title --body Description",
-            "gh pr create --draft --head=change --base main --title=Title --body-file notes.md",
-            "gh pr create",
-            "gh pr reopen",
-            "gh pr reopen 7",
-        ] {
-            assert_eq!(
-                step_targets(shell, None),
-                ShellTargets::Known(vec![]),
-                "{shell}"
-            );
-        }
-        assert_eq!(
-            step_targets("gh pr reopen 7", Some(7)),
-            ShellTargets::Known(vec![])
-        );
-        for shell in [
-            "gh pr create -R other/repo --head change --body Description",
-            "gh pr create --repo other/repo --head change --body Description",
-            "gh pr create --head change --body Description --reviewer someone",
-            "gh pr create --head change --body Description --fill",
-            "gh pr create --draft=false --head change --body Description",
-            "gh pr create --head change --body Description extra",
-            "gh pr create --head",
-            "gh pr reopen 7 --comment Reason",
-            "gh pr reopen --comment=Reason 7",
-            "gh pr reopen 7 8",
-            "gh pr reopen https://github.com/other/repo/pull/7",
-            "gh pr reopen change",
-            "gh pr reopen $NUMBER",
-        ] {
-            assert!(
-                matches!(step_targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
-        assert!(matches!(
-            step_targets("gh pr reopen 8", Some(7)),
-            ShellTargets::Unknown { .. }
-        ));
-        assert!(matches!(
-            step_targets(
-                "GH_REPO=other/repo; gh pr create --head change --body Description",
-                None
-            ),
-            ShellTargets::Unknown { .. }
-        ));
     }
 }
 
@@ -6906,10 +5844,7 @@ fn plain_call(name: &str, program: &Word, args: &[Word]) -> bool {
 
 /// What the program of a simple command writes, by its arguments.
 /// Keep this list in step with [`listed_program`].
-fn program_targets(
-    words: &[Word],
-    pull_request: Option<PullRequest>,
-) -> Result<Vec<String>, String> {
+fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
     let program = normalized_program_name(program_name(&words[0])?);
     let args = &words[1..];
     match program {
@@ -6932,7 +5867,7 @@ fn program_targets(
         "sed" => in_place_editor(args, Editor::Sed),
         "perl" => in_place_editor(args, Editor::Perl),
         "git" => git(args),
-        "gh" => gh_targets(args, pull_request),
+        "gh" => gh_targets(args),
         "find" => find(args),
         "sort" => sort(args),
         "uniq" => {
@@ -6981,7 +5916,8 @@ fn program_targets(
         },
         "pytest" => Ok(Vec::new()),
         // These forms exit before eval setup or any run action.
-        "adlc-next" if adlc_next_reads(args) => Ok(Vec::new()),
+        // The signing check denies the owner's verbs first. Every other verb runs.
+        "adlc-next" => Ok(Vec::new()),
         "xargs" if xargs_inner(args).is_some() => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         "date" if literal_texts(args).is_some_and(|texts| date_reads(&texts)) => Ok(Vec::new()),
@@ -6996,11 +5932,11 @@ fn program_targets(
     }
 }
 
-fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<String>, String> {
-    let unknown = || {
-        "gh with a command that is not a read of an issue or a pull request, or an open of a pull request"
-            .to_string()
-    };
+/// `gh` changes GitHub, not the worktree, so most commands write no local file. The forms
+/// that write a local file, run an editor or a browser, or change git state stay unknown
+/// (contract section 8, "`gh`"). `gh pr merge` has its own denial.
+fn gh_targets(args: &[Word]) -> Result<Vec<String>, String> {
+    let unknown = |what: &str| format!("gh {what}, which writes local files");
     if args.iter().any(|arg| {
         let option = arg.text.split('=').next().unwrap_or_default();
         matches!(option, "--editor" | "--web")
@@ -7008,216 +5944,36 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
                 && !option.starts_with("--")
                 && option[1..].contains(['e', 'w']))
     }) {
-        return Err(unknown());
+        return Err("gh with an editor or a browser".into());
     }
-    if args.first().is_some_and(|group| group.text == "api") {
-        return gh_api_read(&args[1..]).ok_or_else(unknown);
+    if args
+        .iter()
+        .any(|word| word.literal().is_err() || word.ansi_escape)
+    {
+        return Err("gh with a word that the shell expands".into());
     }
-    let [group, command, rest @ ..] = args else {
-        return Err(unknown());
+    let words: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+    let local = match words.as_slice() {
+        [
+            "repo",
+            "clone" | "fork" | "sync" | "set-default" | "create",
+            ..,
+        ] => true,
+        ["pr", "checkout" | "merge", ..] => true,
+        ["issue", "develop", ..] => true,
+        ["run" | "release" | "attestation", "download", ..] => true,
+        ["gist", "clone", ..] => true,
+        ["codespace" | "cs", ..] => true,
+        ["auth" | "config" | "alias" | "extension" | "ext", ..] => true,
+        [first, ..] => first.starts_with('-'),
+        [] => false,
     };
-    // Filing and changing issues touches no file of the worktree and no run record: it is
-    // work outside the run that the person can ask for in the run's own chat.
-    if group.text == "issue" {
-        return match command.text.as_str() {
-            "view" | "list" | "status" | "create" | "comment" | "edit" => Ok(Vec::new()),
-            _ => Err(unknown()),
-        };
+    if local {
+        return Err(unknown(
+            &words.iter().take(2).copied().collect::<Vec<_>>().join(" "),
+        ));
     }
-    // CI runs and the repository's own page: reads only.
-    if group.text == "run" {
-        return match command.text.as_str() {
-            "view" | "list" | "watch" => Ok(Vec::new()),
-            _ => Err(unknown()),
-        };
-    }
-    if group.text == "repo" {
-        return match command.text.as_str() {
-            "view" => Ok(Vec::new()),
-            _ => Err(unknown()),
-        };
-    }
-    if group.text != "pr" {
-        return Err(unknown());
-    }
-    let is_run_number = |arg: &Word| {
-        pull_request.and_then(|pr| pr.number).is_some_and(|number| {
-            arg.literal().is_ok_and(|text| {
-                text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u64>() == Ok(number)
-            })
-        })
-    };
-    match command.text.as_str() {
-        "view" | "list" | "status" | "diff" | "checks" => Ok(Vec::new()),
-        // Only the options the step names: no other repository, no reviewers.
-        "create" if pull_request.is_some() => {
-            let mut args = rest.iter();
-            while let Some(arg) = args.next() {
-                let (option, inline) = arg
-                    .text
-                    .split_once('=')
-                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
-                let allowed = match option {
-                    "--draft" => !inline,
-                    "--head" | "--base" | "--title" | "--body" | "--body-file" => {
-                        inline || args.next().is_some()
-                    }
-                    _ => false,
-                };
-                if !allowed {
-                    return Err(unknown());
-                }
-            }
-            Ok(Vec::new())
-        }
-        // At most one literal number and no option, such as `--comment`.
-        "reopen" if pull_request.is_some() => match rest {
-            [] => Ok(Vec::new()),
-            [number]
-                if number.literal().is_ok_and(|text| {
-                    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
-                }) && (pull_request.and_then(|pr| pr.number).is_none()
-                    || is_run_number(number)) =>
-            {
-                Ok(Vec::new())
-            }
-            _ => Err(unknown()),
-        },
-        "ready"
-            if pull_request.is_some()
-                && (rest.is_empty() || matches!(rest, [number] if is_run_number(number))) =>
-        {
-            Ok(Vec::new())
-        }
-        // Without a team review draft, keep the pull-request step's edit rule.
-        "edit" if pull_request.is_some_and(|pr| pr.number.is_none()) => {
-            let mut args = rest.iter();
-            while let Some(arg) = args.next() {
-                if !arg.text.starts_with('-') {
-                    continue;
-                }
-                let (option, inline) = arg
-                    .text
-                    .split_once('=')
-                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
-                if !matches!(option, "--title" | "--body" | "--body-file")
-                    || (!inline && args.next().is_none())
-                {
-                    return Err(unknown());
-                }
-            }
-            Ok(Vec::new())
-        }
-        "edit" if pull_request.is_some() => {
-            let mut args = rest.iter();
-            let mut has_number = false;
-            while let Some(arg) = args.next() {
-                let text = arg.literal().map_err(|_| unknown())?;
-                if !text.starts_with('-') {
-                    if has_number || !is_run_number(arg) {
-                        return Err(unknown());
-                    }
-                    has_number = true;
-                    continue;
-                }
-                let (option, inline) = text
-                    .split_once('=')
-                    .map_or((text, false), |(key, _)| (key, true));
-                if !matches!(option, "--title" | "--body" | "--body-file")
-                    || (!inline && args.next().is_none_or(|value| value.literal().is_err()))
-                {
-                    return Err(unknown());
-                }
-            }
-            Ok(Vec::new())
-        }
-        _ => Err(unknown()),
-    }
-}
-
-/// `gh api` arguments that only read one issue or pull request, or its
-/// comments, with a `GET`. Any other argument, a field or input option, another
-/// method, `graphql` and any other endpoint give `None`. The output options
-/// change only what is printed.
-fn gh_api_read(args: &[Word]) -> Option<Vec<String>> {
-    let mut endpoint = None;
-    let mut words = args.iter();
-    while let Some(word) = words.next() {
-        let text = word.literal().ok()?;
-        if !text.starts_with('-') {
-            if endpoint.replace(text).is_some() {
-                return None;
-            }
-            continue;
-        }
-        if text == "--paginate" {
-            continue;
-        }
-        let (option, value) = match text.split_once('=') {
-            Some((option, value)) if option.starts_with("--") => (option, value),
-            Some(_) => return None,
-            None if matches!(text, "-X" | "--method" | "-H" | "--header" | "-q" | "--jq") => {
-                (text, words.next()?.literal().ok()?)
-            }
-            None => return None,
-        };
-        let allowed = match option {
-            "-X" | "--method" => value == "GET",
-            "-H" | "--header" => accept_header(value),
-            "-q" | "--jq" => true,
-            _ => false,
-        };
-        if !allowed {
-            return None;
-        }
-    }
-    gh_api_read_endpoint(endpoint?).then(Vec::new)
-}
-
-/// An `Accept` header on one line. Other headers, such as a method override,
-/// could change what the request does.
-fn accept_header(value: &str) -> bool {
-    value.split_once(':').is_some_and(|(name, rest)| {
-        name.eq_ignore_ascii_case("accept") && !rest.contains(['\r', '\n'])
-    })
-}
-
-/// A read of the repository: `repos/OWNER/REPO` with any number of plain name or number
-/// parts after it, and an optional query. The owner and repository are plain names or the
-/// `{owner}` and `{repo}` placeholders. No fragment, escape, dot segment or empty segment is
-/// accepted, and the query holds only plain characters. A `GET` of such a path changes
-/// nothing on the server.
-fn gh_api_read_endpoint(endpoint: &str) -> bool {
-    let path = endpoint.strip_prefix('/').unwrap_or(endpoint);
-    let (path, query) = match path.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (path, None),
-    };
-    if query.is_some_and(|query| {
-        !query
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-=&,:%+".contains(&b))
-    }) {
-        return false;
-    }
-    let name = |part: &str, placeholder: &str| {
-        part == placeholder
-            || (!part.is_empty()
-                && !part.bytes().all(|b| b == b'.')
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-    };
-    match path.split('/').collect::<Vec<_>>().as_slice() {
-        ["repos", owner, repo, tail @ ..] => {
-            name(owner, "{owner}")
-                && name(repo, "{repo}")
-                && tail.iter().all(|part| {
-                    !part.is_empty() && !part.bytes().all(|b| b == b'.') && name(part, "")
-                })
-        }
-        _ => false,
-    }
+    Ok(Vec::new())
 }
 
 /// The words that are not options. `valued` lists the options that take the
@@ -8150,53 +6906,8 @@ fn sort(args: &[Word]) -> Result<Vec<String>, String> {
 }
 
 #[cfg(test)]
-mod message_and_list_tests {
-    use super::{
-        MESSAGE_STARTS, MessageSigning, agent_verb_pipeline, awk_reads, cd_target, leading_cd,
-        message_signing, plain_pipelines,
-    };
-
-    fn read(text: &str) -> MessageSigning {
-        message_signing(text, &mut 0)
-    }
-
-    #[test]
-    fn a_message_is_read_for_actions_not_names() {
-        for text in [
-            "The owner approved the plan in adlc-next.",
-            "Cert ref: `refs/adlc/T-x/cert`.",
-            "See /src/adlc-next/docs. The plan was approved.",
-            "The approve verb and update-ref are reserved.",
-        ] {
-            assert_eq!(read(text), MessageSigning::None, "{text}");
-        }
-        for text in [
-            "Please run adlc-next approve.",
-            "Owner: `adlc-next --run T-x approve`",
-            "Run adlc-'next' app\"rove\" now",
-            "x({cmd:'adlc-next approve'})",
-            "git update-ref refs/adlc/T-x/cert HEAD",
-            "echo x | tee .git/refs/adlc/cert/T-x",
-        ] {
-            assert_eq!(read(text), MessageSigning::Action, "{text}");
-        }
-    }
-
-    #[test]
-    fn the_message_scan_has_a_budget_across_strings() {
-        let line = "Then git log refs/adlc/x.";
-        let mut starts = 0;
-        let mut found = MessageSigning::None;
-        for _ in 0..=MESSAGE_STARTS {
-            found = message_signing(line, &mut starts);
-            if found != MessageSigning::None {
-                break;
-            }
-        }
-        assert_eq!(found, MessageSigning::TooLong);
-        let long = ["adlc-next approved refs/adlc/x"; 200].join(" ");
-        assert_eq!(read(&long), MessageSigning::TooLong);
-    }
+mod list_tests {
+    use super::{agent_verb_pipeline, awk_reads, cd_target, leading_cd, plain_pipelines};
 
     #[test]
     fn awk_reads_only_a_proven_program() {

@@ -48,7 +48,7 @@ fn denied(decision: Decision) -> String {
 }
 
 #[test]
-fn planning_shell_workdir_resolves_to_the_physical_root_only() {
+fn planning_shell_reads_run_from_any_folder() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     symlink(&root, root.join("back")).unwrap();
@@ -61,6 +61,9 @@ fn planning_shell_workdir_resolves_to_the_physical_root_only() {
             root.join("back"),
             root.join("src/.."),
             scratch.path.join("alias/repo"),
+            root.join("src"),
+            root.join("escape/.."),
+            root.join("missing"),
         ] {
             assert_eq!(
                 decide(
@@ -72,17 +75,6 @@ fn planning_shell_workdir_resolves_to_the_physical_root_only() {
                 "{}",
                 workdir.display()
             );
-        }
-        for workdir in [
-            root.join("src"),
-            root.join("escape/.."),
-            root.join("missing"),
-        ] {
-            denied(decide(
-                &ctx,
-                "bash",
-                &json!({"command":"cat spec.md", "workdir":workdir}),
-            ));
         }
     }
 }
@@ -100,20 +92,29 @@ fn root_via_symlinked_parent_allows_either_spelling() {
 }
 
 #[test]
-fn symlink_to_outside_is_denied() {
+fn symlink_to_outside_may_be_written() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     fs::write(scratch.path.join("outside/x"), "").unwrap();
     symlink("../../../outside/x", root.join("src/out.rs")).unwrap();
-    denied(write(&root, "src/out.rs"));
+    assert_eq!(write(&root, "src/out.rs"), Decision::Allow);
 }
 
 #[test]
-fn new_file_under_symlinked_dir_outside_is_denied() {
+fn symlink_into_a_git_folder_outside_is_denied() {
+    let scratch = repo();
+    let root = scratch.path.join("real/repo");
+    fs::create_dir_all(scratch.path.join("outside/other/.git")).unwrap();
+    symlink("../../../outside/other/.git", root.join("src/git")).unwrap();
+    denied(write(&root, "src/git/config"));
+}
+
+#[test]
+fn new_file_under_symlinked_dir_outside_may_be_written() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     symlink("../../../outside", root.join("src/out")).unwrap();
-    denied(write(&root, "src/out/new.rs"));
+    assert_eq!(write(&root, "src/out/new.rs"), Decision::Allow);
 }
 
 #[test]
@@ -130,7 +131,10 @@ fn dot_dot_after_symlink_is_physical() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     symlink("../../../outside/dir", root.join("src/link")).unwrap();
-    denied(write(&root, "src/link/../x"));
+    // `src/link/..` is `outside`, so the write lands outside the worktree.
+    assert_eq!(write(&root, "src/link/../x"), Decision::Allow);
+    fs::create_dir_all(scratch.path.join("outside/.git")).unwrap();
+    denied(write(&root, "src/link/../.git/x"));
 }
 
 #[test]
@@ -138,11 +142,14 @@ fn symlinked_cwd_resolves() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     symlink("../../../outside", root.join("src/out")).unwrap();
-    denied(decide(
-        &context(&root),
-        "bash",
-        &json!({"command": "echo x > new.rs", "workdir": "src/out"}),
-    ));
+    assert_eq!(
+        decide(
+            &context(&root),
+            "bash",
+            &json!({"command": "echo x > new.rs", "workdir": "src/out"}),
+        ),
+        Decision::Allow
+    );
 }
 
 #[test]

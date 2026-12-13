@@ -103,7 +103,6 @@ fn removals_that_git_does_not_ignore_or_that_hold_tracked_or_frozen_files_stay_d
         // The root, the git folder, other places and anything that expands.
         "rm -rf .",
         "rm -r .git",
-        "rm -r ../outside",
         "rm -rf target/debug/*",
         "rm -rf $DIR",
         // A redirect, or another option, keeps the write rule.
@@ -119,17 +118,15 @@ fn removals_that_git_does_not_ignore_or_that_hold_tracked_or_frozen_files_stay_d
 }
 
 #[test]
-fn a_removal_in_a_planning_step_stays_denied() {
+fn a_removal_of_build_output_passes_in_a_planning_step() {
     let repo = repository();
     let ctx = step(&repo, "questions", &[".adlc/changes/T-x/**"], &[]);
-    assert!(matches!(
-        run(&ctx, "rm -r target/debug"),
-        Decision::Deny { .. }
-    ));
+    assert!(allowed(&ctx, "rm -r target/debug"));
+    assert!(matches!(run(&ctx, "rm -r docs"), Decision::Deny { .. }));
 }
 
 #[test]
-fn planning_reads_from_a_folder_inside_the_repository_but_not_a_nested_repository() {
+fn planning_reads_from_any_folder() {
     let repo = repository();
     let ctx = step(&repo, "questions", &[".adlc/changes/T-x/**"], &[]);
     for command in [
@@ -138,6 +135,13 @@ fn planning_reads_from_a_folder_inside_the_repository_but_not_a_nested_repositor
         "git -C crates log -1",
         "git -C crates status",
         "cd docs && cat a.md",
+        "cd crates/nested && git status",
+        "git -C crates/nested status",
+        "cd .. && ls",
+        "cd /tmp && ls",
+        "cd crates; ls",
+        "git -C ../x status",
+        "git -C /tmp status",
     ] {
         assert!(
             allowed(&ctx, command),
@@ -145,17 +149,8 @@ fn planning_reads_from_a_folder_inside_the_repository_but_not_a_nested_repositor
             run(&ctx, command)
         );
     }
-    for command in [
-        "cd crates/nested && git status",
-        "git -C crates/nested status",
-        "cd .. && ls",
-        "cd /tmp && ls",
-        "cd crates && rm a.rs",
-        "cd crates; ls",
-        "cd crates && echo x > a.rs",
-        "git -C ../x status",
-        "git -C /tmp status",
-    ] {
+    // A write keeps the step's write list, from any folder.
+    for command in ["cd crates && rm a.rs", "cd crates && echo x > a.rs"] {
         assert!(
             matches!(run(&ctx, command), Decision::Deny { .. }),
             "{command}"
@@ -165,19 +160,16 @@ fn planning_reads_from_a_folder_inside_the_repository_but_not_a_nested_repositor
 
 #[cfg(unix)]
 #[test]
-fn a_link_that_leaves_the_repository_gets_no_writes_through_cd() {
+fn a_link_that_leaves_the_repository_may_be_written_through_cd() {
     let repo = repository();
     let outside = adlc_conformance::target_scratch!("relaxed-reads-outside");
     std::os::unix::fs::symlink(&*outside, repo.join("docs/out")).unwrap();
     let ctx = step(&repo, "questions", &[".adlc/changes/T-x/**"], &[]);
-    assert!(matches!(
-        run(&ctx, "cd docs/out && echo x > a.txt"),
-        Decision::Deny { .. }
-    ));
+    assert!(allowed(&ctx, "cd docs/out && echo x > a.txt"));
 }
 
 #[test]
-fn git_c_is_not_read_from_the_folder_of_an_earlier_cd_or_an_earlier_c() {
+fn git_c_reads_from_any_folder() {
     let repo = repository();
     // A plain folder at the root with the name of the nested repository below `crates`.
     std::fs::create_dir_all(repo.join("nested")).unwrap();
@@ -188,10 +180,7 @@ fn git_c_is_not_read_from_the_folder_of_an_earlier_cd_or_an_earlier_c() {
         "git -C crates -C nested status",
         "git -C crates -C . -C nested status",
     ] {
-        assert!(
-            matches!(run(&ctx, command), Decision::Deny { .. }),
-            "{command}"
-        );
+        assert!(allowed(&ctx, command), "{command}");
     }
     for command in [
         "cd crates && git log -1",

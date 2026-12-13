@@ -55,26 +55,9 @@ fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
             "cd '{}' && cp '{root}/src/b.rs' escaped.rs",
             outside.display()
         ));
+        // A copy into the outside folder is a write outside the worktree, which passes.
         let result = tool_before_reply(&input);
-        if temp {
-            assert_eq!(result["decision"], "allow", "{result}");
-            continue;
-        }
-        assert_eq!(result["decision"], "deny", "{result}");
-        assert!(
-            result["reason"]
-                .as_str()
-                .unwrap()
-                .contains("outside the repository"),
-            "{result}"
-        );
-        assert!(
-            !result["next"]
-                .as_str()
-                .unwrap()
-                .contains("Spell the cd folder"),
-            "{result}"
-        );
+        assert_eq!(result["decision"], "allow", "{temp}: {result}");
     }
     input["request"]["args"]["command"] = json!("CDPATH=elsewhere cd relative");
     let result = tool_before_reply(&input);

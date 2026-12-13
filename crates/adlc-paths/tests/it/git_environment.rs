@@ -108,17 +108,10 @@ fn ordinary_git_and_assignment_text_keep_their_checks() {
         "export OTHER=elsewhere; echo ready",
         "GIT_WORK_TREE=elsewhere cat src/a.rs",
     ] {
-        if command.starts_with("export") {
-            // export stays an unknown command in a frozen step.
-            assert!(
-                matches!(decide(&ctx, "bash", &json!({"command": command})), Decision::Deny { next, .. } if next != "Run git without GIT_WORK_TREE or GIT_DIR.")
-            );
-        } else {
-            assert_eq!(
-                decide(&ctx, "bash", &json!({"command": command})),
-                Decision::Allow,
-                "{command}"
-            );
-        }
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
     }
 }

@@ -69,8 +69,7 @@ pub fn supported_harness(harness: &str) -> bool {
 
 /// Message-only tools, by harness (contract section 8, "Message tools"). Each sends text to
 /// a person or to another session and writes no file. A name must match exactly, in the
-/// same letter case, under its own harness. Every string of its arguments passes the
-/// signing scan. A session that the tool reaches is outside this run's session tree.
+/// same letter case, under its own harness. The guard does not read its arguments as paths.
 pub const MESSAGE_TOOLS: &[(&str, &str)] =
     &[("claude-code", "mcp__claude-code-remote__send_message")];
 
@@ -79,14 +78,6 @@ pub fn is_message_tool(harness: &str, tool: &str) -> bool {
     MESSAGE_TOOLS
         .iter()
         .any(|(name, message)| *name == harness && *message == tool)
-}
-
-/// The message-only tools of `harness`.
-pub fn message_tools(harness: &str) -> impl Iterator<Item = &'static str> + '_ {
-    MESSAGE_TOOLS
-        .iter()
-        .filter(move |(name, _)| *name == harness)
-        .map(|(_, tool)| *tool)
 }
 
 /// Read-only harness tools, by harness (contract section 8, "Harness read tools"). Each
@@ -154,9 +145,10 @@ fn websocket_source(ws: &Value) -> bool {
 /// Harness tools that can run a command, start a process or write files in a form the
 /// guard cannot read, by harness (contract section 8, "Tools that run what the guard cannot
 /// read"). A name must match exactly, in the same letter case, under its own harness. The
-/// guard reads such a call as a command it cannot read, so a step that restricts writes
-/// denies it. The Claude Code adapter maps the forms it can read first: `Monitor` with only
-/// a `command` becomes `bash`, and `Task` or `Agent` without `isolation` becomes `task`.
+/// guard reads such a call as a command it cannot read: its path-like values pass the path
+/// rules, and its command text may not name a `.git` folder. The Claude Code adapter maps the
+/// forms it can read first: `Monitor` with only a `command` becomes `bash`, and `Task` or
+/// `Agent` without `isolation` becomes `task`.
 pub const OPAQUE_TOOLS: &[(&str, &str)] = &[
     ("claude-code", "Monitor"),
     ("claude-code", "PowerShell"),
@@ -168,65 +160,11 @@ pub const OPAQUE_TOOLS: &[(&str, &str)] = &[
     ("claude-code", "REPL"),
 ];
 
-/// Harness tools that keep only the harness's own state, by harness (contract section 8,
-/// "Unlisted tools in narrow steps"). Each writes no file and runs no command. A name must
-/// match exactly, in the same letter case, under its own harness. The guard still reads their
-/// arguments as those of an unmapped tool. The list only exempts them from the denial of an
-/// unlisted tool in a narrow step.
-pub const HARNESS_STATE_TOOLS: &[(&str, &str)] = &[
-    // The task list.
-    ("claude-code", "TaskCreate"),
-    ("claude-code", "TaskGet"),
-    ("claude-code", "TaskList"),
-    ("claude-code", "TaskUpdate"),
-    ("claude-code", "TaskOutput"),
-    ("claude-code", "TaskStop"),
-    // Plan mode.
-    ("claude-code", "EnterPlanMode"),
-    ("claude-code", "ExitPlanMode"),
-    // Tool search, agents and notifications, in any argument shape.
-    ("claude-code", "ToolSearch"),
-    ("claude-code", "ListAgents"),
-    ("claude-code", "ReadNotifications"),
-    ("claude-code", "PushNotification"),
-    // MCP resources, read through the harness.
-    ("claude-code", "ListMcpResourcesTool"),
-    ("claude-code", "ReadMcpResourceTool"),
-];
-
-/// Whether `tool` is a harness-state tool of `harness`.
-pub fn is_harness_state_tool(harness: &str, tool: &str) -> bool {
-    HARNESS_STATE_TOOLS
-        .iter()
-        .any(|(name, state)| *name == harness && *state == tool)
-}
-
-/// Whether `tool` of `harness` is on none of the guard's lists: not mapped, not a message
-/// tool, not a harness read or state tool, and not an opaque tool. A narrow step denies such a
-/// tool even when its arguments name no path and no command (contract section 8, "Unlisted
-/// tools in narrow steps").
-pub fn unlisted_tool(harness: &str, tool: &str, args: &Value) -> bool {
-    !known_tool(tool)
-        && !is_message_tool(harness, tool)
-        && !has_message_ids(harness, tool)
-        && !is_harness_read_tool(harness, tool, args)
-        && !is_harness_state_tool(harness, tool)
-        && !is_opaque_tool(harness, tool)
-}
-
 /// Whether `tool` of `harness` can run or write in a form the guard cannot read.
 pub fn is_opaque_tool(harness: &str, tool: &str) -> bool {
     OPAQUE_TOOLS
         .iter()
         .any(|(name, opaque)| *name == harness && *opaque == tool)
-}
-
-/// The read-only harness tools of `harness`.
-pub fn harness_read_tools(harness: &str) -> impl Iterator<Item = &'static str> + '_ {
-    HARNESS_READ_TOOLS
-        .iter()
-        .filter(move |(name, _)| *name == harness)
-        .map(|(_, tool)| *tool)
 }
 
 /// Arguments that address a message, by harness and tool (contract section 8, "Message
@@ -518,20 +456,19 @@ const CONTENT_KEYS: &[&str] = &["content", "contents", "oldstring", "newstring"]
 
 /// Classifies one tool call of `harness`.
 pub fn classify(harness: &str, tool: &str, args: &Value) -> Access {
-    classify_for_step(harness, tool, args, None, None)
+    classify_for_step(harness, tool, args, None)
 }
 
 /// Classifies one tool call of `harness`, with relative paths read against the repository at
 /// `root`.
 pub fn classify_at(harness: &str, tool: &str, args: &Value, root: &Path) -> Access {
-    classify_for_step(harness, tool, args, None, Some(root))
+    classify_for_step(harness, tool, args, Some(root))
 }
 
 pub(crate) fn classify_for_step(
     harness: &str,
     tool: &str,
     args: &Value,
-    pull_request: Option<shell::PullRequest>,
     root: Option<&Path>,
 ) -> Access {
     if !supported_harness(harness) {
@@ -566,7 +503,7 @@ pub(crate) fn classify_for_step(
             },
             None => unreadable(&name, "patchText"),
         },
-        "bash" | "shell" => shell_access(&name, args, pull_request),
+        "bash" | "shell" => shell_access(&name, args),
         // The adapter's own entry point. Its arguments go to the core, which checks each
         // action itself; they are never a command or a write target.
         "adlc_next" => Access::Read,
@@ -609,7 +546,7 @@ fn write_access(tool: &str, args: &Value) -> Access {
     }
 }
 
-fn shell_access(tool: &str, args: &Value, pull_request: Option<shell::PullRequest>) -> Access {
+fn shell_access(tool: &str, args: &Value) -> Access {
     let Some(command) = text(args, "command") else {
         return unreadable(tool, "command");
     };
@@ -618,7 +555,7 @@ fn shell_access(tool: &str, args: &Value, pull_request: Option<shell::PullReques
         Some(Value::String(dir)) => Some(dir.as_str()),
         Some(_) => return unreadable(tool, "workdir"),
     };
-    match shell::targets_for_step(command, workdir, pull_request) {
+    match shell::targets_for_step(command, workdir) {
         shell::ShellTargets::Known(targets) => Access::Write(targets),
         shell::ShellTargets::Unknown { why } => Access::Unknown { why },
     }
@@ -753,134 +690,6 @@ fn guess(args: &Value, root: Option<&Path>) -> Result<Found, String> {
     };
     walk(args, false, None, root, 0, &mut 0, &mut found)?;
     Ok(found)
-}
-
-/// The command texts of a call that a broad step scans (contract section 8, "Broad steps:
-/// tools the guard cannot read"). Each value under a command key gives one text: its
-/// strings, at any depth, joined by spaces. Command keys count at any depth, also under a
-/// content key. A call nested more than 8 levels deep, or with more than 1,024 strings, is
-/// an error, so the step denies it.
-pub(crate) fn exec_texts(args: &Value) -> Result<Vec<String>, String> {
-    fn too_deep() -> String {
-        "arguments are nested more than 8 levels; send a shallower call".into()
-    }
-    fn too_many() -> String {
-        "arguments hold more than 1,024 string values; send a smaller call".into()
-    }
-    fn strings<'a>(
-        value: &'a Value,
-        depth: usize,
-        count: &mut usize,
-        out: &mut Vec<&'a str>,
-    ) -> Result<(), String> {
-        if depth > 8 {
-            return Err(too_deep());
-        }
-        match value {
-            Value::String(text) => {
-                *count += 1;
-                if *count > 1024 {
-                    return Err(too_many());
-                }
-                out.push(text);
-            }
-            Value::Array(values) => {
-                for value in values {
-                    strings(value, depth + 1, count, out)?;
-                }
-            }
-            Value::Object(object) => {
-                // A tool can read its command from a key, so keys count as text too.
-                for (key, value) in object {
-                    *count += 1;
-                    if *count > 1024 {
-                        return Err(too_many());
-                    }
-                    out.push(key);
-                    strings(value, depth + 1, count, out)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    fn walk(
-        value: &Value,
-        depth: usize,
-        count: &mut usize,
-        texts: &mut Vec<String>,
-    ) -> Result<(), String> {
-        if depth > 8 {
-            return Err(too_deep());
-        }
-        match value {
-            Value::Array(values) => {
-                for value in values {
-                    walk(value, depth + 1, count, texts)?;
-                }
-            }
-            Value::Object(object) => {
-                for (name, value) in object {
-                    if COMMAND_KEYS.contains(&command_key(name).as_str()) {
-                        let mut parts = Vec::new();
-                        strings(value, depth + 1, count, &mut parts)?;
-                        let text = parts.join(" ");
-                        if !text.trim().is_empty() {
-                            texts.push(text);
-                        }
-                    } else {
-                        walk(value, depth + 1, count, texts)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    let mut texts = Vec::new();
-    walk(args, 0, &mut 0, &mut texts)?;
-    Ok(texts)
-}
-
-/// Argument names that set the working folder of a command, compared after `command_key`.
-const WORKDIR_KEYS: &[&str] = &[
-    "workdir",
-    "cwd",
-    "workingdir",
-    "workingdirectory",
-    "currentdir",
-    "currentdirectory",
-    "chdir",
-    "dir",
-];
-
-/// The string values under a working-folder key of a call, at any depth. A broad step
-/// scans a tool's command from each of them. The depth and string limits of
-/// `exec_texts` apply.
-pub(crate) fn workdir_values(args: &Value) -> Vec<&str> {
-    fn walk<'a>(value: &'a Value, depth: usize, out: &mut Vec<&'a str>) {
-        if depth > 8 {
-            return;
-        }
-        match value {
-            Value::Array(values) => values.iter().for_each(|value| walk(value, depth + 1, out)),
-            Value::Object(object) => {
-                for (name, value) in object {
-                    if WORKDIR_KEYS.contains(&command_key(name).as_str())
-                        && let Some(dir) = value.as_str()
-                        && !out.contains(&dir)
-                    {
-                        out.push(dir);
-                    }
-                    walk(value, depth + 1, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut out = Vec::new();
-    walk(args, 0, &mut out);
-    out
 }
 
 /// The path that a `file:` URI names, for a tool the map does not know. The scheme is matched

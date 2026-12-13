@@ -634,7 +634,7 @@ fn git_mode_rejects_junk_signature_header_on_person_approval() {
 }
 
 #[test]
-fn plan_approval_tool_before_denies_nested_git_and_nonroot_inspection() {
+fn plan_approval_tool_before_reads_from_any_folder() {
     let (engine, repo, run, _) = setup();
     let folder = repo.join(format!(".adlc/changes/{run}"));
     std::fs::create_dir_all(folder.join("sub")).unwrap();
@@ -643,13 +643,14 @@ fn plan_approval_tool_before_denies_nested_git_and_nonroot_inspection() {
     std::fs::write(folder.join("g/HEAD"), "ref: refs/heads/main\n").unwrap();
     std::fs::write(folder.join("g/config"), "[core]\nfsmonitor = sh ../x.sh\n").unwrap();
     std::fs::write(folder.join("x.sh"), "#!/bin/sh\nprintf synthetic\n").unwrap();
-    for command in ["git status", "cat spec.md"] {
+    // Planning steps read as other steps do: from any folder, also in a nested repository.
+    for (command, decision) in [("git status", "allow"), ("cat spec.md", "allow")] {
         let reply = ask(
             &engine,
             "tool-before",
             json!({"tool":"bash", "args":{"command":command,"workdir":format!(".adlc/changes/{run}/sub")}}),
         );
-        assert_eq!(reply["decision"], "deny", "{reply}");
+        assert_eq!(reply["decision"], decision, "{command}: {reply}");
     }
     let reply = ask(
         &engine,
@@ -1495,60 +1496,21 @@ fn unrelated_rendered_pages_keep_their_results_without_a_run() {
 }
 
 #[test]
-fn rendered_page_approval_redirects_answering_forms_to_the_question_tool() {
-    let (engine, _repo, _, _) = setup_chat();
-    for (tool, args) in [
-        (
-            "openchamber_render",
+fn rendered_pages_that_ask_for_an_answer_pass_while_plan_approval_is_open() {
+    for (engine, _repo, _, _) in [setup_chat(), setup()] {
+        for args in [
             json!({"action":"render.page","parameters":{"html":"<p>Approve?</p>","title":"Approval","awaitAnswer":true}}),
-        ),
-        (
-            "openchamber_render",
             json!({"parameters":{"answerLater":true}}),
-        ),
-        (
-            "openchamber_render",
             json!({"parameters":{"share":{"recipients":["Reader"]}}}),
-        ),
-        (
-            "client__OPENCHAMBER_RENDER",
-            json!({"awaitAnswer":true,"parameters":{"awaitAnswer":false}}),
-        ),
-        ("openchamber_render", json!({"answerLater":true})),
-        ("openchamber_render", json!({"share":{"expectAnswer":true}})),
-    ] {
-        let reply = ask(&engine, "tool-before", json!({"tool":tool,"args":args}));
-        assert_eq!(reply["ok"], true, "{args}: {reply}");
-        assert_eq!(reply["decision"], "deny", "{args}: {reply}");
-        let next = reply["next"].as_str().unwrap();
-        assert!(
-            next.contains("`question` tool") && next.contains("`approvalPrompt`"),
-            "{args}: {reply}"
-        );
+        ] {
+            let reply = ask(
+                &engine,
+                "tool-before",
+                json!({"tool":"openchamber_render","args":args}),
+            );
+            assert_eq!(reply, json!({"ok":true,"decision":"allow"}), "{args}");
+        }
     }
-}
-
-#[test]
-fn rendered_page_approval_redirects_to_chat_relay_without_prompt_capability() {
-    let (engine, _repo, _, _) = setup();
-    let reply = ask(
-        &engine,
-        "tool-before",
-        json!({"tool":"openchamber_render","args":{"parameters":{"awaitAnswer":true}}}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    let next = reply["next"].as_str().unwrap();
-    for part in [
-        "adlc_next",
-        "next",
-        "approve",
-        "id of the plan they approved as question",
-        "reply",
-    ] {
-        assert!(next.contains(part), "{reply}");
-    }
-    assert!(!next.to_lowercase().contains("terminal"), "{reply}");
 }
 
 #[test]
@@ -1584,7 +1546,7 @@ fn approval_session_discovery_keeps_the_engine_guards() {
 fn approval_guard_guidance_follows_packet_before_and_after_approval() {
     let (engine, repo, _, packet) = setup_chat();
     assert!(packet["approvalPrompt"].is_object(), "{packet}");
-    support::session_discovery::check_packet_next(|tool, args| {
+    support::session_discovery::check_session_calls_pass(|tool, args| {
         ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
     });
     let answer = forwarded_chat(
@@ -1593,7 +1555,7 @@ fn approval_guard_guidance_follows_packet_before_and_after_approval() {
     );
     assert_eq!(answer["ok"], true, "{answer}");
     // Signed, with `plan-approval` still open until the next `next`.
-    support::session_discovery::check_packet_next(|tool, args| {
+    support::session_discovery::check_session_calls_pass(|tool, args| {
         ask(&engine, "tool-before", json!({"tool":tool,"args":args}))
     });
     // The signed approval closes `plan-approval` at `next` (contract §7.1, "After the
@@ -1612,7 +1574,7 @@ fn approval_guard_guidance_follows_packet_before_and_after_approval() {
 }
 
 #[test]
-fn approval_denials_keep_the_holder_for_all_governed_callers() {
+fn approval_session_calls_pass_for_all_governed_callers() {
     let (engine, repo, run, packet) = setup_chat();
     assert!(packet["approvalPrompt"].is_object(), "{packet}");
     let link = ask(
@@ -1630,7 +1592,7 @@ fn approval_denials_keep_the_holder_for_all_governed_callers() {
         ("child", Some("synthetic")),
         ("sibling", Some("root")),
     ] {
-        support::session_discovery::check_packet_next(|tool, args| {
+        support::session_discovery::check_session_calls_pass(|tool, args| {
             ask(
                 &engine,
                 "tool-before",
@@ -1666,39 +1628,6 @@ fn rendered_page_approval_allows_non_answering_pages() {
         );
         assert_eq!(reply, json!({"ok":true,"decision":"allow"}));
     }
-}
-
-#[test]
-fn rendered_page_approval_denial_ends_when_the_question_is_answered() {
-    let (engine, repo, _, packet) = setup_chat();
-    let page = json!({"tool":"openchamber_render","args":{"parameters":{"awaitAnswer":true}}});
-    let before = ask(&engine, "tool-before", page.clone());
-    assert!(
-        before["next"]
-            .as_str()
-            .unwrap()
-            .contains("`approvalPrompt`"),
-        "{before}"
-    );
-    let answer = forwarded_chat(
-        &git::discover(&repo).unwrap(),
-        &chat_request("synthetic", &packet["approvalPrompt"]["args"], "Approve"),
-    );
-    assert!(
-        answer["text"]
-            .as_str()
-            .unwrap()
-            .contains("approved the plan in the chat"),
-        "{answer}"
-    );
-    let signed = ask(&engine, "tool-before", page.clone());
-    assert_eq!(signed["decision"], "allow", "{signed}");
-    let next = ask(&engine, "done", json!({}));
-    assert_eq!(next["ok"], true, "{next}");
-    assert_ne!(next["step"], "plan-approval", "{next}");
-    let after = ask(&engine, "tool-before", page);
-    assert_eq!(after["ok"], true, "{after}");
-    assert_ne!(after["reason"], before["reason"], "{after}");
 }
 
 #[test]

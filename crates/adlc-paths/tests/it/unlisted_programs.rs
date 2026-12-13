@@ -1,14 +1,21 @@
-//! Plain calls to unlisted programs in `test-first`, `build`, `static-checks`
-//! and `mutation` get the broad-step scan instead of a flat denial.
+//! Plain calls to unlisted programs get the broad-step scan in every step, instead of a
+//! flat denial. A step whose `mayWrite` matches every path is broad: it runs any line that
+//! passes the scan.
 
 use adlc_paths::decide::{Decision, Listed, ListedWord, StepContext, decide, decide_with};
 use serde_json::json;
 
-const BUILD_STEPS: [&str; 5] = [
+const STEPS: [&str; 11] = [
+    "plan",
+    "questions",
+    "plan-approval",
     "test-first",
+    "base-proof",
     "build",
     "static-checks",
     "mutation",
+    "review",
+    "second-opinion",
     "pull-request",
 ];
 
@@ -17,8 +24,6 @@ const BROAD_NEXT: [&str; 3] = [
     "Write the path out without `$'…'` escapes.",
     "Run the commands separately, or without bash -c.",
 ];
-
-const FLAT_NEXT: &str = "Use write, edit or apply_patch, or a plain command that names its targets, such as `cmd > file`.";
 
 fn frozen(step: &str) -> StepContext {
     StepContext {
@@ -60,8 +65,8 @@ fn denial(ctx: &StepContext, command: &str) -> (String, String) {
 }
 
 #[test]
-fn plain_unlisted_programs_run_in_the_build_steps() {
-    for step in BUILD_STEPS {
+fn plain_unlisted_programs_run_in_every_step() {
+    for step in STEPS {
         for ctx in [narrow(step), frozen(step)] {
             for command in [
                 "node scripts/gen.mjs",
@@ -86,30 +91,7 @@ fn plain_unlisted_programs_run_in_the_build_steps() {
 }
 
 #[test]
-fn other_steps_keep_the_flat_denial() {
-    for step in ["plan", "base-proof", "review", "second-opinion", "custom"] {
-        for ctx in [narrow(step), frozen(step)] {
-            let (reason, next) = denial(&ctx, "make test");
-            assert!(
-                reason.starts_with("Cannot find what this shell command writes (make)"),
-                "{step}: {reason}"
-            );
-            assert_eq!(next, FLAT_NEXT, "{step}");
-        }
-    }
-    for step in ["questions", "plan-approval"] {
-        for ctx in [narrow(step), frozen(step)] {
-            let (reason, _) = denial(&ctx, "make test");
-            assert!(
-                reason.contains("allows only listed read-only shell programs"),
-                "{step}: {reason}"
-            );
-        }
-    }
-}
-
-#[test]
-fn wrappers_inline_code_and_shell_words_stay_unknown() {
+fn wrappers_inline_code_and_shell_words_stay_unknown_in_a_narrow_step() {
     for command in [
         "timeout 60 make test",
         "xargs make",
@@ -122,8 +104,9 @@ fn wrappers_inline_code_and_shell_words_stay_unknown() {
         "for f in a; do make $f; done",
         "$TOOL x",
     ] {
-        let (reason, _) = denial(&frozen_build(), command);
-        assert!(reason.contains("has frozen files"), "{command}: {reason}");
+        let (reason, _) = denial(&narrow_test_first(), command);
+        assert!(reason.contains("may write only"), "{command}: {reason}");
+        assert_eq!(run(&frozen_build(), command), Decision::Allow, "{command}");
     }
     // Code from standard input meets the signing check first, in every step.
     let (reason, _) = denial(&frozen_build(), "echo make | sh");
@@ -131,15 +114,17 @@ fn wrappers_inline_code_and_shell_words_stay_unknown() {
 }
 
 #[test]
-fn listed_programs_keep_their_rules() {
+fn listed_programs_keep_their_rules_in_a_narrow_step() {
     for command in [
         "git stash",
         "git commit -am x",
-        "gh pr merge 7",
         "cargo publish",
         "find . -delete",
     ] {
-        denial(&frozen_build(), command);
+        denial(&narrow_test_first(), command);
+    }
+    for ctx in [narrow_test_first(), frozen_build()] {
+        denial(&ctx, "gh pr merge 7");
     }
 }
 
@@ -168,49 +153,42 @@ fn the_broad_scan_applies_to_unlisted_programs() {
             "node ~/tool.js",
             "node $HOME/tool.js",
             "node /outside/tool.js",
-            "node tool.js .git/config",
         ] {
-            let (reason, next) = denial(&ctx, command);
-            assert!(
-                reason.contains("Cannot find what this shell command writes"),
-                "{command} in {}: {reason}",
-                ctx.step
-            );
-            assert!(
-                BROAD_NEXT.contains(&next.as_str()),
-                "{command} in {}: {next}",
+            assert_eq!(
+                run(&ctx, command),
+                Decision::Allow,
+                "{command} in {}",
                 ctx.step
             );
         }
-        // A link on the same line is a known write: the link check denies it
-        // before the scan runs.
-        let (reason, _) = denial(&ctx, "make && ln -s ../x y");
-        assert!(
-            reason.contains("`../x` is outside the repository")
-                || reason.contains("may write only tests/**; `y` is outside it"),
-            "{}: {reason}",
-            ctx.step
-        );
+        let (reason, next) = denial(&ctx, "node tool.js .git/config");
+        assert!(reason.contains("`.git` folder"), "{}: {reason}", ctx.step);
+        assert!(BROAD_NEXT.contains(&next.as_str()), "{}: {next}", ctx.step);
         let decision = decide(
             &ctx,
             "bash",
             &json!({"command": "make test", "workdir": "/outside"}),
         );
-        assert!(
-            matches!(decision, Decision::Deny { .. }),
-            "{}: {decision:?}",
-            ctx.step
-        );
+        assert_eq!(decision, Decision::Allow, "{}", ctx.step);
     }
+    // A link can lead into `.git`, so the broad scan names it. In a narrow step the link is
+    // a known write, and the step's write list applies to it first.
+    let (reason, _) = denial(&frozen_build(), "make && ln -s ../x y");
+    assert!(reason.contains("link command"), "{reason}");
+    let (reason, _) = denial(&narrow_test_first(), "make && ln -s ../x y");
+    assert!(
+        reason.contains("may write only tests/**; `y` is outside it"),
+        "{reason}"
+    );
 }
 
 #[test]
 fn runner_words_beside_an_unlisted_program_keep_the_runner_checks() {
-    let (reason, next) = denial(&frozen_build(), "make gen && cargo run -- ../x");
+    let (reason, next) = denial(&narrow_test_first(), "make gen && cargo run -- .git/x");
     assert!(reason.starts_with("`cargo` "), "{reason}");
     assert_eq!(
         next,
-        "Keep the runner's paths and folder inside the worktree, such as `--target-dir target/other`."
+        "Keep the runner's paths and folder out of `.git`, such as `--target-dir target/other`."
     );
 }
 
@@ -221,6 +199,7 @@ fn a_first_program_named_by_its_path_outside_the_worktree_runs() {
             "~/tools/slot.sh cargo test -p demo",
             "/opt/tools/run-checks --fast",
             "~/tools/slot.sh cargo test -p demo 2>&1 | tail -20",
+            "~/tools/slot.sh --out ../notes.txt",
         ] {
             assert_eq!(
                 run(&ctx, command),
@@ -229,22 +208,20 @@ fn a_first_program_named_by_its_path_outside_the_worktree_runs() {
                 ctx.step
             );
         }
-        for command in [
-            "/usr/bin/git stash",
-            "~/bin/env make test",
-            "$HOME/tools/slot.sh cargo test",
-            "~/tools/slot.sh --out ../notes.txt",
-            "\"$TOOLS\"/slot.sh cargo test",
-        ] {
-            denial(&ctx, command);
-        }
+    }
+    for command in [
+        "/usr/bin/git stash",
+        "~/bin/env make test",
+        "$HOME/tools/slot.sh cargo test",
+        "\"$TOOLS\"/slot.sh cargo test",
+    ] {
+        denial(&narrow_test_first(), command);
     }
     let (reason, _) = denial(&frozen_build(), "~/tools/slot.sh > tests/fee_test.rs");
     assert!(reason.contains("frozen"), "{reason}");
-    let (reason, _) = denial(&frozen("review"), "~/tools/slot.sh cargo test");
-    assert!(
-        reason.contains("Cannot find what this shell command writes"),
-        "{reason}"
+    assert_eq!(
+        run(&frozen("review"), "~/tools/slot.sh cargo test"),
+        Decision::Allow
     );
 }
 

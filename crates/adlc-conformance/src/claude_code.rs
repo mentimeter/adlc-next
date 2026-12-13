@@ -180,6 +180,18 @@ fn hook_step(
                 return Err(format!("expected a block decision, got {stdout:?}"));
             }
         }
+        // A message for the person alone, with no decision: the call passes.
+        "message" => {
+            let reply = reply()?;
+            let keys: Vec<_> = reply
+                .as_object()
+                .into_iter()
+                .flat_map(|o| o.keys())
+                .collect();
+            if keys != ["systemMessage"] || !reply["systemMessage"].is_string() {
+                return Err(format!("expected only a message, got {stdout:?}"));
+            }
+        }
         _ => {
             if !reply()?["hookSpecificOutput"]["additionalContext"].is_string() {
                 return Err(format!("expected session context, got {stdout:?}"));

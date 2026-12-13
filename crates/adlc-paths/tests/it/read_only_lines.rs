@@ -52,13 +52,13 @@ fn the_example_inspection_passes_at_plan() {
 }
 
 #[test]
-fn proven_reads_need_the_repository_root() {
+fn proven_reads_run_from_a_folder_below_the_root() {
     let repo = repository();
     let ctx = plan(&repo);
-    assert!(matches!(
+    assert_eq!(
         run(&ctx, json!({"command": EXAMPLE, "workdir": "src"})),
-        Decision::Deny { .. }
-    ));
+        Decision::Allow
+    );
 }
 
 #[test]

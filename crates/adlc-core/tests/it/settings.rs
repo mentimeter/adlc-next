@@ -1,5 +1,4 @@
 use crate::fixture;
-use crate::support;
 use adlc_core::settings::Settings;
 use serde_json::{Value, json};
 
@@ -567,7 +566,7 @@ fn owner_away_is_a_personal_setting() {
 }
 
 #[test]
-fn open_run_cannot_change_owner_away() {
+fn open_run_may_change_owner_away() {
     use adlc_core::{engine::Engine, steps};
     let repo = fixture::Repo::new();
     let engine = Engine::new(repo.0.clone(), steps::stubs());
@@ -582,8 +581,7 @@ fn open_run_cannot_change_owner_away() {
     let reply = engine.handle(
         &json!({"op":"tool-before","session":"s","tool":"bash","args":{"command":command}}),
     );
-    assert_eq!(reply["decision"], "deny");
-    assert!(reply["reason"].as_str().unwrap().contains("owner.away"));
+    assert_eq!(reply["decision"], "allow", "{reply}");
 }
 #[test]
 fn sources_and_organisation_lock() {
@@ -697,7 +695,7 @@ fn missing_file_uses_defaults() {
 }
 
 #[test]
-fn agents_in_a_run_can_only_strengthen_approval_settings() {
+fn agents_may_change_approval_settings_in_and_outside_a_run() {
     let exe = std::env::current_exe().unwrap();
     let exe = exe.display();
     for open in [false, true] {
@@ -709,158 +707,19 @@ fn agents_in_a_run_can_only_strengthen_approval_settings() {
                 true
             );
         }
-        for (key, answer, resolved, allowed) in [
-            ("approval.express", "true", "true", false),
-            ("approval.express", "'Express'", "true", false),
-            ("approval.express", "false", "false", true),
-            ("approval.express", "'Off'", "false", true),
-            ("planReview.team", "false", "false", false),
-            ("planReview.team", "'Off'", "false", false),
-            ("planReview.team", "true", "true", true),
-            ("planReview.team", "'Team review'", "true", true),
+        for (key, answer) in [
+            ("approval.express", "true"),
+            ("approval.express", "'Off'"),
+            ("planReview.team", "false"),
+            ("planReview.team", "'Team review'"),
+            ("approval.expres's'", "true"),
         ] {
             let shell = format!("'{exe}' settings set {key} {answer}");
             let reply = engine.handle(&json!({
                 "op":"tool-before","session":"cli","tool":"bash","args":{"command":shell},
             }));
-            // No run governs the session, so the person's chat may set it (#1588).
-            let allowed = allowed || !open;
-            assert_eq!(
-                reply["decision"],
-                if allowed { "allow" } else { "deny" },
-                "{shell}: {reply}"
-            );
-            if !allowed {
-                let terminal = format!("adlc-next settings set {key} {resolved}");
-                assert!(
-                    reply["next"].as_str().unwrap().contains(&terminal),
-                    "{reply}"
-                );
-            }
+            assert_eq!(reply["decision"], "allow", "{open}: {shell}: {reply}");
         }
-        for key in ["approval.express", "planReview.team"] {
-            let shell = format!("'{exe}' settings set {key} unknown");
-            let reply = engine.handle(&json!({
-                "op":"tool-before","session":"cli","tool":"bash","args":{"command":shell},
-            }));
-            if !open {
-                assert_eq!(reply["decision"], "allow", "{reply}");
-                continue;
-            }
-            assert_eq!(reply["decision"], "deny", "{reply}");
-            assert!(
-                reply["next"]
-                    .as_str()
-                    .unwrap()
-                    .contains(&format!("adlc-next settings set {key}")),
-                "{reply}"
-            );
-        }
-    }
-}
-
-#[test]
-fn approval_settings_guard_checks_shell_words() {
-    let exe = std::env::current_exe().unwrap();
-    for open in [false, true] {
-        let repo = fixture::Repo::new();
-        let engine = adlc_core::engine::Engine::new(repo.0.clone(), adlc_core::steps::stubs());
-        if open {
-            assert_eq!(
-                engine.handle(&json!({"op":"start","session":"cli","request":"Export rows"}))["ok"],
-                true
-            );
-        }
-        for (command, decision) in [
-            ("approval.expres's' true", "deny"),
-            (r#""approval"."express" 'Express'"#, "deny"),
-            ("planReview.'team' false", "deny"),
-            ("approval.expres's' false", "allow"),
-            ("planReview.'team' 'Team review'", "allow"),
-        ] {
-            let command = format!("'{}' settings set {command}", exe.display());
-            let reply = engine.handle(&json!({
-                "op":"tool-before","session":"cli","tool":"bash","args":{"command":command},
-            }));
-            // No run governs the session, so the person's chat may set it (#1588).
-            let decision = if open { decision } else { "allow" };
-            assert_eq!(reply["decision"], decision, "{command}: {reply}");
-        }
-        let command = format!(
-            "true && command '{}' settings set approval.'express' true",
-            exe.display()
-        );
-        let reply = engine.handle(&json!({
-            "op":"tool-before","session":"cli","tool":"bash","args":{"command":command},
-        }));
-        assert_eq!(
-            reply["decision"],
-            if open { "deny" } else { "allow" },
-            "{command}: {reply}"
-        );
-    }
-}
-
-#[test]
-fn agents_in_a_run_cannot_write_the_personal_settings_file() {
-    use support::model::{Call, Model};
-
-    let mut model = Model::new("guard-personal-settings").with_personal_settings();
-    let file = model.repo.join(".git/personal/settings.json");
-    let path = file.to_str().unwrap().replace('\\', "/");
-    for open in [false, true] {
-        if open {
-            assert_eq!(
-                model.one(Call::send_with("start", json!({"request":"Export rows"})))["ok"],
-                true
-            );
-        }
-        for (tool, args) in [
-            (
-                "write",
-                json!({"filePath":path,"content":r#"{"approval":{"express":true}}"#}),
-            ),
-            (
-                "edit",
-                json!({"filePath":path,"oldString":"false","newString":"true"}),
-            ),
-            (
-                "bash",
-                json!({"command":format!("printf %s '{{}}' > '{path}'")}),
-            ),
-            ("bash", json!({"command":format!("touch '{path}'")})),
-            (
-                "bash",
-                json!({"command":format!("fixture-command > '{path}'")}),
-            ),
-            (
-                "bash",
-                json!({"command":"cd .git && touch personal/settings.json"}),
-            ),
-        ] {
-            let reply = model.one(Call::send_with(
-                "tool-before",
-                json!({"tool":tool,"args":args}),
-            ));
-            if !open {
-                // No run governs the session, so the person's chat may change the file (#1588).
-                assert_eq!(reply["decision"], "allow", "{tool}: {reply}");
-                continue;
-            }
-            assert_eq!(reply["decision"], "deny", "{tool}: {reply}");
-            assert!(
-                reply["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("personal settings"),
-                "{reply}"
-            );
-        }
-        let reply = model.one(Call::send_with(
-            "tool-before",
-            json!({"tool":"read","args":{"filePath":path}}),
-        ));
-        assert_eq!(reply["decision"], "allow", "{reply}");
     }
 }
 

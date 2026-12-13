@@ -707,9 +707,9 @@ fn opencode_done_waits_for_the_turns_other_calls() {
     assert_eq!(r[0]["result"]["step"], "questions", "{r:?}");
 }
 /// A core that exits, crashes, refuses at start, prints junk, replies with an unknown or a
-/// null id, or stays silent blocks writes and names its cause.
+/// null id, or stays silent lets writes pass and names its cause in the notice.
 #[test]
-fn opencode_broken_core_blocks_writes_and_names_its_cause() {
+fn opencode_broken_core_lets_writes_pass_and_names_its_cause() {
     for mode in [
         "exit",
         "crash",
@@ -931,51 +931,49 @@ fn broken_core(mode: &str) {
             json!({"kind":"clock"}),
             json!({"tool":"read","args":{}}),
             json!({"tool":"write","args":{"filePath":"src/lib.rs"}}),
+            json!({"kind":"prompts"}),
         ],
     ) else {
         return;
     };
-    for i in [1, 4] {
-        assert_eq!(r[i]["decision"], "deny", "{mode}: {r:?}");
-        assert_recovery_message(&r[i]);
-    }
     assert_eq!(r[3]["decision"], "allow", "{mode}: {r:?}");
+    // A core that is down lets every call pass, with one notice for the session. A core that
+    // still runs but missed its limit is late, not down: the call is refused.
+    let notices = r[5].as_array().unwrap();
+    assert_eq!(notices.len(), 1, "{mode}: {r:?}");
+    let notice = notices[0]["text"].as_str().unwrap();
+    assert_recovery_message(&json!({"message": notice}));
     if mode == "silent" {
         // The missed limit keeps the core; 60 s of silence then stops it (#510).
+        assert_eq!(r[1]["decision"], "deny", "{mode}: {r:?}");
         let first = r[1]["message"].as_str().unwrap();
-        let later = r[4]["message"].as_str().unwrap();
         assert!(first.contains("still running"), "{mode}: {r:?}");
-        assert!(later.contains("stopped"), "{mode}: {r:?}");
         assert_failure_cause(first, None);
-        assert_failure_cause(later, Some(TIMEOUT));
+        assert_eq!(r[4]["decision"], "allow", "{mode}: {r:?}");
+        assert!(notice.contains("stopped"), "{mode}: {notice}");
+        assert_failure_cause(notice, Some(TIMEOUT));
     } else {
+        for i in [1, 4] {
+            assert_eq!(r[i]["decision"], "allow", "{mode}: {r:?}");
+        }
         let cause = match mode {
             "exit" | "crash" => EXITED,
             "refuse-start" => REFUSED,
             _ => BAD_REPLY,
         };
-        for i in [1, 4] {
-            assert_failure_cause(r[i]["message"].as_str().unwrap(), Some(cause));
-        }
+        assert_failure_cause(notice, Some(cause));
     }
     if mode == "crash" {
-        let message = r[1]["message"].as_str().unwrap();
-        assert!(
-            message.contains("exited with code 101"),
-            "{mode}: {message}"
-        );
+        assert!(notice.contains("exited with code 101"), "{mode}: {notice}");
     }
     if mode == "refuse-start" {
         // The core's own text reaches the reader, not only the cause (contract §7.3).
-        for i in [1, 4] {
-            let message = r[i]["message"].as_str().unwrap();
-            assert!(
-                message.starts_with(
-                    "adlc-next refused to serve: Synthetic launch refusal. Start OpenCode from a clean shell."
-                ),
-                "{mode}: {message}"
-            );
-        }
+        assert!(
+            notice.starts_with(
+                "adlc-next refused to serve: Synthetic launch refusal. Start OpenCode from a clean shell."
+            ),
+            "{mode}: {notice}"
+        );
     }
     if matches!(mode, "unknown-id" | "null-id") {
         assert!(
@@ -1023,7 +1021,7 @@ fn assert_outage_notice(notice: &Value, session: &str) {
         notice["text"]
             .as_str()
             .unwrap()
-            .contains("no adlc-next run is open")
+            .contains("the guard cannot check them")
     );
 }
 
@@ -1076,8 +1074,7 @@ fn opencode_broken_core_allows_tools_without_a_run() {
 }
 
 #[test]
-fn opencode_outage_blocks_writes_while_any_run_entry_exists() {
-    // The adapter cannot validate saved run state, so even a finished or stopped run blocks.
+fn opencode_outage_allows_writes_whatever_the_run_entry_says() {
     let repo = scratch_repo("shim-changing-run");
     write_state(&repo, r#"{"status":"finished"}"#);
     let path = run_state(&repo);
@@ -1091,8 +1088,6 @@ fn opencode_outage_blocks_writes_while_any_run_entry_exists() {
             json!({"tool":"write"}),
             json!({"kind":"write-file","path":path,"content":"invalid json"}),
             json!({"tool":"write"}),
-            json!({"kind":"write-file","path":path,"content":r#"{"status":"stopped"}"#}),
-            json!({"tool":"write"}),
             json!({"tool":"read"}),
             json!({"kind":"remove-path","path":path.parent().unwrap()}),
             json!({"tool":"write"}),
@@ -1100,17 +1095,14 @@ fn opencode_outage_blocks_writes_while_any_run_entry_exists() {
     ) else {
         return;
     };
-    for i in [0, 2, 4, 6] {
-        assert_eq!(r[i]["decision"], "deny", "{r:?}");
-        assert_install_message(&r[i]["message"]);
+    for i in [0, 2, 4, 5, 7] {
+        assert_eq!(r[i]["decision"], "allow", "{r:?}");
     }
-    assert_eq!(r[7]["decision"], "allow", "a known read: {r:?}");
-    assert_eq!(r[9]["decision"], "allow", "no run entry: {r:?}");
 }
 
 #[cfg(unix)]
 #[test]
-fn opencode_finds_an_open_run_from_a_symlinked_project_path() {
+fn opencode_outage_allows_writes_from_a_symlinked_project_path() {
     let repo = open_run_repo();
     let subdir = repo.join("nested");
     std::fs::create_dir(&subdir).unwrap();
@@ -1128,14 +1120,12 @@ fn opencode_finds_an_open_run_from_a_symlinked_project_path() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "deny", "open run behind symlink: {r:?}");
-    assert_install_message(&r[0]["message"]);
+    assert_eq!(r[0]["decision"], "allow", "open run behind symlink: {r:?}");
 }
 
 #[test]
-fn opencode_blocks_writes_when_git_directories_are_overridden() {
+fn opencode_outage_allows_writes_when_git_directories_are_overridden() {
     let repo = scratch_repo("shim-git-overrides");
-    let mut writes = Vec::new();
     for name in ["GIT_DIR", "GIT_COMMON_DIR"] {
         for value in ["other-git-directory", ""] {
             let Some(r) = drive(
@@ -1149,21 +1139,15 @@ fn opencode_blocks_writes_when_git_directories_are_overridden() {
             ) else {
                 return;
             };
-            assert_eq!(r[1]["decision"], "allow", "{name}: {r:?}");
-            writes.push((name, value, r[0].clone()));
+            for reply in &r {
+                assert_eq!(reply["decision"], "allow", "{name}: {r:?}");
+            }
         }
-    }
-    assert!(
-        writes.iter().all(|(_, _, r)| r["decision"] == "deny"),
-        "{writes:?}"
-    );
-    for (_, _, reply) in writes {
-        assert_install_message(&reply["message"]);
     }
 }
 
 #[test]
-fn opencode_denies_writes_with_an_open_run_in_the_linked_worktree_common_dir() {
+fn opencode_outage_allows_writes_in_a_linked_worktree_with_an_open_run() {
     let repo = request_lifecycle_repo("shim-common-dir");
     write_state(&repo, r#"{"status":"open"}"#);
     let checkout = repo.join("linked");
@@ -1184,21 +1168,19 @@ fn opencode_denies_writes_with_an_open_run_in_the_linked_worktree_common_dir() {
             json!({"tool":"write"}),
             json!({"tool":"list"}),
             json!({"kind":"prompts"}),
-            json!({"kind":"write-file","path":run_state(&repo),"content":r#"{"status":"stopped"}"#}),
-            json!({"tool":"write"}),
         ],
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    assert_install_message(&r[0]["message"]);
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
     assert_eq!(r[1]["decision"], "allow", "{r:?}");
-    assert_eq!(r[2], json!([]), "{r:?}");
-    assert_eq!(r[4]["decision"], "deny", "stopped in the common dir: {r:?}");
+    let notices = r[2].as_array().unwrap();
+    assert_eq!(notices.len(), 1, "{r:?}");
+    assert_install_message(&notices[0]["text"]);
 }
 
 #[test]
-fn opencode_outage_blocks_a_run_of_another_worktrees_branch() {
+fn opencode_outage_allows_writes_beside_a_run_of_another_worktrees_branch() {
     // scratch_repo starts on `master`; a linked worktree on `other` has its own HEAD.
     let repo = scratch_repo("shim-run-branch");
     let other = repo.join("other");
@@ -1214,7 +1196,6 @@ fn opencode_outage_blocks_a_run_of_another_worktrees_branch() {
             .unwrap();
         assert!(output.status.success(), "{output:?}");
     }
-    let state = run_state(&repo);
     write_state(
         &repo,
         r#"{"status":"open","branch":"master","session":"other-session","sessions":[]}"#,
@@ -1223,20 +1204,11 @@ fn opencode_outage_blocks_a_run_of_another_worktrees_branch() {
         "run-branch",
         &repo.join("missing"),
         &other,
-        &[
-            json!({"tool":"write"}),
-            json!({"kind":"write-file","path":state,"content":r#"{"status":"open","branch":"other"}"#}),
-            json!({"tool":"write"}),
-            json!({"kind":"write-file","path":state,"content":r#"{"status":"open","branch":7}"#}),
-            json!({"tool":"write"}),
-        ],
+        &[json!({"tool":"write"})],
     ) else {
         return;
     };
-    for i in [0, 2, 4] {
-        assert_eq!(r[i]["decision"], "deny", "{r:?}");
-        assert_install_message(&r[i]["message"]);
-    }
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
 }
 
 #[test]
@@ -1296,9 +1268,7 @@ fn opencode_eval_mode_outage_denies_reads_and_calls_without_a_run() {
 }
 
 #[test]
-fn opencode_outage_fails_closed_at_an_empty_git_folder() {
-    // A `.git` folder without HEAD is not a repository, so the plugin cannot prove that no run
-    // entry exists.
+fn opencode_outage_allows_writes_at_an_empty_git_folder() {
     let repo = scratch_repo("shim-empty-git");
     let nested = repo.join("nested");
     std::fs::create_dir_all(nested.join(".git")).unwrap();
@@ -1310,8 +1280,7 @@ fn opencode_outage_fails_closed_at_an_empty_git_folder() {
     ) else {
         return;
     };
-    assert_eq!(r[0]["decision"], "deny", "{r:?}");
-    assert_install_message(&r[0]["message"]);
+    assert_eq!(r[0]["decision"], "allow", "{r:?}");
 }
 
 #[test]
@@ -1340,8 +1309,10 @@ fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
         return;
     };
     assert_eq!(r[4], 1, "must not respawn before the backoff: {r:?}");
-    assert_eq!(r[3]["decision"], "deny", "write inside the open run: {r:?}");
-    assert_recovery_message(&r[3]);
+    assert_eq!(
+        r[3]["decision"], "allow",
+        "write inside the open run: {r:?}"
+    );
     for reply in r[6].as_array().unwrap() {
         assert_eq!(reply["decision"], "allow", "retry in an open run: {r:?}");
     }
@@ -1440,9 +1411,8 @@ fn opencode_core_that_never_answers_stops_as_a_timeout_within_two_minutes() {
         (60000..70000).contains(&missed),
         "the first request must miss its limit when the 60 s first-answer wait ends: {r:?}"
     );
-    assert_eq!(r[3]["decision"], "deny", "{r:?}");
-    assert_failure_cause(r[3]["message"].as_str().unwrap(), Some(TIMEOUT));
-    assert_recovery_message(&r[3]);
+    // The core has stopped, so it is down: the call passes.
+    assert_eq!(r[3]["decision"], "allow", "{r:?}");
     let stopped = r[4].as_u64().unwrap() - r[0].as_u64().unwrap();
     assert!(
         (120000..135000).contains(&stopped),
@@ -1731,9 +1701,8 @@ fn opencode_command_and_turn_requests_time_out() {
     ) else {
         return;
     };
-    for reply in r {
-        assert_recovery_message(&reply);
-    }
+    assert_recovery_message(&r[0]);
+    assert_eq!(r[1]["decision"], "allow", "a stopped core is down: {r:?}");
     let Some(r) = fake_scaled_in(
         "silent-turn-ended",
         0.01,
@@ -1744,7 +1713,7 @@ fn opencode_command_and_turn_requests_time_out() {
         return;
     };
     assert_eq!(r[0], json!([]));
-    assert_recovery_message(&r[1]);
+    assert_eq!(r[1]["decision"], "allow", "a stopped core is down: {r:?}");
 }
 #[test]
 fn opencode_rejects_invalid_or_repeated_reply_budget_lines() {

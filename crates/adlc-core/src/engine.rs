@@ -12,9 +12,7 @@ use crate::settings::Settings;
 use crate::state::{self, Answer, AnswerBy, Question, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome, Step, StepTable};
 use crate::timing;
-use adlc_paths::decide::{
-    Decision, RunLookup, decide_for_session, eval_question_denial, rendered_page_asks_for_answer,
-};
+use adlc_paths::decide::{Decision, decide_for_session, eval_question_denial};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -159,19 +157,6 @@ fn unrelated_existing_work() -> Refusal {
         "The request is for different work from the unchecked commits on this branch.",
         "Move to a new worktree from origin's default branch, then call start with the request there. Leave these commits untouched.",
     )
-}
-
-/// Whether a command holds the `settings set` verb, in any quoting or wrapper. Only such a
-/// command can change a setting by its name; a search that names a key is data.
-fn runs_settings_set(command: &str) -> bool {
-    let words: Vec<String> = command
-        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '&' | '|' | '(' | ')'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    words
-        .windows(2)
-        .any(|pair| pair[0] == "settings" && pair[1] == "set")
 }
 
 fn holds_explicit_run(repo: &Repo, session: &str, obj: &Map<String, Value>) -> bool {
@@ -693,26 +678,6 @@ impl Engine {
                 return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
             }
         }
-        if rendered_page_asks_for_answer(tool, args) {
-            let governing = runs.governing_runs();
-            if let Some(run) = governing.iter().find(|run| {
-                self.open_step(run, repo).map(|step| step.id) == Some("plan-approval")
-                    && open_covered_plan(run, repo).is_some()
-            }) {
-                let mut reason =
-                    "A rendered page cannot approve the plan: the core shows no approval page."
-                        .to_string();
-                if governing.len() > 1 {
-                    reason = format!("Run {}: {reason}", run.run);
-                }
-                let next = if approval_prompt(run, repo, Some("plan-approval")).is_some() {
-                    "Call the `question` tool with the packet's `approvalPrompt` args unchanged. Call adlc_next with action next to see them again. This overrides any harness advice to draw a page."
-                } else {
-                    "Call adlc_next with action next to show the current approval request. If the owner approves in chat, call approve with the id of the plan they approved as question and their words in reply."
-                };
-                return Ok(json!({"ok":true,"decision":"deny","reason":reason,"next":next}));
-            }
-        }
         if let Some(denial) =
             approval_question_denial(runs.governing_runs(), repo, tool, args, |run| {
                 self.open_step(run, repo).map(|step| step.id)
@@ -732,187 +697,8 @@ impl Engine {
             reply["ok"] = json!(true);
             return Ok(reply);
         }
-        // The guard keeps a run's records, not the person's machine (#1588). A session that no
-        // open run governs may change the person's settings and config files, as they ask.
-        let governed = runs.may_govern();
-        if governed
-            && crate::settings::configured_path()
-                .and_then(|path| std::path::absolute(path).ok())
-                .and_then(|path| {
-                    adlc_paths::decide::protected_file_write(&repo.top, &path, tool, args)
-                })
-                == Some(adlc_paths::decide::ProtectedWrite::Named)
-        {
-            // A write the scan cannot place, such as one to `$DEST`, passes.
-            return Ok(
-                json!({"ok":true,"decision":"deny","reason":"Agents must not write the personal settings file directly.","next":"Use the `confirm` action with kind `setting`, or ask the owner to change it in a terminal."}),
-            );
-        }
-        let main_tree = repo
-            .common_dir
-            .file_name()
-            .is_some_and(|name| name == ".git")
-            .then(|| repo.common_dir.parent())
-            .flatten();
-        let roots: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
-            .chain(main_tree)
-            .collect();
-        if governed {
-            let project = std::env::var_os("CLAUDE_PROJECT_DIR").map(std::path::PathBuf::from);
-            let projects: Vec<&std::path::Path> = std::iter::once(repo.top.as_path())
-                .chain(project.as_deref().filter(|dir| dir.is_absolute()))
-                .collect();
-            let claude_files =
-                crate::launch_env::claude_config_files(|name| std::env::var(name).ok(), &projects);
-            let (adapter_files, adapter_folders) =
-                crate::launch_env::adapter_paths(|name| std::env::var(name).ok(), &projects);
-            if let Some(denial) =
-                crate::launch_env::claude_config_write_denial(&repo.top, &claude_files, tool, args)
-                    .or_else(|| {
-                        crate::launch_env::adapter_write_denial(
-                            &repo.top,
-                            adlc_paths::decide::home_folder().as_deref(),
-                            &adapter_files,
-                            &adapter_folders,
-                            tool,
-                            args,
-                        )
-                    })
-                    .or_else(|| crate::core_update::tool_denial(tool, args, &roots, harness))
-            {
-                let mut reply = denial.to_json();
-                reply["ok"] = json!(true);
-                return Ok(reply);
-            }
-        }
-        let setting = match crate::settings::literal_command(tool, args, &roots) {
-            Some(crate::settings::LiteralCommand::List) => {
-                return Ok(json!({"ok":true,"decision":"allow"}));
-            }
-            Some(crate::settings::LiteralCommand::Set(key, value)) => Some((key, value)),
-            None => None,
-        };
-        // A literal read-only session call can contain a setting name as search
-        // data. Keep every other guard, including the session-chain decision.
-        let planning_session_read = matches!(
-            adlc_paths::session_tools::session_call(tool, args),
-            Some(adlc_paths::session_tools::SessionCall::ReadOnly)
-        ) && runs.governing_runs().iter().any(|run| {
-            self.open_step(run, repo)
-                .is_some_and(|step| matches!(step.id, "questions" | "plan-approval"))
-        });
-        let setting_is_data = matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-            && setting.is_none()
-            && adlc_paths::tools::command_texts(args).is_ok_and(|commands| {
-                !commands.is_empty()
-                    && commands
-                        .iter()
-                        .all(|command| adlc_paths::shell::names_setting_only_as_data(command))
-            });
-        let guarded_setting = if governed
-            && !planning_session_read
-            && !setting_is_data
-            && (matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-                || !adlc_paths::tools::known_tool(tool))
-        {
-            let commands = adlc_paths::tools::command_texts(args).unwrap_or_default();
-            [
-                (
-                    "owner.away",
-                    "owner.away",
-                    json!("off"),
-                    "turn owner.away on",
-                ),
-                (
-                    "approval.express",
-                    "approval.express",
-                    json!(false),
-                    "turn approval.express on",
-                ),
-                (
-                    "planReview.team",
-                    "planreview.team",
-                    json!(true),
-                    "turn planReview.team off",
-                ),
-            ]
-            .into_iter()
-            .find(|(key, spelling, _, _)| {
-                setting.as_ref().map_or_else(
-                    // A key named only as data, such as in a search, is not a change (#1588).
-                    || {
-                        commands.iter().any(|command| {
-                            runs_settings_set(command)
-                                && adlc_paths::shell::mentions_setting(command, spelling)
-                        })
-                    },
-                    |(setting, _)| setting == key,
-                )
-            })
-        } else {
-            None
-        };
-        let terminal_command = || {
-            setting.as_ref().map_or_else(
-                || {
-                    let key = guarded_setting.as_ref().expect("guarded command").0;
-                    format!("adlc-next settings set {key} <value>")
-                },
-                |(key, value)| crate::settings::terminal_set_command(key, value),
-            )
-        };
-        let mut reply = if governed
-            && (setting.is_some() || guarded_setting.is_some())
-            && (parent.is_some() || state::parent_of(&repo.common_dir, session).is_some())
-        {
-            let command = terminal_command();
-            json!({"decision":"deny", "reason":"Child sessions cannot change personal settings.", "next":format!("Ask the owner with the `confirm` action and kind `setting`, or to run `{command}` in their terminal.")})
-        } else if let Some((guarded, _, safe, action)) = &guarded_setting
-            && setting
-                .as_ref()
-                .is_none_or(|(key, value)| key != guarded || value != safe)
-        {
-            let command = terminal_command();
-            let safe = safe
-                .as_str()
-                .map_or_else(|| safe.to_string(), str::to_owned);
-            json!({"decision":"deny", "reason":format!("Only the owner can {action}."), "next":format!("Ask the owner with the `confirm` action and kind `setting`, or to run `{command}` in their terminal. An agent may only set {guarded} to {safe}.")})
-        } else if let Some((key, value)) = setting {
-            match runs.runs_for_session(session) {
-                Err(denial) => denial.to_json(),
-                Ok(open)
-                    if matches!(
-                        key,
-                        "pullRequest.hold"
-                            | "owner.away"
-                            | "pullRequest.titleRule"
-                            | "branch.nameRule"
-                            | "session.titleRule"
-                    ) && !open.is_empty() =>
-                {
-                    let command = crate::settings::terminal_set_command(key, &value);
-                    json!({"decision":"deny", "reason":format!("An open run must not change {key}."), "next":format!("Ask the owner with the `confirm` action and kind `setting`, ask them to run `{command}` in their terminal, or retry when no run is open.")})
-                }
-                Ok(_) => json!({"decision":"allow"}),
-            }
-        } else {
-            decide_for_session(&runs, session, tool, args).to_json()
-        };
+        let mut reply = decide_for_session(&runs, session, tool, args).to_json();
         reply["ok"] = Value::Bool(true);
-        // An owner-confirmed commit with hooks is single use: the allow spends it.
-        if reply["decision"] == "allow"
-            && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-            && let Some(command) = args["command"].as_str()
-        {
-            for run in runs.governing_runs() {
-                if crate::commit_hooks::command(repo, &run.run, session).as_deref() == Some(command)
-                    && !crate::commit_hooks::consume(repo, &run.run, session, command)
-                {
-                    reply = json!({"ok":true,"decision":"deny","reason":"Cannot use the owner's confirmation to commit with hooks.","next":"Call confirm with kind commit-with-hooks again."});
-                    break;
-                }
-            }
-        }
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
@@ -1085,8 +871,8 @@ impl Engine {
     /// Records the open step's planner or builder offer without a packet. A refused
     /// `done` calls it, so a child the holder resumes in the background counts as
     /// running. Answers from a native question prompt call it too, so the holder can
-    /// resume its own planner before it calls `next` (contract 8, "Resuming the run's
-    /// subagent"). It builds no packet and resolves no model.
+    /// resume its own planner before it calls `next`. It builds no packet and resolves no
+    /// model.
     pub(crate) fn reoffer_open_dispatch(&self, dir: &Path, st: &RunState, repo: &Repo) {
         let now = now_millis();
         if st.status != RunStatus::Open

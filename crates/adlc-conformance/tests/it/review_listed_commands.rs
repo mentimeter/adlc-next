@@ -1,15 +1,14 @@
-//! Contract 8: a listed command is available to the verifier through `tool-before`.
+//! Contract 8: review steps run commands through `tool-before`, and the Cargo test wrapper.
 
 use adlc_conformance::core::{self, Serve};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{fs, time::Duration};
 
 use crate::fixture;
 
 #[test]
-fn review_listed_commands() {
-    let Some(bin) = core::bin_or_skip("review_listed_commands") else {
+fn review_steps_run_any_command_but_keep_git_closed() {
+    let Some(bin) = core::bin_or_skip("review_steps_run_any_command_but_keep_git_closed") else {
         return;
     };
     let repo = fixture::Repo::new();
@@ -42,35 +41,14 @@ fn review_listed_commands() {
             "tool":"bash", "args":{"command":command}
         }));
         assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["decision"], expected, "{reply}");
-        if expected == "deny" {
-            assert!(
-                reply["reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Cannot find what this shell command writes"),
-                "{reply}"
-            );
-            assert!(core::non_empty_str(&reply["next"]), "{reply}");
-        }
+        assert_eq!(reply["decision"], expected, "{command}: {reply}");
     };
-    check(2, command, "deny");
-    let sha256 = adlc_evidence::lower_hex(&Sha256::digest(config.as_bytes()));
-    fs::write(
-        dir.join("frozen.json"),
-        json!({"files":[{"path":".adlc/config.json","sha256":sha256}]}).to_string(),
-    )
-    .unwrap();
-    check(3, command, "allow");
-    check(4, &format!("{command} --eval x"), "deny");
-    let new = "node --test test/b.test.js";
-    fs::write(
-        repo.0.join(".adlc/config.json"),
-        config.replace(command, new),
-    )
-    .unwrap();
-    check(5, new, "deny");
-    check(6, command, "deny");
+    // Review steps are broad: the verifier runs the configured command and any other one.
+    check(2, command, "allow");
+    check(3, &format!("{command} --eval x"), "allow");
+    check(4, "node --test test/b.test.js", "allow");
+    // The git folder stays closed.
+    check(5, "echo x > .git/config", "deny");
 }
 
 #[test]
