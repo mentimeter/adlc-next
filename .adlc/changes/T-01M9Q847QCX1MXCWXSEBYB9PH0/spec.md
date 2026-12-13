@@ -15,12 +15,12 @@ Boundary: branches that are not merged keep today's behavior.
 
 1. `start` with a request on a squash-merged branch replies with the new-work hand-off and creates no run, no existing-work record and no question.
 2. `start` with a request finds the merge when the local ref of origin's default branch is older than origin, and the local ref stays where it was.
-3. `start` with no request on a merged branch hands off with no request, creates no run, and tells the agent to ask the owner for the next request after the move.
+3. `start` with no request on a merged branch hands off with no request and creates no run. After the move, the agent asks the owner for the next request.
 4. A branch that is not merged, or that has new commits after its merge, keeps today's existing-work path and relation question.
 5. On a merged branch, `start` hands off even with `worktree.mode` set to `off` or `ask`, and from a linked worktree outside OpenChamber.
 6. In OpenChamber, a merged branch in a linked worktree hands off with a move that starts from origin's default branch.
 7. `/adlc-next <request>` on a merged branch hands off as new work without the worktree question and without the "this branch or new work" question.
-8. When no worktree can be made, in eval mode or after a failed worktree write, `start` with a request begins a normal run here as new work, with no existing-work record and no question.
+8. When no worktree can be made, `start` with a request begins a normal run here as new work. This covers eval mode and a failed worktree write, with no existing-work record and no question.
 
 ## Behavior choices
 
