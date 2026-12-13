@@ -379,11 +379,15 @@ impl Engine {
                 return crate::repin::chat(&repo, &st, &session, question, reply, &now);
             }
             if let Err(refusal) = crate::routes::check_run(&st.run, st.routes.as_ref(), &now) {
-                // Only the owner can accept the offer that the refusal names.
+                // Keep a digest-only route notice and any eligible owner re-pin offer.
                 if self.eval.is_none() {
-                    crate::repin::offer(&repo, &st.run, &now);
+                    crate::repin::record_route_change(&repo, &st.run, &now);
                 }
                 return Err(refusal);
+            } else if self.eval.is_none()
+                && (st.routes_pending.is_some() || st.route_change.is_some())
+            {
+                crate::repin::clear_restored(&repo, &st.run, &now);
             }
         }
         if op == "approve" {

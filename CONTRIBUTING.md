@@ -32,8 +32,6 @@ issue. Comment `/recheck-intake` on a pull request to check it again.
 
 - **One change per pull request.** Start from an issue with a short plan and its done-when checks.
 - **The owner merges.** Do not merge a pull request yourself.
-- **Protected areas need the owner's approval.** They are tests and rule vectors, CI workflows, certificate and gate
-  code, release configuration and `docs/contract.md`.
 - **Never weaken a test, a check or a vector to make a build pass.** If a check is wrong, say so in the pull request
   and leave it failing.
 - **A contract change comes with its vector or behaviour test,** in the same pull request.

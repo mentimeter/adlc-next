@@ -218,6 +218,54 @@ pub fn reserved_signing(command: &str) -> bool {
     signing_denial_as(command, false).is_some()
 }
 
+/// The signing scan for OpenCode Code Mode code, which is JavaScript, not shell. The shell
+/// reading runs over it, but JavaScript reuses shell syntax: `i=>({a})` reads as a process
+/// substitution whose program the reader cannot read. So a hidden-code finding denies only
+/// when the code also holds reserved text (contract section 8, "Code Mode code").
+pub(crate) fn code_mode_signing_denial(code: &str) -> Option<SigningDenial> {
+    match signing_denial(code) {
+        Some(SigningDenial::HiddenCode) if !code_mode_reserved_text(code) => None,
+        other => other,
+    }
+}
+
+/// Text whose presence keeps a hidden-code finding in Code Mode code: the program and the
+/// git config keys that the signing scan reads as signals, in key form. `include.` matches
+/// `include.path`, not the JavaScript method `includes`.
+const CODE_MODE_RESERVED_TEXT: &[&str] = &[
+    "adlc-next",
+    "__complete",
+    "sshcommand",
+    "defaultkeycommand",
+    "credential.",
+    "gpg.",
+    "alias.",
+    "include.",
+    "includeif.",
+];
+
+/// Whether Code Mode code holds reserved text: a reserved marker of the signing scan, text of
+/// [`CODE_MODE_RESERVED_TEXT`], or the word `approve` alone, in any letter case. `approved`
+/// and `approver` are other words.
+fn code_mode_reserved_text(code: &str) -> bool {
+    let lower = code.to_ascii_lowercase();
+    let approve = lower.match_indices("approve").any(|(at, word)| {
+        let word_byte = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+        !lower.as_bytes()[..at].last().is_some_and(word_byte)
+            && !lower.as_bytes().get(at + word.len()).is_some_and(word_byte)
+    });
+    approve
+        || signing_markers(code)
+        || dashboard_markers(code)
+        || update_markers(code)
+        || hook_markers(code)
+        || mcp_markers(code)
+        || serve_markers(code)
+        || CODE_MODE_RESERVED_TEXT
+            .iter()
+            .any(|text| lower.contains(text))
+}
+
 /// The agent verbs: the `adlc-next` commands that the agent runs for itself (contract 8,
 /// "The Claude Code adapter").
 pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why", "rebase"];

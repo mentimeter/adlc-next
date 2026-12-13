@@ -502,6 +502,28 @@ fn duplicate_turn_reply(st: &RunState, session: &str) -> Value {
     reply
 }
 
+// A route-change notice is current only while the call's route snapshot still matches it.
+fn current_route_change(st: &RunState) -> Option<&crate::state::RouteChange> {
+    if st.eval {
+        return None;
+    }
+    let change = st.route_change.as_ref()?;
+    let current = crate::routes::for_run();
+    let pinned = st.routes.as_ref()?;
+    let changed = crate::routes::differences(pinned, &current);
+    (pinned != &current
+        && change.snapshot_digest == crate::routes::snapshot_digest(&current)
+        && change.changed == changed)
+        .then_some(change)
+}
+
+fn route_change_nudge(change: &crate::state::RouteChange) -> String {
+    format!(
+        "The run is blocked because route variables changed: {}. Show the owner the latest `route-changed` refusal. Do not run commands from it, retry or dispatch the refused step. Wait for the owner to decide and act.",
+        change.changed.join(", ")
+    )
+}
+
 impl Engine {
     pub(super) fn adapter_handle(
         &self,
@@ -1458,6 +1480,23 @@ impl Engine {
             return Ok(titled_open(st, reply));
         }
         if st.waiting_for != WaitingFor::Agent {
+            // A route mismatch blocks the run verbs that could answer this question. Ask the
+            // owner to resolve it first, without changing the saved question.
+            if let Some(change) = current_route_change(st) {
+                if change.notified {
+                    return Ok(titled_open(st, silent));
+                }
+                let nudge = route_change_nudge(change);
+                st.route_change
+                    .as_mut()
+                    .expect("current route change")
+                    .notified = true;
+                let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+                stage_turn_reply(st, session, commit, &mut reply);
+                persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+                finish_turn_reply(dir, st, session, commit)?;
+                return Ok(reply);
+            }
             // A turn end leaves no native prompt open. While an owner question that the
             // prompt asks is open, give the prompt again, so the owner is asked on each
             // turn end. The nudge only re-asks; the owner answers in the prompt.
@@ -1543,6 +1582,21 @@ impl Engine {
                 let _ = crate::dispatch_wait::clear(dir);
             }
             crate::dispatch_wait::State::Expired | crate::dispatch_wait::State::None => {}
+        }
+        if let Some(change) = current_route_change(st) {
+            if change.notified {
+                return Ok(titled_open(st, silent));
+            }
+            let nudge = route_change_nudge(change);
+            st.route_change
+                .as_mut()
+                .expect("current route change")
+                .notified = true;
+            let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
+            stage_turn_reply(st, session, commit, &mut reply);
+            persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+            finish_turn_reply(dir, st, session, commit)?;
+            return Ok(reply);
         }
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
