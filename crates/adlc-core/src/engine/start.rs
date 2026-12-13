@@ -742,6 +742,7 @@ impl Engine {
                 started_at,
                 routes: crate::routes::pin_at_start(self.eval.is_some()),
                 routes_pending: None,
+                route_change: None,
                 route_repins: Vec::new(),
                 root_session: Some(session.to_string()),
                 builder: None,
