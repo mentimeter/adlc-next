@@ -57,7 +57,7 @@ fn probe() -> Result<Probe, Failure> {
                 path.display(),
                 failure.message
             ),
-            "Run adlc-next doctor in a terminal, then ask again.",
+            "Run adlc-next doctor, then ask again.",
         )
     })?;
     let version = line
@@ -122,7 +122,7 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
         return Err(Refusal::new(
             "update-npm",
             format!("This adlc-next came from npm: {}.", probe.path.display()),
-            format!("{next} Ask the owner to run it in their terminal."),
+            format!("{next} Run it in the shell."),
         ));
     }
     let mut tools = vec![Tool::resolve("gh").map_err(refusal)?];
@@ -148,24 +148,13 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
                     "Nothing changed. Pick another release, or target main.",
                 ));
             }
-            if update::compare_versions(&release.version, &probe.version) == Some(Ordering::Less) {
-                return Err(Refusal::new(
-                    "update-older",
-                    format!(
-                        "{} is older than the installed adlc-next {}.",
-                        release.tag, probe.version
-                    ),
-                    format!(
-                        "Ask the owner to run adlc-next update {} in their terminal to go back to an older release.",
-                        release.tag
-                    ),
-                ));
-            }
+            let older =
+                update::compare_versions(&release.version, &probe.version) == Some(Ordering::Less);
             let (asset, sha256) = update::release_checksum(&release).map_err(refusal)?;
             if asset.ends_with(".tar.gz") {
                 tools.push(Tool::resolve("tar").map_err(refusal)?);
             }
-            json!({"target":"release","tag":release.tag,"version":release.version,"prerelease":release.prerelease,"asset":asset,"sha256":sha256})
+            json!({"target":"release","tag":release.tag,"version":release.version,"prerelease":release.prerelease,"older":older,"asset":asset,"sha256":sha256})
         }
         "main" => {
             tools.push(Tool::resolve("cargo").map_err(refusal)?);
@@ -269,6 +258,12 @@ fn describe(plan: &Value) -> Option<String> {
                 text("tag")?,
                 text("version")?
             ));
+            if plan["older"].as_bool() == Some(true) {
+                lines.push(format!(
+                    "Warning: this release is older than the installed core ({}). It goes back to an older release.",
+                    text("installedLine")?
+                ));
+            }
             lines.push(format!("Download: {}", text("asset")?));
             lines.push(format!("SHA-256 of the download: {}", text("sha256")?));
             lines.push("The install refuses a download with any other checksum.".into());
@@ -578,7 +573,7 @@ fn installed(
                 executable.display()
             ),
             format!(
-                "Ask the owner to run adlc-next doctor in a terminal and fix what it reports. {}",
+                "Run adlc-next doctor and fix what it reports. {}",
                 update::RESTART_NOTICE
             ),
         ));

@@ -32,6 +32,8 @@ pub const ROUND_SCHEMA: &str = "adlc.feedback-round/1";
 pub const ROUND_FILE: &str = "feedback-round.json";
 /// The most items that one round takes.
 pub const PICK_LIMIT: usize = 20;
+/// The prefix of a run's reopen question: `reopen-` and 12 hex digits of the certified commit.
+pub const QUESTION_PREFIX: &str = "reopen-";
 /// The fields of a listed item that the round record keeps.
 const KEPT: &[&str] = &[
     "id",
@@ -97,6 +99,18 @@ pub(crate) enum Source<'a> {
         /// The page checks that must hold under the run lock, just before the write.
         check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
     },
+    /// The owner's own chat words that ask for this round, relayed by the agent with the
+    /// `approve` action and the reopen question of the certified commit (contract §6,
+    /// "`pull-request`: a feedback round").
+    Chat {
+        /// The reopen question that the relay names: `reopen-` and 12 hex digits of the
+        /// certified commit.
+        question: &'a str,
+        /// The chat that relayed the words.
+        session: &'a str,
+        /// The owner's words, scrubbed and capped.
+        words: &'a str,
+    },
 }
 
 impl Source<'_> {
@@ -104,7 +118,7 @@ impl Source<'_> {
         match self {
             Self::Terminal(_) => adlc_evidence::ApprovalSource::Terminal,
             Self::Remote { .. } => adlc_evidence::ApprovalSource::Remote,
-            Self::Page { .. } => adlc_evidence::ApprovalSource::Chat,
+            Self::Page { .. } | Self::Chat { .. } => adlc_evidence::ApprovalSource::Chat,
         }
     }
 }
@@ -549,8 +563,9 @@ pub(crate) fn reopen_from(
         }
         // The owner's signed decision is the record of their choice.
         Source::Remote { record, .. } => round["remote"] = record.clone(),
-        // The page click is the owner's choice; the statement's source says chat.
-        Source::Page { .. } => {}
+        // The page click or the relayed words are the owner's choice; the statement's
+        // source says chat.
+        Source::Page { .. } | Source::Chat { .. } => {}
     }
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, &st.run)?;
@@ -614,6 +629,11 @@ pub(crate) fn reopen_from(
         Source::Page { session, .. } => {
             event["session"] = json!(session);
             event["kind"] = json!(crate::reopen_page::KIND);
+        }
+        Source::Chat { session, words, .. } => {
+            event["session"] = json!(session);
+            event["relay"] = json!("agent-relayed");
+            event["words"] = json!(words);
         }
         Source::Terminal(_) => {}
     }
@@ -823,6 +843,23 @@ pub(crate) fn check(
             // The page binds the pull request head, the round and the pull request.
             if *commit != certified_commit || *round != rounds + 1 || *shown != number {
                 return Err(page_stale());
+            }
+        }
+        Source::Chat { question, .. } => {
+            // The relayed words bind to the round of this certificate only.
+            let current =
+                adlc_signals::remote::reopen_question(&certified_commit).unwrap_or_default();
+            if *question != current {
+                return Err(Refusal::new(
+                    "stale-reopen",
+                    format!(
+                        "`{question}` is not the reopen question of run {}, so the run was not reopened. The current reopen question is `{current}`.",
+                        st.run
+                    ),
+                    format!(
+                        "Show the owner the current feedback with adlc-next feedback. When the owner asks in chat to address items, relay their words with question `{current}`."
+                    ),
+                ));
             }
         }
         Source::Terminal(_) => {}

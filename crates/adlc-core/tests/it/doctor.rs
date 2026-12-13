@@ -1940,16 +1940,17 @@ fn doctor_reads_chat_approval_from_the_default_branch_as_the_core_does() {
     };
     let base = "refs/remotes/origin/master";
     let off = format!("chat-approval: off on {base}");
-    // Missing: the base does not set the key.
+    let allowed = format!("chat-approval: allowed on {base}");
+    // Missing: the base does not set the key, so chat approval is on.
     commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
-    assert_eq!(line_with(&run(false), "chat-approval:"), off);
-    // A working tree that allows chat approvals does not change the base line.
+    assert_eq!(line_with(&run(false), "chat-approval:"), allowed);
+    // A working tree that turns chat approvals off does not change the base line.
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"allowed"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}"#,
     )
     .unwrap();
-    assert_eq!(line_with(&run(false), "chat-approval:"), off);
+    assert_eq!(line_with(&run(false), "chat-approval:"), allowed);
     // Off: the line says off and suggests nothing.
     commit_config(
         &repo,
@@ -2172,7 +2173,11 @@ fn commit_config(repo: &Path, config: &str) {
 fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
     let repo = scratch_repo("doctor-remote-approval");
     let home = support::tool_dir("doctor-remote-approval-home");
-    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
+    // Chat approval is on by default, so the base turns it off to leave no route.
+    commit_config(
+        &repo,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off"}}"#,
+    );
     let run = |cloud: bool| {
         let mut command = support::command();
         command
@@ -2211,7 +2216,7 @@ fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
 
     commit_config(
         &repo,
-        &serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"grantKeys":[synthetic_grant_key()]}})
+        &serde_json::json!({"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","grantKeys":[synthetic_grant_key()]}})
             .to_string(),
     );
     assert_eq!(
@@ -2221,8 +2226,12 @@ fn doctor_says_when_a_cloud_session_has_no_route_to_approve_a_plan() {
     // A base that allows prompt approvals leaves Claude's own prompt as a route.
     commit_config(
         &repo,
-        r#"{"signing":{"mode":"unsigned"},"humanGates":{"promptApproval":"allowed"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"humanGates":{"chatApproval":"off","promptApproval":"allowed"}}"#,
     );
+    let text = run(true);
+    assert!(!text.contains("remote-approval:"), "{text}");
+    // So does the default: the chat approves.
+    commit_config(&repo, r#"{"signing":{"mode":"unsigned"}}"#);
     let text = run(true);
     assert!(!text.contains("remote-approval:"), "{text}");
 }
@@ -2350,7 +2359,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
             && gates.contains("is below version 999.0.0 of this checkout")
             && gates.contains("unknown key humanGates.futureKey")
             && gates.contains("Fix: Do not remove the key. Update the core.")
-            && gates.contains("adlc-next update --remote")
+            && gates.contains("Run adlc-next update in the shell")
             && !gates.contains("Remove it"),
         "{gates}"
     );
@@ -2373,7 +2382,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
         text.contains("human-gates: missing: .adlc/config.json or the policy file: unknown key humanGates.futureKey. Remove it;")
             && text.contains("This core may be older than the repository: adlc-next ")
             && text.contains("does not know humanGates.futureKey, and a newer adlc-next may. If so, do not remove the key. Fix: ")
-            && text.contains("adlc-next update --remote")
+            && text.contains("Run adlc-next update in the shell")
             && !text.contains("\ncore: older"),
         "{text}"
     );

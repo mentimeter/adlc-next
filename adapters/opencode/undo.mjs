@@ -453,6 +453,7 @@ function agentTool(ctx, { ask, look, calls, undo, titles, requests, nonces, capa
       properties: {
         action: { ...text(), enum: ["start", "next", "done", "answer", "approve", "status", "why", "rebase", "confirm"] },
         request: text(), run: text(), step: text(), question: text(), text: text(), reply: text(),
+        items: { type: "array", items: text() },
         params: { type: "object" },
         judgeReplies: { type: "object", additionalProperties: text() },
         kind: text(), reason: text(),

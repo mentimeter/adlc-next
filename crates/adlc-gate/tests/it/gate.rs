@@ -5174,7 +5174,15 @@ fn terminal_run_grant(grant: &serde_json::Value, actor: &str) -> serde_json::Val
     let folder = Repo::empty();
     let text = grant.to_string();
     let id = adlc_signals::grants::id(text.as_bytes());
-    let commit = write_grant(&folder.0, &id, text.as_bytes(), &Signer::Unsigned, false).unwrap();
+    let commit = write_grant(
+        &folder.0,
+        &id,
+        text.as_bytes(),
+        &Signer::Unsigned,
+        false,
+        adlc_evidence::ApprovalSource::Terminal,
+    )
+    .unwrap();
     let raw = git_bytes(&folder.0, &["cat-file", "commit", &commit], b"");
     let raw = String::from_utf8(raw)
         .unwrap()
@@ -6026,7 +6034,15 @@ fn a_terminal_grant_signed_by_the_delegated_run_key_never_holds_contract() {
     let run_signer = Signer::RunKey {
         key: run_key.clone(),
     };
-    let commit = write_grant(&folder.0, &id, text.as_bytes(), &run_signer, false).unwrap();
+    let commit = write_grant(
+        &folder.0,
+        &id,
+        text.as_bytes(),
+        &run_signer,
+        false,
+        adlc_evidence::ApprovalSource::Terminal,
+    )
+    .unwrap();
     assert!(adlc_evidence::signed_by(&folder.0, &commit, run_public));
     let raw =
         String::from_utf8(git_bytes(&folder.0, &["cat-file", "commit", &commit], b"")).unwrap();

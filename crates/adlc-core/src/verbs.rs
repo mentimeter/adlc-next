@@ -519,7 +519,7 @@ pub const VERBS: &[Verb] = &[
         ],
         args: &[Values::Free],
         help: "  update [v<version> | <branch>]
-                          install a release, or build a branch in a person's terminal
+                          install a release, or build a branch; without a terminal it asks nothing
   update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]
                           sign a release install for a run's machine elsewhere, in a person's terminal",
     },

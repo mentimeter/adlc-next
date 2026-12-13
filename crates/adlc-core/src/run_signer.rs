@@ -101,7 +101,8 @@ pub(crate) fn offer_at_start(repo: &Repo, st: &RunState) -> Option<Value> {
         Ok(key) => json!({
             "signer": key,
             "command": command,
-            "text": format!("This run signs its statements with its own run key, which the owner can delegate. When the express lane or the human gate policy approves the plan, the run has no person's approval to carry the delegation. Then give the owner this command word for word, for their own clone of this repository, before the run signs its plan: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). A statement that the run signs before the owner signs stays evidence-only. A person's remote plan approval delegates the key itself."),
+            "confirm": crate::remote_decision::page(json!({"action": "delegate", "run": st.run})),
+            "text": format!("This run signs its statements with its own run key, which the owner can delegate. When the express lane or the human gate policy approves the plan, the run has no person's approval to carry the delegation. Then, before the run signs its plan, the owner delegates on the core's page in a chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in delegateElsewhere.confirm. Otherwise give the owner this command word for word, for their own clone: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). A statement that the run signs before the owner signs stays evidence-only. A person's remote plan approval delegates the key itself."),
         }),
         Err(reason) => json!({
             "command": command,

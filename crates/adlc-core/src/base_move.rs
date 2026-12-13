@@ -1102,6 +1102,24 @@ fn statement(
     })
 }
 
+/// What [`run`] would ask the owner in `cwd` for `run_id`: the text of the move, or `None` when
+/// an interrupted move is pending, which [`run`] finishes or undoes without asking. Writes
+/// nothing.
+pub(crate) fn preview(cwd: &Path, run_id: &str) -> Result<Option<String>, Refusal> {
+    let repo = crate::git::discover(cwd)?;
+    let st = crate::feedback::select(&repo.common_dir, repo.branch.as_deref(), Some(run_id))?;
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if load_journal(&dir)?.is_some() {
+        return Ok(None);
+    }
+    let plan = prepare(&repo, &dir, &st, true).map_err(Refusal::for_owner)?;
+    Ok(Some(prompt(
+        &plan,
+        &repo.top,
+        &worktree_path(&repo.common_dir),
+    )))
+}
+
 /// Moves the selected run onto the newest commit of origin's default branch, after the owner
 /// confirms. A pending journal makes it finish or undo an interrupted move instead.
 pub fn run(cwd: &Path, run_id: Option<&str>, confirm: &mut dyn Confirm) -> Result<Value, Refusal> {

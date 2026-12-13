@@ -851,11 +851,10 @@ esac
                 .unwrap();
             assert!(status.success());
             let sum = sha256(&fs::read(&archive).unwrap());
-            fs::write(
-                self.fixtures.join("assets/SHA256SUMS"),
-                format!("{sum}  {name}\n"),
-            )
-            .unwrap();
+            // Each release's archive adds its line to the checksum file.
+            let sums = self.fixtures.join("assets/SHA256SUMS");
+            let before = fs::read_to_string(&sums).unwrap_or_default();
+            fs::write(&sums, format!("{before}{sum}  {name}\n")).unwrap();
             vec![name, "SHA256SUMS".into()]
         }
 
@@ -978,29 +977,48 @@ esac
     }
 
     #[test]
-    fn without_a_terminal_every_update_refuses_and_changes_nothing() {
-        let bed = Bed::new("no-terminal");
-        let assets = bed.archive_release(NEW_VERSION);
-        bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
-        for args in [
-            vec!["update"],
-            vec!["update", "v9.9.9"],
-            vec!["update", "v0.0.1"],
-            vec!["update", "main"],
+    fn without_a_terminal_an_update_installs_its_target_without_a_question() {
+        // (bed, arguments, what the log shows). An older release and a branch build install
+        // too: the named target is the decision.
+        for (name, args, logged) in [
+            (
+                "agent-newest",
+                vec!["update"],
+                format!("gh release download v{NEW_VERSION}"),
+            ),
+            (
+                "agent-named",
+                vec!["update", "v9.9.9"],
+                format!("gh release download v{NEW_VERSION}"),
+            ),
+            (
+                "agent-older",
+                vec!["update", "v0.0.1"],
+                "gh release download v0.0.1".to_string(),
+            ),
+            (
+                "agent-branch",
+                vec!["update", "main"],
+                format!("--rev {COMMIT}"),
+            ),
         ] {
+            let bed = Bed::new(name);
+            let assets = bed.archive_release(NEW_VERSION);
+            let older = bed.archive_release("0.0.1");
+            bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &older)]);
             let output = bed.run(&args);
-            assert_eq!(output.status.code(), Some(1), "{args:?}");
-            let text = stderr(&output);
-            assert!(
-                text.contains("needs a person at a terminal"),
-                "{args:?}: {text}"
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                stderr(&output)
             );
-            assert!(text.contains("update-core"), "{args:?}: {text}");
-            assert!(bed.unchanged(), "{args:?}");
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
+            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(bed.replaced(), "{args:?}: {text}");
+            let log = bed.log();
+            assert!(log.contains(&logged), "{args:?}: {log}");
+            assert!(log.contains("new doctor ran"), "{args:?}: {log}");
         }
-        let log = bed.log();
-        assert!(!log.contains("release download"), "{log}");
-        assert!(!log.contains("cargo install"), "{log}");
     }
 
     #[test]

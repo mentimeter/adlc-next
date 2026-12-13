@@ -553,3 +553,95 @@ fn the_owner_re_pins_in_their_terminal_only_for_the_offered_address() {
     assert_eq!(st["routeRepins"][0]["route"], "terminal", "{st}");
     assert!(!st.to_string().contains("127.0.0.1"), "{st}");
 }
+
+/// Gives the answered core page to `adlc-next approve --chat` in `repo`, as the harness plugin
+/// does. Returns the reply.
+fn click(repo: &Path, session: &str, prompt: &Value, button: &str) -> Value {
+    use std::io::Write;
+    let mut child = support::command()
+        .current_dir(repo)
+        .args(["approve", "--chat"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = serde_json::json!({"session": session, "tool": "openchamber_render",
+        "input": prompt["confirmPage"], "data": {"button": button}, "nonces": [prompt["forward"]]});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn the_owner_re_pins_on_the_core_page_in_a_top_level_chat() {
+    // The page needs no chat approval opt-in: the click is the owner's.
+    let repo = repo_with_gates(
+        "route-repin-page",
+        serde_json::json!({"chatApproval": "off"}),
+    );
+    let at = |port: &str| format!("http://127.0.0.1:{port}");
+    let (nine, ten) = (at("9"), at("10"));
+    let (code, started) = run(&repo, &["start", "Export rows"], &[("HTTPS_PROXY", &nine)]);
+    assert_eq!(code, 0, "{started}");
+    let run_id = started["run"].as_str().unwrap().to_string();
+    let (_, refused) = run(&repo, &["next"], &[("HTTPS_PROXY", &ten)]);
+    let question = offered(&refused).expect("a re-pin offer");
+    let moved = [("HTTPS_PROXY", ten.as_str())];
+    for session in ["owner", "other"] {
+        let root = serve(
+            &repo,
+            serde_json::json!({"session": session, "op": "tool-before", "parentSession": null,
+                "tool": "read", "args": {"filePath": "README.md"}}),
+            &moved,
+        );
+        assert_eq!(root["ok"], true, "{root}");
+    }
+    let ask = |addresses: Value| {
+        serve(
+            &repo,
+            serde_json::json!({"session": "owner", "op": "confirm", "kind": "repin",
+                "params": {"run": run_id, "addresses": addresses}, "reason": "The proxy port moved."}),
+            &moved,
+        )
+    };
+    // An address other than the offered one shows no page.
+    let wrong = ask(serde_json::json!([format!("HTTPS_PROXY={}", at("11"))]));
+    assert_eq!(wrong["refusal"]["code"], "repin-address", "{wrong}");
+    let prompt = ask(serde_json::json!([format!("HTTPS_PROXY={ten}")]));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(
+        html.contains("New proxy address: HTTPS_PROXY=http://127.0.0.1:10"),
+        "{html}"
+    );
+    assert!(html.contains(&question), "{html}");
+    // Another chat cannot click it, and a relayed go-ahead is not a click.
+    let other = click(&repo, "other", &prompt, "Yes, re-pin the routes");
+    assert_eq!(other["refusal"]["code"], "confirmation-session", "{other}");
+    let relayed = serve(
+        &repo,
+        serde_json::json!({"session": "owner", "op": "confirm", "kind": "repin", "reply": "yes"}),
+        &moved,
+    );
+    assert_eq!(relayed["refusal"]["code"], "confirmation-kind", "{relayed}");
+    let (_, reply) = run(&repo, &["next"], &moved);
+    assert_eq!(reply["refusal"]["code"], "route-changed", "{reply}");
+    // The owner's click re-pins once.
+    let done = click(&repo, "owner", &prompt, "Yes, re-pin the routes");
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(done["repin"], question.as_str(), "{done}");
+    let (_, reply) = run(&repo, &["next"], &moved);
+    assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
+    let st = state(&repo, &run_id);
+    assert_eq!(st["routeRepins"][0]["route"], "page", "{st}");
+    assert_eq!(st["routeRepins"][0]["session"], "owner", "{st}");
+    assert!(!st.to_string().contains("127.0.0.1"), "{st}");
+    let replay = click(&repo, "owner", &prompt, "Yes, re-pin the routes");
+    assert_ne!(replay["ok"], true, "{replay}");
+}

@@ -168,7 +168,7 @@ pub struct RouteRepin {
     pub to: String,
     /// The changed parts, such as `HTTPS_PROXY (port)`.
     pub changed: Vec<String>,
-    /// How the owner decided: `terminal`, `remote` or `chat`.
+    /// How the owner decided: `terminal`, `remote`, `chat` or `page`.
     pub route: String,
     /// The id of the signed remote decision. Only for `remote`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +176,9 @@ pub struct RouteRepin {
     /// The owner's words as the agent relayed them, cleaned. Only for `chat`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<String>,
+    /// The chat that clicked the core's page. Only for `page`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// The time of the re-pin, in Unix milliseconds.
     pub at: u64,
 }

@@ -200,6 +200,9 @@ pub fn sign_remote_decision(repo: &Path, key: &Path, decision: &[u8]) -> Result<
         .args(["-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
         .arg(&key)
         .arg(&file)
+        // A page click has no person at stdin, and serve's stdin carries requests. A key
+        // passphrase is read from the terminal, not from stdin.
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|_| {
@@ -235,7 +238,8 @@ pub const STANDING_GRANT_REF: &str = "refs/adlc/grants/standing";
 const GRANT_FILE: &str = "grant.json";
 
 /// Writes a terminal grant: a commit whose tree holds `grant` as `grant.json`, signed by
-/// `signer` with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. It sets
+/// `signer` with `Adlc-Actor: person` and `Adlc-Approval-Source: <source>`: `terminal`, or
+/// `chat` for a grant from the core's page. It sets
 /// `refs/adlc/grants/<id>`, and `refs/adlc/grants/standing` when `standing`, then pushes
 /// the grant ref to origin when the clone has one. Returns the commit.
 pub fn write_grant(
@@ -244,6 +248,7 @@ pub fn write_grant(
     grant: &[u8],
     signer: &crate::Signer,
     standing: bool,
+    source: crate::ApprovalSource,
 ) -> Result<String, Error> {
     let reference = grant_ref(id)?;
     let blob = crate::git::blob(repo, grant)?;
@@ -258,7 +263,7 @@ pub fn write_grant(
         &format!("Grant {id}"),
         signer,
         "person",
-        Some(crate::ApprovalSource::Terminal),
+        Some(source),
         None,
     )?;
     if matches!(signer, crate::Signer::Git) && !crate::sign::signature_shaped(repo, &commit)? {

@@ -1004,6 +1004,44 @@ pub(crate) fn request(
             binding = Some(prepared.binding);
             (prepared.detail, prepared.yes, prepared.no)
         }
+        crate::move_page::KIND => {
+            let prepared = crate::move_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            (prepared.detail, crate::move_page::YES, crate::move_page::NO)
+        }
+        crate::repin_page::KIND => {
+            let prepared = crate::repin_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::repin_page::YES,
+                crate::repin_page::NO,
+            )
+        }
+        crate::grant_page::KIND => {
+            let prepared = crate::grant_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::grant_page::YES,
+                crate::grant_page::NO,
+            )
+        }
+        crate::remote_page::KIND => {
+            let prepared = crate::remote_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::remote_page::YES,
+                crate::remote_page::NO,
+            )
+        }
         crate::core_update::KIND => {
             // Like a remote run action, only the owner's top-level chat asks and clicks.
             if !crate::remote_run::top_level(repo, session) {
@@ -1486,6 +1524,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     } else if pending["kind"] == crate::remote_run::KIND
         || pending["kind"] == crate::core_update::KIND
         || pending["kind"] == crate::reopen_page::KIND
+        || pending["kind"] == crate::remote_page::KIND
+        || pending["kind"] == crate::grant_page::KIND
+        || pending["kind"] == crate::repin_page::KIND
+        || pending["kind"] == crate::move_page::KIND
     {
         // Bound to the requesting top-level chat, not to the run's holder or its ancestors.
         crate::remote_run::allowed(repo, &pending, answerer)
@@ -1629,6 +1671,18 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         // The reply says how the holder chat continues the round.
         Some(crate::reopen_page::KIND) => {
             return crate::reopen_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::remote_page::KIND) => {
+            return crate::remote_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::grant_page::KIND) => {
+            return crate::grant_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::repin_page::KIND) => {
+            return crate::repin_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::move_page::KIND) => {
+            return crate::move_page::confirmed(repo, &pending, answerer);
         }
         _ => return Err(io_error("unknown confirmation kind")),
     };

@@ -1023,6 +1023,7 @@ mod tests {
             route: "chat".into(),
             decision: None,
             reply: Some("\"yes, re-pin it\"".into()),
+            session: None,
             at: 30,
         }];
         let decisions = build(&st)["decisions"].clone();

@@ -188,13 +188,12 @@ pub(crate) fn unknown_key(message: &str) -> Option<&str> {
     .then_some(key)
 }
 
-/// The owner's routes to a newer core. Claude Code's tool has no `confirm` action, so under
-/// Claude Code the core's page is not a route.
+/// The routes to a newer core. The agent updates the core itself.
 pub(crate) fn update_routes(claude_code: bool) -> &'static str {
     if claude_code {
-        "Update the core. In a local session, the owner runs adlc-next update in their own terminal. For a release build in a run, the owner runs the adlc-next update --remote command from the updateElsewhere field of adlc-next status on their own machine. Otherwise, start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
+        "Update the core. Run adlc-next update in the shell, with a release tag such as v1.2.3 or a branch such as main. It needs no terminal and has no time limit. Or start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
     } else {
-        "Update the core. The owner runs adlc-next update in their terminal, or confirms kind update-core on the core's page. For a release build in a run, the updateElsewhere field of adlc-next status gives the owner's adlc-next update --remote command."
+        "Update the core. Run adlc-next update in the shell, with a release tag such as v1.2.3 or a branch such as main. It needs no terminal and has no time limit."
     }
 }
 
@@ -420,7 +419,10 @@ mod tests {
         assert!(behind.contains(
             "For a core built from the run's base, update the core from main just before start, which bases the run on the newest main."
         ));
-        assert!(behind.contains("confirms kind update-core"), "{behind}");
+        assert!(
+            behind.contains("Run adlc-next update in the shell"),
+            "{behind}"
+        );
 
         let ahead = build_base_notice_with(dir, Some(&second), &first, true).unwrap();
         assert!(ahead.contains(&format!(

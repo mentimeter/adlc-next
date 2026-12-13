@@ -91,6 +91,7 @@ pub const MCP_FIELDS: &[&str] = &[
     "question",
     "text",
     "reply",
+    "items",
     "proxy",
     "proxyNote",
 ];
@@ -110,8 +111,9 @@ pub const MCP_APPROVE: &str = "approve";
 /// Claude Code"). It is not the person's `stop` verb, which stays out of the tool.
 pub const MCP_CHAT_STOP: &str = "chat-stop";
 
-/// The only fields of an [`MCP_APPROVE`] or [`MCP_CHAT_STOP`] call.
-pub const MCP_APPROVE_FIELDS: &[&str] = &["session", "action", "run", "question", "reply"];
+/// The only fields of an [`MCP_APPROVE`] or [`MCP_CHAT_STOP`] call. Only [`MCP_APPROVE`]
+/// takes `items`: the feedback items of a relayed reopen.
+pub const MCP_APPROVE_FIELDS: &[&str] = &["session", "action", "run", "question", "reply", "items"];
 
 /// Whether the action relays the owner's own chat words: [`MCP_APPROVE`] or
 /// [`MCP_CHAT_STOP`].
@@ -142,10 +144,9 @@ pub fn mcp_approve_denial(object: &serde_json::Map<String, Value>) -> Option<(St
         .and_then(Value::as_str)
         .filter(|verb| owner_relay(verb))
         .unwrap_or(MCP_APPROVE);
-    if let Some(key) = object
-        .keys()
-        .find(|key| !MCP_APPROVE_FIELDS.contains(&key.as_str()))
-    {
+    if let Some(key) = object.keys().find(|key| {
+        !MCP_APPROVE_FIELDS.contains(&key.as_str()) || (verb != MCP_APPROVE && *key == "items")
+    }) {
         return Some(mcp_approve_field_denial(verb, key));
     }
     let missing = ["question", "reply"].into_iter().find(|key| {
@@ -175,7 +176,8 @@ fn relay_next(verb: &str) -> String {
 fn mcp_approve_field_denial(verb: &str, key: &str) -> (String, String) {
     (
         format!(
-            "The adlc_next tool has no action `{verb}` with the field `{key}`. `{verb}` takes only session, run, question and reply."
+            "The adlc_next tool has no action `{verb}` with the field `{key}`. `{verb}` takes only session, run, question{} and reply.",
+            if verb == MCP_APPROVE { ", items" } else { "" }
         ),
         relay_next(verb),
     )
