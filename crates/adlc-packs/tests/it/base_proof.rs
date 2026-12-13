@@ -1,8 +1,9 @@
 use crate::support;
 use adlc_packs::{
     base_proof::{self, RunResult},
-    changes, freeze,
+    changes,
     steps::{self, Ctx},
+    test_record,
 };
 use serde_json::{Value, json};
 use std::{
@@ -60,7 +61,7 @@ impl Scenario {
             &format!(".adlc/changes/{RUN}/ticket.json"),
             &ticket.to_string(),
         );
-        freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+        test_record::accept_planner_ticket(&top, RUN, &state).unwrap();
         Self { top, state, base }
     }
     fn ctx(&self) -> Ctx<'_> {
@@ -116,22 +117,6 @@ fn tests_that_fail_on_base_prove_the_change() {
         before
     );
     assert!(!s.top.join("target").exists());
-    let paths = freeze::frozen_paths(&s.state).unwrap();
-    for path in [
-        "tests/new.rs",
-        ".adlc/config.json",
-        &format!(".adlc/changes/{RUN}/ticket.json"),
-    ] {
-        assert!(paths.iter().any(|p| p == path), "{path}");
-    }
-    // A later edit of a proved test is refused, at base-proof and at build.
-    let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
-    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
-    s.refused("changed after base-proof");
-    support::commit(&s.top);
-    let mut ctx = s.ctx();
-    ctx.frozen_at = Some(proved);
-    support::refusal(steps::build(&ctx), "changed after base-proof");
 }
 
 #[test]
@@ -153,7 +138,6 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
         s.refused("The tests pass on the base, so they prove nothing."),
         "Add or strengthen a test that fails without the change, commit it, then call done."
     );
-    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
 }
 #[test]
 fn red_base_is_refused_not_counted_as_proof() {
@@ -169,7 +153,6 @@ fn red_base_is_refused_not_counted_as_proof() {
     s.change();
     s.refused("The base commit's own tests fail, so failures cannot be told from the change's.");
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
-    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
 }
 #[test]
 fn load_failure_is_recorded_as_no_test_report() {
@@ -237,7 +220,7 @@ fn metadata_only_proof_freezes_without_tests_or_command() {
     assert!(!s.state.join("output/base-proof").exists());
 }
 #[test]
-fn verified_config_only_proof_freezes_metadata_without_claiming_a_test() {
+fn verified_config_only_proof_passes_without_claiming_a_test() {
     let s = Scenario::new("git --version", true);
     write(&s.top, ".prettierignore", "dist/\n");
     support::commit(&s.top);
@@ -260,9 +243,6 @@ fn verified_config_only_proof_freezes_metadata_without_claiming_a_test() {
     assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
     assert_eq!(proof["testPathCount"], 0);
     assert!(!s.state.join("output/base-proof").exists());
-    let frozen = freeze::frozen_paths(&s.state).unwrap();
-    assert!(frozen.contains(&".adlc/config.json".into()));
-    assert!(frozen.contains(&format!(".adlc/changes/{RUN}/ticket.json")));
     ctx.frozen_at = Some(head);
     support::refusal(steps::build(&ctx), "spec.md");
     write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 3 }\n");
@@ -292,7 +272,6 @@ fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
                 .message
                 .contains("No test file")
         );
-        assert!(!s.state.join("frozen.json").exists());
     }
 }
 
@@ -324,7 +303,6 @@ fn config_only_proof_refuses_new_work_even_after_it_is_reverted() {
                 .message
                 .contains("No test file")
         );
-        assert!(!s.state.join("frozen.json").exists());
     }
 }
 
@@ -370,7 +348,6 @@ fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
             .message
             .contains("No test file")
     );
-    assert!(!s.state.join("frozen.json").exists());
 }
 
 #[test]
@@ -463,7 +440,6 @@ fn verified_config_only_proof_refuses_symlinked_metadata() {
             .message
             .contains("symlink")
     );
-    assert!(!s.state.join("frozen.json").exists());
 }
 
 #[test]
@@ -616,7 +592,6 @@ fn base_command_failure_without_test_report_quotes_first_stderr_line() {
         "{error}"
     );
     assert!(!s.state.join("output/base-proof/run-b.log").exists());
-    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
 }
 
 /// A jest failure of a test is a red base; a suite that fails to load is a failed command.
@@ -699,7 +674,6 @@ fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
     let error = steps::test_first_on_base(&s.ctx(), &s.base, false).unwrap_err();
     assert_eq!(error.code(), "not-ready", "{error}");
     assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
-    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
 }
 
 #[cfg(unix)]
@@ -792,17 +766,12 @@ fn several_scopes_run_in_turn_and_are_recorded() {
 
 #[cfg(unix)]
 #[test]
-fn deleted_and_renamed_tests_are_overlaid_and_frozen() {
+fn deleted_and_renamed_tests_are_overlaid() {
     let s = scripted("if test -f tests/old.rs; then exit 0; fi\nexit 1");
     support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
     support::commit(&s.top);
     let e = s.proof().evidence();
     assert_eq!(e["testPaths"], json!(["tests/moved.rs", "tests/old.rs"]));
-    let mut ctx = s.ctx();
-    ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
-    support::refusal(steps::build(&ctx), "spec.md");
-    write(&s.top, "tests/old.rs", "// Restored after proof\n");
-    support::refusal(steps::build(&ctx), "changed after base-proof");
 }
 
 #[cfg(unix)]
@@ -848,20 +817,6 @@ fn evidence_caps_paths_and_never_includes_raw_output() {
 
 #[cfg(unix)]
 #[test]
-fn replacing_a_frozen_test_with_an_equal_symlink_is_refused() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
-    s.change();
-    s.proof();
-    let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
-    std::fs::rename(s.top.join("tests/new.rs"), s.top.join("tests/copy.rs")).unwrap();
-    std::os::unix::fs::symlink("copy.rs", s.top.join("tests/new.rs")).unwrap();
-    let mut ctx = s.ctx();
-    ctx.frozen_at = Some(proved);
-    support::refusal(steps::build(&ctx), "changed after base-proof");
-}
-
-#[cfg(unix)]
-#[test]
 fn lfs_stays_a_pointer_and_submodules_stay_empty() {
     let mut s = scripted(
         "test -d modules/child || exit 9\ntest ! -e modules/child/.git || exit 9\ntest -z \"$(ls -A modules/child)\" || exit 9\ngrep -q '^version https://git-lfs.github.com/spec/v1$' asset.bin || exit 9\nif test -f tests/new.rs; then exit 1; fi",
@@ -900,38 +855,24 @@ fn lfs_stays_a_pointer_and_submodules_stay_empty() {
 #[cfg(unix)]
 #[test]
 fn proof_command_credentials_are_scrubbed() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
-    s.change();
+    let mut s = scripted("if test -f tests/new.rs; then exit 1; fi");
     let secret = ["gh", "p_", &"x".repeat(36)].concat();
+    // The run reads its config at the run base, so the base holds the command.
     write(
         &s.top,
         ".adlc/config.json",
         &json!({"test":{"command":format!("PROOF_TOKEN={secret} ./check")}}).to_string(),
     );
     support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
     let evidence = s.proof().evidence().to_string();
     assert!(!evidence.contains(&secret));
     assert!(evidence.contains("[redacted]"));
 }
 
 #[cfg(unix)]
-#[test]
-fn forged_freeze_hashes_cannot_replace_the_proved_tests() {
-    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
-    s.change();
-    s.proof();
-    let proved = support::git(&s.top, &["rev-parse", "HEAD"]);
-    write(&s.top, "tests/new.rs", "// Not the proved content\n");
-    let paths = freeze::frozen_paths(&s.state).unwrap();
-    freeze::freeze(&s.top, &paths)
-        .unwrap()
-        .save(&s.top, &s.state)
-        .unwrap();
-    let mut ctx = s.ctx();
-    ctx.frozen_at = Some(proved);
-    support::refusal(steps::build(&ctx), "differs from the base-proof statement");
-}
-
 #[cfg(unix)]
 #[test]
 fn run_b_does_not_see_files_run_a_left_behind() {
@@ -1023,7 +964,6 @@ fn extra_work_tests_that_pass_at_head_are_refused() {
     let err = base_proof::check(&ctx, &s.base).unwrap_err();
     assert_eq!(err.code(), "base-proof-passes-at-head");
     assert!(err.message.contains("These new tests already pass"));
-    assert!(!s.state.join("frozen.json").exists());
     assert!(s.state.join("output/base-proof/run-c1.log").exists());
     assert!(s.state.join("output/base-proof/run-c2.log").exists());
 }
@@ -1041,7 +981,6 @@ fn extra_work_tests_that_fail_at_head_are_accepted() {
     let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
     assert_eq!(proof.evidence()["runC"], json!({"base":0,"withTests":1}));
     assert!(!s.top.join("target").exists());
-    assert!(s.state.join("frozen.json").exists());
 }
 
 #[cfg(unix)]
@@ -1059,7 +998,6 @@ fn head_run_timeout_is_not_proof() {
     let err = base_proof::check(&ctx, &s.base).unwrap_err();
     assert!(err.message.contains("timed out"), "{err}");
     assert!(s.state.join("output/base-proof/run-c1.log").exists());
-    assert!(!s.state.join("frozen.json").exists());
 }
 
 #[cfg(unix)]
@@ -1074,7 +1012,6 @@ fn head_run_signal_is_not_proof() {
     support::commit(&s.top);
     let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
     assert!(err.message.contains("signal"), "{err}");
-    assert!(!s.state.join("frozen.json").exists());
 }
 
 #[cfg(unix)]
@@ -1101,7 +1038,6 @@ fn red_commits_refuse_head_proof_with_next_action() {
     );
     assert!(s.state.join("output/base-proof/run-c1.log").exists());
     assert!(!s.state.join("output/base-proof/run-c2.log").exists());
-    assert!(!s.state.join("frozen.json").exists());
 }
 
 #[cfg(unix)]
@@ -1177,7 +1113,6 @@ fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
         std::fs::read_to_string(s.top.join("node_modules/dep/index.js")).unwrap(),
         "module.exports = 1;\n"
     );
-    assert!(freeze::Frozen::load(&s.state).unwrap().is_some());
 }
 
 #[cfg(unix)]
@@ -1207,7 +1142,6 @@ fn typescript_base_proof_without_installed_dependencies_names_the_install() {
         "{error}"
     );
     assert!(!s.top.join("node_modules").exists());
-    assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
 }
 
 #[cfg(unix)]
@@ -1238,7 +1172,6 @@ fn typescript_dependency_links_out_of_the_repository_are_refused() {
         assert!(error.next.contains("npm ci"), "{link}: {error}");
         assert!(!s.state.join("output/base-proof/run-a.log").exists());
         assert!(!s.top.join("ran.txt").exists());
-        assert!(freeze::Frozen::load(&s.state).unwrap().is_none());
     }
 }
 
@@ -1278,10 +1211,6 @@ fn a_test_that_timed_out_in_run_b_is_not_proof() {
         "{error}"
     );
     assert!(error.next.contains("fail fast"), "{error}");
-    assert!(
-        !s.state.join("frozen.json").exists(),
-        "a timed-out test cannot freeze"
-    );
 }
 
 #[cfg(unix)]

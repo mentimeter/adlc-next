@@ -456,7 +456,7 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run."
     );
     assert!(!path.exists());
     assert_eq!(
@@ -529,7 +529,7 @@ fn expiry_malformed_records_refuse_and_are_preserved() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run."
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
     assert_eq!(std::fs::read(state_path).unwrap(), before);

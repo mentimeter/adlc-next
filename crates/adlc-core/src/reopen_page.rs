@@ -248,7 +248,7 @@ pub(crate) fn request(
         ));
     }
     detail.push_str(
-        "The run opens again at build. Each fix goes through the frozen tests, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request. A change to frozen tests still needs your confirmation.\nThe core signs the round as your decision, with the source chat.\nThis page acts once, only for this chat. It does not move the run to this chat.",
+        "The run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request.\nThe core signs the round as your decision, with the source chat.\nThis page acts once, only for this chat. It does not move the run to this chat.",
     );
     // The agent's words come last, after everything the core checked.
     detail.push_str(&format!(

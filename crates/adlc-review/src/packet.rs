@@ -243,6 +243,14 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     visual_changes: Vec<VisualChange>,
+    /// The Appendix checks, and the files that they run, that changed after the plan
+    /// approval. Build ran the current checks (contract §6, "Appendix checks at build").
+    #[serde(
+        default,
+        rename = "changedChecks",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub changed_checks: Vec<String>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -977,6 +985,7 @@ impl Packet {
             flaky_tests: vec![],
             unproven_tests: vec![],
             visual_changes: visual_changes(top, run),
+            changed_checks: vec![],
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides: rules.guides,

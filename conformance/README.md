@@ -64,7 +64,6 @@ Some vectors run through a library or the core, not through a binary area. This 
 | `learn propose` fields, sanitizer and candidates | `cargo test -p adlc-core --test it learn_propose::propose_vectors_pass` |
 | The learn workflow's safety check | `cargo test -p adlc-core --test it learn_ci::ci_vectors_pass` |
 | `learn propose --retire` settings, decay, ledger and targets | `cargo test -p adlc-core --test it learn_retire::retire_vectors_pass` |
-| Re-freeze evidence and digest | `cargo test -p adlc-evidence --test it evidence::refreeze_vectors_match_the_evidence_rules` |
 | Visual-check compare | `cargo test -p adlc-evidence --test it visual::compare_vectors_pass` |
 | Visual-check ladder | `cargo test -p adlc-packs --test it visual_check_vectors::ladder_vectors_pass` |
 | TypeScript pack scenarios | `cargo test -p adlc-packs` |
@@ -103,13 +102,13 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/existing-work/`](vectors/existing-work) | Entry, owner, intent, config-only and base-proof decisions | 6, 7.2 |
 | [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts, and feedback round recovery | 6 |
 | [`vectors/gate/`](vectors/gate) | Stacked pull requests, the certificate ref, test growth, feedback round certificates and review evals | 10 |
-| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval, owner waits, eval stop replies, decision links | 3, 4, 7.2, 7.5 |
+| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, locked-ticket approval, owner waits, eval stop replies, decision links | 3, 4, 7.2, 7.5 |
 | [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding, spend lines, `stats` rows and the decision record | 7.1, 7.4, 13 |
-| [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
+| [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and protected paths, and `tool-before` decisions | 8 |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary, Claude Code hooks | 7.3, 8 |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, person approval, local signature shape, delegated run signers | 9.3, 10, 12 |
-| [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub, re-freeze evidence | 6, 9.2, 9.4 |
+| [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub | 6, 9.2, 9.4 |
 | [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run | 6 |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript pack's failing, passing, hollow and strong tests | 11.1 |

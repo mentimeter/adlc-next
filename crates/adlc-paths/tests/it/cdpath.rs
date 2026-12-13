@@ -17,21 +17,21 @@ fn reply(
     root: &Value,
     command: &str,
     may_write: &[&str],
-    frozen: &[&str],
+    protected: &[&str],
     workdir: Option<&str>,
 ) -> Value {
     tool_before_reply(&json!({
         "id": "cdpath-review",
         "context": {
             "harness": "opencode", "step": "build", "root": root,
-            "mayWrite": may_write, "frozen": frozen, "harnessOwned": []
+            "mayWrite": may_write, "protected": protected, "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": command, "workdir": workdir}}
     }))
 }
 
-fn denied(root: &Value, command: &str, may_write: &[&str], frozen: &[&str]) {
-    let reply = reply(root, command, may_write, frozen, None);
+fn denied(root: &Value, command: &str, may_write: &[&str], protected: &[&str]) {
+    let reply = reply(root, command, may_write, protected, None);
     assert_eq!(reply["decision"], "deny", "{command}: {reply}");
     assert!(
         reply["reason"].as_str().unwrap().contains("CDPATH"),
@@ -45,9 +45,9 @@ fn denied(root: &Value, command: &str, may_write: &[&str], frozen: &[&str]) {
 }
 
 #[test]
-fn printf_cdpath_is_denied_in_narrow_frozen_and_broad_steps() {
+fn printf_cdpath_is_denied_in_narrow_protected_and_broad_steps() {
     let (_repo, root) = repo();
-    for (may_write, frozen) in [
+    for (may_write, protected) in [
         (&["src/**"][..], &["tests/**"][..]),
         (&["**"][..], &["tests/**"][..]),
         (&["**"][..], &[][..]),
@@ -67,7 +67,7 @@ fn printf_cdpath_is_denied_in_narrow_frozen_and_broad_steps() {
             "printf -v$(cat name) sub; cd src && echo hi > f",
             "printf -v `cat name` sub; cd src && echo hi > f",
         ] {
-            denied(&root, command, may_write, frozen);
+            denied(&root, command, may_write, protected);
         }
     }
 }
@@ -75,7 +75,7 @@ fn printf_cdpath_is_denied_in_narrow_frozen_and_broad_steps() {
 #[test]
 fn missing_cd_is_denied_even_in_broad_steps_and_after_unrelated_commands() {
     let (_repo, root) = repo();
-    for frozen in [&["tests/**"][..], &[][..]] {
+    for protected in [&["tests/**"][..], &[][..]] {
         for command in [
             "cd missing && echo hi > f",
             "cd sibling && echo hi > f",
@@ -105,7 +105,7 @@ fn missing_cd_is_denied_even_in_broad_steps_and_after_unrelated_commands() {
             "cargo new generated && cd generated && echo hi > f",
             "git clone example generated && cd generated && echo hi > f",
         ] {
-            denied(&root, command, &["**"], frozen);
+            denied(&root, command, &["**"], protected);
         }
     }
 }
@@ -182,12 +182,12 @@ fn only_an_exact_mkdir_in_an_and_chain_exempts_a_missing_cd_folder() {
         ),
         ("printf CDPATH; cd src && echo hi > f", None, "allow"),
     ] {
-        let frozen = if command.starts_with("python3 ") || command.starts_with("git clone ") {
+        let protected = if command.starts_with("python3 ") || command.starts_with("git clone ") {
             &[][..]
         } else {
             &["tests/**"][..]
         };
-        let reply = reply(&root, command, &["**"], frozen, workdir);
+        let reply = reply(&root, command, &["**"], protected, workdir);
         assert_eq!(reply["decision"], want, "{command}: {reply}");
     }
 }
@@ -195,7 +195,7 @@ fn only_an_exact_mkdir_in_an_and_chain_exempts_a_missing_cd_folder() {
 #[test]
 fn literal_printf_names_and_exact_mkdir_controls_stay_allowed() {
     let (_repo, root) = repo();
-    for (may_write, frozen) in [
+    for (may_write, protected) in [
         (&["src/**"][..], &["tests/**"][..]),
         (&["**"][..], &["tests/**"][..]),
         (&["**"][..], &[][..]),
@@ -208,7 +208,7 @@ fn literal_printf_names_and_exact_mkdir_controls_stay_allowed() {
             "mkdir src/out && true && cd src/out && echo hi > f",
             "mkdir -p src/./out && cd src/out && echo hi > f",
         ] {
-            let reply = reply(&root, command, may_write, frozen, None);
+            let reply = reply(&root, command, may_write, protected, None);
             assert_eq!(reply["decision"], "allow", "{command}: {reply}");
         }
     }

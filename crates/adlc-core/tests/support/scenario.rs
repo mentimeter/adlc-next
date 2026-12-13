@@ -101,8 +101,12 @@ impl Scenario {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
-        adlc_packs::freeze::accept_planner_ticket(&scenario.top, &scenario.run, &scenario.state())
-            .unwrap();
+        adlc_packs::test_record::accept_planner_ticket(
+            &scenario.top,
+            &scenario.run,
+            &scenario.state(),
+        )
+        .unwrap();
         // A fixed table has no live signal engine. Seed its test requirement as
         // validated chain evidence, never by reading the mutable ticket.
         if required {

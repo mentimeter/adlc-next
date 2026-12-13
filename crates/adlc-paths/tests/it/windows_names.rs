@@ -14,21 +14,21 @@ fn case_context(root: &str) -> StepContext {
         root: root.into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["tests/unit/fee_test.rs".into()],
+        protected: vec!["tests/unit/fee_test.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     }
 }
 
 #[test]
-fn windows_frozen_match_ignores_ascii_case() {
+fn windows_protected_match_ignores_ascii_case() {
     for root in [r"C:\work\repo", r"\\host\share\repo"] {
         let mut ctx = case_context(root);
         for pattern in ["tests/unit/fee_test.rs", "TESTS/UNIT/FEE_TEST.RS"] {
-            ctx.frozen = vec![pattern.into()];
+            ctx.protected = vec![pattern.into()];
             for command in ["echo hi > TESTS/unit/fee_test.rs", "rm -r TESTS"] {
                 assert!(
-                    matches!(decide(&ctx, "bash", &json!({"command":command})), Decision::Deny { reason, .. } if reason.contains("frozen")),
+                    matches!(decide(&ctx, "bash", &json!({"command":command})), Decision::Deny { reason, .. } if reason.contains("protected")),
                     "{root}: {pattern}: {command}"
                 );
             }
@@ -73,13 +73,13 @@ fn unix_root_keeps_case() {
 #[test]
 fn tokenise_errors_without_backslashes_keep_the_cdpath_reason_on_windows() {
     let mut ctx = case_context(r"C:\work\repo");
-    for (may_write, frozen) in [
+    for (may_write, protected) in [
         (vec!["src/**".into()], vec!["tests/**".into()]),
         (vec!["**".into()], vec!["tests/**".into()]),
         (vec!["**".into()], vec![]),
     ] {
         ctx.may_write = may_write;
-        ctx.frozen = frozen;
+        ctx.protected = protected;
         for command in [
             "printf -v \"$(cat name)\" sub; cd src && echo hi > f",
             "printf -v$(cat name) sub; cd src && echo hi > f",
@@ -121,7 +121,7 @@ fn substitutions_with_reserved_text_keep_the_rewrite_reason_on_windows() {
 #[test]
 fn unquoted_backslash_is_seen_but_quoted_and_continuations_are_not() {
     let mut ctx = case_context(r"C:\work\repo");
-    ctx.frozen.clear();
+    ctx.protected.clear();
     for tool in ["bash", "shell"] {
         for command in [
             r"echo hi > tests\unit\fee_test.rs",
@@ -165,7 +165,7 @@ fn unquoted_backslash_is_seen_but_quoted_and_continuations_are_not() {
 #[test]
 fn review_windows_unquoted_escapes_are_denied_even_for_shell_syntax() {
     let mut ctx = case_context(r"C:\work\repo");
-    ctx.frozen.clear();
+    ctx.protected.clear();
     for tool in ["bash", "shell"] {
         for command in [
             r"find . -name '*.rs' -exec grep -l x {} \;",
@@ -207,13 +207,13 @@ fn review_windows_unquoted_escapes_are_denied_even_for_shell_syntax() {
 }
 
 #[test]
-fn every_spelling_needs_may_write_and_frozen_patterns_also_fold() {
+fn every_spelling_needs_may_write_and_protected_patterns_also_fold() {
     let mut ctx = StepContext {
         harness: "opencode".into(),
         root: "C:\\work\\repo".into(),
         step: "build".into(),
         may_write: vec!["src/a.".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -225,11 +225,11 @@ fn every_spelling_needs_may_write_and_frozen_patterns_also_fold() {
         ));
     }
     ctx.may_write = vec!["src/**".into()];
-    ctx.frozen = vec!["src/*.".into()];
+    ctx.protected = vec!["src/*.".into()];
     assert!(
-        matches!(decide(&ctx, "write", &json!({"filePath": "src/a"})), Decision::Deny { reason, .. } if reason.contains("frozen"))
+        matches!(decide(&ctx, "write", &json!({"filePath": "src/a"})), Decision::Deny { reason, .. } if reason.contains("protected"))
     );
-    ctx.frozen.clear();
+    ctx.protected.clear();
     for path in ["src/.../a", "src/ /a", "src/.. /a"] {
         assert!(
             matches!(decide(&ctx, "write", &json!({"filePath": path})), Decision::Deny { next, .. } if next == "Name the path without a part made only of dots and spaces.")
@@ -330,7 +330,7 @@ fn windows_short_folder_names_get_the_long_name_decision() {
     let (long, short) = (long.to_string_lossy(), short.to_string_lossy());
     for (root, written) in [(&long, &short), (&short, &long)] {
         let mut ctx = case_context(root);
-        ctx.frozen = vec!["tests/**".into()];
+        ctx.protected = vec!["tests/**".into()];
         for (path, expected) in [("tests/a.rs", false), ("src/a.rs", true)] {
             let file = format!(r"{written}\{path}");
             let decision = decide(&ctx, "write", &json!({"filePath": file, "content": "x"}));

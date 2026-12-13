@@ -368,7 +368,8 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
         return Ok(Vec::new());
     }
     let packs = adlc_packs::manifest::builtin()?;
-    let overrides = adlc_packs::config::static_checks(top, packs)?;
+    let overrides =
+        adlc_packs::config::static_checks(top, adlc_packs::config::At::Worktree, packs)?;
     let resolver = Resolver::new(top, "HEAD", &overrides);
     let mut lines = Vec::new();
     let mut runs = Vec::new();

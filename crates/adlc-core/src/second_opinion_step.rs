@@ -152,9 +152,8 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             .unwrap_or_else(adlc_review::reviewers::by_signal);
         let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
-        let mut frozen =
-            adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
-        crate::review_step::extend_frozen(&mut frozen, ctx.run);
+        // Reviewers and the fixer keep the run's own files as they are.
+        let frozen = crate::review_step::frozen_paths(ctx.run);
         apply_grant(ctx, "second-opinion")?;
         crate::review_step::advance(
             ctx,
@@ -166,6 +165,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 reviewers,
                 may_write: vec!["**".into()],
                 frozen,
+                changed_checks: crate::build_steps::checks_changed_after_approval(ctx),
                 signals: signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids()),
                 config: &config,
                 provider,

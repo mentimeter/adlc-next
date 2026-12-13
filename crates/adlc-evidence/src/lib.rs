@@ -22,7 +22,6 @@ mod object_id;
 #[cfg(unix)]
 mod private_group;
 mod program;
-mod refreeze;
 mod remote;
 pub mod run_data;
 mod scrub;
@@ -39,7 +38,7 @@ pub use atomic::{sync_dir, write_atomic};
 pub use base_move::{
     BASE_MOVE_COMMIT_LIMIT, BASE_MOVE_EVIDENCE, BASE_MOVE_FROZEN_LIMIT, BASE_MOVE_SCHEMA,
     BASE_MOVE_STEP, BaseMoveRecord, FrozenFile, ReplayedCommit, after_base_move,
-    base_move_evidence,
+    base_move_evidence, regular_blobs,
 };
 pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
@@ -94,11 +93,6 @@ pub use program::{
     GitReader, gh_auth_command, gh_read_command, git_checkout_command, git_publish_command,
     git_read_command, git_write_command, local_url, owner_only_group, publication_programs,
     signing_programs,
-};
-pub use refreeze::{
-    REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,
-    REFREEZE_SOURCE_PROMPT, RefreezeEvidence, RefreezePolicy, refreeze_cut_diff, refreeze_digest,
-    regular_blobs,
 };
 pub use remote::{
     DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, countersign_ref,

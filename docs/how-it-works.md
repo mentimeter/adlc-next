@@ -116,9 +116,9 @@ The core still checks the diff, and new signals can add steps.
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
 | `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
 | `plan-approval` | Shows the plan once in the chat and asks a one-line approval question. | The owner's signature covers the exact plan text. No build step runs before it. |
-| `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. Then the core freezes them. |
+| `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. |
 | `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
-| `build` | Changes the code. | The tests and every check pass. The frozen tests are unchanged. |
+| `build` | Changes the code, and may fix a test that `test-first` wrote. | The tests and every current Appendix check pass. |
 | `static-checks` | Nothing. | The language pack's type checks and lint pass. |
 | `removal-check` | Deletes or rewrites tests of removed behavior. | No new test uses a removed name or file, unless it asserts that the behavior is gone. |
 | `advisory-check` | Nothing. | No dependency version that the change adds has a known critical or high advisory. |
@@ -177,9 +177,10 @@ The adapter sends every file write and shell command to the core first. The core
 - **Each step can write only certain paths in the worktree.** For example, the planner can write only its run
   folder. Review steps can write any file. Writes outside the worktree are allowed.
 - **The `.git` folder stays closed.** No step writes in a `.git` folder, in this repository or in another one.
-- **Frozen tests stay frozen.** After `test-first`, a write to a frozen test is denied.
+- **Run settings stay as approved.** After `test-first`, the run keeps its ticket as sealed, and the core reads the
+  test command from `.adlc/config.json` at the run base.
 - **Every step can run ordinary programs.** The agent can run scripts and tools, and use GitHub through `gh`. The
-  core checks the scope and the frozen tests again when the step is done.
+  core checks the scope again when the step is done.
 - **Signing stays with the owner.** The agent cannot approve a plan, sign a decision or write a certificate ref.
   It cannot force a push or merge a pull request.
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.
@@ -196,7 +197,7 @@ The core runs every check itself and reads the exit code. The agent cannot repor
 
 - **Tests.** The repository's test command, from `.adlc/config.json`, or the scoped commands that cover the change.
   These runs are the core's own. Rules about what the agent runs locally do not apply to them.
-  At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A frozen test
+  At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A test of `test-first`
   that did not run then refuses. See [the contract](contract.md#runner-results-at-build).
 - **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.
 - **Mutation testing.** The core makes small changes to the changed lines, such as flipping a comparison.
@@ -250,7 +251,7 @@ adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mod
 - It makes no AI calls and runs no command from the change. It only reads git objects.
 - It checks that every statement has a verified signature from an allowed email.
 - It checks that each statement still matches the code. After a clean rebase, it matches the commits by patch id.
-- It checks that the frozen tests did not change after `test-first`.
+- It lists the tests that changed after `test-first` in its comment. That line never fails the gate.
 - It posts one status comment on the pull request.
 
 It has three modes: `off`, `warn` and `enforce`. In `enforce` mode, a failed check fails the CI job.

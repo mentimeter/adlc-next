@@ -183,7 +183,7 @@ fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     ticket["decisions"] = json!([]);
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
-    adlc_packs::freeze::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
     let state = s.state();
     let ctx = adlc_core::steps::CheckCtx {
         eval: None,
@@ -241,74 +241,22 @@ fn a_piped_check_is_refused_at_plan_not_build() {
 
 #[cfg(unix)]
 #[test]
-fn build_refuses_a_check_changed_after_approval_contract() {
-    let mut s = Scenario::new("build-frozen-check", false, "Synthetic check-only change");
+fn build_runs_a_check_changed_after_approval_contract() {
+    let mut s = Scenario::new("build-changed-check", false, "Synthetic check-only change");
     evidence_support::write_executable(
         &s.top.join("record"),
-        "#!/bin/sh\nprintf 'ran\\n' >> .git/frozen-check-runs\n",
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/changed-check-runs\n",
         0o755,
     );
-    s.spec("./record", "git --version");
-    // The approval names the plan commit that holds the approved checks.
-    let git = |args: &[&str]| {
-        let out = adlc_conformance::test_env::git()
-            .args([
-                "-c",
-                "user.name=Fixture",
-                "-c",
-                "user.email=fixture@example.invalid",
-            ])
-            .args(["-c", "commit.gpgsign=false"])
-            .args(args)
-            .current_dir(&s.top)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_string()
-    };
-    git(&["add", "."]);
-    git(&["commit", "--quiet", "-m", "Synthetic approved plan"]);
-    let plan_commit = git(&["rev-parse", "HEAD"]);
-    let mut log = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(s.state().join("log.jsonl"))
-        .unwrap();
-    std::io::Write::write_all(
-        &mut log,
-        format!(
-            "{}\n",
-            json!({"event":"plan-approved","planCommit":plan_commit})
-        )
-        .as_bytes(),
-    )
-    .unwrap();
+    s.spec("git --version", "git --version");
+    approve_at_head(&s);
+    // Build runs the checks as they are now; the review packet names the change.
     s.spec("./record", "git --help");
     assert_eq!(s.done()["step"], "build");
     let reply = s.done();
-    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(
-            "Check 2 changed after the owner approved the plan. The approved check is `git --version`."
-        ),
-        "{reply}"
-    );
-    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
-    assert!(
-        next.contains("Restore Check 2: `git --version` under ### Checks in the Appendix"),
-        "{reply}"
-    );
-    assert!(
-        !s.top.join(".git/frozen-check-runs").exists(),
-        "no check may run"
-    );
-
-    s.spec("./record", "git --version");
-    let reply = s.done();
     assert_eq!(reply["step"], "static-checks", "{reply}");
     assert_eq!(
-        std::fs::read_to_string(s.top.join(".git/frozen-check-runs")).unwrap(),
+        std::fs::read_to_string(s.top.join(".git/changed-check-runs")).unwrap(),
         "ran\n"
     );
 }
@@ -340,56 +288,29 @@ fn approve_at_head(s: &Scenario) {
 
 #[cfg(unix)]
 #[test]
-fn build_refuses_a_check_script_changed_after_approval_contract() {
-    let mut s = Scenario::new("build-frozen-script", false, "Synthetic check-only change");
-    let script = "#!/bin/sh\nprintf 'ran\\n' >> .git/frozen-script-runs\n";
+fn build_runs_a_check_script_changed_after_approval_contract() {
+    let mut s = Scenario::new("build-changed-script", false, "Synthetic check-only change");
     std::fs::create_dir_all(s.top.join("scripts")).unwrap();
-    std::fs::write(s.top.join("scripts/check.sh"), script).unwrap();
+    std::fs::write(s.top.join("scripts/check.sh"), "#!/bin/sh\nexit 1\n").unwrap();
     s.spec("sh scripts/check.sh", "git --version");
     approve_at_head(&s);
-    std::fs::write(s.top.join("scripts/check.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(
+        s.top.join("scripts/check.sh"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/changed-script-runs\n",
+    )
+    .unwrap();
     assert_eq!(s.done()["step"], "build");
-    let reply = s.done();
-    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(
-            "Check 1 runs `scripts/check.sh`, which changed after the owner approved the plan."
-        ),
-        "{reply}"
-    );
-    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
-    assert!(
-        next.contains("Restore `scripts/check.sh` with `git checkout "),
-        "{reply}"
-    );
-    assert!(
-        !s.top.join(".git/frozen-script-runs").exists(),
-        "no check may run"
-    );
-
-    std::fs::remove_file(s.top.join("scripts/check.sh")).unwrap();
-    let reply = s.done();
-    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(
-            "Check 1 runs `scripts/check.sh`, which was removed after the owner approved the plan."
-        ),
-        "{reply}"
-    );
-
-    std::fs::write(s.top.join("scripts/check.sh"), script).unwrap();
     let reply = s.done();
     assert_eq!(reply["step"], "static-checks", "{reply}");
     assert_eq!(
-        std::fs::read_to_string(s.top.join(".git/frozen-script-runs")).unwrap(),
+        std::fs::read_to_string(s.top.join(".git/changed-script-runs")).unwrap(),
         "ran\n"
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn build_refuses_a_check_script_added_after_approval_contract() {
+fn build_runs_a_check_script_added_after_approval_contract() {
     let mut s = Scenario::new("build-added-script", false, "Synthetic check-only change");
     s.spec("./scripts/new.sh", "git --version");
     approve_at_head(&s);
@@ -401,39 +322,22 @@ fn build_refuses_a_check_script_added_after_approval_contract() {
     );
     assert_eq!(s.done()["step"], "build");
     let reply = s.done();
-    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(
-            "Check 1 runs `scripts/new.sh`, which was added after the owner approved the plan."
-        ),
-        "{reply}"
-    );
-    assert!(
-        !s.top.join(".git/added-script-runs").exists(),
-        "no check may run"
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/added-script-runs")).unwrap(),
+        "ran\n"
     );
 }
 
 #[cfg(unix)]
 #[test]
-fn build_refuses_a_check_whose_files_the_core_cannot_name_contract() {
+fn build_runs_a_check_whose_files_the_core_cannot_name_contract() {
     let mut s = Scenario::new("build-unnamed-script", false, "Synthetic check-only change");
-    s.spec("sh -s", "git --version");
+    s.spec("sh -c true", "git --version");
     approve_at_head(&s);
     assert_eq!(s.done()["step"], "build");
     let reply = s.done();
-    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-    let message = reply["refusal"]["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("Check 1 runs a file that the core cannot name"),
-        "{reply}"
-    );
-    let next = reply["refusal"]["next"].as_str().unwrap_or_default();
-    assert!(
-        next.contains("Ask the owner to approve the plan again with Check 1 rewritten"),
-        "{reply}"
-    );
+    assert_eq!(reply["step"], "static-checks", "{reply}");
 }
 
 #[cfg(unix)]
@@ -469,7 +373,7 @@ fn build_runs_checks_for_an_approval_without_a_plan_commit_contract() {
 
 #[cfg(unix)]
 #[test]
-fn build_refuses_an_unreadable_plan_commit_contract() {
+fn build_runs_checks_for_an_unreadable_plan_commit_contract() {
     let mut s = Scenario::new(
         "build-bad-plan-commit",
         false,
@@ -481,29 +385,17 @@ fn build_refuses_an_unreadable_plan_commit_contract() {
         0o755,
     );
     s.spec("./record", "git --version");
-    let head = adlc_conformance::test_env::git()
-        .args(["rev-parse", "HEAD"])
-        .current_dir(&s.top)
-        .output()
-        .unwrap();
-    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
     assert_eq!(s.done()["step"], "build");
-    for (commit, reason) in [
-        ("1".repeat(40), "git cannot find it"),
-        // The fixture commit has no spec.md for this run.
-        (head, "git cannot find it"),
-    ] {
-        log_approval(&s, json!({"event":"plan-approved","planCommit":commit}));
-        let reply = s.done();
-        let message = reply["refusal"]["message"].as_str().unwrap_or_default();
-        assert!(
-            message.contains(&format!(
-                "Cannot read spec.md at the approved plan commit {commit}: {reason}."
-            )),
-            "{reply}"
-        );
-        assert!(!s.top.join(".git/bad-commit-check-runs").exists());
-    }
+    log_approval(
+        &s,
+        json!({"event":"plan-approved","planCommit":"1".repeat(40)}),
+    );
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/bad-commit-check-runs")).unwrap(),
+        "ran\n"
+    );
 }
 
 #[cfg(unix)]
@@ -752,7 +644,7 @@ fn commit_packets_name_the_scoped_commit_forms() {
 }
 
 #[test]
-fn dispatch_briefs_name_the_ticket_tests_and_config_frozen_at_test_first() {
+fn dispatch_briefs_name_the_ticket_and_config_kept_after_test_first() {
     let scratch = adlc_conformance::target_scratch!("brief-top");
     let top: &std::path::Path = &scratch;
     let ctx = adlc_core::steps::CheckCtx {
@@ -773,18 +665,11 @@ fn dispatch_briefs_name_the_ticket_tests_and_config_frozen_at_test_first() {
             "{brief}"
         );
         assert!(
-            brief.contains("test files, .adlc/config.json and ticket.json")
-                || brief.contains("tests, .adlc/config.json and ticket.json"),
-            "name every frozen input together: {brief}"
+            brief.contains(".adlc/config.json and ticket.json"),
+            "name the inputs that stay as they are: {brief}"
         );
-        assert!(
-            brief.contains("test-first"),
-            "name when the inputs become frozen: {brief}"
-        );
-        assert!(
-            brief.contains("freezes") || brief.contains("frozen"),
-            "{brief}"
-        );
+        assert!(brief.contains("test-first"), "{brief}");
+        assert!(!brief.to_lowercase().contains("frozen"), "{brief}");
     }
 }
 
@@ -851,7 +736,7 @@ fn the_write_list_and_done_agree_on_a_source_file_with_a_test_module() {
 }
 
 #[test]
-fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen_edits() {
+fn test_first_refuses_green_accepts_red_and_build_lets_the_builder_fix_its_test() {
     let mut s = Scenario::new("build-red-green", true, "");
     std::fs::copy(s.top.join("tests/passing.rs"), s.top.join("tests/free.rs")).unwrap();
     s.ask("next", json!({}));
@@ -865,24 +750,6 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
             .contains("passed; it must fail first"),
         "{reply}"
     );
-    #[cfg(unix)]
-    {
-        let script = s.top.join("signal");
-        evidence_support::write_executable(&script, "#!/bin/sh\nkill -TERM $$\n", 0o755);
-        let config = s.top.join(".adlc/config.json");
-        let original = std::fs::read(&config).unwrap();
-        std::fs::write(&config, r#"{"test":{"command":"./signal"}}"#).unwrap();
-        let reply = s.done();
-        assert_refusal(&reply, "not-ready");
-        assert!(
-            reply["refusal"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("Signal"),
-            "{reply}"
-        );
-        std::fs::write(config, original).unwrap();
-    }
     let failing = "use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert_eq!(shipping_fee(0, false), 0);\n}\n";
     std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
     s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
@@ -892,82 +759,17 @@ fn test_first_refuses_green_accepts_red_persists_hashes_and_build_refuses_frozen
         !s.state().join("output/build").exists(),
         "opening a step must not run commands"
     );
-    let frozen: Value =
-        serde_json::from_str(&std::fs::read_to_string(s.state().join("frozen.json")).unwrap())
-            .unwrap();
-    for path in [
-        "tests/free.rs".to_string(),
-        ".adlc/config.json".to_string(),
-        format!(".adlc/changes/{}/ticket.json", s.run),
-    ] {
-        let entry = frozen["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["path"] == path)
-            .unwrap();
-        assert_eq!(entry["sha256"].as_str().unwrap().len(), 64);
-    }
-    let denied = s.ask(
+    // The builder may fix a test that test-first wrote.
+    let allowed = s.ask(
         "tool-before",
         json!({"tool":"write","args":{"filePath":s.top.join("tests/free.rs"),"content":"changed"}}),
     );
-    assert_eq!(denied["decision"], "deny", "{denied}");
-    assert!(
-        denied["reason"]
-            .as_str()
-            .unwrap()
-            .to_lowercase()
-            .contains("frozen")
-    );
-    std::fs::write(s.top.join("tests/free.rs"), format!("{failing}// edited\n")).unwrap();
-    let reply = s.done();
-    assert_refusal(&reply, "not-ready");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("tests/free.rs"),
-        "{reply}"
-    );
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Frozen test or config"),
-        "{reply}"
-    );
-    assert!(
-        !s.state().join("output/build").exists(),
-        "drift must refuse before commands run"
-    );
-    std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
-    let config = s.top.join(".adlc/config.json");
-    let original = std::fs::read(&config).unwrap();
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
     std::fs::write(
-        &config,
-        json!({"test":{"command":support::file_check("Cargo.toml")}}).to_string(),
+        s.top.join("tests/free.rs"),
+        failing.replace("zero_weight_is_free", "zero_weight_ships_free"),
     )
     .unwrap();
-    let reply = s.done();
-    assert_refusal(&reply, "not-ready");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains(".adlc/config.json"),
-        "{reply}"
-    );
-    std::fs::write(config, original).unwrap();
-    let saved = std::fs::read(s.state().join("frozen.json")).unwrap();
-    std::fs::write(s.state().join("frozen.json"), "broken").unwrap();
-    let denied = s.ask(
-        "tool-before",
-        json!({"tool":"write","args":{"filePath":s.top.join("src/lib.rs"),"content":"changed"}}),
-    );
-    assert_eq!(denied["decision"], "deny", "{denied}");
-    assert!(denied["reason"].as_str().unwrap().contains("frozen.json"));
-    std::fs::write(s.state().join("frozen.json"), saved).unwrap();
     let file = s.top.join("src/lib.rs");
     let implementation = std::fs::read_to_string(&file).unwrap().replace(
         "    if weight_kg > 30 {",
@@ -996,21 +798,9 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
     ticket["tests"]["skipReason"] = json!("Documentation only");
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
     // This isolated build table starts after approval; approve the repaired plan.
-    adlc_packs::freeze::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
     assert_eq!(s.done()["step"], "build");
-    let frozen = adlc_packs::freeze::Frozen::load(&s.state())
-        .unwrap()
-        .expect("skip saves an explicit freeze");
-    assert_eq!(frozen.files.len(), 2);
-    for path in [
-        ".adlc/config.json".to_string(),
-        format!(".adlc/changes/{}/ticket.json", s.run),
-    ] {
-        assert!(
-            frozen.files.iter().any(|file| file.path == path),
-            "{path} must be frozen"
-        );
-    }
+    assert!(s.state().join("ticket-lock.json").exists());
     s.ask("next", json!({}));
     assert!(!s.state().join("output/build").exists());
     s.spec(
@@ -1070,27 +860,4 @@ fn build_attempts_other_checks_when_a_program_is_missing() {
         "a missing program must not stop the remaining checks"
     );
     assert!(s.state().join("output/build/test.log").exists());
-}
-
-#[test]
-fn deleting_the_freeze_and_weakening_the_test_cannot_finish_build() {
-    let mut s = Scenario::new("deleted-freeze", true, "");
-    std::fs::write(
-        s.top.join("tests/new.rs"),
-        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
-    )
-    .unwrap();
-    assert_eq!(s.done()["step"], "build");
-    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
-    std::fs::remove_file(s.state().join("frozen.json")).unwrap();
-    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
-    let reply = s.done();
-    assert_refusal(&reply, "not-ready");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("frozen.json"),
-        "{reply}"
-    );
 }

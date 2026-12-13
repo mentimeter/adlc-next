@@ -103,14 +103,14 @@ fn tool_before_vectors_pass() {
 }
 
 #[test]
-fn isolated_copy_check_vectors_name_the_frozen_descendant() {
+fn isolated_copy_check_vectors_name_the_protected_descendant() {
     let base = adlc_conformance::target_scratch!("isolated-copy");
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if ![
-            "tool-before.copy-hard-link-folder-frozen-check",
-            "tool-before.copy-hard-link-long-folder-frozen-check",
-            "tool-before.install-file-into-folder-frozen-check",
+            "tool-before.copy-hard-link-folder-protected-check",
+            "tool-before.copy-hard-link-long-folder-protected-check",
+            "tool-before.install-file-into-folder-protected-check",
             "tool-before.copy-into-folder-logical-cd-check",
         ]
         .contains(&case.id())
@@ -138,22 +138,22 @@ fn isolated_copy_check_vectors_name_the_frozen_descendant() {
             case.id()
         );
         if case.id().contains("hard-link") {
-            assert!(reason.contains("may hold frozen"), "{result}");
+            assert!(reason.contains("may hold protected"), "{result}");
         } else {
-            assert!(reason.contains("is frozen"), "{result}");
+            assert!(reason.contains("is protected"), "{result}");
         }
     }
     assert_eq!(matched, 4);
 }
 
 #[test]
-fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
+fn file_copy_folder_vectors_name_the_protected_file_in_denials() {
     let base = adlc_conformance::target_scratch!("file-copy-folder");
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
         if ![
-            "tool-before.copy-file-into-folder-frozen-denied",
-            "tool-before.move-file-into-folder-frozen-denied",
+            "tool-before.copy-file-into-folder-protected-denied",
+            "tool-before.move-file-into-folder-protected-denied",
             "tool-before.copy-file-into-folder-option-denied",
             "tool-before.copy-file-into-folder-cd-denied",
             "tool-before.copy-file-into-folder-link-denied",
@@ -176,11 +176,11 @@ fn file_copy_folder_vectors_name_the_frozen_file_in_denials() {
         let root = fixture.path.canonicalize().unwrap().join("repo");
         input["context"]["root"] = json!(root.to_str().unwrap());
         let reply = tool_before_reply(&input);
-        let frozen = input["context"]["frozen"][0].as_str().unwrap();
+        let protected = input["context"]["protected"][0].as_str().unwrap();
         assert_eq!(reply["decision"], "deny", "{}: {reply}", case.id());
         let reason = reply["reason"].as_str().unwrap();
-        assert!(reason.contains(frozen), "{}: {reply}", case.id());
-        assert!(reason.contains("is frozen"), "{}: {reply}", case.id());
+        assert!(reason.contains(protected), "{}: {reply}", case.id());
+        assert!(reason.contains("is protected"), "{}: {reply}", case.id());
         assert!(
             reply["next"].as_str().unwrap().contains("unchanged"),
             "{}: {reply}",
@@ -219,14 +219,18 @@ fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
             assert!(reason.contains("src/new.rs/other.rs"), "{reply}");
             assert!(next.contains("src/new.rs, src/a/other.rs"), "{reply}");
         } else if case.id() == "tool-before.copy-folder-review-leading-no-target-denied" {
-            // `-T` names the folder itself, which holds a frozen file.
+            // `-T` names the folder itself, which holds a protected file.
             assert!(
-                reason.contains("`tests/unit` holds frozen"),
+                reason.contains("`tests/unit` holds protected"),
                 "{}: {reply}",
                 case.id()
             );
         } else {
-            assert!(reason.contains("may hold frozen"), "{}: {reply}", case.id());
+            assert!(
+                reason.contains("may hold protected"),
+                "{}: {reply}",
+                case.id()
+            );
             assert!(reason.contains("tests/unit"), "{}: {reply}", case.id());
             assert!(next.contains("copy single files"), "{}: {reply}", case.id());
         }
@@ -235,7 +239,7 @@ fn file_copy_folder_review_vectors_give_the_rule_specific_denial() {
 }
 
 #[test]
-fn late_dash_folder_vectors_check_the_frozen_subtree() {
+fn late_dash_folder_vectors_check_the_protected_subtree() {
     let base = adlc_conformance::target_scratch!("late-dash-folder");
     let mut matched = 0;
     for case in cases("path-rules/tool-before.jsonl") {
@@ -255,7 +259,7 @@ fn late_dash_folder_vectors_check_the_frozen_subtree() {
             case.id()
         );
         if case.get("expect")["decision"] == "deny" {
-            let folder = input["context"]["frozen"][0]
+            let folder = input["context"]["protected"][0]
                 .as_str()
                 .unwrap()
                 .split('/')
@@ -264,11 +268,15 @@ fn late_dash_folder_vectors_check_the_frozen_subtree() {
             let reason = reply["reason"].as_str().unwrap();
             assert!(reason.contains(folder), "{}: {reply}", case.id());
             if case.id() == "tool-before.copy-folder-dash-leading-no-target-denied" {
-                // `-T` names the folder itself, which holds a frozen file.
-                assert!(reason.contains("holds frozen"), "{}: {reply}", case.id());
+                // `-T` names the folder itself, which holds a protected file.
+                assert!(reason.contains("holds protected"), "{}: {reply}", case.id());
                 continue;
             }
-            assert!(reason.contains("may hold frozen"), "{}: {reply}", case.id());
+            assert!(
+                reason.contains("may hold protected"),
+                "{}: {reply}",
+                case.id()
+            );
             assert!(
                 reply["next"]
                     .as_str()
@@ -344,7 +352,7 @@ fn good_input() -> Value {
         "id": "t1",
         "context": {
             "harness": "opencode", "step": "build", "root": "/work/repo",
-            "mayWrite": ["src/**"], "frozen": [], "harnessOwned": []
+            "mayWrite": ["src/**"], "protected": [], "harnessOwned": []
         },
         "request": {"tool": "write", "args": {"filePath": "src/a.rs", "content": ""}}
     })
@@ -391,7 +399,7 @@ fn tool_before_reply_names_the_missing_field() {
         (&["context", "step"], "step"),
         (&["context", "root"], "root"),
         (&["context", "mayWrite"], "mayWrite"),
-        (&["context", "frozen"], "frozen"),
+        (&["context", "protected"], "protected"),
         (&["context", "harnessOwned"], "harnessOwned"),
     ];
     for (path, name) in cases {

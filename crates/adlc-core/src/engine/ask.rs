@@ -29,9 +29,6 @@ impl Engine {
             return None;
         }
         let repo = crate::git::discover(self.cwd()).ok()?;
-        if crate::prompt_refreeze::is_refreeze_prompt(questions) {
-            return crate::prompt_refreeze::record_allowed(&repo, session, call, questions);
-        }
         crate::prompt_approval::record_allowed(&repo, session, call, questions)
     }
 
@@ -55,12 +52,6 @@ impl Engine {
             return Some(crate::prompt_approval::complete(
                 &repo, &st, session, completed,
             ));
-        }
-        // So does a re-freeze prompt.
-        if crate::prompt_refreeze::is_refreeze_prompt(&completed["questions"]) {
-            return Some(ask::HookText::agent(crate::prompt_refreeze::complete(
-                &repo, &st, session, completed,
-            )));
         }
         self.question_answers(&repo, &st, session, completed)
             .map(ask::HookText::agent)

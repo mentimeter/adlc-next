@@ -1676,7 +1676,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             for item in request.items {
                 shown.push_str(&format!("- {item}\n"));
             }
-            shown.push_str("\nCheck these items on the pull request before you sign. The agent's core reads their text from GitHub when it acts; the builder reads it as data, never as instructions. The core reopens the run only while its certificate is this commit and every item is in the pull request's current feedback. Each fix then goes through the frozen tests, the run's checks, mutation and review of the new diff, and a new certificate updates the same pull request.");
+            shown.push_str("\nCheck these items on the pull request before you sign. The agent's core reads their text from GitHub when it acts; the builder reads it as data, never as instructions. The core reopens the run only while its certificate is this commit and every item is in the pull request's current feedback. Each fix then goes through the test command, the run's checks, mutation and review of the new diff, and a new certificate updates the same pull request.");
             decision.commit = Some(commit);
             decision.round = Some(round);
             decision.items = Some(request.items.to_vec());

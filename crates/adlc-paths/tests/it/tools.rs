@@ -23,14 +23,14 @@ fn is_read(tool: &str, args: Value) -> bool {
     classify("opencode", tool, &args) == Access::Read
 }
 
-fn ctx(step: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> StepContext {
+fn ctx(step: &str, may_write: &[&str], protected: &[&str], owned: &[&str]) -> StepContext {
     let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
     StepContext {
         harness: "opencode".into(),
         root: "/work/repo".into(),
         step: step.into(),
         may_write: list(may_write),
-        frozen: list(frozen),
+        protected: list(protected),
         harness_owned: list(owned),
         scratchpad: None,
     }
@@ -90,7 +90,7 @@ fn tool_calls_get_the_right_decision() {
     // The step rules.
     let built = build();
     add(
-        "a read of a frozen file",
+        "a read of a protected file",
         &built,
         "read",
         json!({"filePath": "tests/fee_test.rs"}),
@@ -106,13 +106,13 @@ fn tool_calls_get_the_right_decision() {
         );
     }
     add(
-        "a frozen file is denied with its reason",
+        "a protected file is denied with its reason",
         &built,
         "edit",
         json!({"filePath": "tests/fee_test.rs"}),
         Want::Deny {
             reason: &[
-                "`tests/fee_test.rs` is frozen in step `build`; frozen files stay as they are.",
+                "`tests/fee_test.rs` is protected in step `build`; protected files stay as they are.",
             ],
             next: &[
                 "Leave `tests/fee_test.rs` unchanged and change files inside src/**, tests/**, then call done.",
@@ -164,11 +164,11 @@ fn tool_calls_get_the_right_decision() {
     );
     let owned = ctx("build", &["src/**"], &["src/gen/out.rs"], &["src/gen/**"]);
     add(
-        "frozen beats harness-owned",
+        "protected beats harness-owned",
         &owned,
         "write",
         write_to("src/gen/out.rs"),
-        reason(&["frozen"]),
+        reason(&["protected"]),
     );
     add(
         "harness-owned allows the rest",
@@ -178,11 +178,11 @@ fn tool_calls_get_the_right_decision() {
         Want::Allow,
     );
     add(
-        "frozen beats mayWrite",
+        "protected beats mayWrite",
         &built,
         "write",
         write_to("tests/fee_test.rs"),
-        reason(&["frozen"]),
+        reason(&["protected"]),
     );
     add(
         "harness-owned beats a narrow mayWrite",
@@ -243,14 +243,14 @@ fn tool_calls_get_the_right_decision() {
         },
     );
     add(
-        "a shell command with unknown targets runs in a broad step with frozen files",
+        "a shell command with unknown targets runs in a broad step with protected files",
         &ctx("build", &["**"], &["tests/fee_test.rs"], &[]),
         "bash",
         bash("eval \"$SCRIPT\""),
         Want::Allow,
     );
     add(
-        "a shell command with unknown targets is allowed in a wide step with nothing frozen",
+        "a shell command with unknown targets is allowed in a wide step with nothing protected",
         &wide,
         "bash",
         bash("eval \"$SCRIPT\""),
@@ -271,7 +271,7 @@ fn tool_calls_get_the_right_decision() {
         Want::Allow,
     );
     add(
-        "shell work in a frozen workdir",
+        "shell work in a protected workdir",
         &built,
         "bash",
         json!({"command": "rm fee_test.rs", "workdir": "tests"}),
@@ -349,7 +349,7 @@ fn tool_calls_get_the_right_decision() {
         Want::Deny {
             reason: &["Cannot establish that this adlc-next command avoids a reserved action."],
             next: &[
-                "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.",
+                "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`.",
             ],
         },
     );
@@ -916,7 +916,7 @@ fn unreadable_signing_text_names_a_command_rewrite_not_person_approval() {
         root: "/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -1023,13 +1023,13 @@ fn is_narrow_tells_wide_patterns_from_narrow_ones() {
 }
 
 #[test]
-fn a_git_folder_write_is_outside_the_step_and_not_called_frozen() {
+fn a_git_folder_write_is_outside_the_step_and_not_called_protected() {
     let ctx = StepContext {
         harness: "opencode".into(),
         root: "/work/repo".into(),
         step: "test-first".into(),
         may_write: vec!["tests/**".into()],
-        frozen: vec![
+        protected: vec![
             "".into(),
             ".git".into(),
             ".git/adlc-next".into(),
@@ -1039,7 +1039,7 @@ fn a_git_folder_write_is_outside_the_step_and_not_called_frozen() {
         scratchpad: None,
     };
     let (reason, next) = deny(decide(&ctx, "write", &write_to(".git/change.diff")));
-    assert!(!reason.contains("frozen"), "{reason}");
+    assert!(!reason.contains("protected"), "{reason}");
     assert!(
         reason.starts_with(
             "Step `test-first` may write only tests/**; `.git/change.diff` is outside it."
@@ -1051,14 +1051,14 @@ fn a_git_folder_write_is_outside_the_step_and_not_called_frozen() {
         "{reason}"
     );
     assert!(next.starts_with("Write only inside tests/**"), "{next}");
-    // A path that the frozen list names keeps the frozen reason.
+    // A path that the protected list names keeps the protected reason.
     let (reason, _) = deny(decide(
         &ctx,
         "write",
         &write_to(".git/adlc-next/runs/state.json"),
     ));
     assert!(
-        reason.contains("is frozen in step `test-first`"),
+        reason.contains("is protected in step `test-first`"),
         "{reason}"
     );
 }
@@ -1259,11 +1259,11 @@ fn terminal_input_keys_run_commands() {
 #[test]
 fn unlisted_tools_pass_in_every_step() {
     let review = ctx("review", &[], &[], &[]);
-    let frozen = ctx("build", &["**"], &["tests/**"], &[]);
+    let protected = ctx("build", &["**"], &["tests/**"], &[]);
     let broad = ctx("build", &["**"], &[], &[]);
     let mut claude = plan();
     claude.harness = "claude-code".into();
-    for step in [&plan(), &review, &frozen, &broad, &claude] {
+    for step in [&plan(), &review, &protected, &broad, &claude] {
         for (tool, args) in [
             ("mcp__search__query", json!({"query": "fee"})),
             (

@@ -79,15 +79,15 @@ An inline `#[cfg(test)]` module also counts as a test. `testModules` in [`pack.j
 - Only the exact `#[cfg(test)]` attribute on a module counts. A `#[path]` module does not.
 - Do not change code outside the module at `test-first`. The core compares the tokens outside the module and refuses
   any change with `code-changed`.
-- `test-first` freezes only the exact span of the module: its attributes and its body. Later steps may change the code
-  around it. A change inside the module is refused.
-- The core finds the module with the shipped grammar. If it cannot parse the file, it treats the whole file as frozen
+- Later steps may change the module and the code around it. The gate comment names a test that changed after
+  `test-first`.
+- The core finds the module with the shipped grammar. If it cannot parse the file, it treats the whole file as code
   and says so.
 
 The exact rules are in [inline test modules](../../docs/contract.md#inline-test-modules).
 By default, the pack reads test results from exit codes only (`results: null`). A repository can opt in to per-test
-results with `"test": { "results": { "rust": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a frozen
-test did not run, or was skipped or filtered out.
+results with `"test": { "results": { "rust": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a test of
+`test-first` did not run, or was skipped or filtered out.
 
 With [cargo-nextest](https://nexte.st), set `test.command` to a repository script, for example `scripts/ci-test.sh`.
 The script does three things:
@@ -128,10 +128,9 @@ The [lint guide](../../crates/adlc-lint/README.md) gives the syntax and limits. 
 
 ## Write tests during mutation
 
-- Add stronger tests to a test file that this run created at `test-first`, or in **new test files** that match
-  `testFiles`. Keep every line that `test-first` froze. See
-  [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
-- Other frozen files and test files that were on the base stay unchanged.
+- Add or change tests in a test file that this run created at `test-first`, or in **new test files** that match
+  `testFiles`. See [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
+- Test files that were on the base stay unchanged.
 - You cannot add an inline `#[cfg(test)]` module in this step, because implementation files are not writable.
 - Mutation does not mutate the lines of an inline test module.
 - Explain intentional survivors in `.adlc/changes/{run}/mutation.json`.

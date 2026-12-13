@@ -117,7 +117,7 @@ fn provenance_confirmation_page_needs_nonce() {
     );
     assert_eq!(
         forged["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`."
     );
     request["nonces"] = json!([format!("wrong-{run}")]);
     let wrong = chat(&model.repo, request.clone());
@@ -538,7 +538,7 @@ fn archive_path_links_are_refused_before_request_and_click() {
                     .as_str()
                     .is_some_and(|message| message.contains("links are refused"))
                 || reply["refusal"]["next"]
-                    != "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+                    != "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run."
             {
                 failures.push(format!("{when} {part}: {reply}"));
             }

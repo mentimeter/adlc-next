@@ -4,13 +4,13 @@
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 
-fn ctx(step: &str, may_write: &[&str], frozen: &[&str]) -> StepContext {
+fn ctx(step: &str, may_write: &[&str], protected: &[&str]) -> StepContext {
     StepContext {
         harness: "opencode".into(),
         root: "/repo".into(),
         step: step.into(),
         may_write: may_write.iter().map(|path| (*path).into()).collect(),
-        frozen: frozen.iter().map(|path| (*path).into()).collect(),
+        protected: protected.iter().map(|path| (*path).into()).collect(),
         harness_owned: vec![],
         scratchpad: None,
     }

@@ -418,18 +418,11 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
     let spec = format!(".adlc/changes/{}/spec.md", run.id);
     for brief in [&prove["instruction"], &prove["dispatch"]["brief"]] {
         let brief = brief.as_str().unwrap();
-        assert!(brief.starts_with(
-            "Call done. Only change code to make a failing check pass; never change the frozen tests."
-        ));
+        assert!(brief.starts_with("Call done. Only change code to make a failing check pass."));
         assert!(brief.contains(&spec), "{prove}");
         assert!(brief.contains("git commit -m"), "{brief}");
         assert!(brief.split_whitespace().count() <= 300, "{brief}");
     }
-    assert!(
-        std::fs::read_to_string(run.dir().join("frozen.json"))
-            .unwrap()
-            .contains("tests/extra.rs")
-    );
     assert_eq!(run.evidence("base-proof", "base-proof")["runA"], 0);
     assert_ne!(run.evidence("base-proof", "base-proof")["runB"], 0);
     assert_eq!(run.evidence("base-proof", "base-proof")["runC"]["base"], 0);
@@ -450,7 +443,7 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
         blocked["instruction"]
             .as_str()
             .unwrap()
-            .contains("frozen tests")
+            .contains("Only change code to make a failing check pass")
     );
     run.repo.commit(
         "src/lib.rs",

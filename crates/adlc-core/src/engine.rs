@@ -1066,16 +1066,11 @@ impl Engine {
         Some(Self::open_handover(st, step, text))
     }
 
-    /// `done build` with the builder's report that a frozen test is wrong. The core runs no
-    /// check and spends no try: it asks the owner at once (contract §6, "A frozen test is
-    /// wrong"). The question only asks. Frozen tests change only through a confirmed re-freeze.
-    fn frozen_test_wrong(
-        &self,
-        st: &mut RunState,
-        repo: &Repo,
-        report: &str,
-    ) -> Result<Value, Refusal> {
-        let question = crate::refreeze::report_text(repo, st, report)?;
+    /// `done build` with the builder's report that a test outside the change fails. The core
+    /// runs no check and spends no try: it asks the owner at once (contract §6, "A test outside
+    /// the change fails"). The question only asks.
+    fn test_report(&self, st: &mut RunState, repo: &Repo, report: &str) -> Result<Value, Refusal> {
+        let question = crate::test_report::report_text(repo, st, report)?;
         let (id, _) = Self::open_handover(st, "build", question.text);
         if let Some((answer, reason)) = question.recommended
             && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
@@ -1533,9 +1528,9 @@ impl Engine {
             on_done: false,
         };
         let verified = if crate::planning::ticket_is_editable(&ctx, step.id) {
-            adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
         } else {
-            adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
         };
         if verified.is_err() {
             return;
@@ -1904,7 +1899,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         root: repo.top.to_string_lossy().into(),
         step: "questions".into(),
         may_write: vec![],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     };

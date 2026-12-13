@@ -3,7 +3,7 @@
 //! After the guard's other checks, a write is checked path by path, in this order:
 //!
 //! 1. outside the repository: deny;
-//! 2. frozen: deny, even when the step may write it;
+//! 2. protected: deny, even when the step may write it;
 //! 3. harness-owned: allow, in every step;
 //! 4. inside the step's `mayWrite`: allow;
 //! 5. anything else: deny.
@@ -12,7 +12,7 @@
 //! to do next (contract 7.2).
 //!
 //! A shell command with unknown writes passes in a broad step unless the broad
-//! scan finds a risk. A narrow step, or one with frozen files, denies it. In
+//! scan finds a risk. A narrow step, or one with protected files, denies it. In
 //! `test-first`, `build`, `static-checks` and `mutation`, plain calls to unlisted
 //! programs get the broad scan instead, after the known writes on the same line
 //! pass their checks (contract 8, "Unlisted programs").
@@ -33,7 +33,7 @@ pub struct StepContext {
     pub root: String,
     pub step: String,
     pub may_write: Vec<String>,
-    pub frozen: Vec<String>,
+    pub protected: Vec<String>,
     pub harness_owned: Vec<String>,
     /// The harness's own per-session notes folder, as its hook input names it.
     /// Plain writes may land inside it (contract 8, "Agent notes").
@@ -668,10 +668,10 @@ fn decide_line(
     {
         return decision;
     }
-    // Build steps without a narrow scope or frozen files keep the broad rule.
+    // Build steps without a narrow scope or protected files keep the broad rule.
     let needs_scoped_commit = is_narrow(&ctx.may_write)
         || test_config_repair != TestConfigRepair::Inactive
-        || !ctx.frozen.is_empty()
+        || !ctx.protected.is_empty()
         || matches!(
             ctx.step.as_str(),
             "plan" | "questions" | "plan-approval" | "premortem" | "review" | "second-opinion"
@@ -928,7 +928,7 @@ fn check_line_writes(
         }
     }
     // A plain removal of build output that git ignores and does not track passes the
-    // step's write list. Frozen files are still checked below.
+    // step's write list. Protected files are still checked below.
     let ignored = line.map_or_else(Vec::new, |line| ignored_removals(ctx, line));
     for target in &targets {
         if let Some(denial) = check_write_target_of(
@@ -1008,7 +1008,7 @@ fn check_line_writes(
     let Some(line) = line else {
         return targets
             .iter()
-            .find_map(|target| check_held_frozen(ctx, target, false));
+            .find_map(|target| check_held_protected(ctx, target, false));
     };
     for cmd in &line.commands {
         for target in &cmd.targets {
@@ -1019,12 +1019,12 @@ fn check_line_writes(
             }
             // A transfer moves or reads a source. A link source stays a link.
             let lexical = cmd.sources.contains(target);
-            if let Some(denial) = check_held_frozen(ctx, target, lexical) {
+            if let Some(denial) = check_held_protected(ctx, target, lexical) {
                 return Some(denial);
             }
         }
         for target in &cmd.redirects {
-            if let Some(denial) = check_held_frozen(ctx, target, false) {
+            if let Some(denial) = check_held_protected(ctx, target, false) {
                 return Some(denial);
             }
         }
@@ -1214,7 +1214,7 @@ fn signing_denial(denial: shell::SigningDenial, harness: &str) -> Decision {
         shell::SigningDenial::UnreadProgram => deny("Cannot read the program name of this command, and an argument names a reserved adlc-next verb or hook event.".into(), "Spell the program literally, such as cargo or git in place of $CARGO or $GIT. If it is adlc-next: hook and mcp are for Claude Code, and update, grant, archive, reopen and answer --remote are for the owner.".into()),
         shell::SigningDenial::ServeVerb => deny("`adlc-next serve` is the request interface that a harness plugin starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
         shell::SigningDenial::McpServer => deny("`adlc-next mcp` is the MCP server that Claude Code starts, not an agent command.".into(), "Call the adlc_next tool, or run the agent verb in the shell, such as adlc-next next.".into()),
-        shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.".into()),
+        shell::SigningDenial::VariableVerb => deny("Cannot establish that this adlc-next command avoids a reserved action.".into(), "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`.".into()),
         // Claude Code's adlc_next tool has no approve action, so the owner approves outside it.
         shell::SigningDenial::Command if harness == "claude-code" => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "The adlc_next tool has no approve action. Ask the owner to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
         shell::SigningDenial::Command => deny("Signing approvals and writing certificate refs are reserved for the core.".into(), "If the owner approves in chat, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If the id is stale or you cannot identify the plan, ask for approval of the current plan. Do not answer approval prompts or write refs/adlc/ from the agent.".into()),
@@ -1486,7 +1486,7 @@ impl Listed {
         let Ok(root) = std::fs::canonicalize(&ctx.root) else {
             return false;
         };
-        let frozen = frozen_spellings(ctx, true);
+        let protected = protected_spellings(ctx, true);
         // Track the matching prefixes after each listed word. A file placeholder
         // can extend its own match, but must first consume at least one file.
         let mut prefixes = vec![false; runner.words.len() + 1];
@@ -1505,7 +1505,7 @@ impl Listed {
                     for (i, word) in runner.words.iter().enumerate() {
                         let matches = (previous || prefixes[i])
                             && *files[i]
-                                .get_or_insert_with(|| listed_file(ctx, &root, &frozen, word));
+                                .get_or_insert_with(|| listed_file(ctx, &root, &protected, word));
                         previous = std::mem::replace(&mut prefixes[i + 1], matches);
                     }
                 }
@@ -1523,7 +1523,12 @@ fn cargo_program_word(word: &str) -> bool {
         .is_some_and(shell::cargo_program_name)
 }
 
-fn listed_file(ctx: &StepContext, root: &std::path::Path, frozen: &[String], word: &str) -> bool {
+fn listed_file(
+    ctx: &StepContext,
+    root: &std::path::Path,
+    protected: &[String],
+    word: &str,
+) -> bool {
     let metadata_dir = |part: &str| crate::broad::is_git_dir(part);
     if word.starts_with(['-', '@', '+', '/', '\\'])
         || shell::has_drive(word)
@@ -1555,9 +1560,9 @@ fn listed_file(ctx: &StepContext, root: &std::path::Path, frozen: &[String], wor
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/"),
     );
-    !frozen_paths(ctx, &paths)
+    !protected_paths(ctx, &paths)
         .iter()
-        .any(|path| glob::any_match(frozen, path))
+        .any(|path| glob::any_match(protected, path))
         && !paths.text.iter().chain(&paths.written).any(|path| {
             glob::any_match(&ctx.may_write, path) || glob::any_match(&ctx.harness_owned, path)
         })
@@ -1653,7 +1658,7 @@ fn decide_scoped_commit(
     paths: &[String],
     test_config_repair: TestConfigRepair,
 ) -> Decision {
-    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths> from the repository root, alone or joined by `&&`, using only unfrozen paths in this step's mayWrite. Name changed files, not a folder that holds a frozen file.";
+    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths> from the repository root, alone or joined by `&&`, using only unprotected paths in this step's mayWrite. Name changed files, not a folder that holds a protected file.";
     if !root_workdir(&ctx.root, args) {
         return deny(
             "Scoped commits must run from the repository root.".into(),
@@ -1674,7 +1679,7 @@ fn check_commit_paths(
             Ok(paths) => paths,
             Err(error) => return resolution_denial(ctx, error),
         };
-        if let Some(denial) = frozen_resolved_denial(ctx, &resolved, next) {
+        if let Some(denial) = protected_resolved_denial(ctx, &resolved, next) {
             return denial;
         }
         match repair_path(ctx, &resolved, test_config_repair) {
@@ -1703,32 +1708,36 @@ fn check_commit_paths(
     Decision::Allow
 }
 
-/// A denial when `path`, or anything below it, is frozen or in `.git`.
-pub(crate) fn frozen_or_git_denial(ctx: &StepContext, path: &str, next: &str) -> Option<Decision> {
+/// A denial when `path`, or anything below it, is protected or in `.git`.
+pub(crate) fn protected_or_git_denial(
+    ctx: &StepContext,
+    path: &str,
+    next: &str,
+) -> Option<Decision> {
     match resolve(&ctx.root, None, path) {
-        Ok(resolved) => frozen_resolved_denial(ctx, &resolved, next),
+        Ok(resolved) => protected_resolved_denial(ctx, &resolved, next),
         Err(error) => Some(resolution_denial(ctx, error)),
     }
 }
 
-fn frozen_resolved_denial(
+fn protected_resolved_denial(
     ctx: &StepContext,
     resolved: &crate::resolve::Paths,
     next: &str,
 ) -> Option<Decision> {
-    let frozen = frozen_spellings(ctx, true);
-    frozen_paths(ctx, resolved)
+    let protected = protected_spellings(ctx, true);
+    protected_paths(ctx, resolved)
         .into_iter()
         .find(|path| {
             crate::broad::is_git_dir(path)
-                || frozen
+                || protected
                     .iter()
                     .any(|pattern| glob::may_match_below(pattern, path))
         })
         .map(|path| {
             deny(
                 format!(
-                    "{} is frozen or may contain frozen paths in step `{}`.",
+                    "{} is protected or may contain protected paths in step `{}`.",
                     place_first(&path),
                     ctx.step
                 ),
@@ -1761,19 +1770,21 @@ fn decide_minimal_commit(ctx: &StepContext, args: &Value, plan: &shell::CommitPl
             Err(reason) => return deny(reason, next.into()),
         };
         included.extend(plan.added.iter().cloned());
-        let frozen = frozen_spellings(ctx, true);
+        let protected = protected_spellings(ctx, true);
         for path in &included {
             let resolved = match resolve(&ctx.root, None, path) {
                 Ok(paths) => paths,
                 Err(error) => return resolution_denial(ctx, error),
             };
-            for path in frozen_paths(ctx, &resolved) {
+            for path in protected_paths(ctx, &resolved) {
                 if crate::broad::is_git_dir(&path)
-                    || frozen.iter().any(|pattern| glob::matches(pattern, &path))
+                    || protected
+                        .iter()
+                        .any(|pattern| glob::matches(pattern, &path))
                 {
                     return deny(
-                        format!("This commit would include frozen {} in step `minimal`.", place(&path)),
-                        "Name the unfrozen paths to commit: git commit -m \"<message>\" -- <paths>. Paths named this way leave other staged files out of the commit.".into(),
+                        format!("This commit would include protected {} in step `minimal`.", place(&path)),
+                        "Name the unprotected paths to commit: git commit -m \"<message>\" -- <paths>. Paths named this way leave other staged files out of the commit.".into(),
                     );
                 }
             }
@@ -1849,7 +1860,7 @@ fn decide_unknown(
     }
     if !is_narrow(&ctx.may_write) {
         // The writes that the reader can see still pass their own checks, such as a
-        // redirect into a frozen file or into `.git`.
+        // redirect into a protected file or into `.git`.
         if let Some(line) = shell::known_writes(command, args["workdir"].as_str(), &ctx.root) {
             let targets = line
                 .commands
@@ -2082,13 +2093,13 @@ fn file_tools(harness: &str) -> &'static str {
 }
 
 /// The last literal word of a refused shell `command` that names a file the line writes
-/// and the step may write: inside `mayWrite`, not frozen and not under `.git`. A written
+/// and the step may write: inside `mayWrite`, not protected and not under `.git`. A written
 /// word is a write redirect target or an operand of a file writer, such as `mv` or
 /// `sed`. The denial names the file tools for it (contract section 8, "File tools for a
 /// refused shell write"). The words are read loosely: the guard has already refused
 /// the line, and the path only fills the next action.
 fn writable_path_named(ctx: &StepContext, command: &str) -> Option<String> {
-    let frozen = frozen_spellings(ctx, true);
+    let protected = protected_spellings(ctx, true);
     let mut found = None;
     for word in written_words(command) {
         if word.starts_with('-')
@@ -2103,10 +2114,10 @@ fn writable_path_named(ctx: &StepContext, command: &str) -> Option<String> {
         if path.is_empty()
             || path == "."
             || !glob::any_match(&ctx.may_write, &path)
-            || glob::any_match(&frozen, &path)
-            || frozen
+            || glob::any_match(&protected, &path)
+            || protected
                 .iter()
-                .any(|pattern| holds_frozen(&ctx.root, pattern, &path))
+                .any(|pattern| holds_protected(&ctx.root, pattern, &path))
         {
             continue;
         }
@@ -2230,12 +2241,12 @@ fn check_target(ctx: &StepContext, target: &Target) -> Option<Decision> {
     check_target_kind(ctx, target, false)
 }
 
-fn frozen_spellings(ctx: &StepContext, include_git: bool) -> Vec<String> {
-    let mut patterns = ctx.frozen.clone();
+fn protected_spellings(ctx: &StepContext, include_git: bool) -> Vec<String> {
+    let mut patterns = ctx.protected.clone();
     if include_git {
         patterns.extend([".git".into(), ".git/**".into()]);
     }
-    for pattern in &ctx.frozen {
+    for pattern in &ctx.protected {
         if let Ok(Some(folded)) = fold_windows_names(pattern) {
             patterns.push(folded);
         }
@@ -2281,7 +2292,7 @@ mod case_tests {
 }
 
 /// Windows and case-insensitive disk roots also try lower case; mayWrite stays as written.
-fn frozen_paths(ctx: &StepContext, paths: &crate::resolve::Paths) -> Vec<String> {
+fn protected_paths(ctx: &StepContext, paths: &crate::resolve::Paths) -> Vec<String> {
     let mut all: Vec<String> = paths.text.iter().chain(&paths.written).cloned().collect();
     if case_folding_root(&ctx.root) {
         let lower: Vec<_> = all.iter().map(|p| p.to_ascii_lowercase()).collect();
@@ -2308,7 +2319,7 @@ fn place_first(path: &str) -> String {
     }
 }
 
-fn frozen_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
+fn protected_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
     let next = if ctx.may_write.is_empty() {
         format!(
             "Leave {} unchanged; this step writes no files; do its work without writing, then call done; call next to reread the step.",
@@ -2324,13 +2335,13 @@ fn frozen_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
     deny(reason, next)
 }
 
-/// The denial for a written folder that holds a frozen path. Such a folder is
-/// frozen too: a write to it, such as `chmod -R`, can change what it holds.
+/// The denial for a written folder that holds a protected path. Such a folder is
+/// protected too: a write to it, such as `chmod -R`, can change what it holds.
 /// With `lexical`, only the path as written counts, not a link's target.
-fn check_held_frozen(ctx: &StepContext, target: &Target, lexical: bool) -> Option<Decision> {
+fn check_held_protected(ctx: &StepContext, target: &Target, lexical: bool) -> Option<Decision> {
     let mut paths = match resolve(&ctx.root, target.cwd.as_deref(), &target.raw) {
         Ok(paths) => paths,
-        // The scratchpad is outside the repository, so it holds no frozen file.
+        // The scratchpad is outside the repository, so it holds no protected file.
         Err(ResolveError::Path(PathError::OutsideRoot { .. }))
             if !lexical && scratchpad_write(ctx, target, false) =>
         {
@@ -2342,17 +2353,17 @@ fn check_held_frozen(ctx: &StepContext, target: &Target, lexical: bool) -> Optio
     if lexical && paths.text.is_some() {
         paths.written.clear();
     }
-    let frozen = frozen_spellings(ctx, true);
-    for path in &frozen_paths(ctx, &paths) {
-        if let Some(pattern) = frozen
+    let protected = protected_spellings(ctx, true);
+    for path in &protected_paths(ctx, &paths) {
+        if let Some(pattern) = protected
             .iter()
-            .find(|pattern| holds_frozen(&ctx.root, pattern, path))
+            .find(|pattern| holds_protected(&ctx.root, pattern, path))
         {
-            return Some(frozen_denial(
+            return Some(protected_denial(
                 ctx,
                 path,
                 format!(
-                    "{} holds frozen {}, so it is frozen in step `{}` too; frozen files stay as they are.",
+                    "{} holds protected {}, so it is protected in step `{}` too; protected files stay as they are.",
                     place_first(path),
                     place(pattern),
                     ctx.step
@@ -2363,10 +2374,10 @@ fn check_held_frozen(ctx: &StepContext, target: &Target, lexical: bool) -> Optio
     None
 }
 
-/// Whether the folder `path` holds a path that the frozen `pattern` matches.
+/// Whether the folder `path` holds a path that the protected `pattern` matches.
 /// The literal folders above a pattern always count, the root included. A
 /// glob counts below any folder on disk where it could match.
-fn holds_frozen(root: &str, pattern: &str, path: &str) -> bool {
+fn holds_protected(root: &str, pattern: &str, path: &str) -> bool {
     if pattern.is_empty() {
         return false;
     }
@@ -2422,7 +2433,7 @@ fn check_write_target(
 }
 
 /// [`check_write_target`]. With `ignored_output`, the path is build output that git ignores
-/// and does not track, so the step's write list does not apply. The frozen, git folder and
+/// and does not track, so the step's write list does not apply. The protected, git folder and
 /// Cargo config checks still do.
 fn check_write_target_of(
     ctx: &StepContext,
@@ -2442,15 +2453,15 @@ fn check_write_target_of(
         Err(error) if outside_write(ctx, target, &error) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    let frozen = frozen_spellings(ctx, false);
-    let with_git = frozen_spellings(ctx, true);
-    for path in &frozen_paths(ctx, &paths) {
-        if glob::any_match(&frozen, path) {
-            return Some(frozen_denial(
+    let protected = protected_spellings(ctx, false);
+    let with_git = protected_spellings(ctx, true);
+    for path in &protected_paths(ctx, &paths) {
+        if glob::any_match(&protected, path) {
+            return Some(protected_denial(
                 ctx,
                 path,
                 format!(
-                    "{} is frozen in step `{}`; frozen files stay as they are.",
+                    "{} is protected in step `{}`; protected files stay as they are.",
                     place_first(path),
                     ctx.step
                 ),
@@ -2718,16 +2729,16 @@ impl SubtreeAction {
                 "Copy into a new folder named in full, such as `cp -r src/a tests/unit/a`, or copy single files."
             }
             Self::Remove => {
-                "Remove single files, or a folder that holds no frozen files, such as `rm -r src/tmp`."
+                "Remove single files, or a folder that holds no protected files, such as `rm -r src/tmp`."
             }
             Self::Restore { .. } => {
-                "Check out or restore single paths outside the frozen files, such as `git checkout main -- src/a.rs`; switch branches in a step without frozen files."
+                "Check out or restore single paths outside the protected files, such as `git checkout main -- src/a.rs`; switch branches in a step without protected files."
             }
         }
     }
 }
 
-fn subtree_frozen_pattern(pattern: &str, frozen: &[String], action: SubtreeAction) -> bool {
+fn subtree_protected_pattern(pattern: &str, protected: &[String], action: SubtreeAction) -> bool {
     if matches!(action, SubtreeAction::Transfer) {
         return true;
     }
@@ -2737,9 +2748,9 @@ fn subtree_frozen_pattern(pattern: &str, frozen: &[String], action: SubtreeActio
         return false;
     }
     // A literal ancestor protects its own entry in plain target checks. Only
-    // the actual frozen descendants add risks to a subtree check.
+    // the actual protected descendants add risks to a subtree check.
     pattern.contains('*')
-        || !frozen.iter().any(|other| {
+        || !protected.iter().any(|other| {
             if pattern.is_empty() {
                 !other.is_empty()
             } else {
@@ -2760,24 +2771,25 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
         Err(error) if outside_write(ctx, target, &error) => return None,
         Err(error) => return Some(resolution_denial(ctx, error)),
     };
-    // Restores ignore metadata. Keep their declared-frozen ancestor rules too:
-    // implicit metadata must not make a caller's frozen root redundant.
-    let frozen = frozen_spellings(ctx, !matches!(action, SubtreeAction::Restore { .. }));
-    for path in &frozen_paths(ctx, &paths) {
-        if let Some(pattern) = frozen.iter().find(|pattern| {
-            subtree_frozen_pattern(pattern, &frozen, action) && glob::may_match_below(pattern, path)
+    // Restores ignore metadata. Keep their declared-protected ancestor rules too:
+    // implicit metadata must not make a caller's protected root redundant.
+    let protected = protected_spellings(ctx, !matches!(action, SubtreeAction::Restore { .. }));
+    for path in &protected_paths(ctx, &paths) {
+        if let Some(pattern) = protected.iter().find(|pattern| {
+            subtree_protected_pattern(pattern, &protected, action)
+                && glob::may_match_below(pattern, path)
         }) {
             let at = place_first(path);
-            let frozen_place = place(pattern);
+            let protected_place = place(pattern);
             let reason = match action {
                 SubtreeAction::Transfer => format!(
-                    "{at} may hold frozen {frozen_place}; a folder copy or move there can overwrite or remove it."
+                    "{at} may hold protected {protected_place}; a folder copy or move there can overwrite or remove it."
                 ),
                 SubtreeAction::Remove => format!(
-                    "{at} may hold frozen {frozen_place}; a recursive removal can remove it."
+                    "{at} may hold protected {protected_place}; a recursive removal can remove it."
                 ),
                 SubtreeAction::Restore { .. } => format!(
-                    "{at} may hold frozen {frozen_place}; a checkout or restore can overwrite it."
+                    "{at} may hold protected {protected_place}; a checkout or restore can overwrite it."
                 ),
             };
             return Some(deny(reason, action.next().into()));
@@ -2817,7 +2829,7 @@ fn check_subtree(ctx: &StepContext, target: &Target, action: SubtreeAction) -> O
 /// needs, such as new data or a schema, lands at `build`.
 pub const TEST_FIRST_DATA_NEXT: &str = "A data file outside the test globs, such as a vector file, waits for build. So does a schema, a protected file or other code that a test needs. A test that names the missing piece fails at test-first, so write the test now and that file at build.";
 
-/// The denial for a write into git's own folder that no frozen path covers. Such a path is
+/// The denial for a write into git's own folder that no protected path covers. Such a path is
 /// outside every step's write list, even when a write-list pattern would match it.
 fn git_dir_denial(ctx: &StepContext, path: &str) -> Decision {
     let (reason, next) = match outside_step(ctx, path) {
@@ -3196,7 +3208,7 @@ mod git_dir_tests {
                 root: "/work/repo".into(),
                 step: "build".into(),
                 may_write,
-                frozen: vec![],
+                protected: vec![],
                 harness_owned: vec![],
                 scratchpad: None,
             };

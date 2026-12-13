@@ -129,6 +129,9 @@ pub struct Context<'a> {
     pub reviewers: Vec<String>,
     pub may_write: Vec<String>,
     pub frozen: Vec<String>,
+    /// The Appendix checks, and the files that they run, that changed after the plan
+    /// approval, one line each, for the packet.
+    pub changed_checks: Vec<String>,
     pub signals: Vec<String>,
     pub config: &'a ModelsConfig,
     pub provider: Option<&'a dyn Provider>,
@@ -627,6 +630,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         &state.documents_from,
     )?;
     state.controls = packet.controls.clone();
+    packet.changed_checks = ctx.changed_checks.clone();
     let mut approved_packet = if let Some(plan) = ctx.approved_plan {
         let mut variant = packet.clone();
         variant.add_changed_tests(plan);

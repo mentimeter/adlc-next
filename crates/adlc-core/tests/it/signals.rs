@@ -2259,7 +2259,7 @@ fn agent_edit_refusal_names_the_sealed_copy() {
         original
     );
     std::fs::copy(state.join("ticket-sealed.json"), r.repo.join(path)).unwrap();
-    adlc_packs::freeze::verify_ticket(&r.repo, id, &state).unwrap();
+    adlc_packs::test_record::verify_ticket(&r.repo, id, &state).unwrap();
 }
 fn user_path(p: &std::path::Path) -> String {
     #[cfg(windows)]
@@ -4076,17 +4076,15 @@ fn late_sensitive_build_fixture() -> (Run, String) {
 fn assert_current_ticket_seal(r: &Run, id: &str) {
     let state = r.repo.join(format!(".git/adlc-next/runs/{id}"));
     let path = format!(".adlc/changes/{id}/ticket.json");
-    let actual = adlc_packs::freeze::freeze(&r.repo, std::slice::from_ref(&path)).unwrap();
-    let frozen = adlc_packs::freeze::Frozen::load(&state).unwrap().unwrap();
-    let sealed = frozen.files.iter().find(|file| file.path == path).unwrap();
-    assert_eq!(
-        sealed.sha256, actual.files[0].sha256,
-        "the frozen planning ticket keeps its accepted whole-file seal"
-    );
+    let actual = adlc_packs::test_record::freeze(&r.repo, std::slice::from_ref(&path)).unwrap();
     let record: Value =
         serde_json::from_slice(&std::fs::read(state.join("ticket-seal.json")).unwrap()).unwrap();
     assert_eq!(record["path"], path);
-    assert_eq!(record["sha256"], sealed.sha256);
+    assert_eq!(
+        record["sha256"], actual.files[0].sha256,
+        "the locked planning ticket keeps its accepted whole-file seal"
+    );
+    assert_eq!(record["frozen"], true);
 }
 
 fn assert_ticket_edit_refused(r: &Run, id: &str) {
@@ -4099,9 +4097,10 @@ fn assert_ticket_edit_refused(r: &Run, id: &str) {
         "{reply}"
     );
     assert!(
-        next.contains(
-            "the whole ticket is frozen after test-first, including core and planner writes"
-        ),
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("keeps its ticket as sealed"),
         "{reply}"
     );
     assert_eq!(

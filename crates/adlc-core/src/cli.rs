@@ -1018,7 +1018,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             while let [flag, value, more @ ..] = rest {
                 let field = match flag.as_str() {
                     "--step" if request.get("step").is_none() => "step",
-                    "--frozen-test-wrong" if request.get("text").is_none() => "text",
+                    flag if (flag == "--test-report"
+                        || flag == crate::verbs::OLD_TEST_REPORT_FLAG)
+                        && request.get("text").is_none() =>
+                    {
+                        "text"
+                    }
                     _ => break,
                 };
                 request[field] = json!(value);
@@ -1026,7 +1031,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             if !rest.is_empty() {
                 return Err(usage(
-                    "done takes only `--step ID` and `--frozen-test-wrong <report>`.",
+                    "done takes only `--step ID` and `--test-report <report>`.",
                 ));
             }
         }

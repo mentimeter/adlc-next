@@ -3,7 +3,7 @@
 // `super`, not `crate`: tests/it/windows_names.rs includes this file beside `normalise`.
 use super::normalise::{PathError, fold_path_names, normalise};
 
-/// Keep the text spelling for frozen rules and every possible written path.
+/// Keep the text spelling for protected rules and every possible written path.
 pub(crate) struct Paths {
     pub text: Option<String>,
     pub written: Vec<String>,
@@ -55,7 +55,7 @@ pub(crate) fn resolve_path(
 }
 
 fn windows_spellings(mut paths: Paths, go_pattern: bool) -> Result<Paths, ResolveError> {
-    // Check the text too: a physical alias must not erase its frozen spelling.
+    // Check the text too: a physical alias must not erase its protected spelling.
     if let Some(text) = &paths.text
         && let Some(folded) = fold_path_names(text, go_pattern)?
     {

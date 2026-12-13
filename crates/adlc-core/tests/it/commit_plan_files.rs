@@ -929,30 +929,17 @@ fn agent_commits_planning_files_before_test_first() {
     build_commit(&mut serve, &repo, &packet, "Test", "tests/double.rs");
     packet = ask(&mut serve, "done", json!({"step":"test-first"}));
     assert_eq!(packet["step"], "build", "{packet}");
+    // Build may commit a test that test-first wrote.
     for command in [
         "git commit -m \"Build\" -- tests/double.rs",
         "git add -- tests",
     ] {
-        let denied = ask(
+        let allowed = ask(
             &mut serve,
             "tool-before",
             json!({"tool":"bash","args":{"command":command,"workdir":repo.path}}),
         );
-        assert_eq!(denied["decision"], "deny", "{denied}");
-        assert!(
-            denied["reason"]
-                .as_str()
-                .unwrap()
-                .contains("is frozen or may contain frozen paths"),
-            "{denied}"
-        );
-        assert!(
-            denied["next"]
-                .as_str()
-                .unwrap()
-                .contains("Name changed files"),
-            "{denied}"
-        );
+        assert_eq!(allowed["decision"], "allow", "{allowed}");
     }
     std::fs::write(
         repo.join("src/lib.rs"),

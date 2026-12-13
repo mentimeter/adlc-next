@@ -15,7 +15,7 @@ fn context(step: &str) -> StepContext {
         } else {
             vec!["src/**".into()]
         },
-        frozen: if narrow {
+        protected: if narrow {
             vec![]
         } else {
             vec!["tests/**".into()]
@@ -119,15 +119,15 @@ fn rsync_side_folders_cannot_leave_through_a_file_destination() {
     );
 }
 
-/// The new reasons do not hide a write to a frozen file in a broad step.
+/// The new reasons do not hide a write to a protected file in a broad step.
 #[test]
-fn a_frozen_write_beside_these_forms_is_still_denied_in_a_broad_step() {
+fn a_protected_write_beside_these_forms_is_still_denied_in_a_broad_step() {
     let ctx = StepContext {
         harness: "claude-code".into(),
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["tests/a.rs".into()],
+        protected: vec!["tests/a.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -170,7 +170,7 @@ fn a_step_may_force_create_or_orphan_a_branch_with_checkout() {
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["tests/**".into()],
+        protected: vec!["tests/**".into()],
         harness_owned: vec![],
         scratchpad: None,
     };

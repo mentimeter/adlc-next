@@ -1,10 +1,10 @@
 //! The path rules of adlc-next (contract section 8, issue #3): which files a
-//! step may write, which are frozen, and the `tool-before` check that answers
+//! step may write, which are protected, and the `tool-before` check that answers
 //! `allow` or `deny` for one tool call.
 //!
 //! The pieces, from the bottom up:
 //!
-//! - [`glob`]: the matcher for `mayWrite`, frozen and harness-owned patterns;
+//! - [`glob`]: the matcher for `mayWrite`, protected and harness-owned patterns;
 //! - [`normalise`]: turns a path from a tool call into a path relative to the
 //!   repository root, or says it is outside;
 //! - [`resolve`]: follows symlinks when the repository exists on disk;

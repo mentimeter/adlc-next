@@ -2,7 +2,7 @@ use crate::support;
 use adlc_packs::{
     changes,
     command::{Limits, run},
-    freeze::{self, Frozen},
+    test_record,
 };
 
 #[test]
@@ -42,13 +42,8 @@ fn nested_changed_and_frozen_paths_use_forward_slashes() {
     std::fs::write(top.join("tests/sub/a.rs"), "synthetic test").unwrap();
     let files = changes::changed_files(&top, &changes::base(&state).unwrap()).unwrap();
     assert_eq!(files, ["tests/sub/a.rs"]);
-    freeze::freeze(&top, &files)
-        .unwrap()
-        .save(&top, &state)
-        .unwrap();
     assert_eq!(
-        Frozen::load(&state).unwrap().unwrap().files[0].path,
+        test_record::freeze(&top, &files).unwrap().files[0].path,
         "tests/sub/a.rs"
     );
-    assert_eq!(freeze::frozen_paths(&state).unwrap(), ["tests/sub/a.rs"]);
 }

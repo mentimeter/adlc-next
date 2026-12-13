@@ -133,32 +133,6 @@ fn known_values_are_scrubbed_and_screenshots_refused() {
 }
 
 #[test]
-fn refreeze_vectors_match_the_evidence_rules() {
-    let mut failures = vec![];
-    for line in include_str!("../../../../conformance/vectors/evidence/refreeze.jsonl").lines() {
-        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
-        let valid =
-            serde_json::from_value::<adlc_evidence::RefreezeEvidence>(vector["evidence"].clone())
-                .is_ok_and(|evidence| evidence.shape_problem().is_none());
-        if valid != (vector["expect"] == "valid") {
-            failures.push(format!("{}: valid = {valid}", vector["id"]));
-        }
-    }
-    for line in
-        include_str!("../../../../conformance/vectors/evidence/refreeze-digest.jsonl").lines()
-    {
-        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
-        let blobs: Vec<(String, String, String)> =
-            serde_json::from_value(vector["blobs"].clone()).unwrap();
-        let digest = adlc_evidence::refreeze_digest(&blobs);
-        if vector["digest"] != digest.as_str() {
-            failures.push(format!("{}: got {digest}", vector["id"]));
-        }
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
 fn scrub_vectors_match_the_pure_function() {
     let mut failures = vec![];
     for line in include_str!("../../../../conformance/vectors/evidence/scrub.jsonl").lines() {

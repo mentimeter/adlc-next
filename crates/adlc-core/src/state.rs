@@ -454,9 +454,6 @@ pub struct RunState {
     /// approved run onto a newer base"). Runs that never moved after approval have none.
     #[serde(default, rename = "baseMove", skip_serializing_if = "Option::is_none")]
     pub base_move: Option<crate::base_move::Moved>,
-    /// The owner's confirmed change to frozen tests at build, until the core freezes them again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refreeze: Option<crate::refreeze::Refreeze>,
     /// First presentation time, in Unix milliseconds, by planning question id.
     #[serde(default)]
     pub asked: BTreeMap<String, u64>,
@@ -1465,7 +1462,6 @@ mod tests {
             team_review_skip: None,
             rebases: Vec::new(),
             base_move: None,
-            refreeze: None,
             asked: BTreeMap::new(),
             planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),

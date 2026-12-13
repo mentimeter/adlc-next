@@ -17,7 +17,7 @@ fn repo(label: &str) -> (Scratch, StepContext) {
         root: root.to_str().unwrap().into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["tests/old.rs".into()],
+        protected: vec!["tests/old.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -35,8 +35,8 @@ fn check(ctx: &StepContext, tool: &str, path: &str) -> Decision {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn deleted_frozen_file_cannot_return_in_another_case() {
-    let (_scratch, ctx) = repo("deleted-frozen-case");
+fn deleted_protected_file_cannot_return_in_another_case() {
+    let (_scratch, ctx) = repo("deleted-protected-case");
     // This regression requires a case-insensitive disk, not merely macOS.
     if !Path::new(&ctx.root).join(".GIT").exists() {
         return;
@@ -56,8 +56,8 @@ fn deleted_frozen_file_cannot_return_in_another_case() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn existing_frozen_file_stays_denied_in_any_case() {
-    let (_scratch, ctx) = repo("existing-frozen-case");
+fn existing_protected_file_stays_denied_in_any_case() {
+    let (_scratch, ctx) = repo("existing-protected-case");
     if !Path::new(&ctx.root).join(".GIT").exists() {
         return;
     }

@@ -36,7 +36,7 @@ fn link_error(path: &Path, kind: &str) -> Refusal {
     refused(
         "confirmation-io",
         format!("{} is not a {kind} (links are refused).", path.display()),
-        "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+        "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
     )
 }
 
@@ -126,7 +126,7 @@ fn archive_paths(repo: &Repo, run: &str) -> Result<ArchivePaths, Refusal> {
 const CONFIRMATION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 const CONFIRMATION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 const HEADER: &str = "Owner confirmation";
-const RETRY: &str = "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.";
+const RETRY: &str = "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.";
 const STOP: &str = "Yes, stop this run";
 const KEEP: &str = "Keep the run going";
 const CHANGE: &str = "Yes, change this setting";
@@ -135,9 +135,6 @@ const ARCHIVE: &str = "Yes, archive this run";
 const KEEP_ARCHIVE: &str = "Keep the run folder";
 const SKIP_TEAM: &str = "Yes, skip this team review";
 const KEEP_TEAM: &str = "Wait for the team review";
-const UNLOCK_TESTS: &str = "Yes, allow changing these frozen tests";
-const REFREEZE: &str = "Yes, freeze the changed tests";
-const KEEP_FROZEN: &str = "Keep the frozen tests";
 const ACCEPT_REVIEW: &str = "Yes, accept this outcome";
 const RESTART_REVIEW: &str = "Yes, restart at round 1";
 const KEEP_WAITING: &str = "Keep waiting";
@@ -150,7 +147,7 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
     refused(
         "confirmation-io",
         format!("Cannot read or save the confirmation: {error}."),
-        "Check the common Git directory, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+        "Check the common Git directory, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
     )
 }
 
@@ -535,7 +532,7 @@ pub(crate) fn away_off() -> Result<(), Refusal> {
         return Err(refused(
             "confirmation-away",
             "Away answers are on, so this action cannot be confirmed.",
-            "Turn away answers off, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+            "Turn away answers off, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
         ));
     }
     Ok(())
@@ -657,22 +654,10 @@ fn checked_run_id<'a>(
 }
 
 /// Save one current confirmation for this session. Nothing is acted on here.
-#[cfg(test)]
 pub(crate) fn request(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
     session: &str,
-) -> Result<Value, Refusal> {
-    request_with_budget(repo, obj, session, &mut |_| ())
-}
-
-/// Like [`request`]. `announce` receives the reply budget of a request whose answer can
-/// take longer than the usual reply time: a re-freeze that the model approver may decide.
-pub(crate) fn request_with_budget(
-    repo: &Repo,
-    obj: &serde_json::Map<String, Value>,
-    session: &str,
-    announce: &mut dyn FnMut(crate::engine::ReplyBudget),
 ) -> Result<Value, Refusal> {
     let params = obj.get("params").unwrap_or(&Value::Null);
     checked_run_id(obj, params)?;
@@ -701,7 +686,7 @@ pub(crate) fn request_with_budget(
         refused(
             "bad-request",
             "A confirmation needs a kind.",
-            "Pass kind: stop, setting, archive, skip-team-review, resume-run or refreeze-tests.",
+            "Pass kind: stop, setting, archive, skip-team-review or resume-run.",
         )
     })?;
     let reason = obj
@@ -730,8 +715,6 @@ pub(crate) fn request_with_budget(
     let mut plan_digest = None;
     let mut review_digest = None;
     let mut binding = None;
-    // A shorter detail to show when the first one cannot be shown safely.
-    let mut fallback = None;
     let (detail, yes, no) = match kind {
         "resume-run" => {
             let st = get_run(repo, run_id(obj, &params))?;
@@ -759,57 +742,6 @@ pub(crate) fn request_with_budget(
             run = Some(st.run.clone());
             snapshot = Some(policy.snapshot(&repo.common_dir, &st, session)?);
             (detail, "Yes, resume this run", "Do not resume")
-        }
-        crate::refreeze::KIND => {
-            let st = get_run(repo, run_id(obj, &params))?;
-            if st.eval {
-                return Err(crate::approve::eval_refusal());
-            }
-            if st.status != RunStatus::Open || !is_related(repo, &st, session) {
-                return Err(refused(
-                    "confirmation-session",
-                    "This session cannot request a change to frozen tests for the run.",
-                    "Ask in the session that holds the open run.",
-                ));
-            }
-            let (detail, yes) = if params.get("files").is_some() {
-                let (detail, _) = crate::refreeze::unlock(repo, &st, &params, reason)?;
-                // The confirmed unlock records the reason the owner saw.
-                params["reason"] = json!(reason);
-                (detail, UNLOCK_TESTS)
-            } else {
-                let (detail, short, digest) = crate::refreeze::accept(repo, &st, reason)?;
-                plan_digest = Some(digest);
-                fallback = Some(short);
-                (detail, REFREEZE)
-            };
-            // Under a person's grant that opens `refreeze`, the rules (the checks above)
-            // and then the model approver may confirm the stage without the owner.
-            if let Some(reply) = crate::human_gates::refreeze(
-                repo,
-                &st,
-                &params,
-                reason,
-                plan_digest.as_deref(),
-                &detail,
-                announce,
-            )? {
-                return Ok(reply);
-            }
-            // A harness with a native prompt, such as Claude Code, has no page tool. Its
-            // owner confirms through the prompt, which the trusted base must allow.
-            if crate::native_question::reported(&st)
-                && !crate::prompt_refreeze::allowed_by_base(repo, &st)
-            {
-                return Err(refused(
-                    "refreeze-prompt-off",
-                    "This harness cannot show the confirmation page, and the run's trusted base does not allow a re-freeze through the prompt (humanGates.promptRefreeze).",
-                    "Tell the owner: to fix the frozen test in this run, a maintainer sets humanGates.promptRefreeze to allowed in .adlc/config.json on the base branch, then the run moves onto that base with rebase. Otherwise the owner stops the run and starts a new one with the corrected tests.",
-                ));
-            }
-            run = Some(st.run.clone());
-            snapshot = Some(state_digest(&st));
-            (detail, yes, KEEP_FROZEN)
         }
         crate::second_opinion_step::CONFIRM_KIND => {
             let st = get_run(repo, run_id(obj, &params))?;
@@ -1106,7 +1038,7 @@ pub(crate) fn request_with_budget(
         root: repo.top.to_string_lossy().into(),
         step: "build".into(),
         may_write: vec![],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -1117,16 +1049,13 @@ pub(crate) fn request_with_budget(
             == adlc_paths::decide::Decision::Allow;
         (text, rendered, safe)
     };
-    let (mut text, mut rendered, mut safe) = shown(&detail);
-    if !safe && let Some(fallback) = &fallback {
-        (text, rendered, safe) = shown(fallback);
-    }
+    let (text, rendered, safe) = shown(&detail);
     let question = json!({"questions":[{"header":HEADER,"question":text,"multiple":false,"options":[{"label":yes,"description":"Confirm this action."},{"label":no,"description":"Do not perform this action."}]}]});
     if !safe {
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
-            "Use a terminal, or call confirm with the appropriate kind (stop, archive, skip-team-review, setting, resume-run or refreeze-tests) without reserved command text in the run details or reason.",
+            "Use a terminal, or call confirm with the appropriate kind (stop, archive, skip-team-review, setting or resume-run) without reserved command text in the run details or reason.",
         ));
     }
     let dir = folder(repo)?;
@@ -1142,25 +1071,6 @@ pub(crate) fn request_with_budget(
     let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"binding":binding,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
     save_confirmation(&dir, &name(session), &pending)?;
     drop(_lock);
-    // A harness with a native prompt confirms a re-freeze there, not on the page.
-    if kind == crate::refreeze::KIND
-        && let Some(run) = &run
-        && let Ok(st) = state::load(&repo.common_dir, run)
-        && crate::native_question::reported(&st)
-    {
-        let Some(field) = crate::prompt_refreeze::offer(repo, &st, &pending) else {
-            return Err(refused(
-                "refreeze-prompt-off",
-                "The core could not offer the re-freeze prompt.",
-                "Check that the run is open and its folder is writable, then ask again with the adlc_next action refreeze.",
-            ));
-        };
-        return Ok(json!({
-            "ok": true,
-            "nativeQuestion": field,
-            "instruction": crate::prompt_refreeze::instruction(),
-        }));
-    }
     let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
             "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner in chat for a go-ahead, or show confirmPage unchanged. Relay only a clear chat go-ahead for this current request, not a question form selection; if unsure, ask again. A child request must be answered by an eligible ancestor."
@@ -1292,13 +1202,6 @@ enum Answer<'a> {
         /// The words came through `adlc-next serve`.
         serve: bool,
     },
-    /// The owner's answer to a re-freeze from the harness's native question prompt. The
-    /// prompt module checked the prompt's binding; this names the exact pending request.
-    Prompt {
-        requester: &'a str,
-        generation: u64,
-        accept: bool,
-    },
 }
 
 /// The run that the pending confirmation of `requester` names. `Ok(None)` when it has no
@@ -1313,35 +1216,6 @@ pub(crate) fn pending_run_of(repo: &Repo, requester: &str) -> Result<Option<Stri
     Ok(pending_run(&pending)?.map(str::to_owned))
 }
 
-/// The pending `refreeze-tests` request of `requester`, when it has one.
-pub(crate) fn pending_refreeze(repo: &Repo, requester: &str) -> Option<Value> {
-    let dir = folder(repo).ok()?;
-    let path = dir.join(name(requester));
-    let (pending, _) = read_pending(&path).ok()?;
-    (pending["kind"] == crate::refreeze::KIND && pending["session"] == requester).then_some(pending)
-}
-
-/// Answers `requester`'s pending re-freeze request with the owner's pick from the native
-/// question prompt: `accept` confirms the stage, otherwise the request is dropped. It runs
-/// the page's checks and records `source: prompt`.
-pub(crate) fn prompt_refreeze(
-    repo: &Repo,
-    requester: &str,
-    generation: u64,
-    accept: bool,
-    answerer: &str,
-) -> Result<Value, Refusal> {
-    consume(
-        repo,
-        answerer,
-        Answer::Prompt {
-            requester,
-            generation,
-            accept,
-        },
-    )
-}
-
 pub(crate) fn relay(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
@@ -1352,7 +1226,7 @@ pub(crate) fn relay(
         refused(
             "bad-request",
             "A confirmation needs a kind.",
-            "Pass kind: stop, setting, archive, skip-team-review, resume-run or refreeze-tests.",
+            "Pass kind: stop, setting, archive, skip-team-review or resume-run.",
         )
     })?;
     if !matches!(kind, "stop" | "archive" | "skip-team-review") {
@@ -1452,7 +1326,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Err(refused(
             "confirmation-note",
             "A page note does not confirm an action.",
-            "Call confirm without a note, with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+            "Call confirm without a note, with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
         ));
     }
     let answer = match data {
@@ -1521,15 +1395,6 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             Answer::Relay { kind, run, .. } => {
                 pending["kind"] == *kind && run.is_none_or(|run| pending["run"] == run)
             }
-            Answer::Prompt {
-                requester,
-                generation,
-                ..
-            } => {
-                pending["kind"] == crate::refreeze::KIND
-                    && pending["session"] == *requester
-                    && pending["generation"] == *generation
-            }
         };
         if expire_pending(&dir, &path, &pending, identity, &paths, now)? {
             expired_match |= same;
@@ -1540,15 +1405,6 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             return Err(io_error("too many pending confirmations"));
         }
         if same {
-            if let Answer::Prompt {
-                requester,
-                generation,
-                ..
-            } = &answer
-                && read_generation(&dir, requester)?.is_some_and(|current| current > *generation)
-            {
-                continue;
-            }
             if matches!(&answer, Answer::Relay { .. }) {
                 let (session, generation, _) =
                     pending_fields(&pending).ok_or_else(damaged_refusal)?;
@@ -1577,9 +1433,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             found = Some((path, pending, identity));
         }
     }
-    if expired_match
-        && (found.is_none() || matches!(&answer, Answer::Page { .. } | Answer::Prompt { .. }))
-    {
+    if expired_match && (found.is_none() || matches!(&answer, Answer::Page { .. })) {
         return Err(expired_refusal());
     }
     let Some((path, pending, identity)) = found else {
@@ -1682,7 +1536,6 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     #[cfg(test)]
     run_after_consume_hook();
     if matches!(&answer, Answer::Page { choice, .. } if choice.is_none_or(|choice| choice == pending["no"]))
-        || matches!(&answer, Answer::Prompt { accept: false, .. })
     {
         let code = if pending["kind"] == "stop" {
             "stop-cancelled"
@@ -1692,17 +1545,12 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         return Err(refused(
             code,
             "The action was not performed.",
-            "If needed, call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+            "If needed, call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
         ));
     }
-    let source = if matches!(&answer, Answer::Prompt { .. }) {
-        "prompt"
-    } else {
-        "chat"
-    };
     let words = match answer {
         Answer::Relay { words, .. } => Some(words),
-        Answer::Page { .. } | Answer::Prompt { .. } => None,
+        Answer::Page { .. } => None,
     };
     let result = match pending["kind"].as_str() {
         Some("stop") => {
@@ -1758,7 +1606,6 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         Some("skip-team-review") => skip_team_review(repo, &pending, answerer, words)?,
         Some("resume-run") => resume_run(repo, &pending, answerer)?,
-        Some(crate::refreeze::KIND) => refreeze_tests(repo, &pending, answerer, source)?,
         Some(crate::second_opinion_step::CONFIRM_KIND) => {
             review_handover(repo, &pending, answerer)?
         }
@@ -1982,48 +1829,6 @@ fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value
     // Saved after the run state: if this write fails, the next check asks again.
     adlc_review::step::decide_kind(&dir, adlc_review::step::Kind::for_step(&step), decision)
         .map_err(|message| refused("state-unreadable", message, "Call next, then retry."))?;
-    Ok(reply)
-}
-
-fn refreeze_tests(
-    repo: &Repo,
-    pending: &Value,
-    answerer: &str,
-    source: &str,
-) -> Result<Value, Refusal> {
-    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
-    let dir = state::run_dir(&repo.common_dir, run);
-    let _lock = state::lock(&dir)?;
-    let mut st = state::load(&repo.common_dir, run)?;
-    away_off()?;
-    if st.eval {
-        return Err(crate::approve::eval_refusal());
-    }
-    if st.status != RunStatus::Open
-        || !allowed_session(repo, pending, answerer)
-        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
-    {
-        return Err(refused(
-            "confirmation-stale",
-            "The run changed after the confirmation was shown.",
-            RETRY,
-        ));
-    }
-    let reply = crate::refreeze::confirmed(repo, &mut st, pending)?;
-    // A stage from the native prompt marks the whole re-freeze, so its evidence says so.
-    if source == "prompt"
-        && let Some(refreeze) = st.refreeze.as_mut()
-    {
-        refreeze.source = Some(adlc_evidence::REFREEZE_SOURCE_PROMPT.into());
-    }
-    check_generation(repo, pending)?;
-    crate::engine::persist(
-        &dir,
-        &st,
-        &json!({"op":"confirm","kind":crate::refreeze::KIND,"stage":reply["refreeze"]["stage"],"session":answerer,"source":source}),
-        &reply,
-        None,
-    )?;
     Ok(reply)
 }
 

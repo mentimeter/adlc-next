@@ -68,7 +68,8 @@ Set your test command and, if needed, replace either static check:
 
 - An override takes precedence over a package script.
 - The core refuses unknown override keys.
-- The settings freeze after `test-first`. Choose the commands before that step.
+- The run reads these settings from `.adlc/config.json` at the run base, or at `HEAD` when the base has no test
+  command. Choose the commands before the run starts.
 
 ## Security lint
 
@@ -87,8 +88,8 @@ This lint is not a security audit. The lint guide names the syntactic limits of 
 
 ## Write tests during mutation
 
-- Add stronger tests to a test file that this run created at `test-first`, or in new test files. Keep every line
-  that `test-first` froze. See [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
+- Add or change tests in a test file that this run created at `test-first`, or in new test files. See
+  [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
 - Test files that were on the base stay unchanged.
 - Or explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
 
@@ -215,17 +216,17 @@ options to the command itself, so the repository sets nothing:
 
 - The command can run the runner directly, such as `npx vitest run`, or through a package script whose text is the
   runner command, such as `npm test` with `"test": "vitest run"`.
-- `build` refuses when a frozen `.test.` or `.spec.` file has no entry in the results, or when one of its tests was
-  skipped, filtered out or failed. A test that is skipped, pending or todo is allowed only when the frozen test file
+- `build` refuses when a `.test.` or `.spec.` file of `test-first` has no entry in the results, or when one of its
+  tests was skipped, filtered out or failed. A test that is skipped, pending or todo is allowed only when that test file
   itself holds a skip or focus marker, such as `.skip`, `.only` or `.todo`.
 - A command that sets `--reporter`, `--outputFile` or `--json` itself, and any other command form, keeps the exit code.
-  The run then records the frozen test files that it did not prove. The `tests` reviewer and the gate comment name them.
+  The run then records the test files of `test-first` that it did not prove. The `tests` reviewer and the gate comment name them.
 
 [The contract](../../docs/contract.md#runner-results-at-build) has the exact rule and its limits.
 
 A repository can also opt in to per-test results with
-`"test": { "results": { "typescript": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a frozen test did
-not run, or was skipped or filtered out.
+`"test": { "results": { "typescript": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a test of `test-first`
+did not run, or was skipped or filtered out.
 
 The core runs `test.command` without a shell, so write the reporter setting in a package script. The core sets
 `ADLC_NEXT_TEST_RESULTS` to the file that the script must write. For example, with vitest:

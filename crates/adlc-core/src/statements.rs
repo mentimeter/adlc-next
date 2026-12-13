@@ -975,7 +975,7 @@ fn unproven_notice(step: &str, record: &adlc_evidence::UnprovenTests) -> String 
         more => format!(" and {more} more"),
     };
     format!(
-        "Step `{step}` passed on the exit code of the test command. The core did not prove that the frozen tests of {}{more} ran: it has no per-file results from {} for them. The run records this; the `tests` reviewer and the gate comment name it.",
+        "Step `{step}` passed on the exit code of the test command. The core did not prove that the tests of test-first in {}{more} ran: it has no per-file results from {} for them. The run records this; the `tests` reviewer and the gate comment name it.",
         quoted(&record.files[..shown]),
         quoted(&record.commands)
     )
@@ -1324,23 +1324,6 @@ pub(crate) fn record(
             &bytes,
         )?);
     }
-    // Only the core's re-freeze at build writes this file, right before it records test-first.
-    if step == "test-first" {
-        let path = state::run_dir(&repo.common_dir, &st.run).join(crate::refreeze::EVIDENCE_FILE);
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                evidence.push(structured_evidence(&repo.top, &st.run, "refreeze", &bytes)?);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(Refusal::new(
-                    "evidence",
-                    format!("Cannot read the re-freeze evidence: {error}."),
-                    "Make the run folder readable, then call done.",
-                ));
-            }
-        }
-    }
     if step == "base-proof" {
         evidence.extend(existing_work_evidence(repo, st)?);
     }
@@ -1471,7 +1454,7 @@ mod tests {
         };
         assert_eq!(
             super::unproven_notice("build", &record),
-            "Step `build` passed on the exit code of the test command. The core did not prove that the frozen tests of `src/a.test.ts` ran: it has no per-file results from `turbo run test`, `nx test` for them. The run records this; the `tests` reviewer and the gate comment name it."
+            "Step `build` passed on the exit code of the test command. The core did not prove that the tests of test-first in `src/a.test.ts` ran: it has no per-file results from `turbo run test`, `nx test` for them. The run records this; the `tests` reviewer and the gate comment name it."
         );
         record.files = (10..23).map(|n| format!("src/t{n}.test.ts")).collect();
         let notice = super::unproven_notice("static-checks", &record);

@@ -1,6 +1,7 @@
 use crate::{
-    changes, freeze, manifest,
+    changes, manifest,
     steps::{self, Ctx, Verdict},
+    test_record,
 };
 use adlc_conformance::fixture::Scratch;
 use serde_json::{Value, json};
@@ -75,9 +76,10 @@ impl Scenario {
             .to_string(),
         )
         .unwrap();
+        crate::commit_config_for_tests(top);
         std::fs::write(top.join("src/sample.ts"), "export const value = 1;\n").unwrap();
         let scenario = Self { scratch, state };
-        freeze::accept_planner_ticket(&scenario.scratch.path, RUN, &scenario.state).unwrap();
+        test_record::accept_planner_ticket(&scenario.scratch.path, RUN, &scenario.state).unwrap();
         assert_eq!(
             steps::prepare_without_test_first(&scenario.ctx()),
             Verdict::Pass

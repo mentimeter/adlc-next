@@ -1,4 +1,4 @@
-//! The glob matcher of `mayWrite`, frozen and harness-owned patterns.
+//! The glob matcher of `mayWrite`, protected and harness-owned patterns.
 //!
 //! A pattern is a list of tokens, read left to right:
 //!
@@ -126,7 +126,7 @@ pub fn any_match(patterns: &[String], path: &str) -> bool {
 
 /// True when a pattern could match the folder itself or a path below it.
 /// Reaching the end of the prefix before the last token may over-match;
-/// a frozen rule must never be missed.
+/// a protected rule must never be missed.
 pub(crate) fn may_match_below(pattern: &str, dir: &str) -> bool {
     if matches(pattern, dir) {
         return true;
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn frozen_patterns_may_match_a_folder_or_its_descendants() {
+    fn protected_patterns_may_match_a_folder_or_its_descendants() {
         for (pattern, dir, expected) in [
             ("tests/unit/fee_test.rs", "tests/unit", true),
             ("tests/**", "tests/unit", true),

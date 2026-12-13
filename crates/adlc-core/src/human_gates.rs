@@ -6,8 +6,8 @@
 //! the rules settle that gate, or the run's grant opens it (contract §12, "Run grants").
 //! Rules, then model: a decision that the grant opens also needs the model approver's
 //! `approve` ([`crate::approver`]). Under a person's grant, the floor gates that the base
-//! config names also let the policy waive a step, accept a review at its rounds limit and
-//! confirm a re-freeze at build. Every other question stays with a person.
+//! config names also let the policy waive a step and accept a review at its rounds limit.
+//! Every other question stays with a person.
 use crate::{
     engine::Engine,
     git::Repo,
@@ -499,7 +499,7 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
         .flat_map(|(position, answer)| {
             // The logged decision on this question with this answer, so that a handover's
             // `another round` and a later `accept` keep their own gates. A question such
-            // as a re-freeze stage can be decided more than once in a run: the n-th such
+            // as a review handover can be decided more than once in a run: the n-th such
             // answer takes the n-th such event, or the latest one when the log has fewer.
             let on_question = |(question, ..): &&Logged| *question == answer.question;
             let same = |logged: &&Logged| {
@@ -1253,186 +1253,6 @@ impl Engine {
     }
 }
 
-/// The reply budget of a `refreeze-tests` confirmation that the model approver may
-/// decide: its deadline, plus time to apply the stage.
-pub(crate) const REFREEZE_REPLY_LIMIT: std::time::Duration =
-    crate::eval::OWNER_SETTLE_LIMIT.saturating_add(std::time::Duration::from_secs(10));
-
-/// The human gate policy's answer to a `refreeze-tests` confirmation request, once its
-/// stage passed the core's own checks (the rules). Under a person's grant that opens
-/// `refreeze`, the model approver decides at once, within the owner-call deadline. On
-/// `approve` the core applies the stage as the owner's confirmation would, records a
-/// policy answer `refreeze-unlock` or `refreeze-accept` and returns the reply. `None`:
-/// the owner's page decides, as without a policy.
-pub(crate) fn refreeze(
-    repo: &Repo,
-    st: &RunState,
-    params: &Value,
-    reason: &str,
-    digest: Option<&str>,
-    detail: &str,
-    announce: &mut dyn FnMut(crate::engine::ReplyBudget),
-) -> Result<Option<Value>, Refusal> {
-    use adlc_signals::gates::{REFREEZE, REFREEZE_ACCEPT, REFREEZE_UNLOCK};
-    let (question, answer) = if params.get("files").is_some() {
-        (REFREEZE_UNLOCK, "unlock")
-    } else {
-        (REFREEZE_ACCEPT, "accept")
-    };
-    let Some(policy) = Policy::of_run(repo, st) else {
-        return Ok(None);
-    };
-    if policy.settles_decision(repo, st, REFREEZE, question, answer) != Some(Settles::Grant)
-        || crate::approver::escalated(repo, st, question)
-        || !refreezes_base_tests(repo, st, params)
-        || (answer == "accept" && !whole_diff(repo, st))
-    {
-        return Ok(None);
-    }
-    let gates = [REFREEZE.to_string()];
-    // The model approver can take up to its deadline. The harness must wait that long
-    // for the reply, so the op announces a work budget before it asks.
-    announce(crate::engine::ReplyBudget::Work(REFREEZE_REPLY_LIMIT));
-    let deadline = std::time::Instant::now() + crate::eval::OWNER_SETTLE_LIMIT;
-    let provider = adlc_models::GatewayProvider::from_env()
-        .ok()
-        .map(|provider| provider.with_deadline(deadline));
-    let mut packet = json!({
-        "request": st.request,
-        "gates": gates,
-        "question": {"id": question, "text": detail, "options": [answer, "keep frozen"]},
-        "decision": {"answer": answer, "reason": reason, "files": params.get("files"), "digest": digest},
-        "changedPaths": policy.changed,
-    });
-    policy.mark_trust_root(repo, st, &mut packet);
-    match crate::approver::decide(
-        repo,
-        st,
-        provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
-        deadline,
-        &packet,
-    ) {
-        crate::approver::Verdict::Approve => {}
-        crate::approver::Verdict::Later => return Ok(None),
-        crate::approver::Verdict::Escalate(cause) => {
-            crate::approver::log_escalation(repo, st, question, &gates, cause)?;
-            return Ok(None);
-        }
-    }
-    // Apply the stage under the run lock, as the owner's confirmation does.
-    let dir = state::run_dir(&repo.common_dir, &st.run);
-    let _lock = state::lock(&dir)?;
-    let shown = crate::confirm::state_digest(st);
-    let mut st = state::load(&repo.common_dir, &st.run)?;
-    if crate::confirm::state_digest(&st) != shown
-        || st.status != RunStatus::Open
-        || Policy::of_run(repo, &st)
-            .and_then(|policy| policy.settles_decision(repo, &st, REFREEZE, question, answer))
-            != Some(Settles::Grant)
-    {
-        return Ok(None);
-    }
-    let mut params = params.clone();
-    params["reason"] = json!(reason);
-    let mut reply = crate::refreeze::confirmed(
-        repo,
-        &mut st,
-        &json!({"params": params, "planDigest": digest}),
-    )?;
-    let grant = policy.grant_for(&gates);
-    if answer == "accept" {
-        // The evidence keeps the grant and the diff that the model approver read, so the
-        // gate sees exactly what the policy froze again.
-        let Some((grant, refreeze)) = grant.zip(st.refreeze.as_mut()) else {
-            return Ok(None);
-        };
-        let diff = adlc_evidence::refreeze_cut_diff(
-            &repo.top,
-            &refreeze.previous,
-            "HEAD",
-            &refreeze.files,
-        );
-        // The model approver must have read the whole change.
-        if diff.is_empty() || diff.ends_with(adlc_evidence::REFREEZE_DIFF_CUT) {
-            return Ok(None);
-        }
-        refreeze.policy = Some(adlc_evidence::RefreezePolicy {
-            grant: grant.to_string(),
-            diff,
-        });
-    }
-    let at = crate::engine::now_millis();
-    st.answers.push(state::Answer {
-        question: question.into(),
-        text: answer.into(),
-        reply: None,
-        by: AnswerBy::Policy,
-        at,
-    });
-    let mut event = json!({"ts":at,"event":"policy-decision","gate":REFREEZE,"question":question,"answer":answer,"by":"policy","approver":crate::approver::MODEL,"reason":reason});
-    if let Some(grant) = grant {
-        event["grant"] = json!(grant);
-    }
-    state::append_log(&dir, &event).map_err(|_| {
-        Refusal::new(
-            "state-io",
-            "Cannot log the policy decision.",
-            "Make the run log writable, then retry.",
-        )
-    })?;
-    reply["notice"] = json!(format!(
-        "Decided without you by the human gate policy: {question} ({REFREEZE}, grant {}): {answer}.",
-        grant.unwrap_or("unknown")
-    ));
-    crate::engine::persist(
-        &dir,
-        &st,
-        &json!({"op":"confirm","kind":crate::refreeze::KIND,"stage":reply["refreeze"]["stage"],"by":"policy","approver":crate::approver::MODEL}),
-        &reply,
-        None,
-    )?;
-    Ok(Some(reply))
-}
-
-/// Whether the diff of the unlocked tests fits the cut, so the model approver reads all
-/// of it. A longer diff goes to the owner's page.
-fn whole_diff(repo: &Repo, st: &RunState) -> bool {
-    st.refreeze.as_ref().is_some_and(|refreeze| {
-        let diff = adlc_evidence::refreeze_cut_diff(
-            &repo.top,
-            &refreeze.previous,
-            "HEAD",
-            &refreeze.files,
-        );
-        !diff.is_empty() && !diff.ends_with(adlc_evidence::REFREEZE_DIFF_CUT)
-    })
-}
-
-/// Whether every test file of a re-freeze request exists at the run's base: the policy
-/// never re-freezes a test file that the change itself added. The unlock names its files;
-/// the accept takes the unlocked ones. Any doubt is `false`, and the owner decides.
-fn refreezes_base_tests(repo: &Repo, st: &RunState, params: &Value) -> bool {
-    let files: Vec<String> = match params.get("files") {
-        Some(files) => files
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|file| file.as_str().map(str::to_owned))
-            .collect(),
-        None => st
-            .refreeze
-            .as_ref()
-            .map(|refreeze| refreeze.files.clone())
-            .unwrap_or_default(),
-    };
-    let Some(base) = crate::signals::trusted_run_base(repo, st).ok().flatten() else {
-        return false;
-    };
-    !files.is_empty()
-        && adlc_evidence::regular_blobs(&repo.top, &base, &files)
-            .is_ok_and(|blobs| files.iter().all(|file| blobs.contains_key(file)))
-}
-
 /// Stops the run because `q` needs a person and the base policy says `onPersonNeeded:
 /// stop` (contract §12).
 fn stop_for_person(repo: &Repo, st: &mut RunState, q: &Question, gates: &[String]) {
@@ -1929,46 +1749,15 @@ mod tests {
     }
 
     #[test]
-    fn the_policy_refreezes_only_test_files_from_the_run_base() {
-        let (top, repo, st) = run("refreeze-base-tests", json!({}));
-        // A file at the run base qualifies; a file that the change added does not.
-        assert!(refreezes_base_tests(
-            &repo,
-            &st,
-            &json!({"files":[".adlc/config.json"]})
-        ));
-        std::fs::create_dir_all(top.join("tests")).unwrap();
-        std::fs::write(top.join("tests/added.rs"), "// synthetic\n").unwrap();
-        git(&top, &["add", "--", "tests/added.rs"]).unwrap();
-        git(&top, &["commit", "-q", "-m", "Added test"]).unwrap();
-        for files in [
-            json!(["tests/added.rs"]),
-            json!([".adlc/config.json", "tests/added.rs"]),
-            json!([]),
-        ] {
-            assert!(
-                !refreezes_base_tests(&repo, &st, &json!({ "files": files })),
-                "{files}"
-            );
-        }
-        // An accept without an unlock names no files: the owner decides.
-        assert!(!refreezes_base_tests(&repo, &st, &json!({})));
-    }
-
-    #[test]
     fn repeated_policy_decisions_keep_their_own_reasons() {
         let (_top, repo, mut st) = run("repeated-decisions", json!({}));
         let dir = state::run_dir(&repo.common_dir, &st.run);
         for (at, reason) in [(10, "First fixture."), (20, "Second fixture.")] {
-            st.answers.push(answer(
-                adlc_signals::gates::REFREEZE_UNLOCK,
-                "unlock",
-                AnswerBy::Policy,
-                at,
-            ));
+            st.answers
+                .push(answer("handover-review", "accept", AnswerBy::Policy, at));
             state::append_log(
                 &dir,
-                &json!({"ts":at,"event":"policy-decision","gate":"refreeze","question":"refreeze-unlock","answer":"unlock","by":"policy","approver":"model","grant":"grant-0123456789ab","reason":reason}),
+                &json!({"ts":at,"event":"policy-decision","gate":"reviewDecision","question":"handover-review","answer":"accept","by":"policy","approver":"model","grant":"grant-0123456789ab","reason":reason}),
             )
             .unwrap();
         }
@@ -2225,63 +2014,6 @@ mod tests {
         assert_eq!(evidence[0].name, "run-grant");
     }
 
-    /// The budgets that a policy re-freeze of `.adlc/config.json` announces in `st`.
-    fn refreeze_budgets(repo: &Repo, st: &RunState) -> Vec<std::time::Duration> {
-        let mut budgets = Vec::new();
-        let reply = adlc_models::stub::without_provider_env(|| {
-            refreeze(
-                repo,
-                st,
-                &json!({"files":[".adlc/config.json"]}),
-                "The fixture did not run.",
-                None,
-                "Unlock the synthetic test.",
-                &mut |budget| match budget {
-                    crate::engine::ReplyBudget::Work(limit) => budgets.push(limit),
-                    _ => panic!("unexpected frame"),
-                },
-            )
-        });
-        // Without a provider the model approver does not approve: the owner decides.
-        assert!(reply.unwrap().is_none());
-        budgets
-    }
-
-    #[test]
-    fn a_refreeze_that_the_model_approver_may_decide_announces_its_budget() {
-        let keys = crate::testutil::temp_dir("refreeze-budget-keys");
-        let Some((key, public)) = grant_key(&keys) else {
-            return;
-        };
-        let (_top, repo, st) = run(
-            "refreeze-budget",
-            json!({"signing":{"mode":"unsigned"},"humanGates":{"level":"autonomous","grantKeys":[public],"gates":{"refreeze":"grant"}}}),
-        );
-        git(
-            &repo.top,
-            &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        )
-        .unwrap();
-        // The run's signal file, which the policy reads before a decision after the plan.
-        std::fs::write(
-            state::run_dir(&repo.common_dir, &st.run).join("signals.json"),
-            json!({"base":null,"signals":[],"steps":["build"],"notRun":[],"reviewers":[],"size":"standard"})
-                .to_string(),
-        )
-        .unwrap();
-        // Without a grant that opens `refreeze`, the owner decides: no budget.
-        assert!(refreeze_budgets(&repo, &st).is_empty());
-        let path = signed_grant(&keys, &key, &grant_body(&["refreeze"]));
-        let launch = crate::grant::LaunchGrant::from_value(Some(path.as_os_str()))
-            .unwrap()
-            .unwrap();
-        crate::grant::bind(&repo, &st, &launch).unwrap();
-        // With it, one work frame covers the model approver's deadline.
-        let budgets = refreeze_budgets(&repo, &st);
-        assert_eq!(budgets, [REFREEZE_REPLY_LIMIT], "{budgets:?}");
-        assert!(REFREEZE_REPLY_LIMIT > crate::eval::OWNER_SETTLE_LIMIT);
-    }
-
     #[test]
     fn a_plan_entry_meets_a_glob_when_their_paths_may_meet() {
         for (pattern, planned, meets) in [
@@ -2312,65 +2044,6 @@ mod tests {
         ] {
             assert_eq!(may_overlap(pattern, planned), meets, "{pattern} {planned}");
         }
-    }
-
-    const SENSITIVE: &str = "planApproval.sensitive-code";
-
-    /// A policy at level standard with max autonomous, whose `paths` entry caps
-    /// `deploy/**` at person, under a standing grant with personal level autonomous that
-    /// names the sensitive-code plan approval and `refreeze`.
-    fn deploy_policy(planned: &[&str], changed: &[&str], refreeze: &str) -> Policy {
-        let section = adlc_signals::gates::HumanGates::from_config(&json!({"humanGates":{
-            "level":"standard","max":"autonomous","gates":{"refreeze":"grant"},
-            "paths":[
-                {"paths":["deploy/**"],"gate":"person"},
-                {"paths":["tests/**"],"gate":refreeze}
-            ]
-        }}))
-        .unwrap()
-        .unwrap();
-        Policy {
-            table: adlc_signals::gates::effective(Some(&section), None),
-            changed: changed.iter().map(|path| path.to_string()).collect(),
-            planned: planned.iter().map(|path| path.to_string()).collect(),
-            diff_signals: Vec::new(),
-            grant: Some(crate::grant::Held {
-                id: "grant-synthetic".into(),
-                grant: adlc_signals::grants::Grant {
-                    repository: "acme/app".into(),
-                    scope: vec![SENSITIVE.into(), "refreeze".into()],
-                    expires: "2999-01-01T00:00:00Z".into(),
-                    issued: None,
-                    request: None,
-                    personal_level: Some(adlc_signals::gates::Level::Autonomous),
-                },
-            }),
-        }
-    }
-
-    #[test]
-    fn a_refreeze_by_the_policy_lapses_when_the_run_changes_a_path_capped_below_grant() {
-        assert_eq!(
-            deploy_policy(&["docs"], &["docs/guide.md"], "grant").decision_lapse("refreeze"),
-            None
-        );
-        let reason = deploy_policy(&["docs"], &["deploy/app.yml"], "grant")
-            .decision_lapse("refreeze")
-            .unwrap();
-        assert!(
-            reason.contains("decided `refreeze` after the plan"),
-            "{reason}"
-        );
-        assert!(reason.contains("`deploy/app.yml`"), "{reason}");
-        // A cap at grant still lets the grant decide; a cap at person does not.
-        assert_eq!(
-            deploy_policy(&["docs"], &["tests/a_test.rs"], "grant").decision_lapse("refreeze"),
-            None
-        );
-        let reason = deploy_policy(&["docs"], &["tests/a_test.rs"], "person")
-            .decision_lapse("refreeze")
-            .unwrap();
-        assert!(reason.contains("`tests/a_test.rs`"), "{reason}");
     }
 
     #[test]

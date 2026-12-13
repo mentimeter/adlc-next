@@ -20,7 +20,7 @@ fn build_context(step: &str, root: &str) -> StepContext {
         root: root.into(),
         step: step.into(),
         may_write: may_write.into_iter().map(String::from).collect(),
-        frozen: vec!["tests/old.rs".into(), "tests".into(), "".into()],
+        protected: vec!["tests/old.rs".into(), "tests".into(), "".into()],
         harness_owned: vec![],
         scratchpad: None,
     }
@@ -115,7 +115,7 @@ fn build_steps_accept_only_literal_scoped_forms() {
             "git commit -m x -- .git/config",
         ] {
             // A broad step reads an unscoped form as an unknown command, which passes the
-            // broad scan. A commit of a frozen file or of `.git` still denies.
+            // broad scan. A commit of a protected file or of `.git` still denies.
             let broad = matches!(step, "build" | "static-checks");
             let guarded = command.contains("tests/old.rs")
                 || command.ends_with("-- tests")
@@ -180,7 +180,7 @@ fn windows_planning_commits_deny_unquoted_backslashes() {
             root: "C:/work/repo".into(),
             step: step.into(),
             may_write: vec![".adlc/changes/T-x/**".into()],
-            frozen: vec![".adlc/changes/T-x/ticket.json".into()],
+            protected: vec![".adlc/changes/T-x/ticket.json".into()],
             harness_owned: vec![],
             scratchpad: None,
         };
@@ -208,7 +208,7 @@ fn planning_commits_accept_only_literal_scoped_forms() {
             root: "/work/repo".into(),
             step: step.into(),
             may_write: vec![".adlc/changes/T-x/**".into()],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };

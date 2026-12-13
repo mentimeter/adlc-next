@@ -2,10 +2,9 @@
 use crate::{
     PackError,
     command::{self, Exit},
-    config,
-    freeze::{self, Record},
-    manifest,
+    config, manifest,
     steps::{self, Ctx},
+    test_record,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -209,81 +208,6 @@ pub(crate) fn test_first(
         run_c: None,
         kind,
     })
-}
-
-/// Freeze the tests again at build, after the owner accepted a change to `allowed`.
-/// The tests at HEAD, overlaid on the tree that `test-first` froze at `previous`, must
-/// still fail. Nothing is saved unless they do and the pre-freeze checks pass.
-pub fn refreeze(ctx: &Ctx, previous: &str, allowed: &[String]) -> Result<(), PackError> {
-    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
-    let record = freeze::Frozen::load(ctx.run_dir)?.ok_or_else(|| {
-        error("This run has no frozen tests to freeze again.").with_cause("refreeze-state")
-    })?;
-    let packs = manifest::builtin()?;
-    let data = steps::test_data_at_run_base(ctx)?;
-    let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.run);
-    for path in freeze::drift(ctx.top, &record) {
-        let test = crate::test_data::is_test_or_data(packs, &data, &path);
-        if !test || path == ticket_path || !allowed.contains(&path) {
-            return Err(PackError::new(
-                format!("Frozen `{path}` changed, but the owner allowed changes only to {}.", allowed.join(", ")),
-                "Restore that file to its frozen content, commit, then call done. To change another frozen test, ask the owner again with the `confirm` action, kind `refreeze-tests`.",
-            )
-            .with_cause("frozen-changed"));
-        }
-        if !ctx.top.join(&path).is_file() {
-            return Err(PackError::new(
-                format!("Frozen test `{path}` was deleted; a re-freeze may change a frozen test but not remove it."),
-                "Restore the test file, commit, then call done.",
-            )
-            .with_cause("frozen-changed"));
-        }
-    }
-    let files = crate::changes::changed_files(ctx.top, &crate::changes::base(ctx.run_dir)?)?;
-    let tests: Vec<_> = files
-        .iter()
-        .filter(|path| {
-            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
-        })
-        .cloned()
-        .collect();
-    let selected = steps::selected_test(ctx.top, &files)?;
-    let mut frozen_paths = tests.clone();
-    frozen_paths.extend(steps::config_freeze(ctx));
-    frozen_paths.push(ticket_path);
-    let frozen = freeze::freeze(ctx.top, &frozen_paths)?;
-    let previous = tree::resolve(ctx.top, previous)?;
-    let head = tree::resolve(ctx.top, "HEAD")?;
-    let tree = tree::Tree::new(ctx.top, &previous, &head, &tests)?;
-    tree.validate_tests(&tests)?;
-    tree.overlay(&tests)?;
-    let (ran, _, _) = run_in_tree(ctx, "build", &tree, "test-refreeze", &selected.commands())?;
-    tree.verify_tree(&tests, true)?;
-    match ran.exit {
-        Exit::Code(0) => {
-            return Err(PackError::new(
-                format!("The test command `{}` passes with the changed tests on the code frozen at test-first, so they no longer show the missing behaviour.", selected.label()),
-                "Make the tests fail without the change again, commit them, ask the owner to accept the new change with the `confirm` action, kind `refreeze-tests`, then call done.",
-            )
-            .with_cause("refreeze-passes"));
-        }
-        Exit::Code(_) => {}
-        _ => {
-            return Err(PackError::new(
-                "The re-freeze test run timed out or was stopped by a signal; this is not proof.",
-                "Fix the test command or reduce its runtime, then call done.",
-            ));
-        }
-    }
-    if !freeze::drift(ctx.top, &frozen).is_empty() {
-        return Err(
-            error("Frozen tests or config changed while the re-freeze ran.")
-                .with_cause("frozen-changed"),
-        );
-    }
-    // The config stays frozen here, so a check with no located diagnostic passes through to static-checks.
-    steps::test_file_checks(ctx, packs, &tests, &frozen, false)?;
-    frozen.save(ctx.top, ctx.run_dir)
 }
 
 fn exit_code(exit: Exit) -> Option<i32> {
@@ -544,17 +468,14 @@ pub fn only_run_metadata_between(
     Ok(true)
 }
 
-/// The core supplies its checked merge-base and the same frozen context as test-first.
+/// The core supplies its checked merge-base and the same context as test-first.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
-    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
-    if freeze::Frozen::load(ctx.run_dir)?.is_some() {
-        Record::load(ctx.run_dir)?.verify_at(ctx)?;
-    }
+    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.run);
     let ticket =
         adlc_ticket::ticket::load(&ctx.top.join(&ticket_path), ctx.run).map_err(steps::problems)?;
     let packs = manifest::builtin()?;
-    config::static_checks(ctx.top, packs)?;
+    config::static_checks(ctx.top, config::At::Run(ctx.run_dir), packs)?;
     let data = steps::test_data_at_run_base(ctx)?;
     let base = tree::resolve(ctx.top, base)?;
     let head = tree::resolve(ctx.top, "HEAD")?;
@@ -601,12 +522,12 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             .map_err(|e| error(format!("Cannot check current config changes: {e}.")))?
         && only_run_metadata_between(ctx.top, ctx.run, &work.head, &proof.head)?
     {
-        steps::freeze_config_only(ctx, &proof.head)?;
+        steps::config_only(ctx, &proof.head)?;
         proof.kind = "config-only-no-test";
         return Ok(proof);
     }
     if head_run.is_none() && !ctx.tests_required && ticket["tests"]["required"] == false {
-        steps::freeze_without_tests(ctx, &ticket)?;
+        steps::without_tests(ctx, &ticket)?;
         return Ok(proof);
     }
     let diff = adlc_signals::diff_between(ctx.top, &proof.base, &proof.head)
@@ -642,17 +563,15 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
             "Add or keep a test that fails without the change, commit it, then call done.",
         ));
     }
-    let selected = steps::selected_test(ctx.top, &paths)?;
+    let selected = steps::selected_test(ctx.top, ctx.run_dir, &paths)?;
     proof.command = Some(selected.label());
     proof.scope = scrubbed_scope(&selected);
     let commands = selected.commands();
     let mut tree = tree::Tree::new(ctx.top, &proof.base, &proof.head, &proof.tests)?;
     // Check before Run A as well as before overlay: no proof can follow a link.
     tree.validate_tests(&proof.tests)?;
-    let mut frozen_paths = proof.tests.clone();
-    frozen_paths.extend(steps::config_freeze(ctx));
-    frozen_paths.push(ticket_path);
-    let frozen = freeze::freeze_with_deletions(ctx.top, &frozen_paths)?;
+    // A command that edits the tests it runs cannot prove them.
+    let frozen = test_record::freeze_with_deletions(ctx.top, &proof.tests)?;
     let (a, b, kind) = run_ab(ctx, "base-proof", &mut tree, &proof.tests, &commands)?;
     proof.kind = kind;
     if let Some((head, tests)) = head_run {
@@ -674,13 +593,8 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         }
     }
     tree.validate_tests(&proof.tests)?;
-    if !freeze::drift(ctx.top, &frozen).is_empty() {
-        return Err(
-            error("Frozen tests or config changed while base-proof ran.")
-                .with_cause("frozen-changed"),
-        );
-    }
-    frozen.save(ctx.top, ctx.run_dir)?;
+    frozen.unchanged(ctx.top, "base-proof")?;
+    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     proof.run_a = exit_code(a.exit);
     proof.run_b = exit_code(b.exit);
     Ok(proof)

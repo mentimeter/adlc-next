@@ -1,4 +1,4 @@
-//! Review cases use the frozen ancestors supplied by a real run.
+//! Review cases use the protected ancestors supplied by a real run.
 
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
@@ -10,7 +10,7 @@ fn context() -> StepContext {
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: ["", ".git", ".git/adlc-next", ".git/adlc-next/**"]
+        protected: ["", ".git", ".git/adlc-next", ".git/adlc-next/**"]
             .map(str::to_string)
             .to_vec(),
         harness_owned: vec![],
@@ -18,15 +18,15 @@ fn context() -> StepContext {
     }
 }
 
-fn freeze_test(ctx: &mut StepContext) {
-    ctx.frozen
+fn protect_test(ctx: &mut StepContext) {
+    ctx.protected
         .extend(["tests/unit/fee_test.rs", "tests/unit", "tests"].map(str::to_string));
 }
 
 #[test]
 fn parent_segments_after_a_glob_check_the_whole_worktree() {
     let mut ctx = context();
-    freeze_test(&mut ctx);
+    protect_test(&mut ctx);
     for command in [
         "git restore 'src/*/../../tests/*'",
         "git checkout main -- 'src/*/../../tests/*'",
@@ -41,7 +41,7 @@ fn parent_segments_after_a_glob_check_the_whole_worktree() {
 }
 
 #[test]
-fn worktree_restores_ignore_only_frozen_metadata_and_redundant_ancestors() {
+fn worktree_restores_ignore_only_protected_metadata_and_redundant_ancestors() {
     let mut ctx = context();
     for command in ["git checkout main", "git restore -p", "git checkout -f"] {
         assert_eq!(
@@ -50,7 +50,7 @@ fn worktree_restores_ignore_only_frozen_metadata_and_redundant_ancestors() {
             "{command}"
         );
     }
-    freeze_test(&mut ctx);
+    protect_test(&mut ctx);
     for command in ["git checkout main", "git restore -p", "git checkout -f"] {
         assert!(
             matches!(decide(&ctx, "bash", &json!({"command": command})), Decision::Deny { reason, .. } if reason.contains("tests/unit/fee_test.rs") && !reason.contains("``")),
@@ -60,9 +60,9 @@ fn worktree_restores_ignore_only_frozen_metadata_and_redundant_ancestors() {
 }
 
 #[test]
-fn removals_keep_unrelated_folders_writable_with_real_frozen_lists() {
+fn removals_keep_unrelated_folders_writable_with_real_protected_lists() {
     let mut ctx = context();
-    freeze_test(&mut ctx);
+    protect_test(&mut ctx);
     for command in ["rm -r src/tmp", "git rm -r src/tmp"] {
         assert_eq!(
             decide(&ctx, "bash", &json!({"command": command})),
@@ -82,20 +82,20 @@ fn removals_keep_unrelated_folders_writable_with_real_frozen_lists() {
 }
 
 #[test]
-fn restore_named_metadata_targets_keep_the_plain_frozen_check() {
+fn restore_named_metadata_targets_keep_the_plain_protected_check() {
     let ctx = context();
     for command in ["git restore .git", "git restore .git/adlc-next/run"] {
         assert!(
-            matches!(decide(&ctx, "bash", &json!({"command": command})), Decision::Deny { reason, .. } if reason.contains("is frozen")),
+            matches!(decide(&ctx, "bash", &json!({"command": command})), Decision::Deny { reason, .. } if reason.contains("is protected")),
             "{command}"
         );
     }
 }
 
 #[test]
-fn a_root_only_freeze_has_a_readable_restore_denial() {
+fn a_root_only_protection_has_a_readable_restore_denial() {
     let mut ctx = context();
-    ctx.frozen = vec!["".into()];
+    ctx.protected = vec!["".into()];
     assert!(
         matches!(decide(&ctx, "bash", &json!({"command": "git checkout main"})), Decision::Deny { reason, .. } if reason.contains("repository root") && !reason.contains("``"))
     );
@@ -116,7 +116,7 @@ fn git_recursive_parent_operands_do_not_depend_on_disk_prefixes() {
     fs::write(Path::new(&ctx.root).join("src/a.rs"), "").unwrap();
     fs::write(Path::new(&ctx.root).join("src/gen/g.rs"), "").unwrap();
     ctx.may_write = vec!["src/*".into()];
-    ctx.frozen.clear();
+    ctx.protected.clear();
     for path in ["nope/../src/gen", "src/a.rs/../gen", "src/gen"] {
         let command = format!("git rm -r {path}");
         let decision = decide(&ctx, "bash", &json!({"command": command}));
@@ -144,7 +144,7 @@ fn git_recursive_parent_operands_do_not_depend_on_disk_prefixes() {
 fn git_rm_accepts_negated_long_flags_but_not_pathspec_files() {
     let mut ctx = context();
     ctx.may_write = vec!["src/**".into()];
-    ctx.frozen = vec!["tests/**".into()];
+    ctx.protected = vec!["tests/**".into()];
     for option in [
         "--no-cached",
         "--no-force",

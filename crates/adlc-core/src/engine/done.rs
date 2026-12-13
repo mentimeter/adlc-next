@@ -19,19 +19,19 @@ fn closes_before_tail(steps: &[String], open: usize) -> bool {
     left.is_empty() || left == ["pull-request"]
 }
 
-/// The builder's report on `done` that a frozen test is wrong, from the `text` field.
-fn frozen_test_report(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
+/// The builder's report on `done` that a test outside the change fails, from the `text` field.
+fn test_report(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     match obj.get("text") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text))
-            if !text.trim().is_empty() && text.len() <= crate::refreeze::REPORT_LIMIT =>
+            if !text.trim().is_empty() && text.len() <= crate::test_report::REPORT_LIMIT =>
         {
             Ok(Some(text.trim()))
         }
         Some(_) => Err(bad_request(
             &format!(
-                "On done, `text` must be a report of at most {} bytes that names the wrong frozen test and why.",
-                crate::refreeze::REPORT_LIMIT
+                "On done, `text` must be a report of at most {} bytes that names the failing test outside the change and why.",
+                crate::test_report::REPORT_LIMIT
             ),
             "Leave `text` out, or pass a short report.",
         )),
@@ -188,9 +188,9 @@ impl Engine {
         if open.id == "build"
             && self.table.signal_driven()
             && obj.get("question").is_none_or(Value::is_null)
-            && let Some(report) = frozen_test_report(obj)?
+            && let Some(report) = test_report(obj)?
         {
-            return self.frozen_test_wrong(st, repo, report);
+            return self.test_report(st, repo, report);
         }
         let closing = closes_before_tail(&steps, st.open);
         if closing && open.id != "pull-request" {
@@ -398,36 +398,6 @@ impl Engine {
             (None, Some(limit)) => announce(ReplyBudget::Work(limit)),
             (None, None) => {}
         }
-        if open.id == "build" && st.refreeze.is_some() && self.table.signal_driven() {
-            // The re-freeze runs the tests, so it waits for the lock first.
-            if let Some(slot) = machine_lock.as_mut() {
-                slot.hold(crate::machine_lock::WAIT_CAP)?;
-            }
-            match crate::refreeze::apply(repo, st, &self.table, &ctx, self.eval.as_ref()) {
-                Ok(None) => {}
-                // The re-freeze used this call's budget; the build checks get the next one.
-                Ok(Some(notice)) => {
-                    st.flail.remove(open.id);
-                    st.nudges.remove(open.id);
-                    return Err(Refusal::new(
-                        "not-ready",
-                        notice,
-                        "Call done again to run the build checks on the tests frozen again.",
-                    ));
-                }
-                Err(refusal) if refusal.code == "not-ready" => {
-                    return Err(self.flail(
-                        st,
-                        repo,
-                        open.id,
-                        refusal.code,
-                        refusal.message,
-                        refusal.next,
-                    ));
-                }
-                Err(refusal) => return Err(refusal),
-            }
-        }
         let mut publication_announced = false;
         let mut before_publish = || {
             if !publication_announced {
@@ -439,9 +409,9 @@ impl Engine {
             timing::phase("publish", || crate::publication::publish(repo, st))
         };
         let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {
-            adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
         } else {
-            adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
         };
         let outcome = match verified {
             Ok(()) => timing::phase("check", || {
@@ -708,10 +678,6 @@ impl Engine {
                     // reopens has no builder running until a new one is named.
                     st.builder = None;
                     st.builder_step = None;
-                }
-                if open.id == "build" {
-                    // A passing build leaves no frozen test open for change.
-                    st.refreeze = None;
                 }
                 if open.id == "pull-request" {
                     st.flail.remove(open.id);

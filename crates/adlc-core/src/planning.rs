@@ -126,7 +126,7 @@ End spec."#
 
 const CHANGE_BRIEF: &str = concat!(
     r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is frozen, edit only spec.md.
+Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md.
 "#,
     request_check_plan!(),
     build_route!(),
@@ -314,7 +314,7 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
     }
     let spec = format!(".adlc/changes/{run}/spec.md");
     format!(
-        "The ticket is frozen. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"chore(plan): update plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
+        "The ticket is locked. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"chore(plan): update plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
     )
 }
 
@@ -363,7 +363,7 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
         }),
     })
 }
-pub(crate) fn frozen_approval_writes(ctx: &CheckCtx) -> Option<Vec<String>> {
+pub(crate) fn locked_approval_writes(ctx: &CheckCtx) -> Option<Vec<String>> {
     ctx.state_dir.join("ticket-lock.json").exists().then(|| {
         approval_planner(ctx).map_or_else(Vec::new, |_| {
             vec![format!(".adlc/changes/{}/spec.md", ctx.run)]
@@ -407,17 +407,17 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         match write {
             plan::TicketWrite::Before => {
                 if ctx.state_dir.join("ticket-lock.json").exists() {
-                    return Err(std::io::Error::other("The whole ticket is frozen. Ask the owner to start a new run to revise planning decisions."));
+                    return Err(std::io::Error::other("The whole ticket is locked. Ask the owner to start a new run to revise planning decisions."));
                 }
                 if editable {
-                    adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+                    adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
                 } else {
-                    adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+                    adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
                 }
-                .and_then(|()| adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir))
+                .and_then(|()| adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir))
             }
             plan::TicketWrite::After(digest) => {
-                adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
+                adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
                     .map(|()| None)
             }
         }
@@ -432,9 +432,9 @@ fn check_with_ticket_write(
     ticket_written: &mut dyn FnMut(plan::TicketWrite) -> std::io::Result<Option<String>>,
 ) -> Outcome {
     let verified = if editable {
-        adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+        adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
     } else {
-        adlc_packs::freeze::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+        adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
     };
     if let Err(error) = verified {
         return Outcome::NotReady {
@@ -507,7 +507,7 @@ fn check_with_ticket_write(
     }
     if editable
         && let Err(error) =
-            adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
     {
         return Outcome::NotReady {
             message: error.message,
@@ -661,7 +661,7 @@ fn repeated_test_checks(
     top: &std::path::Path,
     run: &str,
 ) -> Result<Vec<adlc_ticket::Problem>, adlc_packs::PackError> {
-    let commands = adlc_packs::config::test_commands(top)?;
+    let commands = adlc_packs::config::test_commands(top, adlc_packs::config::At::Worktree)?;
     if commands.is_empty() {
         return Ok(Vec::new());
     }
@@ -716,7 +716,7 @@ pub(crate) fn ticket_write_error(
             format!(
                 "Sealed ticket `{path}` changed before the core's rewrite; nothing was written."
             ),
-            adlc_packs::freeze::ticket_restore_next(top, run_dir, &path),
+            adlc_packs::test_record::ticket_restore_next(top, run_dir, &path),
         );
     }
     if let Some(error) = error
@@ -1186,7 +1186,7 @@ pub(crate) mod tests {
             root: "/work/repo".into(),
             step: "questions".into(),
             may_write: vec![format!(".adlc/changes/{RUN}/**")],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };
@@ -1651,7 +1651,7 @@ pub(crate) mod tests {
             include_str!("../../adlc-ticket/tests/fixtures/specs/listed.md"),
         )
         .unwrap();
-        adlc_packs::freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&top, RUN, &state).unwrap();
         (top, state)
     }
 

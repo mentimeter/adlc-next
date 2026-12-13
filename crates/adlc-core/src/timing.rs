@@ -2,7 +2,7 @@
 // Stable causes: run-fields-updated, plan-rules, command-refused,
 // program-unavailable, test-passed, no-test-file, format-failed, static-failed, test-failed,
 // check-failed, spec-invalid, static-check-failed, lint-failed, code-changed,
-// frozen-changed, budget-exhausted, baseline-failed, mutants-pending,
+// tests-changed, ticket-changed, budget-exhausted, baseline-failed, mutants-pending,
 // mutants-survived, unclassified. Other refusal codes are their own causes.
 use adlc_packs::trace;
 use serde_json::{Map, Value, json};

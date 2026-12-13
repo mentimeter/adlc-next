@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::io;
 
 const FILE: &str = "approval-forward.json";
-pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.";
+pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`.";
 
 // Unix reads 32 bytes from the OS. On other platforms, current std RandomState
 // uses SipHash-1-3 with 128-bit OS-seeded keys (cached per thread and varied

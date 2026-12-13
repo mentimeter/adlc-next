@@ -1,5 +1,5 @@
 use crate::support;
-use adlc_packs::freeze;
+use adlc_packs::test_record;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -16,14 +16,14 @@ fn equal_fields_draft(
     let (top, state, path) = setup(label);
     let bytes = br#"{"tests":{"skipReason":"No behavior-change signal","required":false},"size":"small","steps":["plan"],"signals":[],"decisions":[],"title":"Synthetic plan"}"#.to_vec();
     std::fs::write(&path, &bytes).unwrap();
-    freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+    test_record::accept_planner_ticket(&top, RUN, &state).unwrap();
     (top, state, path, bytes)
 }
 
 #[test]
 fn unchanged_run_fields_seal_the_planner_bytes() {
     let (top, state, path, bytes) = equal_fields_draft("unchanged-planner-bytes");
-    let digest = freeze::sealed_ticket_digest(&state).unwrap();
+    let digest = test_record::sealed_ticket_digest(&state).unwrap();
     let written = adlc_ticket::set_run_fields(
         &path,
         &json!([]),
@@ -36,14 +36,14 @@ fn unchanged_run_fields_seal_the_planner_bytes() {
     .unwrap()
     .unwrap();
     assert_eq!(written.previous_sha256(), written.sha256());
-    freeze::seal_ticket(&top, RUN, &state, &written).unwrap();
+    test_record::seal_ticket(&top, RUN, &state, &written).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     assert_eq!(
         std::fs::read(state.join("ticket-sealed.json")).unwrap(),
         bytes
     );
     assert_eq!(
-        freeze::core_run_fields(&state).unwrap(),
+        test_record::core_run_fields(&state).unwrap(),
         written.run_fields().cloned()
     );
     for dir in [state.as_path(), path.parent().unwrap()] {
@@ -55,7 +55,7 @@ fn unchanged_run_fields_seal_the_planner_bytes() {
                 .ends_with(".tmp")
         }));
     }
-    freeze::verify_ticket(&top, RUN, &state).unwrap();
+    test_record::verify_ticket(&top, RUN, &state).unwrap();
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn unchanged_write_cannot_bless_an_unsealed_edit() {
     .unwrap()
     .unwrap();
     assert_eq!(written.previous_sha256(), written.sha256());
-    assert!(freeze::seal_ticket(&top, RUN, &state, &written).is_err());
+    assert!(test_record::seal_ticket(&top, RUN, &state, &written).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), edit);
     assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
     assert_eq!(
@@ -94,15 +94,15 @@ fn setup(label: &str) -> (adlc_conformance::fixture::Scratch, PathBuf, PathBuf) 
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(&path, b"{\"decisions\":[],\"title\":\"Synthetic plan\"}\n").unwrap();
-    freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+    test_record::accept_planner_ticket(&top, RUN, &state).unwrap();
     (top, state, path)
 }
 
 #[test]
 fn edit_between_check_and_core_rewrite_is_refused_and_restorable() {
     let (top, state, path) = setup("rewrite-race");
-    freeze::verify_ticket(&top, RUN, &state).unwrap();
-    let digest = freeze::sealed_ticket_digest(&state).unwrap().unwrap();
+    test_record::verify_ticket(&top, RUN, &state).unwrap();
+    let digest = test_record::sealed_ticket_digest(&state).unwrap().unwrap();
     let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
     let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
     let edit = b"{\"decisions\":[],\"title\":\"Unsealed edit\"}";
@@ -124,7 +124,7 @@ fn edit_between_check_and_core_rewrite_is_refused_and_restorable() {
         copy
     );
     std::fs::copy(state.join("ticket-sealed.json"), &path).unwrap();
-    freeze::verify_ticket(&top, RUN, &state).unwrap();
+    test_record::verify_ticket(&top, RUN, &state).unwrap();
 }
 
 #[test]
@@ -134,7 +134,7 @@ fn sealed_copy_tracks_every_seal() {
         std::fs::read(state.join("ticket-sealed.json")).unwrap(),
         std::fs::read(&path).unwrap()
     );
-    let digest = freeze::sealed_ticket_digest(&state).unwrap();
+    let digest = test_record::sealed_ticket_digest(&state).unwrap();
     let written = adlc_ticket::set_run_fields(
         &path,
         &json!([]),
@@ -147,7 +147,7 @@ fn sealed_copy_tracks_every_seal() {
     .unwrap()
     .unwrap();
     assert_eq!(written.bytes(), std::fs::read(&path).unwrap());
-    freeze::seal_ticket(&top, RUN, &state, &written).unwrap();
+    test_record::seal_ticket(&top, RUN, &state, &written).unwrap();
     assert_eq!(
         std::fs::read(state.join("ticket-sealed.json")).unwrap(),
         written.bytes()
@@ -161,20 +161,22 @@ fn sealed_copy_tracks_every_seal() {
     )
     .unwrap()
     .unwrap();
-    freeze::seal_ticket(&top, RUN, &state, &written).unwrap();
+    test_record::seal_ticket(&top, RUN, &state, &written).unwrap();
     assert_eq!(
         std::fs::read(state.join("ticket-sealed.json")).unwrap(),
         written.bytes()
     );
-    freeze::freeze(&top, &[format!(".adlc/changes/{RUN}/ticket.json")])
-        .unwrap()
-        .save(&top, &state)
-        .unwrap();
+    // An older run locked its ticket after test-first.
+    std::fs::write(
+        state.join("ticket-lock.json"),
+        serde_json::json!({"schema":"adlc.ticket-lock/1","path":format!(".adlc/changes/{RUN}/ticket.json")}).to_string(),
+    )
+    .unwrap();
     let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
     let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
     assert_eq!(copy, written.bytes());
-    assert!(freeze::accept_planner_ticket(&top, RUN, &state).is_err());
-    assert!(freeze::seal_ticket(&top, RUN, &state, &written).is_err());
+    assert!(test_record::accept_planner_ticket(&top, RUN, &state).is_err());
+    assert!(test_record::seal_ticket(&top, RUN, &state, &written).is_err());
     assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
     assert_eq!(
         std::fs::read(state.join("ticket-sealed.json")).unwrap(),
@@ -192,7 +194,7 @@ fn seal_ticket_cannot_bless_a_write_over_an_unsealed_edit() {
     let written = adlc_ticket::set_run_fields(&path, &json!([]), &[], "small", false, None, None)
         .unwrap()
         .unwrap();
-    assert!(freeze::seal_ticket(&top, RUN, &state, &written).is_err());
+    assert!(test_record::seal_ticket(&top, RUN, &state, &written).is_err());
     assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
     assert_eq!(
         std::fs::read(state.join("ticket-sealed.json")).unwrap(),
@@ -210,7 +212,7 @@ fn torn_copy_falls_back_to_restart() {
             std::fs::write(state.join("ticket-sealed.json"), b"torn copy").unwrap();
         }
         std::fs::write(&path, b"unsealed edit").unwrap();
-        let error = freeze::verify_ticket(&top, RUN, &state).unwrap_err();
+        let error = test_record::verify_ticket(&top, RUN, &state).unwrap_err();
         assert!(
             error.next.contains("restore run state or start a new run"),
             "{error}"
@@ -221,27 +223,6 @@ fn torn_copy_falls_back_to_restart() {
             "Ask the owner to restore run state or start a new run."
         );
     }
-}
-
-#[test]
-fn copy_failure_does_not_record_the_freeze_boundary() {
-    let (top, state, _) = setup("freeze-copy-failure");
-    let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
-    let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
-    std::fs::create_dir(state.join("ticket-sealed.json.tmp")).unwrap();
-    let frozen = freeze::freeze(&top, &[format!(".adlc/changes/{RUN}/ticket.json")]).unwrap();
-    let error = frozen.save(&top, &state).unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("Cannot save the core's sealed ticket copy")
-    );
-    assert!(!state.join("ticket-lock.json").exists());
-    assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
-    assert_eq!(
-        std::fs::read(state.join("ticket-sealed.json")).unwrap(),
-        copy
-    );
 }
 
 #[test]
@@ -256,22 +237,25 @@ fn restore_is_one_action_with_absolute_shell_quoted_paths() {
     );
     std::fs::write(&path, b"unsealed edit").unwrap();
     assert_eq!(
-        freeze::verify_ticket(&top, RUN, &state).unwrap_err().next,
+        test_record::verify_ticket(&top, RUN, &state)
+            .unwrap_err()
+            .next,
         expected
     );
     std::fs::copy(state.join("ticket-sealed.json"), &path).unwrap();
-    freeze::freeze(&top, &[relative])
-        .unwrap()
-        .save(&top, &state)
-        .unwrap();
+    // An older run locked its ticket after test-first; the restore is the same.
+    std::fs::write(
+        state.join("ticket-lock.json"),
+        serde_json::json!({"schema":"adlc.ticket-lock/1","path":format!(".adlc/changes/{RUN}/ticket.json")}).to_string(),
+    )
+    .unwrap();
     std::fs::write(&path, b"unsealed edit").unwrap();
-    assert_eq!(
-        freeze::verify_ticket(&top, RUN, &state).unwrap_err().next,
-        format!(
-            "{}; the whole ticket is frozen after test-first, including core and planner writes.",
-            expected.trim_end_matches('.')
-        )
+    let error = test_record::verify_ticket(&top, RUN, &state).unwrap_err();
+    assert!(
+        error.message.contains("keeps its ticket as sealed"),
+        "{error:?}"
     );
+    assert_eq!(error.next, expected);
 }
 
 fn user_path(p: &std::path::Path) -> String {
@@ -286,23 +270,4 @@ fn user_path(p: &std::path::Path) -> String {
     }
     #[cfg(not(windows))]
     p.to_string_lossy().into_owned()
-}
-
-#[test]
-fn freeze_save_refuses_ticket_drift_without_changing_either_seal_file() {
-    let (top, state, path) = setup("freeze-save-race");
-    let frozen = freeze::freeze(&top, &[format!(".adlc/changes/{RUN}/ticket.json")]).unwrap();
-    let seal = std::fs::read(state.join("ticket-seal.json")).unwrap();
-    let copy = std::fs::read(state.join("ticket-sealed.json")).unwrap();
-    let edit = b"unsealed edit before saving the freeze";
-    std::fs::write(&path, edit).unwrap();
-    assert!(frozen.save(&top, &state).is_err());
-    assert!(!state.join("frozen.json").exists());
-    assert!(!state.join("ticket-lock.json").exists());
-    assert_eq!(std::fs::read(path).unwrap(), edit);
-    assert_eq!(std::fs::read(state.join("ticket-seal.json")).unwrap(), seal);
-    assert_eq!(
-        std::fs::read(state.join("ticket-sealed.json")).unwrap(),
-        copy
-    );
 }

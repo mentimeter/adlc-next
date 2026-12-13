@@ -189,7 +189,7 @@ impl Engine {
                     if existing.as_deref() != Some(parent.as_str()) {
                         return Err(bad_request(
                             "The parent is not recorded for this session.",
-                            "Use the harness's recorded session ancestry, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+                            "Use the harness's recorded session ancestry, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
                         ));
                     }
                 }
@@ -203,7 +203,7 @@ impl Engine {
             return if obj.contains_key("reply") {
                 crate::confirm::relay(&repo, obj, &session, self.serve)
             } else {
-                crate::confirm::request_with_budget(&repo, obj, &session, announce)
+                crate::confirm::request(&repo, obj, &session)
             };
         }
         if !explicit_holder

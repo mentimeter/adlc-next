@@ -37,7 +37,11 @@ pub(crate) fn question(
         .collect::<Vec<_>>();
     // Invalid settings are not a missing command; keep their normal refusals.
     if !matches!(
-        adlc_packs::config::select_test_command(&repo.top, &files),
+        adlc_packs::config::select_test_command(
+            &repo.top,
+            adlc_packs::config::At::Worktree,
+            &files
+        ),
         Ok(None)
     ) {
         return Ok(None);
@@ -392,7 +396,7 @@ pub(crate) fn verify_repair(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     }
     Err(Refusal::new(
         "not-ready",
-        "The test-first recovery changed more than test.command since the freeze base.",
+        "The test-first recovery changed more than test.command since the run base.",
         "Restore the other .adlc/config.json settings from the run's base, commit only the test command fix, then call done test-first.",
     ))
 }

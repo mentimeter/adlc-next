@@ -91,7 +91,6 @@ pub const MCP_FIELDS: &[&str] = &[
     "question",
     "text",
     "reply",
-    "files",
     "proxy",
     "proxyNote",
 ];
@@ -182,22 +181,13 @@ fn mcp_approve_field_denial(verb: &str, key: &str) -> (String, String) {
     )
 }
 
-/// The `adlc_next` MCP tool's action that asks the owner for a re-freeze at `build`
-/// (contract §8, "Re-freeze through the prompt"). It is not a shell verb. It only asks:
-/// the core offers its prompt, and the hook acts on the person's pick.
-pub const MCP_REFREEZE: &str = "refreeze";
-
-/// Where the core's texts say `confirm` with kind `refreeze-tests`, the `adlc_next` tool
-/// asks with [`MCP_REFREEZE`].
-pub const REFREEZE_HINT: &str = "To ask the owner for a re-freeze at build (the `confirm` request of kind `refreeze-tests`), use the action refreeze: text holds the reason, files the frozen tests to change, one per line; leave files out to ask to accept the committed change.";
-
-/// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_REFREEZE`],
-/// [`MCP_APPROVE`] and [`MCP_CHAT_STOP`].
+/// The actions of the `adlc_next` MCP tool: the agent verbs, [`MCP_APPROVE`] and
+/// [`MCP_CHAT_STOP`].
 pub fn mcp_actions() -> Vec<&'static str> {
     AGENT_VERBS
         .iter()
         .copied()
-        .chain([MCP_REFREEZE, MCP_APPROVE, MCP_CHAT_STOP])
+        .chain([MCP_APPROVE, MCP_CHAT_STOP])
         .collect()
 }
 
@@ -242,17 +232,11 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
                 "The adlc_next tool has no action `{action}`. Owner actions, such as confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
-                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal. {REFREEZE_HINT}",
+                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal.",
                 mcp_actions().join(", ")
             ),
         ));
     };
-    if object.contains_key("files") && verb != MCP_REFREEZE {
-        return Err((
-            "Only the refreeze action takes `files`.".into(),
-            format!("Call adlc_next with action `{verb}` without `files`."),
-        ));
-    }
     if object.contains_key("reply") && !takes_reply(verb) {
         return Err(mcp_reply_denial(verb));
     }

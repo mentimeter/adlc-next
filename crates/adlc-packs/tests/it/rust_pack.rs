@@ -38,8 +38,9 @@ fn test_first_refuses_an_unformatted_rust_test_then_passes_through_static_checks
         r#"{"test":{"command":"cargo test --offline"}}"#,
     )
     .unwrap();
+    support::commit_config(&top);
     std::fs::write(change.join("spec.md"), "# Format\n\n## Intent\nCheck Rust.\n\n## Done when\nTests pass.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test --offline`\n").unwrap();
-    adlc_packs::freeze::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
     std::fs::write(
         top.join("tests/new.rs"),
         "#[test]\nfn missing( ){assert_eq!(shipping::shipping_fee(0,false),0);}\n",
@@ -56,7 +57,6 @@ fn test_first_refuses_an_unformatted_rust_test_then_passes_through_static_checks
         next.contains("cargo fmt") && next.contains("done"),
         "{next}"
     );
-    assert!(!run_dir.join("frozen.json").exists());
     let formatted = std::process::Command::new("cargo")
         .arg("fmt")
         .current_dir(&top)
@@ -115,8 +115,9 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
         r#"{"test":{"command":"cargo test --offline"}}"#,
     )
     .unwrap();
+    support::commit_config(&top);
     std::fs::write(change.join("spec.md"), "# Format\n\n## Intent\nCheck Rust.\n\n## Done when\nTests pass.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test --offline`\n").unwrap();
-    adlc_packs::freeze::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
     assert_eq!(adlc_packs::steps::test_first(&ctx), Verdict::Pass);
     assert_eq!(adlc_packs::steps::build(&ctx), Verdict::Pass);
     assert_eq!(static_checks(&ctx), Verdict::Pass);
@@ -174,8 +175,9 @@ fn rust_test_first_with_config(
     ticket["id"] = serde_json::json!(ctx.run);
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(top.join(".adlc/config.json"), config).unwrap();
+    support::commit_config(&top);
     std::fs::write(change.join("spec.md"), "# Static checks\n\n## Intent\nCheck Rust.\n\n## Done when\nTests pass.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `cargo test --offline`\n").unwrap();
-    adlc_packs::freeze::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&top, ctx.run, &run_dir).unwrap();
     std::fs::write(top.join("tests/new.rs"), test).unwrap();
     if !source.is_empty() {
         let file = top.join("src/lib.rs");
@@ -195,7 +197,7 @@ fn test_first_rust_security_lint_refuses_run_data_reference() {
         "test_first_rust_security_lint_refuses_run_data_reference",
         &test,
         "",
-        |ctx, verdict| {
+        |_ctx, verdict| {
             let Verdict::NotReady { message, .. } = verdict else {
                 panic!("expected security lint refusal, got {verdict:?}");
             };
@@ -205,7 +207,6 @@ fn test_first_rust_security_lint_refuses_run_data_reference() {
                 message.replace('\\', "/").contains("tests/new.rs"),
                 "{message}"
             );
-            assert!(!ctx.run_dir.join("frozen.json").exists());
         },
     );
 }
@@ -228,7 +229,6 @@ fn test_first_rust_replaced_security_lint_refuses_common_rule() {
             assert!(message.contains("run-data-reference"), "{message}");
             assert!(message.contains("rust/security-lint"), "{message}");
             assert!(test_first_log(ctx, "rust-security-lint").contains("git version"));
-            assert!(!ctx.run_dir.join("frozen.json").exists());
         },
     );
 }
@@ -245,7 +245,6 @@ fn test_first_rust_security_lint_accepts_reasoned_ignore() {
         "",
         |ctx, verdict| {
             assert_eq!(verdict, Verdict::Pass);
-            assert!(ctx.run_dir.join("frozen.json").exists());
             let file = ctx.top.join("src/lib.rs");
             let source = std::fs::read_to_string(&file).unwrap().replace(
                 "    if weight_kg > 30 {",
@@ -276,9 +275,8 @@ fn test_first_rust_security_lint_accepts_clean_test() {
         "test_first_rust_security_lint_accepts_clean_test",
         "#[test]\nfn fee() {\n    assert_eq!(shipping::shipping_fee(0, false), 0);\n}\n",
         "",
-        |ctx, verdict| {
+        |_ctx, verdict| {
             assert_eq!(verdict, Verdict::Pass);
-            assert!(ctx.run_dir.join("frozen.json").exists());
         },
     );
 }
@@ -287,7 +285,7 @@ fn test_first_log(ctx: &Ctx, name: &str) -> String {
     std::fs::read_to_string(ctx.run_dir.join(format!("output/test-first/{name}.log"))).unwrap()
 }
 
-fn assert_clippy_refusal(ctx: &Ctx, verdict: Verdict, diagnostic: &str) -> String {
+fn assert_clippy_refusal(_ctx: &Ctx, verdict: Verdict, diagnostic: &str) -> String {
     let Verdict::NotReady { message, next } = verdict else {
         panic!("expected clippy to refuse {diagnostic}, got {verdict:?}");
     };
@@ -298,7 +296,6 @@ fn assert_clippy_refusal(ctx: &Ctx, verdict: Verdict, diagnostic: &str) -> Strin
     );
     assert!(message.contains(diagnostic), "{message}");
     assert!(next.contains("commit only the test files"), "{next}");
-    assert!(!ctx.run_dir.join("frozen.json").exists());
     message
 }
 
@@ -322,7 +319,6 @@ fn test_first_allows_a_missing_rust_function() {
         "",
         |ctx, verdict| {
             assert_eq!(verdict, Verdict::Pass);
-            assert!(ctx.run_dir.join("frozen.json").exists());
             let log = test_first_log(ctx, "rust-clippy");
             assert!(log.contains("error[E0425]"), "{log}");
         },
@@ -360,7 +356,6 @@ fn test_first_leaves_rust_source_errors_to_static_checks() {
         "\npub const INVALID: u32 = \"wrong\";\n",
         |ctx, verdict| {
             assert_eq!(verdict, Verdict::Pass);
-            assert!(ctx.run_dir.join("frozen.json").exists());
             let log = test_first_log(ctx, "rust-clippy").replace('\\', "/");
             assert!(
                 log.contains("error[E0308]") && log.contains("src/lib.rs"),

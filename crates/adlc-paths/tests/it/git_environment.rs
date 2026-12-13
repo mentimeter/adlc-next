@@ -9,7 +9,7 @@ fn context() -> StepContext {
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: ["", ".git", ".git/adlc-next", ".git/adlc-next/**"]
+        protected: ["", ".git", ".git/adlc-next", ".git/adlc-next/**"]
             .map(str::to_string)
             .to_vec(),
         harness_owned: vec![],
@@ -73,9 +73,9 @@ fn every_git_environment_name_is_denied_for_known_git_commands() {
 }
 
 #[test]
-fn git_environment_is_denied_even_without_frozen_files() {
+fn git_environment_is_denied_even_without_protected_files() {
     let mut ctx = context();
-    ctx.frozen.clear();
+    ctx.protected.clear();
     for command in [
         "GIT_WORK_TREE=src git checkout main",
         "env GIT_DIR=elsewhere git restore -p",
@@ -87,9 +87,9 @@ fn git_environment_is_denied_even_without_frozen_files() {
 }
 
 #[test]
-fn a_redirected_checkout_still_denies_with_frozen_tests() {
+fn a_redirected_checkout_still_denies_with_protected_tests() {
     let mut ctx = context();
-    ctx.frozen
+    ctx.protected
         .extend(["tests/unit/fee_test.rs", "tests/unit", "tests"].map(str::to_string));
     denied(
         &ctx,

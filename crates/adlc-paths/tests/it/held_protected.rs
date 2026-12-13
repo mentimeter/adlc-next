@@ -1,15 +1,15 @@
-//! A folder that holds a frozen path is frozen in every guard check.
+//! A folder that holds a protected path is protected in every guard check.
 
 use adlc_paths::decide::{Decision, StepContext, decide};
 use serde_json::json;
 
-fn context(frozen: &[&str]) -> StepContext {
+fn context(protected: &[&str]) -> StepContext {
     StepContext {
         harness: "opencode".into(),
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: frozen.iter().map(|path| path.to_string()).collect(),
+        protected: protected.iter().map(|path| path.to_string()).collect(),
         harness_owned: vec![],
         scratchpad: None,
     }
@@ -23,7 +23,7 @@ fn denial(ctx: &StepContext, command: &str) -> (String, String) {
 }
 
 #[test]
-fn recursive_chmod_of_a_folder_that_holds_a_frozen_file_is_denied() {
+fn recursive_chmod_of_a_folder_that_holds_a_protected_file_is_denied() {
     let ctx = context(&["tests/a.rs"]);
     for command in [
         "chmod 0 tests",
@@ -35,7 +35,7 @@ fn recursive_chmod_of_a_folder_that_holds_a_frozen_file_is_denied() {
         let (reason, next) = denial(&ctx, command);
         assert_eq!(
             reason,
-            "`tests` holds frozen `tests/a.rs`, so it is frozen in step `build` too; frozen files stay as they are.",
+            "`tests` holds protected `tests/a.rs`, so it is protected in step `build` too; protected files stay as they are.",
             "{command}"
         );
         assert_eq!(
@@ -50,7 +50,7 @@ fn recursive_chmod_of_a_folder_that_holds_a_frozen_file_is_denied() {
 }
 
 #[test]
-fn every_folder_above_a_frozen_path_counts() {
+fn every_folder_above_a_protected_path_counts() {
     let ctx = context(&["tests/unit/deep/a.rs"]);
     for (command, folder) in [
         ("chmod -R 0 tests", "tests"),
@@ -59,14 +59,14 @@ fn every_folder_above_a_frozen_path_counts() {
     ] {
         let (reason, _) = denial(&ctx, command);
         assert!(
-            reason.starts_with(&format!("`{folder}` holds frozen")),
+            reason.starts_with(&format!("`{folder}` holds protected")),
             "{command}: {reason}"
         );
     }
 }
 
 #[test]
-fn the_write_tool_cannot_write_a_frozen_folder() {
+fn the_write_tool_cannot_write_a_protected_folder() {
     let ctx = context(&["tests/a.rs"]);
     let decision = decide(
         &ctx,
@@ -74,7 +74,7 @@ fn the_write_tool_cannot_write_a_frozen_folder() {
         &json!({ "filePath": "tests", "content": "x" }),
     );
     assert!(
-        matches!(&decision, Decision::Deny { reason, .. } if reason.starts_with("`tests` holds frozen")),
+        matches!(&decision, Decision::Deny { reason, .. } if reason.starts_with("`tests` holds protected")),
         "{decision:?}"
     );
 }
@@ -84,7 +84,7 @@ fn denials_name_the_repository_root_with_a_capital_letter() {
     let ctx = context(&["tests/a.rs"]);
     let (reason, next) = denial(&ctx, "chmod -R 0 .");
     assert!(
-        reason.starts_with("The repository root holds frozen"),
+        reason.starts_with("The repository root holds protected"),
         "{reason}"
     );
     assert!(
@@ -95,7 +95,7 @@ fn denials_name_the_repository_root_with_a_capital_letter() {
     for command in ["rm -rf .", "git checkout main -- .", "git restore ."] {
         let (reason, _) = denial(&ctx, command);
         assert!(
-            reason.starts_with("The repository root may hold frozen"),
+            reason.starts_with("The repository root may hold protected"),
             "{command}: {reason}"
         );
     }
@@ -119,8 +119,8 @@ fn denials_name_the_repository_root_with_a_capital_letter() {
 
 #[cfg(unix)]
 #[test]
-fn a_frozen_glob_holds_folders_on_disk_where_it_can_match() {
-    let scratch = adlc_conformance::target_scratch!("held-frozen-glob");
+fn a_protected_glob_holds_folders_on_disk_where_it_can_match() {
+    let scratch = adlc_conformance::target_scratch!("held-protected-glob");
     let root = scratch.path.canonicalize().unwrap().join("repo");
     std::fs::create_dir_all(root.join("src/a")).unwrap();
     std::fs::write(root.join("src/a/fee_test.rs"), "").unwrap();
@@ -128,7 +128,7 @@ fn a_frozen_glob_holds_folders_on_disk_where_it_can_match() {
     ctx.root = root.to_str().unwrap().into();
     let (reason, _) = denial(&ctx, "chmod -R 0 src/a");
     assert!(
-        reason.starts_with("`src/a` holds frozen `**/*_test.rs`"),
+        reason.starts_with("`src/a` holds protected `**/*_test.rs`"),
         "{reason}"
     );
     // A file and a new folder hold nothing.

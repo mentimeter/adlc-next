@@ -777,7 +777,8 @@ fn builder_writes_only_tests_until_test_first_passes() {
     assert_eq!(f.guard("tests/ready.rs")["decision"], "allow");
     continues(&f.red("b"), "build");
     assert_eq!(f.guard("src/lib.rs")["decision"], "allow");
-    assert_eq!(f.guard("tests/ready.rs")["decision"], "deny");
+    // Build may fix a test that test-first wrote.
+    assert_eq!(f.guard("tests/ready.rs")["decision"], "allow");
 }
 
 #[test]
@@ -945,7 +946,7 @@ fn data_run(changed_tests: &str) -> (BuilderRun, Value) {
 /// Test data from `test.dataFiles` is writable at test-first, freezes with the tests, and
 /// an existing data file follows the `## Changed tests` rule of existing tests.
 #[test]
-fn test_data_is_written_at_test_first_frozen_and_counts_as_an_existing_test() {
+fn test_data_is_written_at_test_first_and_counts_as_an_existing_test() {
     let (mut f, planned) = data_run("");
     assert_eq!(planned["step"], "test-first", "{planned}");
     let may_write = planned["mayWrite"].as_array().unwrap();
@@ -969,16 +970,6 @@ fn test_data_is_written_at_test_first_frozen_and_counts_as_an_existing_test() {
     commit(&f.top);
     let built = f.ask("s", "done", json!({}));
     assert_eq!(built["step"], "build", "{built}");
-    let frozen: Value =
-        serde_json::from_slice(&std::fs::read(f.dir().join("frozen.json")).unwrap()).unwrap();
-    assert!(
-        frozen["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|file| file["path"] == "testdata/new.jsonl"),
-        "{frozen}"
-    );
 
     // A changed line in base test data records the signal, as a changed existing test does.
     std::fs::write(

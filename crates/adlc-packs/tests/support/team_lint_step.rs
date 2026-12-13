@@ -29,6 +29,7 @@ fn scenario(label: &str, files: &[(&str, &str)], extra: Value) -> Scenario {
         config[key] = value.clone();
     }
     std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+    crate::support::commit_config(&s.top);
     for (path, text) in files {
         write(&s, path, text);
     }

@@ -88,21 +88,12 @@ fn javascript_test_first_build_static_and_mutation_without_typescript_tools() {
     let built = model.one(Call::send("done"));
     assert_eq!(built["step"], "build", "{built}");
     let run_dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    let frozen: Value =
-        serde_json::from_slice(&std::fs::read(run_dir.join("frozen.json")).unwrap()).unwrap();
-    assert!(
-        frozen["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|file| file["path"] == "test/fee.test.mjs"),
-        "{frozen}"
-    );
-    let denied = model.one(Call::send_with(
+    // Build may fix the test that test-first wrote.
+    let allowed = model.one(Call::send_with(
         "tool-before",
         json!({"tool":"write","args":{"filePath":"test/fee.test.mjs","content":"changed"}}),
     ));
-    assert_eq!(denied["decision"], "deny", "{denied}");
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
     model.replay(vec![Call::write(
         "src/fee.mjs",
         "export function fee(weight) { return weight >= 30 ? 99 : 0; }\n",

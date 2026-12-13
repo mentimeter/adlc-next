@@ -179,7 +179,7 @@ fn recorded_timeout_uses_the_full_limit() {
 }
 
 fn mutation_step_fixture() -> (adlc_conformance::fixture::Scratch, PathBuf) {
-    use adlc_packs::{changes, freeze, steps};
+    use adlc_packs::{changes, steps, test_record};
     let top = support::scratch("honest-mutation-step");
     support::fixture(&top);
     let state = top.join(".git/run");
@@ -225,9 +225,10 @@ fn main() {
         serde_json::json!({"test":{"command":format!("./{executable}")}}).to_string(),
     )
     .unwrap();
+    support::commit_config(&top);
     std::fs::write(top.join("tests/new.rs"), "// Synthetic red-test marker.\n").unwrap();
     let ctx = step_ctx(&top, &state);
-    freeze::accept_planner_ticket(&top, ctx.run, &state).unwrap();
+    test_record::accept_planner_ticket(&top, ctx.run, &state).unwrap();
     assert_eq!(steps::test_first(&ctx), steps::Verdict::Pass);
     let source = std::fs::read_to_string(top.join("src/lib.rs"))
         .unwrap()

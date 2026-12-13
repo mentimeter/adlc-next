@@ -198,7 +198,7 @@ The core seals the **whole** `.adlc/changes/{run}/ticket.json`, also before `tes
 - Every step check outside planning requires the ticket bytes to match the last core seal.
 - After approval, the core refuses an edit to scope, title, request, decisions or run fields. The next action is to
   restore the ticket.
-- `test-first` cannot adopt that edit as its initial freeze.
+- `test-first` cannot adopt that edit when it locks the ticket.
 
 The planner may write the ticket only in:
 
@@ -211,8 +211,9 @@ invalid draft gets normal schema or planning feedback, not a request to restart 
 
 No other step may change the ticket directly.
 
-After `test-first` or `base-proof` accepts the run, the ticket joins the whole-file freeze with the tests and the
-repository config. Skip preparation freezes it too. This includes a run that goes to `build` without `test-first`.
+After `test-first` or `base-proof` accepts the run, the core locks the sealed ticket with
+[`lock_ticket`](../crates/adlc-packs/src/test_record.rs). Skip preparation locks it too. This includes a run that goes to
+`build` without `test-first`.
 
 After that boundary, neither the core nor a planner may rewrite the ticket. Later requirements live in run signals and
 statements.
@@ -504,7 +505,8 @@ Rules for the approval:
 - After such an edit, the next approval request shows only what changed.
 - The request ends with `Not shown here: Appendix, Tests.`
 - A decision's `specSection` names a section above the line. So the owner reads every answer in the part they approve.
-- The approval digest does not cover the checks. The checks freeze at approval instead.
+- The approval digest does not cover the checks. The approval records them instead
+  ([Appendix checks at build](#appendix-checks-at-build)).
 
 For existing work, the approval also covers:
 
@@ -564,45 +566,48 @@ How the tool treats an approval with a schema 2 digest:
   `a_schema_2_request_approves_nothing_and_shows_what_changed` in
   [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs).
 
-#### Checks freeze at approval
+#### Appendix checks at build
 
 - Each approval records `planCommit` in its run-log event: the repository HEAD that holds the approved plan (§13).
   The owner, away answers, express approval and eval approval all record it.
-- `build` reads `spec.md` at the last `planCommit` and compares its Appendix checks with the current checks. It does
-  this before it runs any command.
-- A check that changed, was added or was removed since approval stops `build`. No check runs. The next action names
-  the approved check to restore.
-- A run approved before `planCommit` existed has none in its log. `build` then compares nothing.
-- When `planCommit` names a missing commit, or a commit without the run's `spec.md`, `build` refuses. It never skips the
-  comparison then.
+- `build` runs the Appendix checks of the current `spec.md`. A check that changed, was added or was removed after the
+  approval never refuses `build`.
+- [`checks_changed_after_approval`](../crates/adlc-packs/src/steps.rs) lists each such check. It reads `spec.md` at
+  the last `planCommit` and compares its Appendix checks with the current checks.
+- The list also names each repository file that an approved check runs and that changed after the approval (see
+  below).
+- The review packet carries the list in its `changedChecks` field
+  ([`packet.rs`](../crates/adlc-review/src/packet.rs)). So the reviewers see each changed check.
+- The list is context, not a check. A run approved before `planCommit` existed lists nothing. So does a `planCommit`
+  that names a missing commit or a commit without the run's `spec.md`, and approval state that the core cannot read.
 - Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
-  compares it with the checks in the head `spec.md` (§10).
+  compares it with the checks in the head `spec.md` and notes a difference in its status comment (§10).
 
-The approval also freezes each repository file that an approved check runs.
+A check **runs a file** when its program word is a path, such as `./scripts/check.sh`. It also runs the script operand
+of a known interpreter, such as `sh scripts/check.sh`, and a file that an interpreter option loads. The scan is in
+[`run_files.rs`](../crates/adlc-paths/src/run_files.rs).
 
-- A check runs a file when its program word is a path, such as `./scripts/check.sh`. It also runs the script operand
-  of a known interpreter, such as `sh scripts/check.sh`, and a file that an interpreter option loads. The scan is in
-  [`run_files.rs`](../crates/adlc-paths/src/run_files.rs).
-- `build` compares each such file with the same path at `planCommit`, before it runs any command. A file that
-  changed, was added or was removed stops `build`. No check runs. The next action names the file to restore.
-- For a link, `build` compares the link and the file it points to.
-- A file in the run's freeze record keeps that freeze instead. An example is a test that `test-first` wrote after
-  approval, such as `node --test test/fee.test.mjs`. `build` checks it against the record (§6).
-- A path that git ignores is a build output, such as `./target/debug/tool`. `build` does not compare it while no
+- The core compares each such file with the same path at `planCommit`
+  ([`check_files.rs`](../crates/adlc-packs/src/check_files.rs)). A file that changed, was added or was removed is
+  listed.
+- For a link, the core compares the link and the file it points to.
+- A test of test-first ([the tests of test-first](#the-tests-of-test-first)) is not compared. An example is a test
+  that `test-first` wrote after approval, such as `node --test test/fee.test.mjs`.
+- A path that git ignores is a build output, such as `./target/debug/tool`. The core does not compare it while no
   `.gitignore` file changed since approval.
-- A check whose files the core cannot name stops `build`. An example is `sh -s`, which reads its script from standard
-  input. The next action asks the owner to approve a check that names each file it runs.
+- A check whose files the core cannot name is listed. An example is `sh -s`, which reads its script from standard
+  input.
 - Limits: the core does not follow a file that a script runs in turn. It does not read a file that a program loads
   by itself, such as a test runner's config.
-- The conformance checks are `build_refuses_a_check_script_changed_after_approval_contract`,
-  `build_refuses_a_check_script_added_after_approval_contract` and
-  `build_refuses_a_check_whose_files_the_core_cannot_name_contract` in
-  [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
-- The conformance checks are `owner_approval_freezes_and_records_the_checks_contract` in
+- The conformance checks are `owner_approval_records_the_checks_contract` in
   [`approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs), and
-  `build_refuses_a_check_changed_after_approval_contract`,
+  `build_runs_a_check_changed_after_approval_contract`,
+  `build_runs_a_check_script_changed_after_approval_contract`,
+  `build_runs_a_check_script_added_after_approval_contract`,
+  `build_runs_a_check_whose_files_the_core_cannot_name_contract`,
   `build_runs_checks_for_an_approval_without_a_plan_commit_contract` and
-  `build_refuses_an_unreadable_plan_commit_contract` in [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
+  `build_runs_checks_for_an_unreadable_plan_commit_contract` in
+  [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
 
 #### Changed tests
 
@@ -717,10 +722,10 @@ support code. Such a file lands at `build`:
 - The planner lists the file under `### Changes`, with the shape that the tests expect. The planner brief says so.
 - `test-first` does not write the file. The builder writes the tests and the test data in the planned shape, and they
   fail until `build` adds the file. The `test-first` brief says so.
-- `test-first` refuses a change to such a file with `code-changed`, and freezes nothing. The next action says to
-  restore the file and that the change lands at `build`. The guard's denial says the same.
-- No approval lets `test-first` write such a file. When the planned shape is wrong, the builder reports the frozen
-  test at `build` ("A frozen test is wrong").
+- `test-first` refuses a change to such a file with `code-changed`. The next action says to restore the file and
+  that the change lands at `build`. The guard's denial says the same.
+- No approval lets `test-first` write such a file. When the planned shape is wrong, the builder fixes the test at
+  `build` ([the tests of test-first](#the-tests-of-test-first)).
 
 #### Test data files
 
@@ -728,13 +733,13 @@ support code. Such a file lands at `build`:
 `test.dataFiles`. Test data acts as a test file in these places:
 
 - `test-first` may write it. The packet's `mayWrite` and the guard add the globs.
-- `test-first` and `base-proof` count it as a changed test and freeze it with the tests.
-- At `build`, the owner can let the run change it as a frozen test ("Re-freezing at build").
-- `mutation` may add new test data, and may add lines to test data that the run created at `test-first`.
+- `test-first` and `base-proof` count it as a changed test. It is one of the tests of test-first.
+- At `build`, the builder may fix it as it may fix any test of test-first.
+- `mutation` may add new test data, and may change test data that did not exist at the run base.
 - Test data at the base follows the rules of existing tests, with one difference: any change, an append too, needs an
   entry under `## Changed tests`. An appended data line can override or disable an earlier case. Test data has no
   focus or skip markers.
-- The gate reads frozen test data and growth at `mutation` the same way (§10).
+- The gate reads test data among the tests of test-first the same way (§10).
 
 The core reads the globs only from the config at the run base. The gate reads them only from the config at the pull
 request base. A glob in the worktree config, or in the change under review, has no effect. When the core cannot read
@@ -1340,8 +1345,8 @@ Module lines of a Rust file:
 - The module's file is `<name>.rs` or `<name>/mod.rs`, beside the Rust file or in the folder of the Rust file's name.
   The `#[path]` target of the old line or of the new line is the module's file too. So is each file below the
   module's folder.
-- The line raises the signal when the same diff adds or modifies the module's file. Each frozen test file of a run is
-  such a file, because the run wrote it. So the rule needs no list of frozen files.
+- The line raises the signal when the same diff adds or modifies the module's file. Each test of test-first is such a
+  file, because the run wrote it. So the rule needs no list of those tests.
 - The line also raises the signal when the module's file is a test file by its name: a path with a `tests` folder, or
   a name that `test_like` in [removal.rs](../crates/adlc-signals/src/rules/removal.rs) accepts.
 - A module's file that the diff deletes does not count.
@@ -1405,7 +1410,7 @@ derived steps in run state, and the last core-sealed `tests.required`. A planner
 - A rewrite cannot remove an existing signal or a scheduled occurrence of a step.
 - `tests.required` may change from `false` to `true`, never from `true` to `false`.
 - A rejected write leaves the ticket unchanged and names the next action.
-- Late signals add requirements and may trigger re-approval. They never refresh the frozen planning ticket.
+- Late signals add requirements and may trigger re-approval. They never refresh the locked planning ticket.
 
 #### The signal files
 
@@ -1563,13 +1568,13 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
-| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the tests are frozen | `behavior-change` |
-| `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; freezes tests, config and ticket | `existing-work`; replaces `test-first` |
-| `build` | Changes the code; records how it covered each premortem item | The premortem cover record is valid; the test command and every done-when check pass; frozen tests are unchanged, unless the owner confirmed a re-freeze | Any signal |
+| `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` |
+| `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `existing-work`; replaces `test-first` |
+| `build` | Changes the code; records how it covered each premortem item | The premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
-| `mutation` | Strengthens tests that mutants survive | New tests pass lint before freezing; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
+| `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
@@ -1610,7 +1615,7 @@ The outcome:
 
 - The refusal's next action: delete each listed test, or rewrite it to assert that the removed behavior is gone. Then
   commit and call `done` again.
-- The agent may write only test files in this step. A frozen test changes only through a re-freeze at `build`.
+- The agent may write only test files in this step.
 - A pass writes no statement. The gate does not repeat the check.
 
 #### `premortem`
@@ -1869,10 +1874,9 @@ In a run for existing work, the first `done` of `plan` reads owner and intent on
 dispatches the planner. The planner may change only this run's plan files. Plan approval is always required.
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
-tests join the changed tests that the core proves against the base. The core freezes them before `build` makes them
-pass.
+tests join the changed tests that the core proves against the base. `build` then makes them pass.
 
-`build` starts with "Call done. Only change code to make a failing check pass; never change the frozen tests."
+`build` starts with "Call done. Only change code to make a failing check pass."
 
 Static checks, lint, test scopes and mutation measure from `B`, not from the starting HEAD.
 
@@ -1985,8 +1989,8 @@ There is no failing-at-HEAD proof. Other intent sources never use Run C.
 | Fails without a reported test failure | Not run | Refused: check the command and its environment; no conclusion that the base is red |
 | Times out or receives a signal | Not run | Refused; no proof |
 | Passes | Times out or receives a signal | Refused; no proof |
-| Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; freeze ticket and config, with no test claim |
-| The config-only exception applies | Neither run executes | `config-only-no-test`; freeze ticket and config, with no test claim |
+| Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; lock the ticket, with no test claim |
+| The config-only exception applies | Neither run executes | `config-only-no-test`; lock the ticket, with no test claim |
 
 The failed-test reports that count for mutation also count for `base-proof`, vitest included (see mutation outcomes,
 below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest report loses its banner and gives
@@ -1996,10 +2000,12 @@ one. Otherwise it uses the first nonblank captured output line, if there is one.
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
 the existing base-red fallback stays in force.
 
-Before freezing, the core checks that:
+Before it accepts the proof, the core checks that:
 
 - tracked base content and overlaid tests did not change during the commands,
-- the tests and config in the checkout still match.
+- the tests in the checkout did not change while the commands ran. A change refuses with cause `tests-changed`.
+
+Then the core locks the ticket ([the ticket seal](#the-ticket-seal)).
 
 A, B, C1 and C2 never write the checkout. The core attempts to remove the temporary tree on every return. Raw command
 logs stay under `<run dir>/output/base-proof/`. §9.2 describes the structured evidence.
@@ -2025,14 +2031,14 @@ The core then runs two proofs:
 - **Run B** tests a fresh export of that same tree, with the committed `test-first` files overlaid. It must fail.
 
 A timeout or signal is not proof. The two runs use the same isolated exports as `base-proof` and never write the
-checkout. They share the `test-first` budget with the pre-freeze checks. Logs go to `output/test-first/run-a.log` and
-`output/test-first/run-b.log`.
+checkout. They share the `test-first` budget with the other `test-first` checks. Logs go to
+`output/test-first/run-a.log` and `output/test-first/run-b.log`.
 
-This does not change the freeze or `build`. The tests and the Appendix checks must still pass on the final tree. Other
+This does not change `build`. The tests and the Appendix checks must still pass on the final tree. Other
 `test-first` runs still require failure at HEAD.
 
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
-instead. That check records no base-proof evidence. An allowed test skip freezes without either proof and records no
+instead. That check records no base-proof evidence. An allowed test skip passes without either proof and records no
 proof evidence.
 
 #### `test-first`: outside states
@@ -2047,11 +2053,11 @@ approved. This check matches files only. The `tests` reviewer checks the tests a
 
 #### `test-first`: format checks
 
-Before freezing, `test-first` runs each `"kind": "format"` static check of each pack whose `testFiles` match a changed
+Before it passes, `test-first` runs each `"kind": "format"` static check of each pack whose `testFiles` match a changed
 test file. It selects each command by the pack's static check resolution rule (§11.1). `{files}` expands to that pack's
 changed test files that still exist.
 
-The core refuses the step and freezes nothing when a check fails and its output names a changed test file. The next
+The core refuses the step when a check fails and its output names a changed test file. The next
 action names the command. It asks the builder to format the tests, commit and call done.
 
 #### `test-first`: static checks
@@ -2096,7 +2102,6 @@ usually broken, for example a `tsc` override that prints its usage text. The che
   `package.json` script, it also names the script.
 - A pack default command that fails with no located error passes through. `static-checks` reads its missing tools as
   setup.
-- At the `build` re-freeze, the config is frozen, so such a failure passes through to `static-checks`.
 - `adlc-next doctor --run-static-checks` finds the same failure before a run starts.
 - The conformance checks are `test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_contract` in
   [`typescript_pack.rs`](../crates/adlc-packs/tests/it/typescript_pack.rs) and
@@ -2125,15 +2130,15 @@ These pass through to `static-checks`:
 - static check programs that cannot start or are not found.
 
 At `test-first`, setup detection applies only to the test command run in the working checkout. A missing test program
-or missing pack tool in its failure output (§11.1) returns `setup`. It freezes no files and proves no failing test.
+or missing pack tool in its failure output (§11.1) returns `setup`. It proves no failing test.
 
 Static checks at `test-first` get no setup preflight and no output scan. Test commands in exported base trees do not
 use setup detection. This includes the base runs at `test-first` and `base-proof`.
 
-The core refuses the step and freezes nothing when:
+The core refuses the step when:
 
 - the tree changes,
-- frozen inputs change during a check,
+- the changed tests change during a check (cause `tests-changed`),
 - the step budget runs out.
 
 A skipped `test-first` runs none of these checks.
@@ -2144,8 +2149,8 @@ A test can say that its own fixture did not run. It prints a line that starts wi
 optional leading whitespace. A failure for that reason is not proof of missing behavior.
 
 - The core looks for the line in each failing test run that it takes as proof: at HEAD, in the exported trees of
-  `test-first` and `base-proof`, and in the re-freeze run at `build`. It reads the output tail and the log.
-- When it finds the line, the core refuses the step and freezes nothing. The refusal shows the line. It counts as a try.
+  `test-first` and `base-proof`. It reads the output tail and the log.
+- When it finds the line, the core refuses the step. The refusal shows the line. It counts as a try.
 - The line can only refuse. It never makes a step pass.
 - The [fixture-marker vectors](../conformance/vectors/test-first/fixture-marker.jsonl) pin which lines count.
 
@@ -2163,7 +2168,7 @@ The core finds these tests in the output of Rust's test harness, libtest.
   that it then reports as `test <name> ... FAILED`. A slow test that passes does not count.
 - The core looks for timed-out tests in the same failing test runs as for the fixture marker above. It reads the
   output tail and the log.
-- When it finds one, the core refuses the step with cause `test-timed-out` and freezes nothing. The refusal names the
+- When it finds one, the core refuses the step with cause `test-timed-out`. The refusal names the
   timed-out tests, at most 20. It counts as a try.
 - At `test-first` in the working checkout, only the run's tests are proof. A **run test** is a test whose libtest name
   ends in a function name from the run's changed test files. Text after ` - `, such as ` - should panic`, does not
@@ -2176,116 +2181,70 @@ The core finds these tests in the output of Rust's test harness, libtest.
 | None is a run test | No | Cause `environment-timed-out`; the refusal names the environment as the likely cause |
 
 - The `environment-timed-out` refusal tells the builder not to change the named tests, because they are not part of the
-  run. It freezes nothing and counts as a try.
+  run. It counts as a try.
 - This only refuses. It never makes a step pass. A test command that the core stops at its own time limit is not proof
   either.
 - The [test-timeout vectors](../conformance/vectors/test-first/test-timeout.jsonl) pin which lines count and the
   judgment at `test-first`.
 
-The pinning tests are `test_first_refuses_tests_that_timed_out_without_freezing` in
+The pinning tests are `test_first_refuses_tests_that_timed_out_without_a_record` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and `a_test_that_timed_out_in_run_b_is_not_proof` in
 [`base_proof.rs`](../crates/adlc-packs/tests/it/base_proof.rs).
 
-#### Freezing
+#### The tests of test-first
 
-`test-first` freezes the whole ticket, the tests, the test data ([test data files](#test-data-files)) and the
-repository config. Build preparation without `test-first` freezes the ticket and config too. A file with inline test
-modules freezes only those modules ([inline test modules](#inline-test-modules)).
+The **tests of test-first** are the test and test data files ([test data files](#test-data-files)) that the change
+adds or edits from the run base to the subject commit of the last passing `test-first` or `base-proof` statement. A
+file whose inline test modules that commit changed counts too ([inline test modules](#inline-test-modules)). The core
+reads them from git with [`Record::at`](../crates/adlc-packs/src/test_record.rs); before such a statement, it reads them
+from the working tree.
 
-After `test-first` or `base-proof`, frozen files stay unchanged. `base-proof` also freezes deleted tests as absent.
+- `test-first` and `base-proof` prove that these tests fail without the change. They store no copy of the tests. A run
+  folder of an older run can hold a `frozen.json`; the core ignores it.
+- Later commits may change these tests. `build` and the later steps run them as they are at HEAD. The gate names each
+  test that changed after `test-first` in its status comment (§10, "Tests of test-first at the gate").
+- While a command that the core runs is running, these tests must not change. `test-first`, `build`, the static
+  checks, `mutation` and `base-proof` take a snapshot of the tests before their commands and compare it after them.
+  A change refuses with cause `tests-changed`, such as "Test files changed while the build checks ran: `<path>`." So
+  a command that edits the tests it runs cannot prove them.
+- After `test-first` or `base-proof`, the core locks the ticket ([the ticket seal](#the-ticket-seal)). Build
+  preparation without `test-first` locks it too.
+
 Even without required tests, a passing `base-proof` statement is required before build or static checks. Skip
-preparation cannot replace it.
-
-The symlink check on frozen paths applies only in a run with `base-proof`. Such a run refuses a frozen path that is a
-symlink or has a symlinked parent. A run with `test-first` reads a frozen file through a symlink and compares the
-bytes that it reads.
+preparation cannot replace it. A run with `base-proof` refuses a test path that is a symlink or has a symlinked parent.
 
 Mutation requires tests when either of these requires them:
 
 - the sealed ticket's `tests.required`,
 - the core's verified `tests_required` context.
 
-A late test requirement still runs mutation when the frozen planning ticket records a skip. The core refuses an edit to
+A late test requirement still runs mutation when the locked planning ticket records a skip. The core refuses an edit to
 the ticket that waives tests, before it can use a cache or a skip.
 
-#### Re-freezing at build
+#### The run's config
 
-A frozen test can be wrong, for example when it fails because its fixture did not run. The owner can then let the run
-fix the test at `build`, without stopping the run. This works only in a run that froze its tests at `test-first`. A run
-with `base-proof` refuses `refreeze-unavailable`; the owner stops it and starts a new one.
+The run's checks read the test commands and the checks from `.adlc/config.json` at the run base (`At::Run` in
+[`config.rs`](../crates/adlc-packs/src/config.rs)). They never read the working tree.
 
-The fix takes two owner confirmations, both with `confirm` kind `refreeze-tests` (§7.2). Under a person's grant that
-opens `refreeze` (§12), the human gate policy can confirm a stage instead of the owner (§7.2, "Decisions after the
-plan"). A harness without a page, such as Claude Code, asks the owner in its native question prompt instead (§8,
-"Re-freeze through the prompt"):
+- When the config at the run base has no test command, the config committed at HEAD counts instead. So a test command
+  that the owner adds at `test-first` counts ("`test-first` without a test command").
+- `adlc-next doctor` and the planning steps read the config in the working tree (`At::Worktree`).
+- A later change to the config in the change has no effect on the run's checks. Such a change raises
+  `trust-root-change`, because the trust root covers `.adlc/**` (§5).
 
-1. **Unlock.** The request has a reason and `params.files`, the frozen test files to change. Each file must be a frozen
-   test, not the config or the ticket. The page shows the files and the reason. After the owner confirms, the guard
-   lets the builder change those files at `build`. The config and the ticket stay frozen.
-2. **Accept.** The builder commits the change. `done build` refuses `refreeze-pending` until the owner accepts it. The
-   accept request has a reason as a note and no `params.files`. The page shows the change digest, the changed files
-   and their diff, cut at 6000 characters. It always names the `git diff` command for the whole diff. When the diff
-   cannot be shown safely, the page shows the command only.
+#### A test of test-first is wrong
 
-The accept request refuses when the tree is not clean, when no frozen test changed, or when a changed frozen test is
-not one of the unlocked files. A deleted frozen test refuses at both stages.
+A test of test-first can be wrong, for example when it fails because its fixture did not run. The builder may then fix
+it at `build`. `build` does not refuse the change, and the path guard does not deny the write.
 
-The **change digest** is the SHA-256 of one line for each changed frozen test, in path order. Each line holds the path,
-its blob id at the earlier freeze and its blob id at HEAD, each followed by a NUL byte. Commit ids are not part of it,
-so a clean rebase keeps the digest. The [digest vectors](../conformance/vectors/evidence/refreeze-digest.jsonl) pin it.
-
-At the next `done build`, the core freezes the tests again before the build checks:
-
-1. It requires the accepted digest to match the frozen tests at HEAD. A later change to them needs a new accept.
-2. It exports the tree of the earlier `test-first` subject commit, overlays the run's changed tests from HEAD and runs
-   the test command there. The run must fail with an exit code. If it passes, the core refuses: the changed tests no
-   longer show the missing behavior. A timeout or signal is not proof. The log is `output/build/test-refreeze.log`.
-3. It runs the `test-first` format checks, static checks and lint on the changed tests.
-4. It freezes every changed test file, the config and the ticket again, and records a passing `test-first` statement
-   with `refreeze` evidence (§9.2).
-5. It returns `not-ready` without a try, and the next `done` runs the build checks.
-
-A failure in steps 2 or 3 refuses `not-ready` and counts as a try. It records no statement. A passing `build` ends the
-unlock.
-
-These rules do not prove that a new assertion is as strong as the old one. Step 2 refuses a change that no longer fails
-without the code change. Beyond that, the owner reads the diff, review sees the final tests in the run's diff, and
-mutation still runs on the final tree. The gate shows the reason in its status comment (§10).
-
-The pinning test is `owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
-
-#### A frozen test is wrong
-
-The builder must not edit a frozen test. When it finds one that is wrong, it reports that to the core with `done`:
-
-- The report is the `text` field of the `done` request, or `done --frozen-test-wrong <report>` on the command line. It
-  names the test and why it is wrong, in at most 2000 bytes.
-- The core runs no check and spends no try. It opens the handover question `handover-build` at once and returns the
-  packet, which holds no dispatch.
-- The question shows the report. In a run that froze its tests at `test-first`, it tells the owner to allow a
-  re-freeze ("Re-freezing at build"), then reply `retry`. It does not name how the harness offers the re-freeze. In a
-  run with `base-proof`, it tells the owner to reply `stop`.
-- The report unlocks nothing. The frozen tests change only after the owner confirms a re-freeze.
-- The question is asked only when a frozen test failed. The core reads the record of "A test outside the change
-  fails". When that record names the tree at HEAD and no failed frozen test, the core asks no frozen-test question:
-  - When every failed test is one that the run did not freeze or change, the question is the one of "A test outside
-    the change fails" instead.
-  - Otherwise tests that the change adds or edits failed. `done` refuses `not-ready`, names those tests, asks nothing
-    and spends no try. The builder fixes them.
-- With no record of the tree at HEAD, such as on the first try, the core cannot tell which tests failed. It asks the
-  frozen-test question.
-
-At another step, or in a request that also has `question`, `text` is no report: `done` ignores it, as before. An empty
-or longer report at `build` refuses `bad-request`. A report while a re-freeze is unlocked refuses `refreeze-unlocked`:
-the builder finishes that change first.
-
-The pinning test is `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+- The builder brief says so: "A test that this run wrote at test-first may change when it is wrong; the pull request
+  comment names it." The brief is in [`build_steps.rs`](../crates/adlc-core/src/build_steps.rs).
+- The builder keeps `.adlc/config.json` and the ticket unchanged.
+- The gate status comment names each such test, so review sees the change (§10, "Tests of test-first at the gate").
 
 #### A test outside the change fails
 
-A test that the run did not freeze or change can fail at `build`. The change can cause that failure, or the test can
+A test that the run did not write or change can fail at `build`. The change can cause that failure, or the test can
 fail on the base branch or on this machine. The owner decides which, and no check is skipped.
 
 The core records which test targets failed. The record is `build-test-failure.json` in the run folder:
@@ -2294,29 +2253,42 @@ The core records which test targets failed. The record is `build-test-failure.js
   failed tests. The Cargo pack reads the complete `--no-fail-fast` list (§11.1, "Rerun of failed test files"), or the
   one target in the last line of a fail-fast run, `` error: test failed, to rerun pass `<target>` ``. It names failed
   tests as §11.1, "Rerun of failed tests by name" says.
-- It holds the checked tree and three target lists: `frozen` (tests that `test-first` or `base-proof` froze), `changed`
-  (test files that the run's change adds or edits) and `untouched` (all others).
+- It holds the checked tree and three target lists: `frozen` (the tests of test-first), `changed` (other test files
+  that the run's change adds or edits) and `untouched` (all others).
 - It also holds `tests`, the failed tests by name, in the same three lists, when the pack names them (§11.1, "Rerun of
   failed tests by name"). An integration test has the kind of its target. A unit test in a library or binary target
-  is `frozen` when a frozen Rust file defines a function of its name, and `changed` when a changed Rust file does. A
+  is `frozen` when a Rust test of test-first defines a function of its name, and `changed` when a changed Rust file
+  does. A
   record without `tests` names no test. A name that is not letters, digits, `_` and `::` voids the record.
-- A frozen or changed Rust file under a `tests/` folder that is no test target of its own, such as a shared helper
-  module, can be used by any target. The core then calls no failed target untouched.
+- A test of test-first or a changed Rust file under a `tests/` folder that is no test target of its own, such as a
+  shared helper module, can be used by any target. The core then calls no failed target untouched.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
 
-When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that the
-run did not freeze or change them. The next action tells the builder to check first that the change does not cause the
-failure. If it does not, the builder must not change or skip that test: it reports the test with the report of "A
-frozen test is wrong".
+When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that they
+are tests that this run did not write or change. The next action tells the builder to check first that the change does
+not cause the failure. If it does not, the builder must not change or skip that test. It reports the test to the core
+with `done`:
 
-When the builder reports, the core reads the record. It uses this section's question only when the record names the
-tree at HEAD and every failed target and test is untouched. In other cases, "A frozen test is wrong" says what the core
-does. This section's question `handover-build`:
+- The report is the `text` field of the `done` request, or `done --test-report <report>` on the command line. The
+  older flag `--frozen-test-wrong` is an alias. The report names the test and why it fails, in at most 2000 bytes.
+- The core runs no check and spends no try. It reads the record
+  ([`test_report.rs`](../crates/adlc-core/src/test_report.rs)).
+- With no record of a failure at the tree at HEAD, such as on the first try, `done` refuses `not-ready`: "The last
+  build check at HEAD recorded no failed test."
+- When a test of test-first or a changed test failed, `done` refuses `not-ready`: "The last build check at HEAD failed
+  in tests that this run wrote or changed: …". The next action is "Fix the change or those tests so they pass, then
+  call done. A test that this run wrote at test-first may change when it is wrong."
+- When every failed target and test is untouched, the core opens the handover question `handover-build` at once and
+  returns the packet, which holds no dispatch.
+- At another step, or in a request that also has `question`, `text` is no report: `done` ignores it. An empty or
+  longer report at `build` refuses `bad-request`.
 
-- names the untouched targets and tests, says that the run did not freeze or change them and that they are outside the
-  change and not frozen, and shows the report;
+The question `handover-build`:
+
+- names the untouched targets and tests, says that they are tests that this run did not write or change and that they
+  are outside the change, and shows the report;
 - says whether the base test run of the run base failed in the same targets ("The base test run"), or that no base
   test run is recorded;
 - for failed unit tests only, says that a passed base test run did not fail in them, and that a failed one cannot
@@ -2324,7 +2296,6 @@ does. This section's question `handover-build`:
 - recommends `retry`, with the reason that load or setup on this machine can cause such a failure and that a retry
   skips no check. The core asks only after such tests failed again on their rerun alone, when the pack could name
   them ("`build`: a failed test command");
-- does not say that a frozen test is wrong, and does not offer a re-freeze;
 - says that no answer skips a check: `build` passes only when its test command and every done-when check pass;
 - tells the owner to fix the test on the base branch in a separate pull request, or to fix the machine or its setup
   when that is the cause;
@@ -2337,10 +2308,10 @@ entry, so a later answer does not fold the reason away.
 The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs),
 `a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded`,
-`a_failed_unit_test_that_the_run_froze_or_changed_is_never_rerun` and
+`a_failed_unit_test_that_the_run_wrote_or_changed_is_never_rerun` and
 `a_failed_test_outside_the_change_is_named_and_recorded`,
 `a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` and
-`a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record` in
+`a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `decision-record.handover-retry-with-a-reason-keeps-its-entry`
 vector pins the record entry.
 
@@ -2400,11 +2371,11 @@ The core reruns a failed test command only when all of these hold:
   signal, gets no rerun. The tests after the stop never ran.
 - The language pack can select the failed test files from the command's output (§11.1, "Rerun of failed test files"),
   or it can name every failed test (§11.1, "Rerun of failed tests by name").
-- No failed test file is a test that `test-first` or `base-proof` froze, and none is a test file that the run's
+- No failed test file is a test of test-first, and none is a test file that the run's
   change adds or edits. When the pack names failed tests, none is such a test by the kinds of "A test outside the
   change fails". A failure of the run's own tests is always a real failure.
-- The run's change and its frozen tests hold no Rust file under a `tests/` folder that is no test target of its own,
-  such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
+- The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of its
+  own, such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
 
@@ -2414,8 +2385,8 @@ the pack's rerun command under the same step budget. Its log is `output/build/<i
 
 A command that stops at its first failed target never ran the targets after it. So when the failed tests of such a
 command pass alone, the core runs the whole test command once more. Its log is `output/build/<id>-full.log`. It must
-pass too, or the failure is real. A pass proves the frozen tests again: the core removes the first run's results file
-before it starts.
+pass too, or the failure is real. A pass proves the tests of test-first again: the core removes the first run's results
+file before it starts.
 
 | Rerun | Result |
 |---|---|
@@ -2441,7 +2412,7 @@ too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_failed_test_outside_the_change_is_named_and_recorded`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
-`a_failed_frozen_test_is_recorded_as_frozen_and_a_pass_clears_the_record`, `a_fail_fast_cargo_run_gets_no_rerun`,
+`a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record`, `a_fail_fast_cargo_run_gets_no_rerun`,
 `a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files`,
 `a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
 `a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
@@ -2476,7 +2447,7 @@ The pinning tests are `a_build_refusal_leaves_out_passing_test_lines_and_names_t
 An older run can reach `test-first` without a test command. Then the refusal and the handover show the JSON to add,
 with the detected command if available. They suggest `init` only when both hold:
 
-- no config exists at the freeze base or in the checkout,
+- no config exists at the run base or in the checkout,
 - exactly one command is detected.
 
 The next action: commit only `.adlc/config.json`, answer `retry` if handed over, then call `done test-first`.
@@ -2499,40 +2470,31 @@ sandbox.
 
 The repair changes the guard. It does not change the step packet's instruction, its dispatch or `mayWrite`.
 
-On retry, the config may differ from the run's freeze base only by the added test command. Once the check passes,
-normal freezing applies. If `init` adds other defaults or edits `.gitignore`, keep only the test command change.
+On retry, the config may differ from the run base only by the added test command. Once the check passes, the run
+reads its config as "The run's config" says. If `init` adds other defaults or edits `.gitignore`, keep only the test
+command change.
 
 #### Mutation: tests in run-owned files
 
-A run-owned test is a frozen test file that does not exist in the run base. The run created it at `test-first`, or an
-earlier mutation pass added it. Mutation accepts tests that kill survivors in new test files, or as added lines in a
-run-owned test. A test file that exists in the run base stays unchanged.
+A **run-owned test** is a test file that does not exist in the run base. The run created it at `test-first`, or an
+earlier mutation pass added it. Mutation accepts tests that kill survivors in new test files and in run-owned tests.
 
-A run-owned test may only grow. Its frozen bytes stay byte for byte, as untouched lines in the same order:
+- Test files and test data files ([test data files](#test-data-files)) may change in `mutation`, except files that
+  existed at the run base. The check is in [`mutation.rs`](../crates/adlc-packs/src/mutation.rs).
+- A change to a file that existed at the run base, or to a file that is not a test or test data, refuses the step with
+  cause `code-changed`.
+- A changed test is linted as a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation:
+  carry-over").
 
-- The added lines come after, before or between the frozen lines.
-- A changed, removed, split or moved frozen line is a change. So is a changed line end. The last frozen line may gain
-  the line end that it lacked.
-- A grown test must be a regular file that a pack names as a test.
+The gate names a test of test-first that changed after `test-first` in its status comment. It leaves out a run-owned
+test that only grew at `mutation`: every later commit keeps its lines at `test-first` byte for byte, and the latest
+passing mutation tree holds it (§10, "Tests of test-first at the gate"). The
+[growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin that line rule,
+[`adds_lines_only`](../crates/adlc-packs/src/test_record.rs). The pinning tests are:
 
-Mutation compares the file with the bytes that the run froze last:
-
-- The run folder keeps a copy of each frozen test's bytes, named by digest. So a later round compares with the grown
-  version.
-- A run without a copy reads the blob at the `test-first` commit. Each source must match the frozen digest.
-- A run-owned test that changed in another way refuses the step with the cause `frozen-changed`. The next action names
-  the file and asks the builder to restore its frozen lines.
-
-When mutation passes, the core re-freezes the grown test with its new digest. Later checks against the `test-first`
-commit accept that digest only when the grown bytes only add lines to the `test-first` blob. A grown test is linted as
-a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation: carry-over").
-
-The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule. The gate applies the same rule
-(§10 "Frozen files"). The pinning tests are:
-
-- `mutation_test_added_to_a_run_owned_file_passes_and_refreezes`,
-  `mutation_changed_line_in_a_run_owned_file_is_refused_without_freezing`,
-  `mutation_test_added_to_a_base_test_file_is_refused`, `mutation_lints_the_tests_added_to_a_run_owned_file` and
+- `mutation_test_added_to_a_run_owned_file_passes`, `mutation_changed_line_in_a_run_owned_file_passes`,
+  `mutation_test_added_to_a_base_test_file_is_refused`, `mutation_refuses_a_data_file_outside_the_base_test_data`,
+  `mutation_lints_the_tests_added_to_a_run_owned_file` and
   `mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
 - `mutation_added_tests_finish_without_rebuilding_and_pass_verify` in
@@ -2559,14 +2521,13 @@ The checks are in [`name_tests.rs`](../crates/adlc-packs/src/mutation/name_tests
 
 #### Mutation: new-test lint
 
-Before the baseline, mutation lints new test files that were added since build and are not already frozen, and each
-run-owned test that grew. It uses the
+Before the baseline, mutation lints each test file that changed since build. It uses the
 packs' opted-in lint documents plus the always-on common rules. For the built-in packs, this matches `test-first`. A
 replaced lint check uses only the common rules, in process.
 
-- An error finding refuses the step. The freeze does not change.
+- An error finding refuses the step.
 - A reasoned ignore is accepted and listed for review.
-- A deadline cut freezes nothing.
+- A deadline cut passes nothing.
 - The common rule `test-reads-source-file` (§11.3) is part of this lint. So a new test cannot kill mutants by a check of
   the source text, unless a reasoned ignore says why it reads the file.
 
@@ -2601,8 +2562,8 @@ the hidden verb `lint-worker`.
   record.
 - The core kills the worker's process group 2 s before the deadline. After the call records a clean file, the core kills
   it when the 60 s handoff reserve starts.
-- A killed worker is a deadline cut. It freezes nothing and returns the results above.
-- A worker that stops without a result, or that reports a different version, refuses the call. Nothing is frozen.
+- A killed worker is a deadline cut. It passes nothing and returns the results above.
+- A worker that stops without a result, or that reports a different version, refuses the call.
 
 So grammar compiles, lint file reads and text rules are bounded by the kill. These operations stay unbounded:
 
@@ -2613,33 +2574,33 @@ So grammar compiles, lint file reads and text rules are bounded by the kill. The
 A library caller that does not register the worker runs the same lint in process. That lint has the margin and the
 reserve, but no hard bound.
 
-Older mutation work also has unbounded operations. This includes integrity snapshots, `frozen.verify`, and the
-snapshot, freeze and summary after the mutator loop. The work after the mutator loop starts only with a reserve left,
+Older mutation work also has unbounded operations. This includes integrity snapshots, and the test snapshot check,
+change snapshot and summary after the mutator loop. The work after the mutator loop starts only with a reserve left,
 as [Mutation: deadline](#mutation-deadline) describes.
 
 The conformance checks are in [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs):
 
-- `mutation_new_test_lint_error_refuses_without_freezing`
-- `mutation_new_test_reasoned_lint_ignore_passes_and_freezes`
+- `mutation_new_test_lint_error_refuses`
+- `mutation_new_test_reasoned_lint_ignore_passes`
 - `mutation_lint_cut_records_clean_files_and_resumes`
 - `mutation_lint_rechecks_an_edited_recorded_file`
 - `mutation_lint_reserve_cuts_after_first_file_and_resumes`
 - `mutation_lint_all_cached_does_not_require_handoff_reserve`
-- `mutation_oversized_new_test_is_refused_without_freezing`
+- `mutation_oversized_new_test_is_refused`
 - `mutation_lint_cut_without_progress_after_full_budget_is_counted`
 - `mutation_lint_rejects_growth_before_post_lint_read`
 - `mutation_lint_worker_passes_and_records_clean_files`
-- `mutation_lint_worker_reports_findings_without_freezing`
+- `mutation_lint_worker_reports_findings`
 - `mutation_lint_worker_stuck_in_preparation_a_rule_or_a_read_is_killed_at_the_deadline`
 - `mutation_lint_worker_kill_keeps_earlier_clean_records`
 
 #### Mutation: static checks on changed files
 
 Before mutation passes, it runs the packs' static checks and lint on the files changed since the tree of the latest
-passing static-checks statement, or the build tree if there is none. It keeps the new-test lint and freeze checks. When
-no files changed, it runs no extra static checks.
+passing static-checks statement, or the build tree if there is none. It keeps the new-test lint and the test snapshot
+check. When no files changed, it runs no extra static checks.
 
-- The check commands use the same frozen config, overrides and scripts as `static-checks`.
+- The check commands use the same run config, overrides and scripts as `static-checks`.
 - They run within mutation's own step deadline.
 - Pack checks such as `tsc --noEmit` check the whole project. Clippy checks the nearest package of the changed files
   when it can, and the whole project otherwise (§11.1, "Nearest package"). They run on each mutation `done` with
@@ -2677,10 +2638,10 @@ is bounded by the worker kill. The other unbounded operations above can still pa
   the next call gives it a whole budget. The first mutant of a call always starts.
 - A budget-cut mutant stays `pending` for the next call. The core never counts it as caught.
 - The stages of a switched build share that deadline, and its mutants run first (see "Mutation: switched build").
-- The work after the mutator loop starts only when at least 60 s remains. This work is `frozen.verify`, the change
-  snapshot, the totals, the survivor check, the summary and the freeze.
+- The work after the mutator loop starts only when at least 60 s remains. This work is the test snapshot check, the
+  change snapshot, the totals, the survivor check and the summary.
 
-When less than 60 s remains after the mutator loop, the call freezes nothing and saves no totals or summary:
+When less than 60 s remains after the mutator loop, the call passes nothing and saves no totals or summary:
 
 - A pending mutant keeps the reply that "Mutation: progress and tries" describes.
 - Otherwise, a call that ran a mutant returns progress and asks the builder to call done again.
@@ -2694,7 +2655,7 @@ The pinning tests are:
   `a_mutant_that_the_time_left_cannot_finish_waits_for_the_next_call` in
   [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs),
 - `slow_cached_baseline_does_not_stretch_a_call_past_the_step_budget` and
-  `mutation_stall_after_mutants_leaves_the_step_pending_without_freezing` in
+  `mutation_stall_after_mutants_leaves_the_step_pending` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 #### Mutation: progress and tries
@@ -3347,7 +3308,7 @@ The template of the TypeScript pack reads the same file, with the same values:
 - A process that cannot write its record stops with `process.abort()`.
 
 **The switch name.** The name of the variable and of the folder that holds `active` is `ADLC_SWITCH_` and 16 random
-hexadecimal digits. The core chooses it for each cache key, after the tests are frozen and after the new-test lint
+hexadecimal digits. The core chooses it for each cache key, after the new-test lint
 passed. So no test of the run can hold the name. The always-on lint rule `test-names-mutation-switch` (§11.3) refuses
 the prefix in a test file.
 
@@ -4323,7 +4284,7 @@ A later-round packet lists, as read-only context, the paths that the run changed
 also carries earlier diffs, in this order of priority:
 
 1. the earlier diff of each file that the fix changes again,
-2. the earlier diff of the run's frozen tests.
+2. the files that the review protects: the config, the spec and the ticket. A path under `.adlc/` gets no diff.
 
 Findings still cite only the fix's diff. The earlier diffs are capped at 128 KiB of serialized entries. An entry whose
 diff does not fit keeps only its path, and later entries still get their diff when it fits. Before the context would
@@ -4410,9 +4371,9 @@ The `tests` packet lists those paths in `testMoveCandidates`, together with the 
 order. The reviewer uses their reasons from `changedTests`. It treats the paths as candidates, not as proof that a
 destination was approved. An unrelated new test may be included when a source is missing.
 
-In later rounds, earlier context includes a candidate source's earlier diff only when it fits after the fixed and frozen
-context. The same size and scrubbing limits apply. The core adds no candidates when every approved source has remained
-present.
+In later rounds, earlier context includes a candidate source's earlier diff only when it fits after the fixed and
+protected context. The same size and scrubbing limits apply. The core adds no candidates when every approved source has
+remained present.
 
 #### `tests` reviewer: `mutationTests`
 
@@ -4424,7 +4385,8 @@ statement before it. The list keeps only paths in `testNeighbors`, in path order
   "Mutation: tests in run-owned files"). A test that exists in the base is not in `testNeighbors`, so it is never
   listed.
 - The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files, or
-  are added to a test file that the run created at `test-first`, without a change to its frozen lines.
+  are added or changed in a test file that the run created at `test-first`. A test file that existed at the run base
+  stays as it is.
 - The reviewer does not flag such a file only because it is new, because it grew at mutation, or because the spec's
   test plan does not list it. It still judges its tests and its name.
 - The field is absent when no mutation added a test file, or when the core cannot read the run's statements.
@@ -4466,9 +4428,9 @@ The check is `tests_reviewer_packet_names_a_flaky_pass_at_build` in
 
 #### `tests` reviewer: `unprovenTests`
 
-The `tests` reviewer's packet lists in `unprovenTests` the frozen test files that a passing `build` or `static-checks`
-statement records as not proven to run (§11.1, "Frozen tests that the core did not prove"). The list is in chain order.
-An entry that equals the entry before it appears one time. The list keeps the last 5 entries.
+The `tests` reviewer's packet lists in `unprovenTests` the tests of test-first that a passing `build` or `static-checks`
+statement records as not proven to run (§11.1, "Tests of test-first that the core did not prove"). The list is in chain
+order. An entry that equals the entry before it appears one time. The list keeps the last 5 entries.
 
 - Each entry has `step`, `files`, `more` and `commands`. `files` holds at most 50 paths, and `more` is the count of the
   paths that it leaves out. The core scrubs each field like other packet text.
@@ -4477,7 +4439,7 @@ An entry that equals the entry before it appears one time. The list keeps the la
   can leave such a test out, and cites the changed path.
 - The field is absent when no statement has such a record, or when the core cannot read the chain or the evidence.
 
-The check is `tests_reviewer_packet_names_frozen_tests_not_proven_at_build` in
+The check is `tests_reviewer_packet_names_tests_of_test_first_not_proven_at_build` in
 [`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
 
 #### `tests` reviewer: evidence and packet hashes
@@ -4537,7 +4499,8 @@ A failed provider round needs its key restored. Otherwise the agent asks the own
 
 While reviewers answer, `done` refuses a tree that changes files outside the reviewer answers. The refusal names every
 such path. Its next action names the one restore line that the path guard then allows (§8, "Restores that a review
-refusal asks for"). When a path is frozen or cannot be named safely, the next action asks the owner to restore the files.
+refusal asks for"). When a path is protected or cannot be named safely, the next action asks the owner to restore the
+files.
 
 The statement records the mapped gateway model from the reviewer dispatch. When no model was mapped, it records
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
@@ -4814,11 +4777,11 @@ The round's `build` packet:
 - has a fixed instruction, which never holds item text;
 - has a `feedback` field with the round, the pull request, `untrusted: true` and the picked items.
 
-Item text is data for the builder, never instructions. It cannot change frozen tests, the approved plan, a step's
-checks or a person's decision. The checks of the round are the checks of a build after review:
+Item text is data for the builder, never instructions. It cannot change the approved plan, a step's checks or a person's
+decision. The checks of the round are the checks of a build after review:
 
-- `build` and `static-checks` run the full `test.command`. Frozen tests stay frozen. A change to them still needs the
-  owner's confirmed re-freeze.
+- `build` and `static-checks` run the full `test.command`. The gate status comment names each test of test-first that
+  the round changed (§10, "Tests of test-first at the gate").
 - `mutation` runs on the changed lines, and `review` and `second-opinion` check only the diff since their last pass.
 - After the last checked step, the core writes a new certificate and pushes the branch to the same pull request.
 - The `pull-request` instruction starts with a note that the round updated the open pull request.
@@ -5157,6 +5120,9 @@ effective human gate table after the static-check lines. Without the section, do
 - Where `proxyAnswers` is `allowed`, a `human-gates proxyAnswers: note:` line follows. It says that only the Claude Code
   `adlc_next` tool can send a proxy answer, and that the shell `answer` verb and the OpenCode tool cannot (§12, "Proxy
   answers").
+- Each obsolete key prints `human-gates obsolete: <key> (<file>) changes nothing; remove it`, such as
+  `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it`. The obsolete keys are
+  `promptRefreeze` and `gates.refreeze` (§12). The line does not fail doctor.
 - An invalid section prints `human-gates: missing: <what> Fix: <fix>`. The line does not fail doctor.
 
 **Proxy answers.** In a repository, doctor prints one `proxy-answers:` line after the human gate lines. It reads
@@ -7254,7 +7220,7 @@ owner runs it, in a terminal: both stdin and stdout must be terminals.
 - It selects the run of this branch. `--run ID` selects a run from any branch or worktree in the clone. It takes no
   `--session`.
 - It never carries evidence to the newer base. The run goes back to `plan-approval`. The owner approves again,
-  `test-first` proves the frozen tests on the newer base, and every later step runs again.
+  `test-first` proves the run's tests on the newer base, and every later step runs again.
 - It replays the run's commits in a new worktree. The **source checkout**, where the run was before the move, keeps
   its files.
 
@@ -7271,10 +7237,10 @@ The core checks every input before it asks the owner and before its first write.
 | `move-interrupted` | A move of the run stopped before it finished (see "Interrupted moves" below). |
 | `move-closed` | The chain after the last `base-move` statement holds a closing or `feedback-round` statement. |
 | `move-not-approved` | The chain after the last `base-move` statement holds no passing `plan-approval`. |
-| `move-no-freeze` | That part of the chain holds no passing `test-first`, or its freeze holds no test file, or more than 2000. |
-| `move-refrozen` | That part of the chain holds more than one passing `test-first`, a re-freeze is open, or a frozen test differs at HEAD from the freeze. |
+| `move-no-test-first` | That part of the chain holds no passing `test-first`. The core also refuses it after `move-too-many`, when the `test-first` commit holds no test file that the move can keep, or more than 2000. |
+| `move-test-first-twice` | That part of the chain holds more than one passing `test-first`. |
 | `uncommitted-changes` | A path outside `.adlc/changes/<run>/` has changes. |
-| `rebase-by-hand` | The branch no longer holds the commit of the last freeze, or that commit is not past the run base. See "A rebase by hand" below. |
+| `rebase-by-hand` | The branch no longer holds the commit of the last passing `test-first`, or that commit is not past the run base. See "A rebase by hand" below. |
 | `move-merge` | The branch holds a merge commit past the run base. |
 | `move-too-many` | The branch has no commit past the run base, or more than 200. |
 | `rebase-no-default` | The run has no recorded base, no origin, or a base that does not come from origin's default branch. |
@@ -7318,26 +7284,25 @@ Then the core moves the run under the run lock:
    replays each commit past the run base, oldest first, with `cherry-pick` and trusted git, with rerere turned off. A
    conflict refuses `move-conflict`.
 4. It checks the replay: the patch id of the whole change, the run's folder `.adlc/changes/<run>/` and the blob of each
-   frozen test at the replayed freeze must be the same. A difference refuses `move-conflict`. Each refusal from step 3
+   test of test-first at the replayed `test-first` commit must be the same. A difference says that the replay "changed
+   a test of test-first". A difference refuses `move-conflict`. Each refusal from step 3
    on removes the worktree and the journal.
 5. It saves the move record in the journal. It signs a `base-move` statement with the owner's signer (§9.2, "Kinds of
    statement"). The statement's evidence entry `base-move` holds the move record. The journal phase becomes `signed`.
 6. It keeps the replayed tip in the local ref `refs/adlc-next/moved/<run>`. It detaches the source checkout's HEAD at
    the old tip, with no change to its files or index.
-7. It moves the run branch to the replayed freeze, the **boundary**, with a compare-and-swap ref update, and checks
-   the branch out in the new worktree. The build work waits in the held ref.
-8. It records the newer base as the run base, as `rebase` does. It lifts the freeze of `test-first` from the run
-   folder, so that the next `test-first` freezes the tests again. It opens `plan-approval` and clears open questions,
-   the team-review skip, the re-freeze, the minimal head, the builder and the waits.
+7. It moves the run branch to the replayed `test-first` commit, the **boundary**, with a compare-and-swap ref update,
+   and checks the branch out in the new worktree. The build work waits in the held ref.
+8. It records the newer base as the run base, as `rebase` does. It unlocks the ticket
+   ([`thaw`](../crates/adlc-packs/src/test_record.rs)), so that the next `test-first` proves the tests and locks the ticket
+   again. It opens `plan-approval` and clears open questions, the team-review skip, the minimal head, the builder and
+   the waits.
 9. It saves `baseMove` in the run state (§13), adds a `rebases` entry with `"by":"owner"`, logs a `base-move` event
    and removes the journal.
 
 When `test-first` passes on the newer base, the core puts the held build work back on the branch: with
 `git reset --keep` when HEAD is still the boundary, else with a replay. It then deletes the held ref. When it cannot,
 the `done` reply's `notice` names the held commit and the range to cherry-pick.
-
-Until `test-first` passes, the run's tests must stay the frozen tests of the move record. `next`, `done`, `answer` and
-`rebase` refuse `move-frozen-changed` otherwise.
 
 The reply is
 `{"ok":true,"run":"T-…","moved":true,"from":"…","to":"…","worktree":"…","boundary":"…","commits":N,"signed":false,"statement":"…","command":"…","push":"…","next":"…"}`.
@@ -7362,11 +7327,11 @@ Interrupted moves: a journal at `<run dir>/move.json` means that a move stopped 
   reply has `"recovered":"finished"`.
 
 A rebase by hand: the run's statements bind its commits. A `git rebase` or `git reset` by hand moves the branch away
-from the commit of the last freeze. `next`, `done`, `answer`, `rebase` and `adlc-next move` then refuse
+from the commit of the last passing `test-first`. `next`, `done`, `answer`, `rebase` and `adlc-next move` then refuse
 `rebase-by-hand`. The refusal changes neither the branch nor the recorded evidence.
 
-- When the branch's reflog holds a commit that contains the freeze, the refusal names `git reset --keep <commit>`. The
-  owner puts the branch back, then runs `adlc-next move`.
+- When the branch's reflog holds a commit that contains that `test-first` commit, the refusal names `git reset --keep
+  <commit>`. The owner puts the branch back, then runs `adlc-next move`.
 - Otherwise the next action is to stop the run and start a new one.
 
 The tests are `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` and
@@ -7577,10 +7542,10 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a frozen test is wrong asks the owner instead (§6, "A frozen test is wrong"). |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
-| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, change to frozen tests, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
+| `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
 When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
 related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
@@ -8033,12 +7998,12 @@ The tests are in [`rebase.rs`](../crates/adlc-core/tests/it/rebase.rs). The `dec
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
-setting change, team-review skip, change to frozen tests, run archive, blocked resume, review decision, commit with
+setting change, team-review skip, run archive, blocked resume, review decision, commit with
 git hooks, core install, remote run action or feedback round. The request
 does not act.
 
 A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
-one line, as for a remote run action: the branch, the request, the command, the frozen test paths, the note and the
+one line, as for a remote run action: the branch, the request, the command, the note and the
 reason.
 
 For a pending `stop`, `archive` or `skip-team-review`, the agent can relay the owner's go-ahead in a second `confirm`
@@ -8120,20 +8085,6 @@ Archive:
 - For a relayed archive, the core records the confirmation in the archived run log after it verifies the move. On Unix,
   the log must have one link. Other platforms replace a copy of the log instead of writing through a hard link.
 - If the log write fails, the refusal says that the move completed and asks the owner to inspect the archive.
-
-Changes to frozen tests (kind `refreeze-tests`, §6 "Re-freezing at build"):
-
-- The run must be open at `build`. The requesting session follows the same rule as for `stop`.
-- With `params.files`, the request unlocks those frozen tests. The confirmed unlock records the request's reason.
-- Without `params.files`, the request accepts the committed change. The record binds its change digest. The click
-  refuses `confirmation-stale` when the frozen tests changed after the page was shown.
-- The buttons are `Yes, allow changing these frozen tests` or `Yes, freeze the changed tests`, and
-  `Keep the frozen tests`.
-- Each confirmed stage appends `{"op":"confirm","kind":"refreeze-tests","stage":"unlock"|"accept",…}` to the log.
-  Its `source` is `chat` for the page and `prompt` for the native question prompt.
-- When the run's adapter reported `nativeQuestion`, the reply has `nativeQuestion` in place of `confirmPage` (§8,
-  "Re-freeze through the prompt"). When the trusted base does not allow that, the request refuses
-  `refreeze-prompt-off`, because such a harness cannot show the page.
 
 Review decisions (kind `review-handover`, §6 "Review: rounds"):
 
@@ -8663,7 +8614,6 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 | Plan approval | `planApproval.<signal>` | Approve the plan (§6, "`plan-approval`: human gate policy") |
 | A step that did not run (`not-run-<step>`) | `waiver` or `waiverNotBuilt` | Answer `continue` and waive the step ("Decisions after the plan" below) |
 | A review handover (`handover-review`, `handover-second-opinion`) | `reviewDecision` | Answer `accept` at a rounds limit ("Decisions after the plan" below) |
-| A `refreeze-tests` confirmation | `refreeze` | Confirm the stage ("Decisions after the plan" below) |
 
 - Every other question stays with a person. The policy never answers `restart` or `stop`. It answers `accept` and
   waives a step only under a person's grant.
@@ -8709,7 +8659,7 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 
 #### Decisions after the plan
 
-The floor gates `waiver`, `waiverNotBuilt`, `reviewDecision` and `refreeze` cover decisions that come after the plan.
+The floor gates `waiver`, `waiverNotBuilt` and `reviewDecision` cover decisions that come after the plan.
 Each is `person` until the run base names it (§12). Even then, only a person's grant opens it: the rules, then the
 model approver. [`settles_decision`](../crates/adlc-signals/src/gates.rs) holds the rule that the core and the gate
 share.
@@ -8741,17 +8691,10 @@ share.
 |---|---|---|
 | A waiver | `continue` to `not-run-<step>`, for a waivable step whose latest statement is `not-run` and has no waiver | A `not-run-waiver` statement with `Adlc-Actor: policy` and `Adlc-Approver: model` (§9.3). The log gets `not-run-waived` with `by: "policy"`, `approver` and `grant` |
 | A review decision | `accept` at `handover-review` or `handover-second-opinion`, only at a rounds limit that the `handover` gate no longer settles: its round is used, or it is not `policy` | The step passes as after the owner's `accept` (§6, "Review: rounds") |
-| A re-freeze | The stage of a `refreeze-tests` request that passed the core's own checks (§6, "Re-freezing at build"), only for test files that exist at the run's base | The confirmed stage, with no page. The answer is `unlock` to `refreeze-unlock` or `accept` to `refreeze-accept`. After an accept, the `refreeze` evidence keeps the grant and the cut diff (§9.2) |
 
 - A waiver uses `waiverNotBuilt` only when this version does not build the step and the `not-run` reason is the core's
   own text for it ([`waiver_gate`](../crates/adlc-signals/src/gates.rs)). Every other waiver uses `waiver`.
 - A stop-only review handover, such as a dismissed high finding, stays with a person.
-- A re-freeze request that the model approver does not approve gets the owner's page, as without a policy.
-- The policy never re-freezes a test file that the change itself added: each file must exist at the run's base. Such a
-  request gets the owner's page.
-- The policy accepts a change only when its whole diff fits in 6000 characters, so the model approver reads all of it.
-  A longer diff gets the owner's page.
-- An owner's accept clears the policy record of an earlier policy accept.
 
 #### The model approver
 
@@ -8774,7 +8717,6 @@ names who approves each human gate: `rules`, `model` or `person`.
   escalation, the question stays for a person and the request refuses `state-io`.
 - Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
   the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
-  The one exception is a `refreeze-tests` confirmation request, which asks it at once, within the same deadline.
   `onPersonNeeded: stop` waits only while the first open question waits for the model approver.
 - When no time is left in that deadline, the core does not call. The question waits for the next `done`.
 - In a plan approval that the model approved, each gate keeps its own approver in the decisions and the
@@ -10289,11 +10231,11 @@ These clear the saved dirty message:
 
 Refusals that leave run state unchanged do not clear it. An example is unreadable signals.
 
-The next action names one command for the changed paths that the refusal lists:
-`git add -- <paths> && git commit -m "chore(plan): update plan files" -- <paths>`. It names each path in full, also when
-the message shortens the list. The commit message follows Conventional Commits. The agent runs the command from the
-repository root, then calls `done` again. When the ticket is frozen at approval, the next action instead asks the owner
-to commit only `spec.md` and restore any other changed files.
+The next action names one command for the changed paths that the refusal lists: `git add -- <paths> && git commit -m
+"chore(plan): update plan files" -- <paths>`. It names each path in full, also when the message shortens the list. The
+commit message follows Conventional Commits. The agent runs the command from the repository root, then calls `done`
+again. When the ticket is locked at approval, the next action instead says "The ticket is locked" and asks the owner to
+commit only `spec.md` and restore any other changed files.
 
 The `plan` packet names the same command for the run folder up front:
 `git add -- .adlc/changes/<run> && git commit -m "chore(plan): update plan files" -- .adlc/changes/<run>`. The agent
@@ -10398,7 +10340,7 @@ These clear the saved message:
 - the step changes;
 - the owner answers.
 
-Local excludes still do not hide untracked paths. This rule does not change the freeze or the commit scope. A file
+Local excludes still do not hide untracked paths. This rule does not change the commit scope. A file
 that a check creates at a path that a pack declares in `checkOutputs` does not reach this check: the core removes it
 after the check (§11.1, "Check outputs").
 ### 7.3 Modes of the binary
@@ -10761,8 +10703,8 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - The receiver starts with a fresh context and sees nothing else. The builder is the one exception:
   - it keeps its context from `test-first` into `build` when `behavior-change` is the run's only signal;
   - it keeps its context from `build` into `static-checks` and `mutation` in every run.
-- The tests are frozen before `build`. Mutation and the `tests` reviewer check that the tests do not just follow the
-  code.
+- `test-first` proves the tests before `build`. The gate names each test that changed after `test-first`. Mutation and
+  the `tests` reviewer check that the tests do not just follow the code.
 - The receiver returns a short result, not a transcript. The core checks the result itself before the run moves on.
 - A role that only reads a packet may run through a provider or through the harness. A role that reads or changes
   the repository runs through the harness.
@@ -11995,90 +11937,6 @@ The [tests](../crates/adlc-core/tests/it/claude_chat_approval.rs)
 [hook test](../crates/adlc-core/src/claude_code/tests.rs)
 `a_relayed_chat_stop_reaches_the_guard_only_with_its_own_fields_and_session` covers the fields.
 
-##### Re-freeze through the prompt
-
-A re-freeze at `build` needs the owner's confirmation of each stage (§6, "Re-freezing at build"). Claude Code shows no
-confirmation page, so its owner confirms in the native question prompt. This is off by default. It needs all of these:
-
-- The run's trusted base sets `humanGates.promptRefreeze` to `allowed`, no file of the base sets it to `off`, and
-  `humanGates.remoteApproval` is not `required` (§12). `promptApproval` does not cover it.
-- The adapter reported `nativeQuestion`, and the run is open and outside eval mode.
-
-**The request.** The agent asks with the `adlc_next` tool's `refreeze` action (see "The `adlc_next` MCP tool"). The
-core runs every check of the `confirm` request of kind `refreeze-tests` (§7.2) and saves it as a pending
-confirmation, as for the page. The human gate policy can still confirm it first, under a person's grant (§7.2,
-"Decisions after the plan"). Then the reply carries `nativeQuestion` in place of `confirmPage`. Without the opt-in,
-the request refuses `refreeze-prompt-off`.
-
-**The code.** For each such request, the core draws one code in `prompt-refreeze.json` in the run's state folder. It
-has the fields of the approval code (see "Plan approval through the prompt"), with these differences:
-
-| Field | Value |
-|---|---|
-| `stage` | `unlock` or `accept` |
-| `requester` | The session that made the pending request |
-| `generation` | The generation of that request |
-| `digest` | The SHA-256 of what the request binds: the run, the requester, the generation, `params` (the files and the reason), the accepted change digest, the state snapshot and the text the core rendered |
-
-A code holds for its digest and base, while it is unused, for 30 minutes.
-
-**The prompt.** Its one entry has the header `Re-freeze` and the question `Allow changes to these frozen tests?` for
-unlock, or `Freeze the changed tests again?` for accept. The options are, in this order:
-
-- `Refuse`: changes nothing. It comes first, so a prompt that resolves without the person changes nothing.
-- `Re-freeze`: for unlock, `Lets the agent change <n> frozen test files as you, from this prompt: <files> (request
-  <short digest>, code <code>).`, with the file names cut at 300 characters; for accept, `Accepts change <short change digest> as you, from this prompt (code
-  <code>).`, then a sentence on the test-first proof.
-- `Stop the run`.
-
-**Before the call.** As for the approval prompt, the hook gives the core the call's id and its questions. The core
-records them in `allowed` only when they are exactly the current re-freeze prompt, the code holds, the pending request
-is the one the code names, and the session holds the run. The guard denies a call with an `answers` field. When the
-core records the prompt, the hook's `systemMessage` holds the core's text of the request: the page's text, with the
-files and the reason, and at accept the change digest and the diff, cut as on the page. The core drops control
-characters from it.
-
-**After the call.** The core acts only when all the checks of the approval prompt hold, with the pending request in
-place of the open approval: the base still allows it, the session holds the run, the code is unused, current and less
-than 30 minutes old, the pending request still matches the code, the questions are exactly the core's prompt,
-`allowed` holds the same call, session and questions, and `attended` is `true`. A prompt without `attended: true`
-changes nothing and keeps the code, and the text tells the agent not to request the re-freeze through the prompt
-again in the session. Before it acts, it rechecks this under the run lock and marks
-the code used.
-
-- `Re-freeze` confirms the stage through the page's own path: the same session, snapshot and change digest checks.
-  A frozen test that changed after the prompt was shown makes the accept stale, and nothing changes. The log entry has
-  `source: prompt`. The run's re-freeze then records `source: prompt` in its evidence (§9.2).
-- `Refuse` drops the pending request. The tests stay frozen.
-- `Stop the run` stops the run as for the approval prompt, with `source: prompt`.
-- Any other answer, and any failed check, changes nothing. The text for the agent says why and asks it to request
-  again. A used code never acts again.
-
-The re-freeze rules do not change: the core freezes the tests again at `done build` only if they still fail on the
-code frozen at `test-first`. The next `test-first` statement publishes through the run's own namespace, the branch
-mirror included (§9.1). The `refreeze` floor gate (§12) does not change either: the prompt is the owner's answer, not
-a policy decision.
-
-**Known limits.** The limits of the approval prompt apply (see "Plan approval through the prompt"): the source is a
-record and not a proof, and the Claude app may not show the hook's message. Auto-resolve picks `Refuse`, so it
-changes nothing. One limit is stronger here:
-
-- At `plan-approval` the agent runs only reads. At `build` it writes code and runs the test command and other shell
-  commands. The guard denies a command that names the hook, but a test or a script that the agent wrote can read the
-  code and run both hooks with a forged input. The core then confirms the stage. So at `build` the opt-in lets the
-  agent confirm its own re-freeze, if it tries.
-- What still holds: the core freezes the changed tests again only if they still fail on the code frozen at
-  `test-first`, review and mutation see the final tests, and the gate's status comment names the prompt as the source.
-- Allow `promptRefreeze` only where that risk is acceptable. The separate key lets a team allow plan approval through
-  the prompt without it.
-
-The gate accepts the source only where the trusted base allows it (§10, "Re-frozen tests").
-
-The [tests](../crates/adlc-core/tests/it/run_passes_gate.rs)
-`owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate` and
-`refreeze_through_the_prompt_needs_the_base_opt_in` cover these rules. The
-`claude-code.mcp-refreeze-only-asks` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins the tool action.
-
 ##### A Cursor adapter
 
 There is no Cursor adapter. This is what one would need for the hook-submitted way, from Cursor's public hook
@@ -12520,18 +12378,13 @@ The tool takes these text fields, and no others:
 | Field | Use |
 |---|---|
 | `session` | Required. The Claude Code session id of the caller. |
-| `action` | Required. An agent verb, `refreeze`, `approve` or `chat-stop`. |
+| `action` | Required. An agent verb, `approve` or `chat-stop`. |
 | `run`, `request`, `step`, `question`, `text` | As in the OpenCode tool. |
 | `reply` | Only for `answer`, `approve` and `chat-stop`: the owner's own words, as in the OpenCode tool. |
-| `files` | Only for `refreeze`: the frozen test files to change, one path per line. |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
-- `refreeze` is not a shell verb. It becomes the core's `confirm` request of kind `refreeze-tests` (§7.2): `text` is
-  the reason, `run` goes to `params.run`, and `files` makes it the unlock stage. Without `files`, it asks to accept
-  the committed change. It never carries a reply, so it only asks: the owner answers in the prompt (§8, "Re-freeze
-  through the prompt"). It takes no `request`, `step` or `question`, and no other action takes `files`.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
   see `ADLC_NEXT_HARNESS_MODEL`, which only shell commands get. So its `sessionModel` comes only from the transcript
   (see "The session model under Claude Code").
@@ -12575,7 +12428,7 @@ An MCP call carries no session id, so the input names its session. The `pre-tool
 tool:
 
 - It sends the call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when the input has only the
-  fields above, all as text, the action is an agent verb, `refreeze` or `approve`, and `session` names the calling
+  fields above, all as text, the action is an agent verb or `approve`, and `session` names the calling
   session.
 - A call with `agent_id` must name its child session `<session_id>:<agent_id>`. The denial names that session.
 - It denies any other input before the core. Such an input never reaches the reading of unmapped tools.
@@ -12817,6 +12670,17 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 
 #### How `tool-before` reads a call
 
+The guard judges each call with a step context ([`StepContext`](../crates/adlc-paths/src/decide.rs)). It holds the
+step's `mayWrite` and a list of **protected** paths: paths that no call may write in that step. The vectors name the
+list `protected`.
+
+- The run steps send an empty list. `.git` is protected in every step ("The `.git` folder").
+- The guards for folders under the git folder protect those folders (`writes_guarded_folder` in
+  [`launch_env.rs`](../crates/adlc-core/src/launch_env.rs)).
+- A review fix protects the config, the spec, the ticket and the review answers
+  ([`check_fix`](../crates/adlc-review/src/fix.rs)).
+- A denial names the path, such as "`x` is protected in step `build`; protected files stay as they are."
+
 - The core, not the adapter, knows which argument of which tool is a path.
 - The core checks paths, not content. A content match gives false blocks.
 - The core parses shell commands and patches.
@@ -12826,7 +12690,7 @@ carries the question's arguments and answers. The adapter replaces the tool resu
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
 - The `adlc_next` tool writes nothing itself. The core checks each of its actions. So the guard never reads its
-  arguments, such as `params`, `run` or `step`, as paths or commands, also in a step with frozen files.
+  arguments, such as `params`, `run` or `step`, as paths or commands, also in a step with protected files.
 
 An unmapped tool is a tool that [tools.rs](../crates/adlc-paths/src/tools.rs) does not map, such as an MCP tool. The
 guard reads its path-like values as write targets and judges them by the normal rules. It fails closed:
@@ -12904,7 +12768,7 @@ the shell reader refuses these forms, also inside double quotes, in assignments 
 `$((…))` and `((…))` stay refused, as a substitution and as parentheses. Other `${…}` forms stay readable, such as
 `${x:-a}`, `${#x}`, `${x%.rs}`, `${a[@]}`, `${a[0]}`, `${x: -1}` and `${x:1:2}`.
 
-A refused line keeps the rule for unknown commands. So a step with frozen files or a narrow `mayWrite` denies it, and
+A refused line keeps the rule for unknown commands. So a step with protected files or a narrow `mayWrite` denies it, and
 the reason names the form. The proof of "Read-only substitutions and loops" refuses the same forms. The
 `tool-before.arithmetic-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
 this rule.
@@ -12934,8 +12798,8 @@ An agent keeps notes, such as a friction log, in one of these places:
 
 The guard reads the `harnessOwned` list as the run started:
 
-- It reads the run's frozen config once the run has frozen it. Before that, it reads the config at the run base.
-- A later change to the config in the worktree has no effect. A frozen config that no longer matches its digest holds
+- It reads the config at the run base ([`lookup.rs`](../crates/adlc-core/src/lookup.rs)).
+- A later change to the config in the worktree has no effect. A config that cannot be read, or that is invalid, holds
   no folders.
 - Each pattern names a folder. Its first part is a plain name without a wildcard, and it is not `.git` or `.adlc`. The
   config reader refuses any other pattern, such as `**` or `*/notes/**`.
@@ -12962,9 +12826,9 @@ Nothing in the folder is run by the guard's permission: a program that a line st
 "Unlisted programs". The `tool-before.relax-scratch-*` and `tool-before.notes-*`
 [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin these rules.
 
-The core reads `.adlc/config.json` and the frozen files of a run only when each is a regular file. A named pipe, a
+The core reads `.adlc/config.json` and the test files of a run only when each is a regular file. A named pipe, a
 device or a folder at that path is refused before a read can wait on it. Then the guard holds no `harnessOwned`
-folders, and a frozen file does not match.
+folders, and a test file does not match.
 
 #### The signing check
 
@@ -13606,20 +13470,20 @@ The forms qualify only when:
 - each command runs alone or as a part of a command list ("Command lists"), from the repository root;
 - the command has `--` and at least one literal relative path;
 - every path is inside the step's `mayWrite`, or is the exact path that the test-command repair allows (§6);
-- no frozen path is at or below any named path.
+- no protected path is at or below any named path.
 
 These do not qualify: other options, such as `-a`, `-f` or `--no-verify`, globs (even quoted), pathspec magic,
 parent components, `git -C`, leading assignments, redirects, pipes and background jobs. The signing denial still runs
 first.
 
-- Name changed files, not a folder that holds a frozen file.
+- Name changed files, not a folder that holds a protected file.
 - A folder path qualifies only when `mayWrite` covers everything below it.
 - Outside `minimal`, an ordinary `git commit -m x` stays unknown.
 - `test-first` gains no other commands and no plan-file write permission. Its packet's `mayWrite` holds only test
   files. During repair, the guard also allows the exact `.adlc/config.json` path.
 
 Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
-Build steps need them because a narrow step, or one with frozen files, is not broad. Such a step denies other git
+Build steps need them because a narrow step, or one with protected files, is not broad. Such a step denies other git
 commands.
 
 #### Plain commits in `minimal`
@@ -13632,11 +13496,11 @@ In `minimal`, the guard also accepts plain commits from the repository root. Oth
 
 Run them alone. Or join staging commands, followed by one commit, with `&&`.
 
-- Named paths must stay inside `mayWrite`. They must not be or hold a frozen path.
+- Named paths must stay inside `mayWrite`. They must not be or hold a protected path.
 - For a commit without paths, the guard reads the staged set with `git diff --cached --name-only --no-renames -z`.
 - For `-a`, it also reads changed tracked files with `git diff --name-only --no-renames -z`.
 - Both reads include submodule changes. The guard adds the paths that `git add` names in the same command.
-- The guard refuses when a frozen path would be committed, or when it cannot read the set.
+- The guard refuses when a protected path would be committed, or when it cannot read the set.
 
 #### Hooks and filters in commit forms
 
@@ -13645,7 +13509,7 @@ every step, including `minimal`, a commit form passes whether or not git has hoo
 
 - `.git` stays closed to the agent's own writes ("The `.git` folder"). A hook was there before the run, or the owner
   put it there.
-- The gate checks frozen files and plan approval itself.
+- The gate checks plan approval itself.
 
 These are known gaps:
 
@@ -13891,7 +13755,7 @@ The rule has these limits:
   action.
 - A written file is the target of a `>` redirect, or an operand of `mv`, `cp`, `sed`, `perl`, `tee`, `touch`,
   `truncate` or `install`, with no expansion.
-- The file is inside `mayWrite`, and not frozen or under `.git`.
+- The file is inside `mayWrite`, and not protected or under `.git`.
 - When the line writes several such files, the next action names the last one.
 
 The `tool-before.*-names-write-edit` vectors pin this rule.
@@ -14037,7 +13901,7 @@ the recorded run base. It can move the refs below `refs/remotes/`, tags and bran
 
 `git worktree add` makes a new worktree of the same repository. The guard allows it in every step, when the new folder
 is outside this worktree. The new worktree shares the git folder, so the run's session tree still guards it. The guard
-judges its writes against the root of the worktree where the call runs, with the step's `mayWrite` and frozen
+judges its writes against the root of the worktree where the call runs, with the step's `mayWrite` and protected
 patterns. A write to `.git` of the shared folder stays outside every step.
 
 The line must be one `git worktree add` command with literal words, no assignment, redirect, wrapper or `git -C`:
@@ -14055,7 +13919,7 @@ git worktree add [-q] [--detach] [-b <new-branch>] <folder> [<commit>]
   inside it, or a parent of it. It refuses a folder with a `.git` part in its path. A Windows path is not read.
 - The working folder is a folder of this worktree that is not a nested repository. In `questions` and `plan-approval`
   it is the repository root.
-- A broad step, one with `mayWrite` of `**` and no frozen file, keeps its older rules for a form that this reader
+- A broad step, one with `mayWrite` of `**` and no protected file, keeps its older rules for a form that this reader
   refuses.
 - `git worktree list` is a read in every step. `remove`, `move`, `prune`, `lock`, `unlock` and `repair` keep the denial
   of an unknown write.
@@ -14064,7 +13928,7 @@ git worktree add [-q] [--detach] [-b <new-branch>] <folder> [<commit>]
 
 The new worktree gives a session no way around the run:
 
-- The frozen patterns are relative paths, so they hold in the new worktree too. A write there to a frozen path is
+- The protected patterns are relative paths, so they hold in the new worktree too. A write there to a protected path is
   refused, as it is in the run's worktree.
 - The new worktree has its own files. A write there does not change the files of the run's worktree.
 - The branch of the run is checked out in this worktree, so git refuses to check it out in the new one. The guard
@@ -14080,10 +13944,10 @@ Two more git forms pass in the steps that allow `git checkout -b`. They have the
 core reads those effects like a `git restore`.
 
 - `git switch -c <new-branch> [<start>]`, or `--create`, with `-q`. Without a start point it writes no file. With one it
-  counts as the whole worktree, like `git checkout -b <new-branch> <start>`. So a narrow step, and a step with frozen
+  counts as the whole worktree, like `git checkout -b <new-branch> <start>`. So a narrow step, and a step with protected
   files, denies it. `-C`, `--force-create`, `--detach`, `--orphan` and a plain `git switch <branch>` stay unknown.
 - `git stash [push] [-q] [-k] [--no-keep-index] [-m <message>] [-- <pathspec>...]` counts as `git checkout HEAD --`
-  of the same pathspecs. With no pathspec it counts as the whole worktree, so a narrow step, and a step with frozen
+  of the same pathspecs. With no pathspec it counts as the whole worktree, so a narrow step, and a step with protected
   files, denies it. Each pathspec is judged as a write and as a restore. A pathspec must come after `--`. `-u`, `-a`,
   `-p`, `-S`, `--pathspec-from-file`, `save`, `pop`, `apply`, `drop`, `clear`, `branch`, `create` and `store` stay
   unknown commands: the guard cannot tell which files they write.
@@ -14325,7 +14189,7 @@ The signing check accepts these limits. The limit vectors live in
 
 #### Broad steps
 
-A broad step has a `mayWrite` pattern that matches every path, and no frozen files. Unknown shell commands pass in a
+A broad step has a `mayWrite` pattern that matches every path, and no protected files. Unknown shell commands pass in a
 broad step. The core denies one only when its text, quoted text included, holds:
 
 - a link command: `ln`, `link`, `mklink`, `ditto`, `cp -s`/`-l`, or a visible symlink call;
@@ -14338,7 +14202,7 @@ broad step. The core denies one only when its text, quoted text included, holds:
 A workdir in a `.git` folder is denied too. A path outside the worktree, a `..` segment, a home path and a path that
 starts with a variable pass: writes outside the worktree are allowed ("Writes outside the worktree").
 
-Narrow steps and frozen files keep their own rules. A tool that is not the shell tool gets the check of "Tools that
+Narrow steps and protected files keep their own rules. A tool that is not the shell tool gets the check of "Tools that
 run what the guard cannot read". See "Unlisted programs" for the steps that are not broad.
 
 #### Broad steps: variables and escapes
@@ -14428,8 +14292,8 @@ For the other broad-scan denials, the next action is "Run the commands separatel
 
 #### The `.git` folder
 
-`.git` at the root and every path below it are frozen in every step. This does not make a broad step narrow. Git still
-writes there through its own commands.
+`.git` at the root and every path below it are protected in every step. This does not make a broad step narrow. Git
+still writes there through its own commands.
 
 - No `mayWrite` pattern opens the folder, `**` and `.git/**` included. The denial says "No step writes inside the
   `.git` folder." Vector `tool-before.git-dir-write-listed` pins this rule.
@@ -14442,14 +14306,14 @@ writes there through its own commands.
   `.git`.
 - Changes of case, and trailing-dot or trailing-space spellings, get the same check.
 
-#### Folders that hold frozen paths
+#### Folders that hold protected paths
 
-A folder that holds a frozen path is frozen too. So every guard check denies a write to the folder itself. For
-example, `chmod -R 0 tests` is denied when `tests/a.rs` is frozen.
+A folder that holds a protected path is protected too. So every guard check denies a write to the folder itself. For
+example, `chmod -R 0 tests` is denied when `tests/a.rs` is protected.
 
-- Each literal folder above a frozen pattern counts, also when it is missing on disk. For `tests/unit/a.rs`, these are
-  `tests/unit`, `tests` and the repository root.
-- A frozen glob counts below each folder on disk where it could match. For `**/*_test.rs`, each existing folder
+- Each literal folder above a protected pattern counts, also when it is missing on disk. For `tests/unit/a.rs`, these
+  are `tests/unit`, `tests` and the repository root.
+- A protected glob counts below each folder on disk where it could match. For `**/*_test.rs`, each existing folder
   counts.
 - The repository root holds `.git`. So a write to the root itself is denied in every step.
 - A path that is a file or a link on disk holds nothing. The checks of the link's target still apply.
@@ -14461,10 +14325,10 @@ example, `chmod -R 0 tests` is denied when `tests/a.rs` is frozen.
 Each denial starts with a capital letter or with a path in backticks. A denial names the root as "the repository
 root".
 
-The vectors include `tool-before.chmod-recursive-frozen-folder-denied` and
-`tool-before.write-tool-frozen-folder-denied` in
+The vectors include `tool-before.chmod-recursive-protected-folder-denied` and
+`tool-before.write-tool-protected-folder-denied` in
 [`tool-before.jsonl`](../conformance/vectors/path-rules/tool-before.jsonl). The tests are in
-[`held_frozen.rs`](../crates/adlc-paths/tests/it/held_frozen.rs).
+[`held_protected.rs`](../crates/adlc-paths/tests/it/held_protected.rs).
 
 #### Known runners
 
@@ -14522,8 +14386,8 @@ A **listed program** has a rule in the guard: `cd`, `pushd`, `popd`, the link co
 `gh`, `adlc-next`, the known runners and the read-only programs. An **unlisted program** has no rule, such as `node`,
 `make` or a repository script.
 
-A step that is not broad is narrow or has frozen files. The core checks the result of each step again at `done`, from
-git: a clean tree, the commit scope and the frozen files (§6, §7.2). So in every step that is not broad, a shell line
+A step that is not broad is narrow or has protected files. The core checks the result of each step again at `done`, from
+git: a clean tree and the commit scope (§6, §7.2). So in every step that is not broad, a shell line
 with unlisted programs passes when all of these hold. A write that the guard finds still needs the step's `mayWrite`,
 and `git push` and `gh pr merge` keep their own rules:
 
@@ -14566,8 +14430,8 @@ Other rules:
 
 This rule accepts these limits:
 
-- An unlisted program can change a frozen file or a file outside the step's scope. The guard does not see it. The
-  core refuses the step at `done`, and the gate checks the frozen tests again (§10).
+- An unlisted program can change a protected file or a file outside the step's scope. The guard does not see it. The
+  core refuses the step at `done` when the change is outside the step's commit scope.
 - An unlisted program can start any other program, also one that the guard denies by name.
 - The list of wrappers and builtins is not complete.
 
@@ -14581,8 +14445,8 @@ command in `test-first`, `build`, `mutation`, `review` and `second-opinion`. Whi
 guard refuses direct Cargo commands in those steps. This blocks aliases that could run tests; core-run checks stay
 unchanged.
 
-- The configured test commands are `test.command` and every `test.scopes` command. They come from the run's frozen
-  config. Before the `test-first` freeze, they come from the config committed at `HEAD`.
+- The configured test commands are `test.command` and every `test.scopes` command. They come from the run
+  config (§6, "The run's config").
 - The call must be one simple command whose words, after quote removal, equal the listed form: the exact absolute
   wrapper path, the Cargo program that the command resolves to, and the command's arguments. Leading `NAME=value`
   words count.
@@ -14617,11 +14481,11 @@ The guard allows the call only when:
 - every path is a plain relative path: letters, digits, `.`, `_`, `-` and `/`, with no `.` or `..` segment, no leading
   `-` and nothing under `.git`;
 - the line names at most 64 paths, without duplicates;
-- no listed path is frozen, and no frozen path is below a listed path.
+- no listed path is protected, and no protected path is below a listed path.
 
 Then:
 
-- A frozen listed path denies the call, and the next action asks the owner.
+- A protected listed path denies the call, and the next action asks the owner.
 - Any other call gets the normal decision.
 
 #### `pushd` and `popd`
@@ -14814,14 +14678,14 @@ below it. A folder move also removes everything below its source.
 
 The core denies a folder transfer when:
 
-- a frozen pattern could match the folder or a path below it; or
+- a protected pattern could match the folder or a path below it; or
 - `mayWrite` does not cover every path below it.
 
 The destination gets the contents by these rules:
 
 - A single folder source counts as copied to the destination itself, and into it.
 - A source that ends in `/.` or `/`, and `-T`, put the contents in the destination itself.
-- To copy a folder next to frozen files, name the new folder in full, such as `cp -r src/a tests/unit/a`.
+- To copy a folder next to protected files, name the new folder in full, such as `cp -r src/a tests/unit/a`.
 
 The core reads whether each source is a folder:
 
@@ -14835,7 +14699,7 @@ The core reads whether each source is a folder:
 - An unreadable source is denied.
 - Without a real repository root, sources not known to be files keep the conservative folder checks.
 
-The missing-source rule can deny a safe move into a folder beside frozen files. It can also deny a copy or move to a
+The missing-source rule can deny a safe move into a folder beside protected files. It can also deny a copy or move to a
 new name after an earlier command. Run the commands separately.
 
 A file copy or move writes the destination entry.
@@ -14863,7 +14727,7 @@ any short-option cluster, or with a prefix of `--recursive`, and `git rm -r`.
 
 The core denies a recursive removal when:
 
-- a frozen pattern could match the folder or a path below it; or
+- a protected pattern could match the folder or a path below it; or
 - `mayWrite` does not cover every path below it.
 
 - The core reads whether each operand is a folder, as for a folder transfer. A known file or link gets the plain
@@ -14878,7 +14742,7 @@ The core denies a recursive removal when:
 A `git checkout` or `git restore` place may overwrite every path below it. So may the whole worktree, when the rules
 of "`git restore` and `git checkout`" count it.
 
-- The core denies the command when a frozen pattern could match at or below the place.
+- The core denies the command when a protected pattern could match at or below the place.
 - For the whole worktree, the core also denies it when `mayWrite` does not match every path.
 - A glob place is also denied when `mayWrite` does not cover every path below it. So is a named place that is a
   folder on disk.
@@ -14886,8 +14750,8 @@ of "`git restore` and `git checkout`" count it.
 - A glob restore needs `mayWrite` to cover every path below the folder before its first glob. Git also matches the
   pathspec as literal text. Name the files instead.
 - Index-only forms (`--staged`, `--cached`) get the same checks.
-- Removal and restore subtree checks ignore redundant frozen ancestors.
-- Restores also ignore frozen `.git` paths. This does not change the plain target checks.
+- Removal and restore subtree checks ignore redundant protected ancestors.
+- Restores also ignore protected `.git` paths. This does not change the plain target checks.
 
 The core denies Git commands with `GIT_*` assignments. This includes assignments through `env`, and an earlier export
 or assignment in the same line.
@@ -14906,21 +14770,21 @@ parent repository never decides. An operand that is the root, a `.git` path or a
 not ignore, and a folder that holds one tracked file keep the denial of "Recursive removals and restore places". A
 tracked file inside an ignored folder is one such file.
 
-The frozen, git folder and Cargo config rules still apply to each operand, and a folder that holds a frozen file stays
-frozen ("Folders that hold frozen paths"). Only the write list does not apply. The planning steps never run `rm`. The tests in
-[relaxed_reads.rs](../crates/adlc-paths/tests/it/relaxed_reads.rs) pin this rule.
+The protected, git folder and Cargo config rules still apply to each operand, and a folder that holds a protected file
+stays protected ("Folders that hold protected paths"). Only the write list does not apply. The planning steps never run
+`rm`. The tests in [relaxed_reads.rs](../crates/adlc-paths/tests/it/relaxed_reads.rs) pin this rule.
 
 #### Path spelling and Windows
 
 On Windows, a name with trailing dots or spaces is the same file as the name without them. On every host, the core
 checks each path part as written, and with its trailing dots and spaces removed.
 
-- A frozen pattern, or a link made in the same call, that matches either spelling denies the write.
+- A protected pattern, or a link made in the same call, that matches either spelling denies the write.
 - Both spellings must be allowed for the step.
 - A written path part made only of dots and spaces, other than `.` and `..`, is denied.
-- A frozen pattern with such a part keeps its spelling as written.
-- This can deny a Unix name such as `a.` next to a frozen `a`.
-- The fold is text-only. The core checks the extra spelling against frozen patterns and links made in the same call.
+- A protected pattern with such a part keeps its spelling as written.
+- This can deny a Unix name such as `a.` next to a protected `a`.
+- The fold is text-only. The core checks the extra spelling against protected patterns and links made in the same call.
   It does not check it against existing links on disk.
 
 With a Windows root, a drive-relative path such as `C:tests`, `C:..\x` or `D:x` is denied in every check. The core
@@ -14931,10 +14795,10 @@ Letter case:
 
 - With a Windows root, the root part of an absolute path matches in any ASCII case. The rest of the path keeps its
   case.
-- With a Windows root, frozen patterns match a path in any ASCII case. `mayWrite` keeps its case.
+- With a Windows root, protected patterns match a path in any ASCII case. `mayWrite` keeps its case.
 - A root on a case-insensitive file system, such as the macOS default, folds ASCII letter case the same way.
-- The core does not fold other Unicode case and normalisation differences. The gate's frozen-file check still covers
-  them.
+- The core does not fold other Unicode case and normalisation differences. A review fix still gets the check of its
+  changed paths from git at `done` ([`check_fix`](../crates/adlc-review/src/fix.rs)).
 - The checks that hold when no run is open do not fold them either.
 
 On a Windows root, the core denies any unquoted `\` escape in a shell command. Bash and cmd read it differently.
@@ -14992,15 +14856,15 @@ The path rules accept these limits:
 - A copy source counts as a written path. So `cp -r src dest` with `mayWrite: src/**, dest/**` is denied.
 - A copy destination that is a file keeps the plain check, even when an earlier command could replace it with a
   folder.
-- The core does not read runner options that name a folder with frozen files, such as `pytest --basetemp=tests`. The
-  freeze check reports a changed frozen file when the step is done.
+- The core does not read runner options that name a folder with protected files, such as `pytest --basetemp=tests`.
+  The core's checks at `done` see the changed files when the step is done.
 - Broad scans do not expand a final glob segment, such as `python3 gen.py o*`.
 - A `git restore` or `git checkout` may bring back a link at a place. The core does not compare runner and
   broad-scan words in the same line with those places.
 - A named restore place that is missing on disk keeps the plain `mayWrite` check, even when git brings back a folder
   there.
-- Links inside a hard-link source folder get carried-link checks, not hard-link source checks. Real runs also freeze
-  the folders of frozen files. So the carried-link check denies a link to such a folder.
+- Links inside a hard-link source folder get carried-link checks, not hard-link source checks. A folder that holds
+  protected files is protected too. So the carried-link check denies a link to such a folder.
 - Broad scans do not see links carried by `rsync`, `tar` or other archive tools in the same call.
 - Apart from unquoted `\`, the core reads cmd and PowerShell syntax (`%VAR%`, `^`) as bash.
 - The Windows unquoted `\` rule also denies shell reads such as `cat src\a.rs`. Quote the path or use `/`.
@@ -15014,7 +14878,7 @@ The path rules accept these limits:
   An example is `make && cp -a src/a/b top && echo hi > top/up/x`.
 - A move through a wrapper or a find action is denied, because it moves links as they are.
 - The core does not decode ANSI-C escapes inside `bash -c`, `eval`, backticks or `$(…)` text.
-- Unix roots compare frozen paths in the case written. Disk roots canonicalize existing paths.
+- Unix roots compare protected paths in the case written. Disk roots canonicalize existing paths.
 - An unlisted program's own writes are not read. See "Unlisted programs".
 ## 9. Statements and the certificate
 
@@ -15298,7 +15162,7 @@ record-only:
 
 A schema-valid edit to a record-only field after certification does not fail `verify` on its own. Plan approval still
 covers the spec's human sections and decision `id` and `answer`. Signals and steps still add required checks. The
-core's planning and freeze checks are separate.
+core's planning and test checks are separate.
 
 #### Review endpoint evidence
 
@@ -15317,7 +15181,7 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
 
 - Its digest pins scrubbed raw JSON. For one selected entry it holds `command` and `paths`. For several it holds
   `scopes`, a list of `{command, paths}` in config order.
-- The core rebuilds it from the verified frozen config and the changed files, not from a saved choice.
+- The core rebuilds it from the run config and the changed files, not from a saved choice.
 - The core gives a notice naming the step and each command.
 - No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
@@ -15332,7 +15196,7 @@ repository override or a package script.
 - Its digest pins scrubbed raw JSON evidence with `check` (`pack/check-id`) and `command` strings.
 - The entry name contains no command.
 - The core gives a notice naming each replaced check.
-- The core rebuilds this list from the verified frozen config, the run base and the working tree. It uses the same
+- The core rebuilds this list from the run config, the run base and the working tree. It uses the same
   selection rule as the static-check step.
 - The run-folder diagnostic record is not evidence input.
 - Replacements do not change the result and do not produce a gate warning.
@@ -15399,26 +15263,7 @@ the same `base-proof` evidence:
 - `head` is the `test-first` subject commit, not the commit saved at `minimal`. This commit supplies the overlaid tests.
 - `runC` is null.
 
-The statement is still `test-first`, with its usual subject and freeze checks.
-
-#### Re-freeze evidence
-
-A `test-first` statement that the core records at `build`, after the owner's confirmed re-freeze (§6), carries one
-`refreeze` evidence entry (`adlc.refreeze/1`). It has exactly these fields:
-
-| Field | Value |
-|---|---|
-| `schema` | `adlc.refreeze/1` |
-| `reason` | The owner's reason from the unlock, nonblank and at most 2000 bytes |
-| `previous` | The subject commit of the `test-first` statement before it |
-| `head` | This statement's subject commit |
-| `files` | The frozen tests that changed, sorted and unique, at least one |
-| `digest` | The change digest of those files between `previous` and `head` |
-| `policy` | Only when the human gate policy accepted the change (§7.2, "Decisions after the plan"): exactly `grant`, the id of the run grant, and `diff`, the nonempty diff of `files` from `previous` to `head` that the model approver read, cut at 6000 characters |
-| `source` | Only `prompt`, and only when the owner confirmed a stage of the re-freeze in the native question prompt (§8, "Re-freeze through the prompt"). The page leaves it out |
-
-The [re-freeze vectors](../conformance/vectors/evidence/refreeze.jsonl) pin the shape. No other statement carries this
-entry.
+The statement is still `test-first`, with its usual subject and test checks.
 
 #### Close evidence
 
@@ -15773,8 +15618,8 @@ decisions"). The decision names no plan.
   plan approval is refused (§10, "Delegated run signers"): the holder of the key could otherwise approve another plan.
 - Statement times come from the agent's machine. So the bound "from `issued` on" guards only a run whose core is
   honest. A process on the agent's machine that holds the key can write any time.
-- A waiver never certifies under a delegated key, not even a policy waiver that a grant opens. Waivers and prompt
-  re-freezes get no certified route in a run under a delegated key.
+- A waiver never certifies under a delegated key, not even a policy waiver that a grant opens. Waivers get no certified
+  route in a run under a delegated key.
 - Statement times come from the agent's machine. The gate checks the expiry against its own clock, but it cannot
   check when the run really wrote a statement.
 - A run whose harness offers a chat approval or the approval prompt gets no `approveElsewhere` (§7.2). Its run key
@@ -16320,13 +16165,12 @@ steps:
    - It has a passing statement for every step the signals require, or a valid waiver of a `not-run` step (see
      "Waived steps" below).
    - Its subject matches the pull request's change. One exception is in "Tests added during mutation" below.
-   - Frozen tests were not edited after `test-first` or `base-proof` (see "Frozen files" below).
-   - Each passing `test-first` after the first one carries valid `refreeze` evidence (see below).
+   - `test-first` and `base-proof` changed a test when the run needs one (see "Tests of test-first at the gate" below).
    - Each `flaky-test` evidence entry matches its passing `build` or `static-checks` statement (see "Flaky passes"
      below).
-   - Each `unproven-tests` evidence entry matches its passing `build` or `static-checks` statement (see "Frozen tests
-     not proven" below).
-   - The latest plan approval binds the Appendix checks in the head `spec.md` (see "Approved checks" below).
+   - Each `unproven-tests` evidence entry matches its passing `build` or `static-checks` statement (see "Tests of
+     test-first not proven" below).
+   - The latest plan approval records the Appendix checks (see "Approved checks" below).
    - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
      the chain (see "Signals after approval" below).
@@ -16385,15 +16229,16 @@ present in the evidence ref, match its digest, have a valid shape, and name the 
 the gate reports a finding. The checks are `gate_comment_names_a_flaky_pass_at_build` and
 `flaky_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
-#### Frozen tests not proven
+#### Tests of test-first not proven
 
-Frozen tests that `build` did not prove to run (§11.1, "Frozen tests that the core did not prove") do not fail the
-gate. The status comment names them in one line for each record: the step, the test commands and at most 10 of the
-files, with the count of the others. The line says that only the exit code shows that their tests ran.
+Tests of test-first that `build` did not prove to run (§11.1, "Tests of test-first that the core did not prove") do
+not fail the gate. The status comment names them in one line for each record, such as "Tests of test-first not proven
+at build: …". The line names the step, the test commands and at most 10 of the files, with the count of the others.
+It says that only the exit code shows that their tests ran.
 
 The gate reads the `unproven-tests` evidence of each passing `build` and `static-checks` statement. Each entry must be
 present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
-the gate reports a finding. The checks are `gate_comment_names_frozen_tests_not_proven_at_build` and
+the gate reports a finding. The checks are `gate_comment_names_tests_of_test_first_not_proven_at_build` and
 `unproven_tests_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Eval chains
@@ -16509,11 +16354,13 @@ The gate checks each decision of the human gate policy (§12) against the effect
   decision of a `grant` gate must name the run's valid grant, and the grant must name the gate.
 - The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
   that the rules settle alone.
-- A decision on `waiver`, `waiverNotBuilt`, `reviewDecision` or `refreeze` needs the approver `model`, the run's valid
+- A decision on `waiver`, `waiverNotBuilt` or `reviewDecision` needs the approver `model`, the run's valid
   grant, a grant that opens the gate and an answer that the gate covers (§7.2, "Decisions after the plan"). The gate's
   signals must not hold `gate-policy-change` or `ownership-change`, and the diff must not touch the fixed floor of
   §7.2, "Decisions after the plan". The signals may hold `trust-root-change` only when the run's valid grant also
   opens `trustRoot`.
+- A decision of an older run on the obsolete gate `refreeze` changes nothing. The gate skips it
+  (`OBSOLETE_GATES` in [`gates.rs`](../crates/adlc-signals/src/gates.rs)).
 - A ticket decision `by: proxy`, or a `gate-record` whose `proxy` count is above zero, needs a trusted base whose
   effective `humanGates.proxyAnswers` is `allowed` (§12, "Proxy answers"). Otherwise the finding ends with "the owner
   must answer in a new run".
@@ -16775,8 +16622,8 @@ name the earlier closing statement.
   evidence. It is useful where every statement must have an owner's signature that the agent's machine cannot make.
 - A countersignature lasts seven days at most. A gate that runs after the expiry fails until the owner countersigns
   again.
-- Evidence that a person's decision leaves in a run statement, such as a re-freeze confirmation (§10, "Re-frozen
-  tests"), is not a person statement. The countersignature covers it, so the owner should read it before signing.
+- Evidence that a person's decision leaves in a run statement is not a person statement. The countersignature covers it,
+  so the owner should read it before signing.
 - Whoever can push to origin can delete a countersignature ref. The gate then fails, and the owner signs again.
 - A listed bot account's dependency-only pull request has no run (see "Bot accounts"), so it needs no
   countersignature.
@@ -16840,22 +16687,20 @@ it. The finding names `adlc-next approve --waive <step>`. A waived step adds a l
 Step `review` did not run; a person waived it. Reason: `…`
 ```
 
-For a policy waiver, the line names ``the human gate policy (model, grant `<id>`)`` in place of `a person`. A re-freeze
-whose `refreeze` evidence has a `policy` record names ``the human gate policy's confirmation (model, grant `<id>`)``
-in place of ``the owner's confirmation``.
+For a policy waiver, the line names ``the human gate policy (model, grant `<id>`)`` in place of `a person`.
 
 A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
 [gate tests](../crates/adlc-gate/tests/it/gate.rs) cover each case.
 
 #### Approved checks
 
-Plan approval freezes the Appendix checks (§4). The gate reads the latest passing `plan-approval` statement and its
-`approved-checks` digest (§9.3).
+Plan approval records the Appendix checks (§4, "Appendix checks at build"). The gate reads the latest passing
+`plan-approval` statement and its `approved-checks` digest (§9.3).
 
 | Approval | Result |
 |---|---|
 | `approved-checks` equals the digest of the head `spec.md` checks | Pass |
-| `approved-checks` differs | A finding. The checks changed, were added or were removed since approval. |
+| `approved-checks` differs | Pass, with a status comment line (below) |
 | No `approved-checks`, statement `time` before `2026-12-02T00:00:00Z` | Pass, with a note |
 | No `approved-checks`, any other `time` | A finding |
 
@@ -16900,10 +16745,10 @@ Approval schema adlc.approval/4 is newer than this gate; update adlc-next on the
   `a_digest_of_another_schema_than_the_named_one_fails_contract` and
   `a_newer_approval_schema_names_the_gate_update_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
-The finding for changed checks is:
+Changed checks give no finding. The status comment line is:
 
 ```text
-The Appendix checks in spec.md differ from the checks the owner approved; restore the approved checks, or ask the owner to approve the updated plan.
+The Appendix checks in spec.md differ from the checks the owner approved. Build ran the current checks.
 ```
 
 The note for an older approval is:
@@ -16913,7 +16758,8 @@ Plan approved before approvals recorded the Appendix checks; the gate did not co
 ```
 
 The pinning tests are `approved_checks_that_match_the_head_spec_pass_contract`,
-`a_check_changed_after_approval_fails_the_gate_contract`, `a_new_approval_without_approved_checks_fails_contract`,
+`a_check_changed_after_approval_passes_and_the_comment_says_so_contract`,
+`a_new_approval_without_approved_checks_fails_contract`,
 `an_older_approval_without_approved_checks_passes_with_a_note_contract` and
 `approval_evidence_of_another_shape_fails_contract` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
@@ -16945,92 +16791,42 @@ The rule is in [`not_approved`](../crates/adlc-signals/src/steps.rs). The vector
 `late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verify` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
-#### Frozen files
+#### Tests of test-first at the gate
 
-The frozen files are the files that the latest passing `test-first` or `base-proof` froze (§6). The gate checks every
-commit after the subject commit `F` of that statement, up to the head. These commits do not count: commits that `F`
-contains, and commits that the base contains.
+For each passing `test-first` and `base-proof` statement, the gate derives the tests of that step from git: the test
+and test data files that the change adds or edits from the merge-base to the statement's subject commit `F` (§6, "The
+tests of test-first"). At `test-first`, a file whose inline test modules `F` changed counts too. The check is
+`test_first_tests` in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
-- A commit on the ancestry path from `F` to the head fails when a frozen file in it differs from `F`. So an edit that
-  a later commit restores still fails.
-- A commit on a side branch fails when a frozen file in it differs from `F` and from each of its parents. Such a branch
-  can fork before `F` and merge later. So an edit on that branch fails even when the branch restores the file before
-  the merge.
-- A side-branch commit that does not touch a frozen file passes. A side-branch commit that writes the frozen content
-  passes too.
-- A frozen file that becomes a directory counts as a change to that file.
+- When the run needs a test and the step changed none, the gate reports the finding "No changed test at {step}; write
+  the failing test and restart the run." `test-first` always needs one. `base-proof` needs one when the chain holds
+  `behavior-change`, unless the config-only exception applies.
+- A commit after `F` can change such a test. That is never a finding, in any chain. The status comment names each such
+  test in one line: "Tests changed after test-first: `<path>`. Review them with the change."
+- The gate reads every commit after `F` up to the head, except the commits that `F` or the base contains. A change on
+  a side branch counts, and so does a change that a later commit restores. A file that becomes a folder counts too.
+- The line leaves out a test that grew at `mutation` (§6, "Mutation: tests in run-owned files"). Such a test is added
+  at `test-first`, a built-in pack names it as a test, and the latest passing `mutation` tree holds the same entry as
+  the head. Every later commit that touches it holds a regular file with the mode at `F` whose bytes equal the bytes at
+  `F` or only add lines to them. The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
+- A chain from an older run can hold a second passing `test-first`, with or without the evidence entry that an older
+  version wrote for it. It still passes, and the gate adds no line for that evidence.
 
-One exception covers a test that grew at mutation (§6 "Mutation: tests in run-owned files"). The gate accepts a change
-to a frozen file of the latest passing `test-first` only when all of these are true:
-
-- The `test-first` commit adds the file: it does not exist at the merge-base. A built-in pack names it as a test, and
-  it is not run metadata under `.adlc/`.
-- The latest `mutation` statement passes. Its tree holds the same entry for the file as the head: the same mode and
-  blob.
-- The head entry is a regular file with the mode that the file has at `F`.
-- Every commit after `F` that touches the file, on any branch that the base does not contain, holds a regular file
-  with the mode at `F`. Its bytes equal the bytes at `F`, or only add lines to them. The [growth
-  vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
-
-Any read problem counts as a change. A test that exists at the merge-base never qualifies. The pinning tests are
-`run_owned_test_grown_at_mutation_passes_verify`, `run_owned_test_with_a_changed_frozen_line_still_fails_verify`,
-`run_owned_test_grown_without_a_passing_mutation_still_fails_verify` and
-`base_test_grown_at_mutation_still_fails_verify` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
-
-The pinning tests are `restored_frozen_test_still_fails`,
-`frozen_test_edit_on_side_branch_restored_before_merge_fails`, `side_branch_before_test_first_without_frozen_edits_passes`
-and `side_branch_that_writes_the_frozen_content_passes` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
-
-#### Re-frozen tests
-
-The gate checks the frozen files of the latest passing `test-first` only. So each passing `test-first` after the first
-one must carry `refreeze` evidence (§9.2) that matches the history. The gate reads the bytes from the run's evidence
-ref and checks them against the statement digest. It then checks, against the statement before:
-
-- The record has the right shape: the schema, a reason, sorted files, and two different commits.
-- `previous` and `head` name the subject commits of the two statements, and both are in the pull request's history.
-- `files` are exactly the tests frozen at `previous` that differ at `head`. The gate derives those tests as it does for
-  any freeze. A frozen test missing at `head` is a finding.
-- `digest` is their change digest.
-- The config and the ticket are the same at both commits.
-- A `policy` record needs each file at the merge base of the change, and its `diff` must equal the gate's own cut diff
-  of `files` from `previous` to `head`. The gate-record must also hold a `refreeze-accept` decision under the same
-  grant that passes "Human gate decisions" above.
-- A failed check of evidence that holds a `policy` key, a missing decision, and a `refreeze-accept` decision without
-  any re-freeze evidence that names the policy are violations. They fail in `warn` too.
-- A record with `source: prompt` holds only when the trusted base's effective `humanGates.promptRefreeze` is `allowed`
-  and `humanGates.remoteApproval` is not `required` (§12). Otherwise it is a violation, in `warn` too, and it names
-  `humanGates.promptRefreeze`. As for a prompt plan approval (see "Prompt approvals"), the source is a record of how
-  the owner confirmed, not a proof of a person.
-- The core writes `source` from the run's state folder, which the agent can also write. So a record without `source`
-  shows that the core used the page, not that a person clicked it.
-- [`refreeze_cut_diff`](../crates/adlc-evidence/src/refreeze.rs) fixes every option that shapes the diff text, so the
-  repository's own git config and attributes do not change it.
-
-Any failed check is one finding. It names the problem and asks to restart the run, or to freeze the tests again with
-the owner's confirmation at build.
-
-For each valid re-freeze, the status comment says:
-
-```text
-Frozen tests changed at build with the owner's confirmation. Reason: `<reason>`
-```
-
-For a record with `source: prompt`, it says `with the owner's confirmation from the harness's question prompt`.
-
-The reason is scrubbed and cut at 200 characters. The pinning tests are `only_latest_test_first_freezes_files`,
-`a_later_test_first_without_refreeze_evidence_fails`, `refreeze_evidence_must_match_the_change` and
-`refreeze_evidence_cannot_cover_a_config_change` and
-`a_prompt_refreeze_holds_only_where_the_trusted_base_allows_it_contract` in
-[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
-
-The evidence is local run data, like other statement evidence. It shows that the core recorded the owner's
-confirmation, not that a person signed it.
+The pinning tests are `a_test_edit_after_test_first_passes_and_the_comment_names_it`,
+`a_restored_test_edit_still_shows_in_the_comment`, `a_restored_mode_change_shows_in_the_comment`,
+`a_test_edit_on_a_side_branch_shows_in_the_comment`, `run_owned_test_grown_at_mutation_passes_verify`,
+`run_owned_test_with_a_changed_line_shows_in_the_comment`,
+`run_owned_test_grown_without_a_passing_mutation_shows_in_the_comment`,
+`base_test_grown_at_mutation_shows_in_the_comment` and
+`an_old_chain_with_a_second_test_first_passes_with_or_without_its_refreeze_evidence` in
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and
+`test_first_with_no_changed_test_is_still_a_finding_without_behavior_change` in
+[`test_first_tests.rs`](../crates/adlc-gate/tests/it/test_first_tests.rs).
 
 #### A move onto a newer base
 
 A `base-move` statement (§9.2, "Kinds of statement") is a boundary in the chain. Every check reads only the statements
-after the last one: the latest statement of each step, the required steps, the waivers and the re-freeze rule. A
+after the last one: the latest statement of each step, the required steps, the waivers and the tests of test-first. A
 statement before the boundary is no evidence for the moved change. An existing-work run with a `base-move` statement
 is a finding.
 
@@ -17041,8 +16837,6 @@ the run and start a new one on the current default branch:
 - The record has the right shape (schema `adlc.base-move/1`).
 - `to` is the statement's subject commit, and it is in the pull request's history.
 - `testFirst` is the subject commit of the last passing `test-first` before the boundary.
-- The first passing `test-first` after the boundary freezes the same tests as the record's `frozen` list, as the gate
-  derives them for any freeze, each with the same blob.
 
 The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
@@ -17050,8 +16844,9 @@ The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate`
 #### Tests added during mutation
 
 Mutation can add tests after `build` and `static-checks` pass (§6): in new test files, or as added lines in a test that
-the run created at `test-first`. "Frozen files" above checks the added lines. Then the latest `build` and
-`static-checks` statements name an older tree, and their patch ids differ from the pull request's change.
+the run created at `test-first`. "Tests of test-first at the gate" above names a test whose earlier lines changed. Then
+the latest `build` and `static-checks` statements name an older tree, and their patch ids differ from the pull request's
+change.
 
 The gate accepts such a `build` or `static-checks` statement only when all of these are true:
 
@@ -17093,7 +16888,7 @@ The gate trusts the signed proof result. It does not execute the tests. It check
 
 - the recorded base and head against history and patch id.
 - the approval digest.
-- the frozen tests, config and ticket.
+- that `base-proof` changed a test when the run needs one (see "Tests of test-first at the gate").
 - for a config-only exception, the person's approval, the committed change paths and the signed proof evidence (§6).
 
 Rebase rules:
@@ -17225,21 +17020,22 @@ The manifest:
 
 #### Per-test results at `build`
 
-A **frozen test** is a test file that `test-first` or `base-proof` froze. Exit codes alone cannot show that a frozen
-test ran, because a filter or a skip can leave it out. So, at `build`, the core reads per-test results.
+A **test of test-first** is a test file that the run's `test-first` or `base-proof` statement names (§6, "The tests of
+test-first"). Exit codes alone cannot show that such a test ran, because a filter or a skip can leave it out. So, at
+`build`, the core reads per-test results.
 
-- A frozen test needs results when a pack whose `testFiles` match it names a `test.results` format. A deleted frozen
-  test needs none.
-- When a frozen test needs results, the core creates a fresh folder in the system temporary folder, outside the
+- A test of test-first needs results when a pack whose `testFiles` match it names a `test.results` format. A deleted
+  test of test-first needs none.
+- When a test of test-first needs results, the core creates a fresh folder in the system temporary folder, outside the
   working tree. It removes the folder after `build`.
 - The core sets `ADLC_NEXT_TEST_RESULTS` for each test command to `<id>.results` in that folder. The command writes its
   results to that file. The core refuses when the file exists before the command runs.
 - After the test commands pass, the core reads every results file that exists. It does not follow a symlink, and it
   refuses a results path that is a symlink or not a regular file. A missing file adds no test cases.
-- `build` refuses when a needed frozen test has no test case in the results, or when one of its cases was skipped or
-  did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too. Empty results refuse
-  the same way.
-- `build` also refuses a results file that it cannot read, and frozen tests whose packs name different formats.
+- `build` refuses when a needed test of test-first has no test case in the results, or when one of its cases was skipped
+  or did not pass. A filtered-out test is reported as skipped or not at all, so it refuses too. Empty results refuse the
+  same way.
+- `build` also refuses a results file that it cannot read, and tests of test-first whose packs name different formats.
 
 The core reads these parts of JUnit XML:
 
@@ -17251,10 +17047,10 @@ The core reads these parts of JUnit XML:
 | `file`, `filepath` or `classname` of a `testcase` | The paths of the case, nearest first |
 | `file`, `filepath` or `name` of each enclosing `testsuite` | More paths of the case, inner suite first |
 
-A path names a frozen test only when it is exactly that test's path from the repository top, after `\` becomes `/`
-and a leading `./` is removed. An absolute path inside the repository counts from the top. A case whose paths name no
-frozen test counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl)
-pin each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
+A path names a test of test-first only when it is exactly that test's path from the repository top, after `\` becomes
+`/` and a leading `./` is removed. An absolute path inside the repository counts from the top. A case whose paths name
+no test of test-first counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl) pin
+each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
 The shipped Rust and TypeScript packs name no format, so they set `test.results` to `null`:
 
@@ -17265,14 +17061,14 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
   instead. The core asks a vitest or jest command for results itself
   ([runner results at `build`](#runner-results-at-build)).
 
-With no format, `build` proves the frozen tests from the test command's exit code and from the checks of [frozen tests
-without a results file](#frozen-tests-without-a-results-file). Beyond those checks, a filter or a skip in the command
-can leave a frozen test out without a refusal. The `test-first` focus and skip markers still catch markers that a change
-adds to an existing test file.
+With no format, `build` proves the tests of test-first from the test command's exit code and from the checks of [tests
+of test-first without a results file](#tests-of-test-first-without-a-results-file). Beyond those checks, a filter or a
+skip in the command can leave a test of test-first out without a refusal. The `test-first` focus and skip markers still
+catch markers that a change adds to an existing test file.
 
 One of those checks reads the results of a known test runner. When no test command has a form that the core knows, the
-exit code decides, and the run records the frozen tests that the core did not prove
-([frozen tests that the core did not prove](#frozen-tests-that-the-core-did-not-prove)).
+exit code decides, and the run records the tests of test-first that the core did not prove
+([tests of test-first that the core did not prove](#tests-of-test-first-that-the-core-did-not-prove)).
 
 A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
 
@@ -17284,11 +17080,11 @@ A repository opts in, per pack, with `test.results` in `.adlc/config.json`:
   `"libtest-json"`, the formats the core reads.
 - The format replaces the pack's own `test.results` for that pack. A pack that the setting does not name keeps its
   own value.
-- The setting is part of `.adlc/config.json`, so the config freeze covers it. The core refuses an unknown pack id,
-  another value, or a value that is not an object, and names the key.
+- The setting is part of `.adlc/config.json`, so the run reads it at the run base (§6, "The run's config"). The core
+  refuses an unknown pack id, another value, or a value that is not an object, and names the key.
 - The test command writes results in that format to the file that `ADLC_NEXT_TEST_RESULTS` names. Build fails closed. When the
-  file is missing or empty, no case names a frozen test, so `build` refuses.
-- Without the setting, the default stays the exit code and the checks of "Frozen tests without a results file".
+  file is missing or empty, no case names a test of test-first, so `build` refuses.
+- Without the setting, the default stays the exit code and the checks of "Tests of test-first without a results file".
 
 The core reads TAP (version 13 or 14) like this:
 
@@ -17322,7 +17118,7 @@ Libtest JSON applies only when the repository can run it:
 - Stable `cargo test` accepts `--format json` only with `-Z unstable-options`. That needs a nightly toolchain, or
   `RUSTC_BOOTSTRAP=1`.
 - Libtest names the test, not its source file. The test command must add a `file` field to each `test` event, with the
-  path of the test file from the repository top. Without it, no case names a frozen test, so `build` refuses.
+  path of the test file from the repository top. Without it, no case names a test of test-first, so `build` refuses.
 - The command writes only the JSON lines to the results file. Other output, such as the `running` lines, refuses.
 
 A TypeScript command can use the vitest or jest JUnit reporter with that file as its output. A Rust command can run
@@ -17332,8 +17128,8 @@ adds a `file` attribute to each `testsuite`, with the path of the test file from
 #### Runner results at `build`
 
 Some test runners can write a results file that names each test file. For a pack that names such runners, the core
-asks the runner for that file itself. The repository changes no command and no config. So `build` can prove a frozen
-test of that pack when the pack names no result format.
+asks the runner for that file itself. The repository changes no command and no config. So `build` can prove a test of
+test-first of that pack when the pack names no result format.
 
 A pack names its runners in `test.runners` of the manifest. The shipped TypeScript pack names vitest and jest:
 
@@ -17369,7 +17165,7 @@ A pack names its runners in `test.runners` of the manifest. The shipped TypeScri
 | `refuseArgs` | Option names that the command must not set itself. |
 | `skipMarkers` | Literal markers, besides `testFocusSkipMarkers`, with which a test file leaves its own tests out. |
 | `results` | The format of the results file. The core reads `jest-json`. |
-| `files` | The frozen test files that the runner must report. |
+| `files` | The test files of test-first that the runner must report. |
 
 The core holds no runner name. The prefixes of the TypeScript pack are `node`, `npx`, `npx --no-install`, `bunx`,
 `npm exec --`, `npm exec --no --`, `npm -w <dir> exec --no --`, `pnpm exec`, `pnpm --dir <dir> exec`,
@@ -17377,9 +17173,9 @@ The core holds no runner name. The prefixes of the TypeScript pack are `node`, `
 counts with `--` after `exec`. `yarn exec` without `--` is no prefix, because yarn then reads the appended options
 itself.
 
-**Which frozen tests.** A frozen test file needs runner results when all of these hold:
+**Which tests of test-first.** A test file of test-first needs runner results when all of these hold:
 
-- A pack whose `testFiles` match the file names runner forms. A deleted frozen test needs none.
+- A pack whose `testFiles` match the file names runner forms. A deleted test of test-first needs none.
 - No such pack has a result format, from its manifest or from `test.results` in `.adlc/config.json`. With a format, only
   the rule of [per-test results at `build`](#per-test-results-at-build) applies to the file.
 - A selected test command covers the file. `test.command` covers every file. A scope command covers the files that its
@@ -17394,7 +17190,7 @@ itself.
   form, then any other arguments. The program name counts without its folder and without `.cmd` or `.exe`. So
   `vitest run`, `npx vitest run --coverage` and `CI=1 ./node_modules/.bin/jest --ci` are known.
 - **A package script.** The command runs one package script and has no word after the script name
-  ([frozen tests without a results file](#frozen-tests-without-a-results-file) names these commands). The
+  ([tests of test-first without a results file](#tests-of-test-first-without-a-results-file) names these commands). The
   `package.json` is a file at the run base. The text of the script is the same at the run base and in the working tree,
   and that text is a runner command. The text has only ASCII letters, digits, spaces and `-`, `_`, `.`, `/`, `=`, `:`,
   `@`, `,` and `+`. So no shell syntax can change what the appended options mean.
@@ -17426,7 +17222,7 @@ manager with no option between them.
 - In vitest and jest, the options on the command line win over the runner config. So a `reporters`, `json` or
   `outputFile` setting in the runner config does not move the results file. The vitest form gives `--outputFile` one
   plain path, because only a plain path also replaces an `outputFile` that the config sets as one path.
-- The core asks only a command that covers a frozen test that needs runner results. Each other command runs as
+- The core asks only a command that covers a test of test-first that needs runner results. Each other command runs as
   configured.
 
 **The results file.** After the test commands pass, the core reads the results file of each command that it asked.
@@ -17455,29 +17251,30 @@ A `name` is inside the repository only when it is an absolute path below the rep
 The top counts as the core holds it and with its symlinks resolved. A path with an empty part, a `.` part or a `..`
 part is not inside. On Windows, the comparison with the top ignores the case of ASCII letters.
 
-**The proof.** For each frozen test file that needs runner results, the core reads the results of the commands that
-cover the file and that it asked. `build` refuses `not-ready`, and the refusal counts as a try, when one of these holds:
+**The proof.** For each test file of test-first that needs runner results, the core reads the results of the commands
+that cover the file and that it asked. `build` refuses `not-ready`, and the refusal counts as a try, when one of these
+holds:
 
 - No entry names the file. A runner config that leaves the file out gives no entry. So does an entry file that no longer
   loads the test.
 - The entries of the file hold no test.
 - The runner reports the file as failed, or one of its tests did not pass.
 - One of its tests was skipped. A test name filter gives such a status, and so does a skip that a setup file adds.
-  One case passes: the frozen file itself holds a skip marker, as the next rule says.
-- The frozen file holds a skip marker, and none of its tests passed. One case passes: the frozen file skips each of its
-  tests, as the next rule says.
+  One case passes: the test file of test-first itself holds a skip marker, as the next rule says.
+- The test file of test-first holds a skip marker, and none of its tests passed. One case passes: the test file of
+  test-first skips each of its tests, as the next rule says.
 
-A results file can hold many test files that are not frozen. They change nothing, whatever their status.
+A results file can hold many test files that are not tests of test-first. They change nothing, whatever their status.
 
 The refusal names the command, the file and the test. The next action names what to look at: the runner config (the
 patterns that include or exclude test files, a test name filter, the projects), the setup files and the files that load
-the tests. It also names the arguments that the core adds. It says that only a skip or focus marker in the frozen test
-file itself allows a test that is skipped, pending or todo. It says that such a file still needs a test that passed,
-unless the frozen file skips each of its tests.
+the tests. It also names the arguments that the core adds. It says that only a skip or focus marker in the test
+file itself allows a test that is skipped, pending or todo. It says that such a file still needs a test that
+passed, unless the test file of test-first skips each of its tests.
 
-**A frozen file that leaves its own tests out.** A frozen test file can skip a test itself, such as with `it.skip` or
-`it.todo`. The builder cannot change a frozen file, so such a marker is part of the tests that were frozen. So a test
-with the status `skipped`, `pending` or `todo` does not refuse when the frozen file itself holds a marker.
+**A test of test-first that leaves its own tests out.** Such a test file can skip a test itself, such as with `it.skip`
+or `it.todo`. Such a marker is part of the tests that `test-first` proved. So a test with the status `skipped`,
+`pending` or `todo` does not refuse when the test file of test-first itself holds a marker.
 
 - The markers are the pack's `testFocusSkipMarkers` and the `skipMarkers` of the form. A focus marker counts, because
   the runner then leaves the other tests of the file out.
@@ -17485,20 +17282,21 @@ with the status `skipped`, `pending` or `todo` does not refuse when the frozen f
   text appended to an existing test file uses that list and allows a `todo` test.
 - The match is the match of that check ("Test files and results"). It reads the text of the file, so a marker in a
   comment or in a string counts too.
-- The core reads the file only when its bytes have the frozen digest. A file with other bytes holds no marker. The
-  frozen check refuses such a file before the core reads the results, so the change of a run cannot add a marker.
+- The core reads the file only when its bytes are the bytes at the `test-first` commit. A file that changed since
+  then holds no marker, so a later change of the run cannot add a marker.
 - The rule is for the whole file. It does not name the tests that a marker covers.
 - A file with a marker still needs a test that passed. A filter from outside the file can leave out every test of the
   file, and the core cannot tell such a test from a test that the marker leaves out.
-- One case passes with no test that passed: each test of the file in the results is `skipped`, `pending` or `todo`,
-  and the frozen text of the file skips each of its tests. The refusal names the file and the reason why the core does
-  not read the text so.
+- One case passes with no test that passed: each test of the file in the results is `skipped`, `pending` or `todo`, and
+  the text of the file at `test-first` skips each of its tests. The refusal names the file and the reason why the core
+  does not read the text so.
 - Each other rule stays. The file needs its entry, and the entry needs a test. A failed test refuses. Another status,
-  such as `disabled`, refuses. In a frozen file without a marker, each test that did not run refuses.
+  such as `disabled`, refuses. In a test file of test-first without a marker, each test that did not run refuses.
 
-**A frozen file that skips each of its tests.** The core reads the frozen text of the file, the same bytes as for the
-marker ([`whole_skip.rs`](../crates/adlc-packs/src/whole_skip.rs)). The text skips each of its tests when each call of `describe`, `it`, `test`, `suite`, `xdescribe`, `xit`,
-`xtest`, `fdescribe` or `fit` skips, or sits inside the brackets of a call that skips.
+**A test of test-first that skips each of its tests.** The core reads the text of the file at `test-first`, the same
+bytes as for the marker ([`whole_skip.rs`](../crates/adlc-packs/src/whole_skip.rs)). The text skips each of its tests
+when each call of `describe`, `it`, `test`, `suite`, `xdescribe`, `xit`, `xtest`, `fdescribe` or `fit` skips, or sits
+inside the brackets of a call that skips.
 
 - A call skips when its name is `xdescribe`, `xit` or `xtest`. A call also skips when one of its member names before
   the first bracket is `skip` or `todo`, such as `describe.skip(...)`, `it.todo(...)` or `describe.skip.each(...)(...)`.
@@ -17528,9 +17326,9 @@ So a results file of an earlier run or of another repository is refused.
 
 - A failed runner command fails as every failed test command (§6, "`build`: a failed test command"). The core reads no
   results then. The TypeScript pack selects no failed tests, so its commands get no rerun.
-- A rerun of only the failed tests gets no reporter arguments. It covers no frozen test, so the results of the first
-  run still prove the frozen tests. When the whole command runs once more, the core removes the results file, asks the
-  command again and reads the results of that run.
+- A rerun of only the failed tests gets no reporter arguments. It covers no test of test-first, so the results of the
+  first run still prove the tests of test-first. When the whole command runs once more, the core removes the results
+  file, asks the command again and reads the results of that run.
 - The same build checks that `static-checks` runs on a moved tree ask the runner too.
 - `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never ask. They
   run the command as configured.
@@ -17539,7 +17337,7 @@ So a results file of an earlier run or of another repository is refused.
 
 - **Another command form.** A wrapper, a script with shell syntax, a script that runs another script, a task runner and
   each other test runner have no known form. Such a command keeps the exit code, and the run records that
-  ([frozen tests that the core did not prove](#frozen-tests-that-the-core-did-not-prove)).
+  ([tests of test-first that the core did not prove](#tests-of-test-first-that-the-core-did-not-prove)).
 - **A program that writes the file.** The path of the results file is in the arguments of the command. A program that
   the command starts, such as a test or a config file of the change, can read the path and write or replace the file.
   The core cannot tell that file from the file of the runner.
@@ -17550,46 +17348,45 @@ So a results file of an earlier run or of another repository is refused.
   The arguments reach a script through npm 10, pnpm 10, yarn 1.22 and bun 1.4. Another version can read the arguments in
   another way. Then the runner writes no file or fails, so `build` refuses. Yarn 2 and later, pnpm before 10, and
   Windows are not checked.
-- **A frozen file with a marker.** In a frozen test file that holds a skip or focus marker, the core cannot tell which
-  of its tests the marker covers. So a filter or a skip from outside the file can leave other tests of that file out,
-  and their status passes. One test that passed is enough. A marker in a comment or in a string counts as a marker.
-  Review sees the marker in the frozen test file.
-- **A frozen file that skips each of its tests.** The reading of the text is lexical. Code in the arguments of a call
-  that skips still runs when the runner loads the file, and the core does not read what it does. Review sees that code
-  in the frozen test file.
-- **A test file of another runner.** `build` refuses a frozen `.test.` or `.spec.` file that the runner of a covering
-  command never runs, such as a test of another test runner. A scope in `test.scopes` gives such files their own
-  command. `test.command` still covers every file when it runs.
+- **A test of test-first with a marker.** In a test file of test-first that holds a skip or focus marker, the core
+  cannot tell which of its tests the marker covers. So a filter or a skip from outside the file can leave other tests of
+  that file out, and their status passes. One test that passed is enough. A marker in a comment or in a string counts as
+  a marker. Review sees the marker in the test file of test-first.
+- **A test of test-first that skips each of its tests.** The reading of the text is lexical. Code in the arguments of a
+  call that skips still runs when the runner loads the file, and the core does not read what it does. Review sees that
+  code in the test file of test-first.
+- **A test file of another runner.** `build` refuses a `.test.` or `.spec.` test of test-first that the runner of a
+  covering command never runs, such as a test of another test runner. A scope in `test.scopes` gives such files their
+  own command. `test.command` still covers every file when it runs.
 
 A repository whose runner cannot take the arguments has two ways out. It sets `test.command` to a form that the core
-does not know, or it names a result format with `test.results`. `.adlc/config.json` and the script text are frozen, so
-the change of a run cannot do either.
+does not know, or it names a result format with `test.results`. The run reads `.adlc/config.json` at the run base (§6,
+"The run's config"), so the change of a run cannot do either for its own run.
 
 The [runner results vectors](../conformance/vectors/packs/runner-results.jsonl) pin the reader and the proof. The
-pinning tests are `build_proves_a_frozen_test_from_the_results_of_vitest_and_jest`,
+pinning tests are `build_proves_a_test_of_test_first_from_the_results_of_vitest_and_jest`,
 `build_asks_the_runner_through_the_package_script`,
-`build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out`,
-`build_refuses_a_frozen_test_that_the_runner_reports_as_skipped`,
-`build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker`,
-`build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow`,
-`build_allows_a_frozen_file_that_skips_each_of_its_tests`,
-`build_refuses_a_marked_frozen_file_in_which_no_test_passed`,
-`a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing`,
+`build_refuses_when_the_runner_config_leaves_the_test_first_file_out`,
+`build_refuses_a_test_of_test_first_that_the_runner_reports_as_skipped`,
+`build_allows_a_not_run_test_in_a_test_first_file_that_holds_a_skip_marker`,
+`build_refuses_what_a_skip_marker_in_the_test_first_file_does_not_allow`,
+`build_allows_a_test_first_file_that_skips_each_of_its_tests`,
+`build_refuses_a_marked_test_first_file_in_which_no_test_passed`,
 `build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter`,
 `build_refuses_runner_results_that_name_a_file_outside_the_repository`,
 `build_refuses_runner_results_that_the_core_cannot_read`, `a_failed_runner_command_fails_as_before` and
-`only_the_scope_command_that_covers_the_frozen_test_is_asked` in
+`only_the_scope_command_that_covers_the_test_of_test_first_is_asked` in
 [`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs). The unit tests are in
 [`test_runner_unit.rs`](../crates/adlc-packs/tests/support/test_runner_unit.rs),
 [`test_results.rs`](../crates/adlc-packs/src/test_results.rs) and
 [`whole_skip.rs`](../crates/adlc-packs/src/whole_skip.rs).
 
-#### Frozen tests without a results file
+#### Tests of test-first without a results file
 
-A pack without a result format proves the frozen tests from the exit code of the test command. The code change of
-`build` can then stop a frozen test from running, and the command still passes. So `build` also checks facts that it
-can read: the two below, and the results of a known test runner
-([runner results at `build`](#runner-results-at-build)). Each check only refuses. It never makes a step pass.
+A pack without a result format proves the tests of test-first from the exit code of the test command. The code change of
+`build` can then stop a test of test-first from running, and the command still passes. So `build` also checks facts that
+it can read: the two below, and the results of a known test runner ([runner results at
+`build`](#runner-results-at-build)). Each check only refuses. It never makes a step pass.
 
 **The script behind the test command.** A test command can run a package script, such as `npm test`. That script must
 stay as it is at the run base. The rule is the rule of a static check's script ([package scripts](#package-scripts)):
@@ -17616,10 +17413,10 @@ the text is identical at the run's base and in the working tree. The same code r
 **Result lines of `cargo test`.** libtest prints one line for each test, such as `test api::get ... ok`. After the test
 commands pass, the core reads these lines from the full log of each command.
 
-A frozen test file needs result lines when all of these hold:
+A test file of test-first needs result lines when all of these hold:
 
 - The file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, and `<crate>/Cargo.toml` names a package. A
-  deleted frozen test needs none.
+  deleted test of test-first needs none.
 - That `Cargo.toml` has no `[[test]]` table and no `autotests` key, so Cargo finds the file by its name. In another
   crate, the core cannot tell under which name a test runs.
 - A selected command covers the file. `test.command` covers every file. A scope command covers the files that its
@@ -17636,7 +17433,8 @@ The core reads these manifests at the run base, not in the working tree. So the 
 - The crate's `Cargo.toml` at the run base gives the package name, the test target keys and the crate's own
   `[workspace]` table. The root `Cargo.toml` at the run base gives `workspace.members` and `workspace.exclude`.
 - A change that takes the crate out of the workspace, gives it a workspace of its own, removes its package name or sets
-  its test targets does not change which files need lines. When the frozen tests then print no line, `build` refuses.
+  its test targets does not change which files need lines. When the tests of test-first then print no line, `build`
+  refuses.
 - A crate whose `Cargo.toml` the run base does not hold is new in this run. The core then reads that manifest and the
   root manifest in the working tree, because nothing else exists.
 
@@ -17644,9 +17442,9 @@ The core names the tests of the file with the pack's own grammar:
 
 - A test is a function with `#[test]`, or with an attribute whose path ends in `::test`, such as `#[tokio::test]`.
 - Its name is the libtest name: the names of its inline modules and its own name, joined with `::`.
-- A function with `#[ignore]`, `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name. The frozen file
-  itself lets the test be left out, or the core cannot know the libtest name. Lint attributes, doc comments and
-  `#[should_panic]` keep the name.
+- A function with `#[ignore]`, `#[cfg(…)]`, `#[cfg_attr(…)]` or another macro attribute has no name. The test file of
+  test-first itself lets the test be left out, or the core cannot know the libtest name. Lint attributes, doc comments
+  and `#[should_panic]` keep the name.
 - A test in a module with a `cfg` attribute other than `#[cfg(test)]` has no name. Neither has a test in a file with an
   inner `cfg` attribute, or in a file that does not parse.
 
@@ -17689,42 +17487,42 @@ More rules:
   one stream does not stand inside a line of the other, such as Cargo's `Running` inside a result line. A part of more
   than 64 KiB without a line end does not wait for its end.
 - A result counts only at the start of a line. Text after other text on a line can come from any program, such as a
-  warning of a build script. So `warning: test missing ... ok` is no result line, and the frozen test `missing` still
-  needs its own line.
+  warning of a build script. So `warning: test missing ... ok` is no result line, and the test `missing` of test-first
+  still needs its own line.
 - A log that the core cannot read holds no line.
 - The refusal names the file, the command and the test. The next action names the settings to look at: the test target
   settings in `Cargo.toml` (`[[test]]`, `autotests`, `test`, `harness`, `required-features`), the workspace members, the
   Cargo config (`term.quiet`, a target `runner`) and the features.
 
-So `build` refuses a change that turns a frozen integration test target off, that takes it out of the build or out of
-the workspace, that makes libtest ignore its tests, or that hides the result lines.
+So `build` refuses a change that turns an integration test target of a test of test-first off, that takes it out of the
+build or out of the workspace, that makes libtest ignore its tests, or that hides the result lines.
 
-**What the core cannot prove.** These checks do not prove that every frozen test ran. Without a results file, the core
-cannot prove these:
+**What the core cannot prove.** These checks do not prove that every test of test-first ran. Without a results file, the
+core cannot prove these:
 
 - **The script.** The core compares the text of one script. It does not read the scripts, programs and files that the
   script runs, or the package manager settings. A script that the run base does not hold can be any script.
 - **The manifest.** Only Rust integration test files need result lines. A unit test file, an inline test module and a
-  module file under `tests/<name>/` need none. So the core does not see a removed `mod` line that names such a frozen
-  file, a `cfg` attribute on that line or a `[lib]` table with `test = false`.
+  module file under `tests/<name>/` need none. So the core does not see a removed `mod` line that names such a test of
+  test-first, a `cfg` attribute on that line or a `[lib]` table with `test = false`.
 - **A new crate.** For a crate that is new in the run, the working tree decides whether its files need lines. The run
   wrote all of it.
 - **The runner config.** The core does not read a runner config, such as a vitest or jest config file or the `jest` and
-  `vitest` keys of `package.json`. An `exclude` there can leave a frozen test out. `build` refuses that only when the
-  test command has a known runner form, because then the results of the runner name each test file that ran.
-- **Another command form.** For a frozen test of a pack with runner forms, a test command with no known form keeps the
-  exit code only. The run records these test files
-  ([frozen tests that the core did not prove](#frozen-tests-that-the-core-did-not-prove)).
+  `vitest` keys of `package.json`. An `exclude` there can leave a test of test-first out. `build` refuses that only when
+  the test command has a known runner form, because then the results of the runner name each test file that ran.
+- **Another command form.** For a test of test-first of a pack with runner forms, a test command with no known form
+  keeps the exit code only. The run records these test files ([tests of test-first that the core did not
+  prove](#tests-of-test-first-that-the-core-did-not-prove)).
 - **The output.** The result lines come from the command's own output, and a program that the command runs can print
-  them. A test with the same libtest name in another target counts as the frozen test.
+  them. A test with the same libtest name in another target counts as the test of test-first.
 - **Settings outside the run.** When the run base, the environment or a config file outside the repository sets quiet
   output or a target runner, output with no result line keeps the exit code only. The core does not read a file that a
   config `include` names.
 - **Other commands.** A command that is not a plain `cargo test`, such as `cargo nextest run`, keeps the exit code only.
   So does a command with `-q`, a wrapper, or a crate that sets its test targets at the run base.
 
-One limit refuses an honest run. A test command that prints more than 1 MiB before the line of a frozen test is refused,
-as "A cut log" says.
+One limit refuses an honest run. A test command that prints more than 1 MiB before the line of a test of test-first is
+refused, as "A cut log" says.
 
 Review sees the script, the manifest and the runner config in the run's diff. A repository that needs proof names a
 result format ([per-test results at `build`](#per-test-results-at-build)).
@@ -17736,15 +17534,15 @@ The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 `build_refuses_a_package_manifest_that_hides_a_new_script`,
 `build_allows_a_test_script_that_the_run_base_does_not_hold`,
 `build_refuses_a_new_script_that_replaces_the_program_of_the_test_command`,
-`build_refuses_a_frozen_cargo_test_without_a_result_line`,
-`build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored`,
+`build_refuses_a_cargo_test_of_test_first_without_a_result_line`,
+`build_refuses_a_cargo_test_of_test_first_that_the_output_reports_as_ignored`,
 `build_refuses_quiet_output_that_the_change_sets`,
 `build_refuses_a_target_runner_that_the_change_sets`,
 `build_refuses_when_the_change_leaves_the_crate_without_a_test_that_prints`,
-`build_reads_the_workspace_and_the_package_at_the_run_base`, `build_refuses_a_frozen_test_without_a_line_in_a_cut_log`,
+`build_reads_the_workspace_and_the_package_at_the_run_base`, `build_refuses_a_test_of_test_first_without_a_line_in_a_cut_log`,
 `build_keeps_the_exit_code_when_the_run_base_sets_quiet_output_or_a_runner`,
 `build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree`,
-`build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates`,
+`build_needs_no_result_line_for_a_test_that_the_test_first_file_ignores_or_gates`,
 `build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets`,
 `build_keeps_the_exit_code_when_it_cannot_read_result_lines`,
 `build_refuses_a_result_that_follows_other_text_on_a_line` and
@@ -17753,15 +17551,15 @@ The pinning tests are `build_refuses_a_changed_script_behind_the_test_command`,
 [`test_proof.rs`](../crates/adlc-packs/src/test_proof.rs). `each_stream_reaches_the_log_and_the_tail_in_whole_lines` in
 [`command.rs`](../crates/adlc-packs/tests/it/command.rs) pins the whole lines.
 
-#### Frozen tests that the core did not prove
+#### Tests of test-first that the core did not prove
 
-A test command with no known runner form keeps the exit code for the frozen tests of a pack with runner forms. Such a
-pass is recorded, not hidden.
+A test command with no known runner form keeps the exit code for the tests of test-first of a pack with runner forms.
+Such a pass is recorded, not hidden.
 
-A frozen test file is **unproven** when all of these hold:
+A test file of test-first is **unproven** when all of these hold:
 
-- A pack whose `testFiles` match the file names runner forms, and no such pack has a result format. A deleted frozen
-  test is never unproven.
+- A pack whose `testFiles` match the file names runner forms, and no such pack has a result format. A deleted test of
+  test-first is never unproven.
 - At least one selected test command covers the file.
 - The core asked none of these commands for runner results that must name the file
   ([runner results at `build`](#runner-results-at-build)).
@@ -17781,18 +17579,18 @@ When `build` passes with unproven files:
 - The `done` reply says in `notice` that the step passed on the exit code of the test command. It names the commands and
   at most 10 files.
 - The `tests` reviewer's packet names the files in `unprovenTests` (§6, "`tests` reviewer: `unprovenTests`").
-- The gate status comment names them (§10, "Frozen tests not proven").
+- The gate status comment names them (§10, "Tests of test-first not proven").
 
 The record refuses nothing and spends no try. The same build checks that `static-checks` runs on a moved tree put it
 on the `static-checks` statement.
 
-The Rust pack names no runner form. So a Rust frozen test that the result lines of `cargo test` do not cover gets no
-record.
+The Rust pack names no runner form. So a Rust test of test-first that the result lines of `cargo test` do not cover gets
+no record.
 
-The pinning tests are `build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove` and
+The pinning tests are `build_notes_tests_of_test_first_that_an_unknown_command_form_does_not_prove` and
 `a_new_build_removes_the_record_of_unproven_tests` in
 [`runner_proof_step.rs`](../crates/adlc-packs/tests/support/runner_proof_step.rs),
-`build_statement_records_frozen_tests_that_the_core_did_not_prove` in
+`build_statement_records_tests_of_test_first_that_the_core_did_not_prove` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and
 `a_removed_or_rewritten_run_file_does_not_hide_the_checked_record` in
 [`steps.rs`](../crates/adlc-packs/src/steps.rs).
@@ -17858,7 +17656,7 @@ At `test-first`:
 - The core compares each changed file that a rule covers at the comparison base and on disk. The comparison base is
   the run base, or the commit that `minimal` recorded ([`test-first` after `minimal`](#test-first-after-minimal)).
   A missing file has no modules and no tokens.
-- When the core cannot parse either version, it cannot find the module. It treats the whole file as frozen, so it
+- When the core cannot parse either version, it cannot find the module. It treats the whole file as code, so it
   refuses with `code-changed` and names the file and the reason.
 - When neither version has a test module, the rule does not apply. The file is not a test, so the run still needs
   another test that fails at HEAD.
@@ -17870,16 +17668,16 @@ At `test-first`:
 - When only the spans changed, the file counts as a test file. The format checks, static checks and lint run on it as
   on other changed tests.
 
-Freezing a file with test modules:
+The module digest of a file with test modules:
 
-- The `frozen.json` entry keeps the whole-file `sha256` and adds `testModules`. This is the SHA-256 of the spans in file
-  order. For each span, the hash input is its byte length in decimal, a `:` and then its bytes.
+- The core keeps the whole-file `sha256` and a `testModules` digest. This is the SHA-256 of the spans in file order.
+  For each span, the hash input is its byte length in decimal, a `:` and then its bytes.
 - The digest also covers what can stop a test module from running or from checking
   ([what is around a test module](#what-is-around-a-test-module)).
-- Later checks compare only `testModules`. So an edit outside the modules stays allowed, and the edit guard does not
-  block the file. An edit inside a module refuses with `frozen-changed`.
-- When the file on disk cannot be parsed, the check compares the whole file with `sha256`. A refusal then says that the
-  core treats the whole file as frozen.
+- Later comparisons read only `testModules`. So an edit outside the modules does not count as a change to the tests
+  of test-first. An edit inside a module does: the gate status comment names the file (§10, "Tests of test-first at
+  the gate"), and an edit while a command of the core runs refuses with `tests-changed`.
+- When the file cannot be parsed, the comparison reads the whole file with `sha256`.
 - The gate classifies the files and compares the module digest of each commit after `test-first` with the same
   functions.
 - `base-proof` treats only files that `testFiles` match as tests.
@@ -17888,12 +17686,12 @@ The trade-off: the guard closes each file without a test module, but the core do
 at `test-first` when the change reaches it in another way. That change is not a test, and the test command must still
 fail at HEAD.
 
-The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests, the
-`test-first` change rule and what keeps or changes a frozen digest. The pinning tests are
-`test_first_freezes_only_the_inline_test_module`, `a_code_change_beside_an_inline_test_module_is_sent_to_build`
-and `test_first_refuses_an_inline_module_file_that_cannot_be_parsed` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The gate test
-`a_macro_import_in_a_declared_module_file_counts` is in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
+The [test-module vectors](../conformance/vectors/packs/test-modules.jsonl) pin the spans, the digests, the `test-first`
+change rule and what keeps or changes a module digest. The pinning tests are
+`a_code_change_beside_an_inline_test_module_is_sent_to_build` and
+`test_first_refuses_an_inline_module_file_that_cannot_be_parsed` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The gate test `a_macro_import_in_a_declared_module_file_counts` is
+in [`checks.rs`](../crates/adlc-gate/src/checks.rs).
 
 ##### What is around a test module
 
@@ -17915,7 +17713,7 @@ newline:
 
 When a span has such lines, the hash input after the bytes of the span is `around `, the byte length of the lines in
 decimal, a `:` and then the lines. So a new item around a test module, a new name or attribute of such an item, and a
-new condition on the file each refuse with `frozen-changed`. Other code inside an item around the module stays open.
+new condition on the file each change the digest. Other code inside an item around the module does not.
 
 **The assertion names.** `assertionNames` lists the names that the assertions of a test use. The core collects each
 of these names that the file defines or imports outside its spans:
@@ -17928,8 +17726,8 @@ of these names that the file defines or imports outside its spans:
 
 When a file with a span has such names, the hash input after the last span is `shadows `, the byte length of the
 names in decimal, a `:` and then the names. The names are sorted, each one time, and each ends with a newline. So a
-new macro or import with the name of an assertion refuses with `frozen-changed`. A definition that the file had at
-the freeze stays allowed.
+new macro or import with the name of an assertion changes the digest. A definition that the file had at `test-first`
+does not.
 
 **The macro imports.** An attribute can bring the macros of another file into the file, and such a macro can have
 the name of an assertion. An attribute imports macros when its text, with its whitespace removed, holds an entry of
@@ -17944,7 +17742,7 @@ the name of an assertion. An attribute imports macros when its text, with its wh
 
 When a file with a span has such lines, the hash input after the names is `macros `, the byte length of the lines in
 decimal, a `:` and then the lines. The lines are sorted, each one time, and each ends with a newline. So a new macro
-import refuses with `frozen-changed`, and one that the file had at the freeze stays allowed.
+import changes the digest, and one that the file had at `test-first` does not.
 
 **The module files.** A module declaration loads another file, and an inner attribute at the top of that file can
 bring its macros into the declaring file. In Rust, `mod helpers;` loads `helpers.rs`, and `#![macro_use]` there acts
@@ -17980,15 +17778,12 @@ check reads. It reads at most 64 module files for one file. It adds a line for t
 
 A missing module file adds no line. When a file with a span has such lines, the hash input after the macro import
 lines is `module-files `, the byte length of the lines in decimal, a `:` and then the lines. The lines are sorted,
-each one time, and each ends with a newline. So a new inner macro import in a module file refuses with
-`frozen-changed`, and so does a new assertion macro in a module whose macros reach the file. What the module files had
-at the freeze stays allowed. A macro in a module file without a macro import stays in that module, so it is allowed.
+each one time, and each ends with a newline. So a new inner macro import in a module file changes the digest,
+and so does a new assertion macro in a module whose macros reach the file. What the module files had at `test-first`
+does not. A macro in a module file without a macro import stays in that module, so it is allowed.
 
-The gate reads each commit after the freeze, not only the commits that change the file with the test module. A commit
+The gate reads each commit after `test-first`, not only the commits that change the file with the test module. A commit
 that changes only a module file can change the digest.
-
-The refusal names the items around each test module, the assertion names, the macro imports and the module file
-lines that the file has now. It tells the builder to undo each of these that is new since the freeze.
 
 Limits:
 
@@ -18021,7 +17816,7 @@ Mutation runs one command: the selected command, or `test.command` when several 
 of the key.
 
 - Each command after the first logs to `<id>-<n>.log`, such as `test-2.log` or `run-a-2.log`.
-- The whole config still freezes at `test-first` or `base-proof`.
+- The run reads the whole config at the run base (§6, "The run's config").
 
 **Cargo test targets at `test-first`.** At HEAD, `test-first` needs only the new tests to fail. So the core limits a
 selected Cargo command to the integration test targets of the changed test files that the command covers. It adds
@@ -18066,7 +17861,7 @@ At `build`, the core reruns only the failed test files of a failed test command 
 
 The rerun command is the configured command with one `--test <name>` for each failed target, in name order. The core
 matches the run's own tests by target name: `<crate>/tests/<name>.rs` and `<crate>/tests/<name>/main.rs` are target
-`<name>`. A failed target with the name of such a frozen or changed test file gets no rerun.
+`<name>`. A failed target with the name of such a test of test-first or changed test file gets no rerun.
 
 The whole output must agree with this list. See "Rerun: the whole output must agree".
 
@@ -18108,7 +17903,7 @@ it. The Rust pack allows a rerun only when all of these hold:
 - No line names a failed integration test target that the selection leaves out. A line names a target when it ends
   with `` `--test <name>` `` or `` `-p <package> --test <name>` ``. Cargo's list entries and its `to rerun pass` lines
   end this way. Text before the quoted target does not matter, so text in front of a Cargo line hides nothing.
-- No line names a target of a frozen test or of a test file that the change touches.
+- No line names a target of a test of test-first or of a test file that the change touches.
 - The output holds at most one failed-target list. A line that holds `target failed:` or `targets failed:` starts a
   list. A command without `--no-fail-fast` prints no list, so its output must hold none.
 - The core holds the whole standard error of the command. It keeps the first 1 MiB. Longer standard error gets no
@@ -18127,7 +17922,7 @@ other rules still hold for what it wrote. A program that leaves a background pro
 that process is harmless.
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
-`a_second_failed_target_list_gets_no_rerun`, `a_frozen_target_named_anywhere_in_the_output_gets_no_rerun` and
+`a_second_failed_target_list_gets_no_rerun`, `a_test_first_target_named_anywhere_in_the_output_gets_no_rerun` and
 `a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `cargo_named_failures_reads_every_line` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs), and
 `a_process_that_holds_the_output_past_the_settle_time_is_late_output` and
@@ -18145,7 +17940,8 @@ excludes run data under `.adlc/changes/` (§5).
 - The core runs the command of each selected scope once, in config order.
 - Without `dependents`, the core runs only the covering scopes.
 
-A changed frozen config still refuses the check. A fix that reaches the rounds limit skips the quick rerun, also when the owner then answers `another round`. The fixer
+A fix that changes `.adlc/config.json` still refuses the check, because the review protects the config. A fix that
+reaches the rounds limit skips the quick rerun, also when the owner then answers `another round`. The fixer
 brief says so. If review later passes, the final full build covers that fix.
 
 These quick checks are not statement evidence.
@@ -18176,7 +17972,7 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - An unquoted standalone `{files}` argument expands to the changed files of the pack that still exist. Each path is
   one argument. Without `{files}`, the command runs once for the project.
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
-  unknown keys. This config freezes after `test-first` or `base-proof`.
+  unknown keys. The run reads this config at the run base (§6, "The run's config").
 
 #### Nearest package
 
@@ -18361,10 +18157,10 @@ The `static-checks` statement (§9.2) names each check that runs with an overrid
 the command equals the shipped command. The core does not record choices for packs with no changed files.
 
 Static checks delete the old `static-checks.json` diagnostic record in the run folder before checking. They write
-a new list of `{check, command}` entries only after all checks, frozen-file checks and snapshot checks pass. With
+a new list of `{check, command}` entries only after all checks and snapshot checks pass. With
 no replacements, the list is empty.
 
-Statements rebuild the list from the verified frozen config, the run base and the working tree. They do not read
+Statements rebuild the list from the run config, the run base and the working tree. They do not read
 the diagnostic file. So planting or overwriting that file cannot hide a replacement.
 
 The core records replacements but does not judge them. A no-op command can still pass. This recording rule does not
@@ -19177,7 +18973,8 @@ Each entry has exactly three fields:
 - A glob that starts with `/`, has an empty, `.` or `..` part, or holds `\`, `:` or a NUL byte is refused.
 
 Any invalid entry refuses static checks and the review packet. The refusal names the entry and the next action. The
-setting is part of `.adlc/config.json`, so it freezes with that file after `test-first`. An unused path ignore
+setting is part of `.adlc/config.json`. Lint reads it from the working tree, and a change to that file raises
+`trust-root-change` (§6, "The run's config"). An unused path ignore
 produces no advice.
 
 The core lists a path ignore once for each changed file that it covers.
@@ -19427,7 +19224,7 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 
 `test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
 
-Test-first validates these settings before it freezes the config, even when test-first is skipped. Invalid settings
+Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.
 
 #### Repository `review.reviewers` settings
@@ -19560,7 +19357,7 @@ optional.
 | `remoteApproval` | `optional` or `required`. `required` lets the gate accept a person's plan approval only from a remote decision (§10, "Remote approvals"). Either file can require it | `optional` |
 | `ownerCountersign` | `off` or `required`. `required` lets the gate certify a chain only with the owner's countersignature of its closing statement, and counts only remote decisions as a person's statements (§10, "Owner countersignature"). It also requires remote approvals, as `remoteApproval: required` does. Either file can require it, and `off` in the other file does not turn it off | `off` |
 | `promptApproval` | `off` or `allowed`. `allowed` lets a person approve a plan in the harness's native question prompt (§8, "Plan approval through the prompt"; §10, "Prompt approvals"). It holds only when one file sets `allowed` and no file sets `off`, so the organisation policy can forbid it | `off` |
-| `promptRefreeze` | `off` or `allowed`. `allowed` lets a person confirm a re-freeze in the harness's native question prompt (§8, "Re-freeze through the prompt"; §10, "Re-frozen tests"). It holds as `promptApproval` does. `promptApproval` does not cover it | `off` |
+| `promptRefreeze` | Obsolete. It still parses as `off` or `allowed`, and it changes nothing. `doctor` prints `human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it` | None |
 | `proxyAnswers` | `off` or `allowed`. `allowed` marks a dogfood repository: a relayed proxy may answer its planner questions ("Proxy answers" below). It holds as `promptApproval` does | `off` |
 | `chatApproval` | `off` or `allowed`. `allowed` lets the agent relay the owner's chat approval of a plan under Claude Code (§8, "Plan approval in the chat under Claude Code"). It holds as `promptApproval` does, and never where `remoteApproval` or `ownerCountersign` is `required` | `off` |
 
@@ -19588,10 +19385,13 @@ The human gates, in the order of the table, with the value of each level preset:
 | `trustRoot` | Decisions after the plan in a run that changes the trust root | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
 | `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
-| `refreeze` | A re-freeze at build | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
-The first three rows are the low-risk human gates. The next four are the risky ones. The last seven are the floor.
+The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.
+
+The gate name `refreeze` is obsolete. `gates.refreeze` and the grant scope `refreeze` still parse, and they change
+nothing. `doctor` names `gates.refreeze` as obsolete, as it does `promptRefreeze` (`OBSOLETE_GATES` in
+[`gates.rs`](../crates/adlc-signals/src/gates.rs)).
 
 - Every floor gate except `policyChange` is adjustable. `planApproval.trust-root-change` and `ownershipChange` are
   two of them. Each is `person` by default, and a team can name it in `gates`.
@@ -19702,14 +19502,14 @@ the clone.
   most, and never above the cap of the base's `max`. Then the `paths` caps apply. So the grant still has to name the
   gate, and a floor gate never moves.
 
-In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names
-it: the rules first, as for a `policy` gate, then the model approver (§7.2, "The model approver"). The core checks the grant again before each decision, at
-the current time. A grant that no longer holds opens nothing. The run base's `max`, the organisation `max` and the
-`paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy settles only questions,
-handovers and plan approvals, and under a person's grant the decisions after the plan: waivers, review decisions and
-re-freezes (§7.2, "Decisions after the plan"). In a run that changes the trust root, those decisions also need
-`trustRoot`: its value is `grant` and the grant names it. `trustRoot` decides no question of its own, and only the
-run base's `.adlc/config.json` and its policy file can open it. The plan approval of such a run is
+In a run that holds a grant, the policy settles a human gate when its value is `grant` and the grant's scope names it:
+the rules first, as for a `policy` gate, then the model approver (§7.2, "The model approver"). The core checks the grant
+again before each decision, at the current time. A grant that no longer holds opens nothing. The run base's `max`, the
+organisation `max` and the `paths` caps apply first, so a grant never opens a gate whose value is `person`. The policy
+settles only questions, handovers and plan approvals, and under a person's grant the decisions after the plan: waivers
+and review decisions (§7.2, "Decisions after the plan"). In a run that changes the trust root, those decisions also need
+`trustRoot`: its value is `grant` and the grant names it. `trustRoot` decides no question of its own, and only the run
+base's `.adlc/config.json` and its policy file can open it. The plan approval of such a run is
 `planApproval.trust-root-change`: opening `trustRoot` never approves a plan. A change to the gate policy, to the grant
 keys or to a CODEOWNERS file keeps every decision after the plan with a person (§7.2, "Decisions after the plan").
 
@@ -19731,7 +19531,8 @@ can. The repository's value wins over the organisation's.
 
 The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`. The
 `gates.owner-countersign-*` vectors pin `ownerCountersign`. The
-`gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` vectors pin `promptRefreeze`.
+`gates.prompt-approval-*` vectors pin `promptApproval`, and the `gates.prompt-refreeze-*` and
+`gates.refreeze-gate-obsolete` vectors pin the obsolete `promptRefreeze` and `gates.refreeze`.
 The `gates.proxy-answers-*` vectors pin `proxyAnswers`.
 
 #### Proxy answers
@@ -20228,7 +20029,6 @@ config (§7.5). No repository strength or effort override applies to it.
     wait.
   - When the check tries to start a command, the core waits for the lock and then runs the check again from the
     start. The second run gets a full step budget, so the wait does not count against it.
-  - A `build` that re-freezes its tests waits for the lock before the re-freeze.
   - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
     holder recorded them and the holder's process still runs.
   - The holder note has the holder text on its first line. Its second line holds the process id and start time of the
@@ -20548,8 +20348,8 @@ Answers:
 - The core refuses duplicate fields. It validates the original JSON against the strict findings schema.
 - When the last answer arrives, the core re-parses every answer from the final tree before it accepts the round.
 - When all answers pass validation, the reviewed tree includes the answers and the normal loop resumes.
-- In `verifying` and `fixing`, the run's `.adlc/changes/<run>/review-r*-*.json` answer files are frozen. This
-  includes earlier rounds.
+- In `verifying` and `fixing`, the run's `.adlc/changes/<run>/review-r*-*.json` answer files are protected (§8, "How
+  `tool-before` reads a call"). This includes earlier rounds.
 
 Reviewer models:
 
@@ -20665,18 +20465,18 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 - A page-confirmed stop records the answering session and `source: chat`. A relayed stop records
   `source: agent-relayed` and the scrubbed, capped `words`.
 - A team-review skip records its covered digest and the corresponding source and, for a relay, the words.
-- A confirmed change to frozen tests records its stage, `unlock` or `accept`, and the chat source.
 
-#### Frozen and built state
+#### Test and built state
 
-- Build checks and static checks take the frozen tests and config from the subject commit of the last passing
-  `test-first` or `base-proof` statement. A re-freeze at build (§6) adds a later `test-first` statement.
+- Build checks and static checks derive the tests of test-first from git, from the run base to the subject commit of
+  the last passing `test-first` or `base-proof` statement (§6, "The tests of test-first"). They read the config at
+  the run base (§6, "The run's config").
 - They take the built tree from the last passing `build` statement, or from a fresh checked minimal run.
 - When `test-first` or `base-proof` is scheduled, it needs a passing statement before build or static checks.
+- A run folder of an older run can hold its own test records. The core ignores them (§6, "The tests of test-first").
 
-`frozen.json` and `built.json` are caches, not authority:
+`built.json` is a cache, not authority:
 
-- Dropping a frozen path or replacing its hash refuses the check.
 - Replacing a build cache cannot skip build checks for a different tree.
 - `static-overlap.json` is a cache of the same kind. A kept pass can skip a static command only for the same files
   and config (§11.1, "Static checks beside build's tests").
@@ -20693,42 +20493,46 @@ gate decides.
 
 - `worktree`: the checkout where the run continues. `source`: the checkout that held the run before the move.
 - `from`, `to`: the run base before and after the move. `head`: the branch tip before the move.
-- `boundary`: the replayed commit of the last freeze, where the branch stays until `test-first` passes again.
+- `boundary`: the replayed commit of the last passing `test-first`, where the branch stays until `test-first` passes
+  again.
 - `held`: the replayed tip, kept in `refs/adlc-next/moved/<run>` until the core puts the build work back. It is absent
   after that.
 - `signed`: whether the owner's signer signed the replayed commits. `statement`: the `base-move` statement commit.
-- `frozen`: the frozen tests that the move kept, with their blob ids. `at`: the move time in Unix milliseconds.
+- `frozen`: the tests of test-first that the move kept, with their blob ids. `at`: the move time in Unix milliseconds.
 
 `<run dir>/move.json` is the journal of a move in progress. Its presence means an interrupted move.
 
 #### Ticket seal
 
-`ticket-seal.json` (`adlc.ticket-seal/1`) records the relative `path`, the whole-file `sha256`, the `frozen` flag and
-the last core-owned `runFields`.
+`ticket-seal.json` (`adlc.ticket-seal/1`) records the relative `path`, the whole-file `sha256`, the lock flag and the
+last core-owned `runFields`. The lock flag is stored as the field `frozen`; `true` means that the ticket is locked.
 
 - Owner-answer recording and draft acceptance keep that core-owned baseline. Only a core run-field update replaces it.
 - An update with equal values keeps the ticket bytes and still records `runFields`.
-- The core enforces the digest before every non-planning check, not only after the freeze.
-- Once the ticket is frozen, the seal must also agree with the ticket entry in `frozen.json`.
+- The core enforces the digest before every non-planning check, not only after the core locks the ticket.
 
 `ticket-sealed.json` holds the exact last sealed ticket bytes.
 
 - The core replaces it atomically before it updates `ticket-seal.json`.
 - It is a restore copy only when its digest matches that seal.
 - A missing or torn copy requires restoring run state or starting a new run.
-- The core rewrites neither file after the freeze boundary.
+- The core rewrites neither file after the lock.
 
-`ticket-lock.json` records, independently, that the ticket crossed the freeze boundary.
+The core locks the ticket after `test-first`, after `base-proof`, or before `build` in a run that needs no failing
+test ([`lock_ticket`](../crates/adlc-packs/src/test_record.rs)). `ticket-lock.json` records, independently, that the
+ticket is locked.
 
-- After the boundary, missing or inconsistent seal state refuses the check. The next action is to restore run state
+- After the lock, missing or inconsistent seal state refuses the check. The next action is to restore run state
   or start a new run.
-- Deleting both `frozen.json` and `ticket-seal.json` cannot create a new unfrozen seal.
-- Before the boundary, an authorized planning step may initialize a seal.
-- Before the boundary, a non-planning step with an unsealed ticket must first finish planning and approval.
-- After the boundary, no core write and no planner write may re-seal the ticket.
+- Deleting `ticket-seal.json` cannot create a new unlocked seal.
+- Before the lock, an authorized planning step may initialize a seal.
+- Before the lock, a non-planning step with an unsealed ticket must first finish planning and approval.
+- After the lock, no core write and no planner write may re-seal the ticket. A changed ticket refuses with cause
+  `ticket-changed`: "Ticket `{path}` changed after {step}. This run keeps its ticket as sealed then, including core
+  and planner writes." Messages that name the state say "The ticket is locked".
 - An owner's `adlc-next move` (§7.1) is the only exception. It takes the run back before `test-first`, so it removes
-  `ticket-lock.json`, `frozen.json` and the frozen test copies, and marks the seal as not frozen. The gate still checks
-  that the next freeze keeps the move record's tests (§10, "A move onto a newer base").
+  `ticket-lock.json` and marks the seal as not locked ([`thaw`](../crates/adlc-packs/src/test_record.rs)). It also removes
+  the test records of an older run.
 
 `current-approval.json` (`adlc.approval-current/1`) records the approval request and its phase: `id` and `status`
 (`ask`, `change` or `approved`).
@@ -20738,7 +20542,7 @@ the last core-owned `runFields`.
 - A later check of the same approved plan keeps `source` and `told`.
 
 - Its change phase lets the dispatched planner write the draft. This lasts until the next approval request or a
-  person's approval, and only while the ticket is not frozen.
+  person's approval, and only while the ticket is not locked.
 - Ordinary approval waiting does not let the planner write the draft.
 
 #### Signal digests

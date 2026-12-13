@@ -14,7 +14,7 @@ fn premortem() -> StepContext {
         root: "/repo".into(),
         step: "premortem".into(),
         may_write: vec![ANSWER.into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     }

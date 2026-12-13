@@ -185,7 +185,7 @@ fn only_the_frozen_bytes_of_a_test_file_can_hold_a_skip_marker() {
         .iter()
         .map(|name| format!("src/{name}.test.js"))
         .collect();
-    let frozen = crate::freeze::freeze(&top, &paths).unwrap();
+    let frozen = crate::test_record::freeze(&top, &paths).unwrap();
     let markers = markers();
     let holds = |path: &str| holds_skip_marker(&frozen, &top, path, &markers);
     assert!(holds("src/skip.test.js"));

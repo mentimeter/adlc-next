@@ -33,15 +33,15 @@ fn context(scratch: &Scratch) -> StepContext {
         root: scratch.path.join("repo").to_str().unwrap().into(),
         step: "build".into(),
         may_write: vec!["src/**".into(), "tests/**".into()],
-        frozen: vec!["tests/unit/fee_test.rs".into()],
+        protected: vec!["tests/unit/fee_test.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     }
 }
 
-const FROZEN: Want = reason(&["frozen"]);
+const PROTECTED: Want = reason(&["protected"]);
 
-/// One row: group, mayWrite, frozen, command and the expected decision.
+/// One row: group, mayWrite, protected, command and the expected decision.
 type Row = (
     &'static str,
     &'static [&'static str],
@@ -57,7 +57,7 @@ fn backup_writes_get_the_right_decision() {
     let both: &[&str] = &["src/b.rs~", "src/b.rs.orig"];
     let src_tests: &[&str] = &["src/**", "tests/**"];
     let src: &[&str] = &["src/**"];
-    // (group, mayWrite, frozen, command, expected)
+    // (group, mayWrite, protected, command, expected)
     let mut rows: Vec<Row> = Vec::new();
     for program in ["cp", "mv", "install"] {
         for suffix in [
@@ -67,11 +67,11 @@ fn backup_writes_get_the_right_decision() {
             "--suffix _test.rs",
         ] {
             rows.push((
-                "an explicit suffix cannot write a frozen backup",
+                "an explicit suffix cannot write a protected backup",
                 src_tests,
                 fee,
                 format!("{program} {suffix} src/a.rs tests/unit/fee"),
-                FROZEN,
+                PROTECTED,
             ));
         }
         for args in [
@@ -86,7 +86,7 @@ fn backup_writes_get_the_right_decision() {
                 src_tests,
                 fee,
                 format!("{program} {args}"),
-                FROZEN,
+                PROTECTED,
             ));
         }
         for flag in ["-b", "--backup", "--backup=simple", "--backup=never"] {
@@ -95,7 +95,7 @@ fn backup_writes_get_the_right_decision() {
                 src_tests,
                 tilde,
                 format!("{program} {flag} src/a.rs src/b.rs"),
-                FROZEN,
+                PROTECTED,
             ));
         }
         for control in ["numbered", "t", "existing", "nil"] {
@@ -180,10 +180,10 @@ fn backup_writes_get_the_right_decision() {
     let scratch = repo();
     let base = context(&scratch);
     let mut failures = Vec::new();
-    for (group, may_write, frozen, command, want) in rows {
+    for (group, may_write, protected, command, want) in rows {
         let mut ctx = base.clone();
         ctx.may_write = may_write.iter().map(|p| p.to_string()).collect();
-        ctx.frozen = frozen.iter().map(|p| p.to_string()).collect();
+        ctx.protected = protected.iter().map(|p| p.to_string()).collect();
         let got = decide(&ctx, "bash", &json!({ "command": command }));
         expect(&mut failures, format!("{group}: {command}"), got, want);
     }

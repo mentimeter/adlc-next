@@ -301,16 +301,6 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   own clone right after the run starts, with a key in `humanGates.grantKeys`. The gate then certifies the run's
   statements from then on for seven days. See
   [delegated run signers](../../docs/contract.md#delegated-run-signers).
-- Re-freeze at build: when a frozen test is wrong, the agent asks you to let it change the test, then to accept the
-  change. Claude Code has no confirmation page, so this works only when the run's trusted base sets
-  `"humanGates": {"promptRefreeze": "allowed"}`. `promptApproval` does not cover it. Then:
-  - The prompt asks `Allow changes to these frozen tests?`, then `Freeze the changed tests again?`. Beside it, the
-    core's text shows the files, the reason and, at the second stage, the diff.
-  - `Refuse` comes first and changes nothing. `Re-freeze` confirms the stage as you. `Stop the run` stops the run.
-  - The core freezes the changed tests again only if they still fail on the code frozen at `test-first`.
-  - At build the agent runs code, so a script it writes could forge your answer. Allow this only where that risk is
-    acceptable.
-  - See [re-freeze through the prompt](../../docs/contract.md#re-freeze-through-the-prompt).
 
 See [owner questions under Claude Code](../../docs/contract.md#owner-questions-under-claude-code) for the exact rules.
 

@@ -5,7 +5,7 @@
 //! results there, and the core reads them with this module. The core reads JUnit
 //! XML, TAP and libtest JSON. It refuses any other format. A repository turns
 //! a format on for a shipped pack with `test.results` in `.adlc/config.json`.
-use crate::{PackError, freeze::FrozenFile, manifest::Pack};
+use crate::{PackError, manifest::Pack, test_record::FrozenFile};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -120,12 +120,12 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
         return Ok(());
     };
     let next = format!(
-        "Make the test command run every frozen test, with no filter or skip, and write {format} results to the file that {RESULTS_ENV} names. Then call done."
+        "Make the test command run every test of test-first, with no filter or skip, and write {format} results to the file that {RESULTS_ENV} names. Then call done."
     );
     let refuse = |problems: Vec<String>| {
         PackError::new(
             format!(
-                "The test results do not prove that every frozen test ran and passed:\n- {}",
+                "The test results do not prove that every test of test-first ran and passed:\n- {}",
                 problems.join("\n- ")
             ),
             next.clone(),
@@ -137,7 +137,7 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
         .filter(|(_, own)| !readable(own) || own != format)
         .map(|(path, own)| {
             if readable(own) {
-                format!("`{path}`: its pack names `{own}` results, but another frozen test names `{format}`. Each results file holds one format.")
+                format!("`{path}`: its pack names `{own}` results, but another test of test-first names `{format}`. Each results file holds one format.")
             } else {
                 format!("`{path}`: its pack names `{own}` results, which the core cannot read.")
             }
@@ -352,7 +352,7 @@ pub fn prove_runner(
             && let Err(why) = skips_each_test
         {
             problems.push(format!(
-                "`{path}`: no test of this file passed, and the frozen file does not skip each of its tests: {why}. A skip or focus marker allows tests that did not run only beside a test that passed."
+                "`{path}`: no test of this file passed, and the file at test-first does not skip each of its tests: {why}. A skip or focus marker allows tests that did not run only beside a test that passed."
             ));
         }
         for file in own {
@@ -383,11 +383,11 @@ pub fn prove_runner(
     args.dedup();
     Err(PackError::new(
         format!(
-            "The runner results do not prove that every frozen test ran and passed:\n- {}",
+            "The runner results do not prove that every test of test-first ran and passed:\n- {}",
             problems.join("\n- ")
         ),
         format!(
-            "Make the test command run every frozen test again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker, such as `.skip` or `.todo`. Such a file still needs a test that passed, unless the frozen file skips each of its tests. When the runner of the test command never runs a frozen file, tell the owner: the builder cannot change a frozen test or the test command.",
+            "Make the test command run every test of test-first again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker, such as `.skip` or `.todo`. Such a file still needs a test that passed, unless the frozen file skips each of its tests. When the runner of the test command never runs a frozen file, tell the owner: the builder cannot change a frozen test or the test command.",
             args.join("` or `")
         ),
     )

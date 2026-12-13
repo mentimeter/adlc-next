@@ -63,6 +63,7 @@ fn scenario(replace: bool) -> Scenario {
         json!({"test":{"command":"git --version"},"staticChecks":overrides}).to_string(),
     )
     .unwrap();
+    crate::support::commit_config(&scenario.top);
     scenario
 }
 
@@ -317,6 +318,7 @@ fn set_lint_ignore(s: &Scenario, ignore: Value) {
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     config["lint"] = json!({ "ignore": ignore });
     std::fs::write(path, config.to_string()).unwrap();
+    crate::support::commit_config(&s.top);
 }
 
 fn synthetic_value() -> String {
@@ -399,6 +401,7 @@ fn a_rule_turned_off_only_in_the_working_tree_still_runs() {
     config["packs"]["off"] = json!([{"rule": "typescript-lint/code-from-string",
         "reason": "This fixture evaluates trusted generated expressions only"}]);
     std::fs::write(&path, config.to_string()).unwrap();
+    crate::support::commit_config(&s.top);
     write(&s, "src/sample.ts", "eval(source);\n");
     refusal(check(&s), "code-from-string");
 }

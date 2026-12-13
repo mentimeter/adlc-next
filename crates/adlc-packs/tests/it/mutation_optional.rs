@@ -113,13 +113,14 @@ fn built_change(mixed: bool) -> (adlc_conformance::fixture::Scratch, PathBuf) {
         json!({"test":{"command":support::file_check(".git/green")}}).to_string(),
     )
     .unwrap();
+    support::commit_config(&top);
     std::fs::write(dir.join("spec.md"), "# Change\n\n## Intent\nReport unsupported mutation coverage.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git --version`\n").unwrap();
     std::fs::write(
         top.join("tests/new.test.ts"),
         "// Synthetic failing-test marker.\n",
     )
     .unwrap();
-    adlc_packs::freeze::accept_planner_ticket(&top, RUN, &state).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&top, RUN, &state).unwrap();
     assert_eq!(steps::test_first(&ctx(&top, &state)), Verdict::Pass);
     std::fs::write(top.join(".git/green"), "pass").unwrap();
     std::fs::write(top.join("src/value.ts"), "export const value = 1;\n").unwrap();

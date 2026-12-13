@@ -565,20 +565,4 @@ fn typescript_survivor_tests_added_to_the_run_owned_test_pass_mutation() {
             .all(|m| m["outcome"] != "survived"),
         "{result}"
     );
-    // The core re-froze the grown test.
-    let frozen: Value =
-        serde_json::from_slice(&std::fs::read(state.join("frozen.json")).unwrap()).unwrap();
-    let entry = frozen["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|file| file["path"] == "test/new.test.ts")
-        .unwrap();
-    assert_eq!(
-        entry["sha256"],
-        adlc_evidence::sha256(grown.as_bytes())
-            .strip_prefix("sha256:")
-            .unwrap(),
-        "{frozen}"
-    );
 }

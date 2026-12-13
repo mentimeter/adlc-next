@@ -9,7 +9,7 @@ fn context() -> StepContext {
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["".into(), ".git".into(), ".git/adlc-next/**".into()],
+        protected: vec!["".into(), ".git".into(), ".git/adlc-next/**".into()],
         harness_owned: vec![],
         scratchpad: None,
     }
@@ -155,7 +155,7 @@ fn runner_words_may_name_places_outside_the_worktree() {
     ] {
         for narrow in [false, true] {
             let mut ctx = context();
-            ctx.frozen.clear();
+            ctx.protected.clear();
             if narrow {
                 ctx.may_write = vec!["src/**".into()];
             }
@@ -259,18 +259,18 @@ fn runner_option_values_check_glued_and_escaped_paths() {
 }
 
 #[test]
-fn lockfile_installs_run_with_frozen_files_and_in_narrow_steps() {
-    let frozen = StepContext {
-        frozen: vec!["tests/fee_test.rs".into()],
+fn lockfile_installs_run_with_protected_files_and_in_narrow_steps() {
+    let protected = StepContext {
+        protected: vec!["tests/fee_test.rs".into()],
         ..context()
     };
     let narrow = StepContext {
         step: "test-first".into(),
         may_write: vec!["tests/**".into()],
-        frozen: vec![],
+        protected: vec![],
         ..context()
     };
-    for ctx in [&frozen, &narrow] {
+    for ctx in [&protected, &narrow] {
         assert_eq!(
             decide(ctx, "bash", &json!({"command": "npm ci"})),
             Decision::Allow,
@@ -283,7 +283,7 @@ fn lockfile_installs_run_with_frozen_files_and_in_narrow_steps() {
 #[test]
 fn lockfile_installs_keep_the_runner_path_checks() {
     let ctx = StepContext {
-        frozen: vec!["tests/fee_test.rs".into()],
+        protected: vec!["tests/fee_test.rs".into()],
         ..context()
     };
     for args in [

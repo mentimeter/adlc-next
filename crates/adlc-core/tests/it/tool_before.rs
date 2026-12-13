@@ -303,7 +303,7 @@ fn signing_commands_are_denied_even_with_broad_writes() {
         root: "/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -350,7 +350,7 @@ fn team_review_skip_is_terminal_only_and_pull_request_changes_pass() {
         root: "/repo".into(),
         step: "plan-approval".into(),
         may_write: vec![".adlc/changes/**".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     };
