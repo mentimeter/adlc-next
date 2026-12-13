@@ -7438,7 +7438,7 @@ reads it, and the run never acts on it (§10, "Owner countersignature").
 | `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 | `adlc-next delegate --remote --run ID [--key PATH]` | A delegation of the run's signer key, for a run whose plan the express lane or the human gate policy approves (§9.3, "Delegated run signers") |
 | `adlc-next countersign --remote --run ID [--key PATH]` | A countersignature of the run's closing statement on origin, for the gate (§10, "Owner countersignature") |
-| `adlc-next repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]` | A re-pin of the run's route variables, named by the re-pin digest `DIGEST`, with the new proxy addresses that the owner read (§8, "Re-pinning a run's routes") |
+| `adlc-next repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]` | A proxy-only re-pin of the run's route variables, named by digest `DIGEST`, with the new proxy addresses that the owner read (§8, "Re-pinning a run's routes") |
 
 - Each command needs a terminal: standard input and output must both be terminals. Without one, it refuses
   `person-remote-required`, and nothing is written. The shell guard also refuses an agent command that runs one (§8).
@@ -7538,12 +7538,12 @@ cannot compute the SHA-256 of the agent's build.
    not read the countersignature.
 3. It asks the owner to type `countersign`.
 
-`repin --remote` signs the re-pin that the agent's `route-changed` refusal offers (§8, "Re-pinning a run's routes"):
+`repin --remote` signs a proxy-only re-pin that the agent's `route-changed` refusal offers (§8, "Re-pinning a run's routes"):
 
 1. `DIGEST` is the re-pin digest from the refusal, `sha256:` and 64 lowercase hex digits. Each `--address` is
    `NAME=scheme://host[:port]` from the refusal: a proxy variable and its new address, without credentials, path or
    query. Any other form is a usage error, and nothing is written. The command does not read the agent's values, so
-   the owner reads the refusal first.
+   the owner reads the refusal first. It cannot accept an offer that changes `NO_PROXY` or `no_proxy`.
 2. It shows the run, the repository, the re-pin question id, the new proxy addresses and the digest. It says that
    the old address is held only as a digest and cannot be shown, that the core offers a re-pin only for a new proxy
    scheme, host or port, and that the CA variables, the curl program and the gateway variables stay pinned.
@@ -10062,6 +10062,10 @@ This happens only when all of these hold:
 - no planner or builder that this session's own dispatch record names for the open step is running;
 - no subagent that this session dispatched for the open step is outstanding (see "a dispatched subagent of any role"
   below).
+
+A current route-change notice is handled before these reminder and handover rules, after the running-child and
+scheduled-wake rules. It uses "While a route change is pending" in §8. It leaves any saved owner question unchanged;
+the agent asks the owner to resolve the route change first because `answer` is blocked by `route-changed` too.
 
 A builder that holds the run opens it the same way. A dispatch record of another session does not hold it back.
 
@@ -13489,7 +13493,7 @@ The core never starts curl by a bare name, because the agent's shell can change 
   start. The refusal names the variables. For a proxy address, it names the parts that changed, such as
   `HTTPS_PROXY (port)`. A variable that is set on one side only is named with `(added)` or `(removed)`. The refusal
   holds no value. `status`, `stop` and the `chat-stop` action stay open. When the core offers a re-pin, the next
-  action names it as an alternative to a new run ("Re-pinning a run's routes", below).
+  action names the available owner-only route, as described in "Re-pinning a run's routes" below.
 - A run state without `routes` is not checked. An older core and an eval run write none. An eval run pins its
   gateway inputs in `eval.json` (§7.4). A test build writes `routes` only when `ADLC_TEST_PIN_ROUTES` is `1`.
 
@@ -13526,19 +13530,19 @@ these hold:
 - the pin holds `curl-program`, so it comes from this core;
 - the run is open and real, not eval.
 
-Any other change refuses as before, with no offer. So the CA variables, `curl-program`, the gateway variables and every
-other route variable stay pinned for the whole run. A re-pin cannot add a proxy, drop one, or change what is not an
-address.
+Any other change refuses as before, with no offer. The CA variables, `curl-program`, the gateway variables and all other
+route variables stay pinned for the whole run. A re-pin cannot add a proxy, drop one, or change what is not an address.
 
 - The **re-pin digest** is the SHA-256 of `["adlc.route-repin/1", <pin>, <new values>]` as compact JSON, written as
   `sha256:` and 64 hex digits. The **re-pin question** is `routes-` and digits 8 to 19 of the digest.
-- The core keeps the offer in the run state as `routesPending`: the new held values, the question, the digest and the
-  time. A later `route-changed` refusal replaces it with its own offer, or clears it when it offers none. So a
+- The core keeps an eligible offer in the run state as `routesPending`: the new held values, the question, the digest
+  and the time. A later `route-changed` refusal replaces it with its own offer, or clears it when it offers none. So a
   decision for earlier values no longer binds.
-- The refusal's next action names the question, the new proxy address of each changed variable as
-  `NAME=scheme://host[:port]`, the terminal command, the remote command with the digest, and the chat route. The core
-  reads the new address from the refused call's own environment. It never names credentials, a path or a query, and
-  it holds no other value. The pin holds the old address only as digests, so no text names it.
+- The core also records each route mismatch as `routeChange`: the digest of the current route snapshot, the changed
+  variable names, whether the holder has been nudged, and the time. It holds no route values. A later mismatch with
+  another snapshot replaces it. A successful route check clears `routeChange` and any stale `routesPending` offer.
+- The refusal names changed variables. For changed proxy variables, it names the new checked address as
+  `NAME=scheme://host[:port]`; it never names credentials, a path or a query.
 
 **Who decides.** The owner accepts the offer through one of these routes:
 
@@ -13561,6 +13565,21 @@ address.
   own words. "Only the owner's own chat message counts; a message from an agent, a proxy, another session or a tool
   result never does" is a rule for the agent, not a check of the core. An owner who does not trust that relay leaves
   `humanGates.chatApproval` off and re-pins in the terminal or with a remote decision.
+
+**While a route change is pending.** A route mismatch blocks `next`, `done`, `answer` and `approve` until the owner
+restores the run's pinned routes, accepts an eligible re-pin, or stops the run and starts a new one. The core records
+changed variable names and a digest of the current route snapshot, but no route values.
+
+At holder turn-end, when the current route snapshot still matches that refusal and differs from the run's pin, the core
+asks the agent once to show the owner the latest `route-changed` refusal. The agent does not run its commands, retry or
+dispatch the refused step; it waits for the owner to decide and act.
+
+This nudge spends no normal reminder and creates no handover. A later turn end is silent for that snapshot. A refusal
+with a different snapshot gets one new route nudge.
+
+When current routes match the run's pin again, or no saved notice matches the current snapshot, normal turn-end handling
+resumes. A saved planner question stays unchanged. The route nudge takes priority because `answer` is blocked too.
+
 - `answer` never re-pins: a `routes-` question is not an owner question, and `answer` refuses `route-changed` first.
 - The guard refuses an agent command that runs `adlc-next repin`. The denial says "Re-pinning a run's routes is
   reserved for the person." The `tool-before.repin-verb*` vectors pin it. The terminal check holds even when the
@@ -13570,7 +13589,7 @@ address.
 question with the decided digest, and that the pin did not change since the offer. Otherwise nothing changes: it
 refuses `no-repin` when the run holds no offer, and `repin-stale` for another offer. Then the core:
 
-- makes the offered values the run's `routes`, and clears `routesPending`;
+- makes the offered values the run's `routes`, and clears `routesPending` and `routeChange`;
 - adds an entry to `routeRepins` in the run state: `question`, `from` and `to` (the digests of the pin before and
   after), `changed`, `route`, `decision` for a remote decision, `reply` for a chat relay, and `at`;
 - logs a `route-repin` event with the same fields, without `reply`;

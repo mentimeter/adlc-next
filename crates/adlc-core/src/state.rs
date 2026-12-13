@@ -141,6 +141,22 @@ pub struct PendingRepin {
     pub at: u64,
 }
 
+/// The latest route-change refusal that needs an owner decision. It holds a digest and variable
+/// names, never a route value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteChange {
+    /// Digest of the current route snapshot that was refused.
+    pub snapshot_digest: String,
+    /// Changed variable names, without values.
+    pub changed: Vec<String>,
+    /// Whether the holder already received the turn-end nudge for this snapshot.
+    #[serde(default)]
+    pub notified: bool,
+    /// Time of the refusal, in Unix milliseconds.
+    pub at: u64,
+}
+
 /// One owner re-pin of the run's routes. It holds digests and part names, never a value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RouteRepin {
@@ -322,6 +338,13 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub routes_pending: Option<PendingRepin>,
+    /// The latest route-change refusal, until routes match the run's pin or change again.
+    #[serde(
+        default,
+        rename = "routeChange",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub route_change: Option<RouteChange>,
     /// The owner's re-pins of the run's routes, in order.
     #[serde(default, rename = "routeRepins", skip_serializing_if = "Vec::is_empty")]
     pub route_repins: Vec<RouteRepin>,
@@ -1400,6 +1423,7 @@ mod tests {
             started_at: None,
             routes: None,
             routes_pending: None,
+            route_change: None,
             route_repins: Vec::new(),
             root_session: None,
             builder: None,

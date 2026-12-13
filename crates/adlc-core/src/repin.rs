@@ -41,10 +41,9 @@ impl Route<'_> {
     }
 }
 
-/// Keeps the re-pin offer of a refused call: the values `now` when [`routes::repin`] offers
-/// one, else nothing. Another call with other values replaces it, so a decision for earlier
-/// values no longer binds. A failure to save leaves the refusal as it is.
-pub(crate) fn offer(repo: &Repo, run: &str, now: &Snapshot) {
+/// Records a refused route snapshot and, when safe, an owner re-pin offer. Another snapshot
+/// replaces both records, so an earlier decision no longer binds. Values stay hashed.
+pub(crate) fn record_route_change(repo: &Repo, run: &str, now: &Snapshot) {
     let dir = state::run_dir(&repo.common_dir, run);
     let Ok(_lock) = state::lock(&dir) else {
         return;
@@ -58,17 +57,61 @@ pub(crate) fn offer(repo: &Repo, run: &str, now: &Snapshot) {
     let Some(pinned) = st.routes.as_ref() else {
         return;
     };
+    let changed = routes::differences(pinned, now);
+    if changed.is_empty() {
+        if st.routes_pending.is_some() || st.route_change.is_some() {
+            st.routes_pending = None;
+            st.route_change = None;
+            let _ = state::save_atomic(&dir, &st);
+        }
+        return;
+    }
+    let digest = routes::snapshot_digest(now);
     let pending = routes::repin(pinned, now).map(|offer| PendingRepin {
         routes: now.clone(),
         question: offer.question,
         digest: offer.digest,
         at: crate::engine::now_millis(),
     });
-    let same = st.routes_pending.as_ref().map(|p| &p.digest) == pending.as_ref().map(|p| &p.digest);
-    if same {
+    let same_offer =
+        st.routes_pending.as_ref().map(|p| &p.digest) == pending.as_ref().map(|p| &p.digest);
+    let same_change = st
+        .route_change
+        .as_ref()
+        .is_some_and(|change| change.snapshot_digest == digest);
+    if same_offer && same_change {
         return;
     }
     st.routes_pending = pending;
+    if !same_change {
+        st.route_change = Some(state::RouteChange {
+            snapshot_digest: digest,
+            changed,
+            notified: false,
+            at: crate::engine::now_millis(),
+        });
+    }
+    let _ = state::save_atomic(&dir, &st);
+}
+
+/// Clears offers for routes that again match the run's pin. A stale owner decision must not
+/// re-pin values that the run no longer uses.
+pub(crate) fn clear_restored(repo: &Repo, run: &str, current: &Snapshot) {
+    let dir = state::run_dir(&repo.common_dir, run);
+    let Ok(_lock) = state::lock(&dir) else {
+        return;
+    };
+    let Ok(mut st) = state::load(&repo.common_dir, run) else {
+        return;
+    };
+    if st.status != RunStatus::Open || st.routes.as_ref() != Some(current) {
+        return;
+    }
+    if st.routes_pending.is_none() && st.route_change.is_none() {
+        return;
+    }
+    st.routes_pending = None;
+    st.route_change = None;
     let _ = state::save_atomic(&dir, &st);
 }
 
@@ -167,6 +210,7 @@ pub(crate) fn apply(
     };
     st.routes = Some(routes);
     st.routes_pending = None;
+    st.route_change = None;
     st.route_repins.push(entry.clone());
     state::save_atomic(&dir, &st).map_err(|error| {
         Refusal::new(

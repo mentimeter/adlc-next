@@ -44,6 +44,39 @@ fn undo_state(repo: &Path, run: &Value) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
+fn synthetic_no_proxy(value: &str) -> Value {
+    let mut snapshot = adlc_core::routes::snapshot(|name| {
+        (name == "NO_PROXY").then(|| std::ffi::OsString::from(value))
+    });
+    snapshot.remove("NO_PROXY").unwrap()
+}
+
+fn install_route_change(repo: &Path, run: &str, stale: bool, restored: bool) {
+    let path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let current = adlc_core::routes::for_run();
+    let mut pinned = current.clone();
+    if !restored {
+        pinned.insert(
+            "NO_PROXY".into(),
+            synthetic_no_proxy("adlc-test-pinned-bypass"),
+        );
+    }
+    let mut snapshot_digest = adlc_core::routes::snapshot_digest(&current);
+    if stale {
+        snapshot_digest.push_str("stale");
+    }
+    let change = adlc_core::state::RouteChange {
+        snapshot_digest,
+        changed: adlc_core::routes::differences(&pinned, &current),
+        notified: false,
+        at: 1,
+    };
+    state["routes"] = serde_json::to_value(pinned).unwrap();
+    state["routeChange"] = serde_json::to_value(change).unwrap();
+    std::fs::write(path, state.to_string()).unwrap();
+}
+
 #[test]
 fn undo_proven_boundary_stops_and_keeps_stop_semantics() {
     for boundary in ["start", "before"] {
@@ -1767,6 +1800,168 @@ fn nudge_handover_opens_once_after_three_reminders() {
     assert_eq!(state.questions[0].options, ["retry", "stop"]);
     assert!(state.flail.is_empty());
     assert!(turn(&e, "s-1")["nudge"].is_null());
+}
+
+#[test]
+fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
+    let (repo, e) = engine();
+    let run = started(&e);
+    let run_id = run["run"].as_str().unwrap();
+    let path = repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let current = adlc_core::routes::for_run();
+    let mut pinned = current.clone();
+    pinned.insert(
+        "NO_PROXY".into(),
+        synthetic_no_proxy("adlc-test-pinned-bypass"),
+    );
+    state["routes"] = serde_json::to_value(pinned).unwrap();
+    state["routesPending"] = Value::Null;
+    state["routeChange"] = Value::Null;
+    std::fs::write(&path, state.to_string()).unwrap();
+    let refusal = ask(&e, "s-1", "next", json!({}));
+    assert_eq!(refusal["refusal"]["code"], "route-changed", "{refusal}");
+    assert!(!refusal.to_string().contains("adlc-test-pinned-bypass"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(state["routesPending"].is_null(), "{state}");
+    assert!(
+        state["routeChange"]["changed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "NO_PROXY")
+    );
+    assert!(!state.to_string().contains("adlc-test-pinned-bypass"));
+    state["nudges"]["plan"] = json!(adlc_core::engine::adapter::NUDGE_LIMIT);
+    std::fs::write(&path, state.to_string()).unwrap();
+
+    let first = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"turnId":"route-repin-first"}),
+    );
+    let nudge = first["nudge"].as_str().unwrap_or_else(|| panic!("{first}"));
+    assert!(nudge.contains("NO_PROXY"), "{first}");
+    assert!(nudge.contains("latest `route-changed` refusal"), "{first}");
+    assert!(nudge.contains("Do not run commands from it"), "{first}");
+    assert!(
+        nudge.contains("Wait for the owner to decide and act"),
+        "{first}"
+    );
+    assert!(first.get("dispatch").is_none(), "{first}");
+
+    let duplicate = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"turnId":"route-repin-first"}),
+    );
+    assert_eq!(duplicate["duplicate"], true, "{duplicate}");
+    assert!(duplicate["nudge"].is_null(), "{duplicate}");
+    let later = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"turnId":"route-repin-later"}),
+    );
+    assert!(later["nudge"].is_null(), "{later}");
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        state["nudges"]["plan"],
+        adlc_core::engine::adapter::NUDGE_LIMIT
+    );
+    assert_eq!(state["questions"], json!([]));
+    assert_eq!(state["waiting_for"], "agent");
+    assert_eq!(state["routeChange"]["notified"], true);
+    let logged_nudges =
+        std::fs::read_to_string(repo.join(format!(".git/adlc-next/runs/{run_id}/log.jsonl")))
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                let entry: Value = serde_json::from_str(line).unwrap();
+                entry["request"]["op"] == "turn-ended"
+                    && entry["reply"]["nudge"]
+                        .as_str()
+                        .is_some_and(|text| text.contains("NO_PROXY"))
+            })
+            .count();
+    assert_eq!(logged_nudges, 1);
+
+    let (repo, e) = engine();
+    let run = started(&e);
+    let run_id = run["run"].as_str().unwrap();
+    install_route_change(&repo.path, run_id, true, false);
+    let invalid = turn(&e, "s-1");
+    assert!(
+        invalid["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("The open step is `plan`")),
+        "{invalid}"
+    );
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["nudges"]["plan"], 1);
+
+    let (repo, e) = engine();
+    let run = started(&e);
+    let run_id = run["run"].as_str().unwrap();
+    install_route_change(&repo.path, run_id, false, true);
+    let restored = turn(&e, "s-1");
+    assert!(
+        restored["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("The open step is `plan`")),
+        "{restored}"
+    );
+    assert!(
+        !restored["nudge"]
+            .as_str()
+            .unwrap()
+            .contains("route-changed"),
+        "{restored}"
+    );
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["nudges"]["plan"], 1);
+    assert!(
+        !state["routeChange"]["notified"].as_bool().unwrap(),
+        "{state}"
+    );
+    let resumed = ask(&e, "s-1", "next", json!({}));
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert!(state.get("routeChange").is_none(), "{state}");
+
+    let (repo, e) = engine();
+    let run = started(&e);
+    let run_id = run["run"].as_str().unwrap();
+    install_route_change(&repo.path, run_id, false, false);
+    let path = repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"));
+    let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["waiting_for"] = json!("owner");
+    state["questions"] = json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"]}]);
+    std::fs::write(&path, state.to_string()).unwrap();
+    let owner_question = turn(&e, "s-1");
+    assert!(
+        owner_question["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("latest `route-changed` refusal")),
+        "{owner_question}"
+    );
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["waiting_for"], "owner");
+    assert_eq!(state["questions"][0]["id"], "D1");
+    assert_eq!(turn(&e, "s-1")["nudge"], Value::Null);
+    let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(state["questions"][0]["id"], "D1");
 }
 
 #[test]
