@@ -935,15 +935,21 @@ fn decide_line_by_rules(
                 );
             }
         };
+        let code_mode = ctx.harness == "opencode" && tool.eq_ignore_ascii_case("execute");
         for command in commands {
-            if let Some(denial) = shell::signing_denial(&command) {
+            let denial = if code_mode {
+                shell::code_mode_signing_denial(&command)
+            } else {
+                shell::signing_denial(&command)
+            };
+            if let Some(denial) = denial {
                 return signing_denial(denial, &ctx.harness);
             }
         }
         if planning_session == Some(crate::session_tools::SessionCall::Other) {
             return deny(
                 format!(
-                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages, projects.list and file.open. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
+                    "Step `{}` allows only read-only session actions: session.list, session.status, session.messages, projects.list and file.open, and work.name with only a title. Starting, messaging or changing sessions is not allowed in this step, because a new session is outside this run's guard.",
                     ctx.step
                 ),
                 format!(
@@ -1080,14 +1086,15 @@ fn decide_line_by_rules(
         pull_request,
         Some(std::path::Path::new(&ctx.root)),
     );
-    // A literal read-only session call or catalog lookup is proven to run nothing else
-    // ("Session discovery in planning steps"). Its code keeps the path reading only.
+    // A literal read-only session call, catalog lookup or task name is proven to run nothing
+    // else ("Session discovery in planning steps"). Its code keeps the path reading only.
     let proven_session_call = ctx.harness == "opencode"
         && matches!(
             crate::session_tools::session_call(tool, args),
             Some(
                 crate::session_tools::SessionCall::ReadOnly
                     | crate::session_tools::SessionCall::Discovery
+                    | crate::session_tools::SessionCall::TaskName
             )
         );
     if matches!(access, Access::Unknown { .. }) && proven_session_call {

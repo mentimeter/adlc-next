@@ -218,6 +218,46 @@ pub fn reserved_signing(command: &str) -> bool {
     signing_denial_as(command, false).is_some()
 }
 
+/// The signing scan for OpenCode Code Mode code, which is JavaScript, not shell. The shell
+/// reading runs over it, but JavaScript reuses shell syntax: `i=>({a})` reads as a process
+/// substitution whose program the reader cannot read. So a hidden-code finding denies only
+/// when the code also holds reserved text (contract section 8, "Code Mode code").
+pub(crate) fn code_mode_signing_denial(code: &str) -> Option<SigningDenial> {
+    match signing_denial(code) {
+        Some(SigningDenial::HiddenCode) if !code_mode_reserved_text(code) => None,
+        other => other,
+    }
+}
+
+/// Words whose presence keeps a hidden-code finding in Code Mode code: the program, the
+/// approval verb and the git keys that the signing scan reads as signals.
+const CODE_MODE_RESERVED_WORDS: &[&str] = &[
+    "adlc-next",
+    "approve",
+    "sshcommand",
+    "defaultkeycommand",
+    "credential",
+    "gpg",
+    "alias.",
+    "include",
+];
+
+/// Whether Code Mode code holds reserved text: a reserved marker of the signing scan or a
+/// word of [`CODE_MODE_RESERVED_WORDS`], in any letter case.
+fn code_mode_reserved_text(code: &str) -> bool {
+    let lower = code.to_ascii_lowercase();
+    signing_markers(code)
+        || dashboard_markers(code)
+        || update_markers(code)
+        || hook_markers(code)
+        || mcp_markers(code)
+        || serve_markers(code)
+        || lower.contains("__complete")
+        || CODE_MODE_RESERVED_WORDS
+            .iter()
+            .any(|word| lower.contains(word))
+}
+
 /// The agent verbs: the `adlc-next` commands that the agent runs for itself (contract 8,
 /// "The Claude Code adapter").
 pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why", "rebase"];

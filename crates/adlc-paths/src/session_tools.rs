@@ -2,7 +2,8 @@
 //!
 //! At `questions` and `plan-approval` the guard denies tools outside the known
 //! map, because Code Mode code can reach the harness server with `fetch`. The
-//! guard allows a literal read-only session call or a literal catalog lookup.
+//! guard allows a literal read-only session call, a literal task name or a literal
+//! catalog lookup.
 //! This module recognizes those shapes and nothing else.
 
 use serde_json::Value;
@@ -24,6 +25,9 @@ pub enum SessionCall {
     ReadOnly,
     /// A lookup of the OpenChamber tool in the Code Mode catalog.
     Discovery,
+    /// `work.name` with only a `title`: it renames the task that OpenChamber shows for this
+    /// worktree. It writes no file, renames no branch and starts no session.
+    TaskName,
     /// Any other action: it may start, message or change other sessions.
     Other,
 }
@@ -68,8 +72,21 @@ fn inner_call(args: &Value) -> Option<SessionCall> {
     }
     Some(if READ_ONLY_ACTIONS.contains(&action) {
         SessionCall::ReadOnly
+    } else if action == TASK_NAME_ACTION && task_name_only(object.get("parameters")) {
+        SessionCall::TaskName
     } else {
         SessionCall::Other
+    })
+}
+
+/// The session action that names the worktree's task.
+pub const TASK_NAME_ACTION: &str = "work.name";
+
+/// Whether `parameters` hold only a `title` string. A `branch` renames a git branch, and a
+/// `sessionId` names another session's worktree, so either keeps the general rule.
+fn task_name_only(parameters: Option<&Value>) -> bool {
+    parameters.and_then(Value::as_object).is_some_and(|object| {
+        object.len() == 1 && object.get("title").is_some_and(Value::is_string)
     })
 }
 
@@ -181,7 +198,13 @@ mod tests {
                 Some(SessionCall::ReadOnly)
             );
         }
-        for action in ["session.create", "session.send", "pr.watch", "made.up"] {
+        for action in [
+            "session.create",
+            "session.send",
+            "pr.watch",
+            "made.up",
+            TASK_NAME_ACTION,
+        ] {
             assert_eq!(
                 session_call("openchamber", &json!({ "action": action })),
                 Some(SessionCall::Other)

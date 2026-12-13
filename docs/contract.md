@@ -12941,8 +12941,8 @@ guard reads its path-like values as write targets and judges them by the normal 
   guard cannot read. The guard never guesses that such a call only reads. Its path-like values pass the normal rules
   first. Then a step with frozen files or a narrow `mayWrite` denies the call. A broad step scans its command (see
   "Broad steps: tools the guard cannot read").
-- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is the one exception.
-  The guard proves that its `code` runs nothing else, in every step.
+- An OpenCode read-only session call, task name or catalog lookup ("Session discovery in planning steps") is the one
+  exception. The guard proves that its `code` runs nothing else, in every step.
 - An unmapped tool writes nothing only when its arguments hold no path-like value and no command. A narrow step still
   denies it when it is on none of the guard's lists (see "Unlisted tools in narrow steps").
 - Arguments nested more than 8 levels deep, or with more than 1,024 strings, deny the call.
@@ -13144,6 +13144,11 @@ verb. Extra or dynamic arguments do not get this exception. The check also reads
   - Quoted or escaped `builtin` and `time` still wrap commands. Quoted shell keywords such as `if` do not.
 - **Code text:**
   - The check reads text run by `eval`, a shell's `-c`, here-strings and inline interpreters.
+  - It reads OpenCode Code Mode code, the `code` of `execute`, with the shell reading. That code is JavaScript, and
+    JavaScript reuses shell syntax: `i=>({a})` reads as a process substitution. So a hidden-code finding in Code Mode
+    code denies only when the code also holds reserved text. Reserved text is a reserved marker of this check, or
+    `adlc-next`, `approve`, `sshcommand`, `defaultkeycommand`, `credential`, `gpg`, `alias.` or `include`, in any
+    letter case. All other findings deny as for a shell command.
   - It parses shells and cmd. For other interpreters, it looks for reserved text markers. This includes changes of
     case and simple string joins.
   - It denies PowerShell encoded code.
@@ -14598,7 +14603,8 @@ command. Planning and review steps are narrow.
   tools and says to call done, or to ask the owner to add the tool to the lists.
 - A broad step without frozen files keeps the rule of "How `tool-before` reads a call": a call with no path and no
   command is allowed.
-- An OpenCode read-only session call or catalog lookup ("Session discovery in planning steps") is not unlisted.
+- An OpenCode read-only session call, task name or catalog lookup ("Session discovery in planning steps") is not
+  unlisted.
 
 A harness-state tool keeps only the harness's own state, such as its task list or plan mode, and writes no file. The
 guard knows these tools from an exact list for each harness, `HARNESS_STATE_TOOLS` in
@@ -14663,6 +14669,12 @@ The Code Mode form is `execute` with only a `code` string. After trimming, the c
 
 The read-only actions are `session.list`, `session.status`, `session.messages`, `projects.list` and `file.open`.
 `file.open` opens a file in the client's editor. It changes no file and answers no prompt.
+
+The **task name** is the action `work.name` with a `parameters` object that holds only a `title` string. It changes the
+name that OpenChamber shows for the worktree's task. It writes no file, renames no branch and starts no session.
+
+- These steps allow it, and every other step proves it as a read, as the read-only actions.
+- A `branch`, a `sessionId` or any other parameter makes it an other action. A `branch` renames a git branch.
 
 To discover the tool's signature, Code Mode also allows one literal `search({"namespace":"openchamber"})` call. It may
 have an optional `return`, `await` and `;`. Its JSON object must have exactly that one field, without repeated keys.
