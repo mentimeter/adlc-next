@@ -1,5 +1,41 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Local Git: after reading origin's latest default branch, merging the branch into it changes nothing",
+      "by": "owner",
+      "id": "D1",
+      "question": "How should the core tell that a branch's pull request is already merged?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Never refuse: when the hand-off cannot happen, start a new worktree from origin's default branch and continue",
+      "by": "owner",
+      "id": "D2",
+      "question": "What should start do on a merged branch when the hand-off cannot happen: worktree.mode off, eval mode, a failed hand-off, or a linked worktree outside OpenChamber?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Hand off with no request",
+      "by": "owner",
+      "id": "D3",
+      "question": "What should start with no request do on a merged branch?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Yes, both questions are skipped on a merged branch",
+      "by": "owner",
+      "id": "D4",
+      "question": "Should /adlc-next <request> also treat a merged branch as new work, without the question 'this branch or new work' and without the worktree.mode ask question?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Fetch origin's default branch without moving any local ref, with the hand-off's 20-second limit",
+      "by": "owner",
+      "id": "D5",
+      "question": "The local ref of origin's default branch can be stale, as in the run that led to this request. How should start read origin's latest tip for this check?",
+      "specSection": "Behavior choices"
+    }
+  ],
   "id": "T-01M9Q847QCX1MXCWXSEBYB9PH0",
   "links": {
     "issue": null,
