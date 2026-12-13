@@ -328,7 +328,9 @@ fn expiry(text: &str, now: u64) -> Result<String, Refusal> {
             "Give --expires as hours or days, such as 8h or 7d, at most 30d.",
         )
     };
-    let (number, unit) = text.split_at(text.len().saturating_sub(1));
+    // The unit is the last character, which may not be one byte long.
+    let cut = text.char_indices().last().map_or(0, |(at, _)| at);
+    let (number, unit) = text.split_at(cut);
     let count: u64 = number.parse().ok().filter(|n| *n > 0).ok_or_else(invalid)?;
     let seconds = match unit {
         "h" => count.checked_mul(3600),

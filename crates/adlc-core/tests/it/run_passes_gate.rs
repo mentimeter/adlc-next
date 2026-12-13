@@ -5774,7 +5774,7 @@ fn chat_reopen_by_the_owners_relayed_words() {
             .count()
     };
     let id = run.id.clone();
-    let question = format!("reopen-{}", &certified[..12]);
+    let question = format!("reopen-{}-1", &certified[..12]);
     const WORDS: &str = "Please address the rename comment.";
     let relay = |run: &Run, session: &str, question: &str, items: Value| {
         run.serve_as(

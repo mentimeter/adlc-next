@@ -57,13 +57,18 @@ pub fn parse(params: &Value) -> Result<Value, Refusal> {
     Ok(json!({"run": run}))
 }
 
-/// The worktree that has the run's branch checked out: the move runs there.
-fn checkout(repo: &Repo, run: &str) -> Result<Repo, Refusal> {
+/// Where the move runs, and the digest of an interrupted move's journal. A move runs in the
+/// worktree that has the run's branch checked out. An interrupted move can leave no checkout on
+/// the branch, and its recovery reads only the journal, so it runs from this checkout.
+fn checkout(repo: &Repo, run: &str) -> Result<(Repo, Option<String>), Refusal> {
     let st = state::load(&repo.common_dir, run)?;
     if st.eval {
         return Err(crate::approve::eval_refusal());
     }
-    crate::remote_run::worktree(repo, &st)?.ok_or_else(|| {
+    if let Some(journal) = crate::base_move::journal_digest(repo, run)? {
+        return Ok((repo.clone(), Some(journal)));
+    }
+    let target = crate::remote_run::worktree(repo, &st)?.ok_or_else(|| {
         Refusal::new(
             "remote-worktree-missing",
             format!(
@@ -72,7 +77,8 @@ fn checkout(repo: &Repo, run: &str) -> Result<Repo, Refusal> {
             ),
             "Check out the run's branch in a worktree, then request the confirmation again.",
         )
-    })
+    })?;
+    Ok((target, None))
 }
 
 /// What the request shows and binds.
@@ -102,8 +108,11 @@ pub(crate) fn request(
         return Err(crate::approve::eval_refusal());
     }
     let run = parsed["run"].as_str().unwrap_or_default().to_owned();
-    let target = checkout(repo, &run)?;
-    let text = crate::base_move::preview(&target.top, &run)?;
+    let (target, journal) = checkout(repo, &run)?;
+    let text = match journal {
+        Some(_) => None,
+        None => crate::base_move::preview(&target.top, &run)?,
+    };
     let cut: String = reason.chars().take(REASON).collect();
     let mut shown_reason = crate::remote_run::one_line(&cut);
     if reason.chars().count() > REASON {
@@ -117,6 +126,7 @@ pub(crate) fn request(
         "request": parsed,
         "worktree": target.top.to_string_lossy(),
         "text": text,
+        "journal": journal,
     });
     Ok(Prepared {
         detail,
@@ -154,13 +164,16 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     }
     let parsed = parse(&params["request"]).map_err(|_| stale())?;
     let run = parsed["run"].as_str().unwrap_or_default();
-    let target = checkout(repo, run).map_err(|_| stale())?;
-    if target.top.to_string_lossy() != params["worktree"].as_str().unwrap_or_default() {
+    let (target, journal) = checkout(repo, run).map_err(|_| stale())?;
+    if target.top.to_string_lossy() != params["worktree"].as_str().unwrap_or_default()
+        || journal.as_deref() != params["journal"].as_str()
+    {
         return Err(stale());
     }
-    // An interrupted move recovers without a question, so the page must have shown that.
+    // An interrupted move recovers without a question, so the page must have shown that journal.
+    // Otherwise the move's own text must still be the one that the page showed.
     let shown = params["text"].as_str();
-    if crate::base_move::preview(&target.top, run)?.as_deref() != shown {
+    if journal.is_none() && crate::base_move::preview(&target.top, run)?.as_deref() != shown {
         return Err(stale());
     }
     let mut confirm = PageConfirm {

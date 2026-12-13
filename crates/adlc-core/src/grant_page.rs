@@ -49,13 +49,19 @@ pub fn parse(params: &Value) -> Result<Value, Refusal> {
     let scope = object
         .get("scope")
         .and_then(Value::as_str)
-        .filter(|scope| !scope.trim().is_empty())
+        .filter(|scope| !scope.trim().is_empty() && scope.len() <= 2000)
         .ok_or_else(|| bad("A grant needs params.scope."))?;
     let expires = object
         .get("expires")
         .and_then(Value::as_str)
-        .filter(|expires| !expires.trim().is_empty())
-        .ok_or_else(|| bad("A grant needs params.expires."))?;
+        .filter(|expires| {
+            expires.len() >= 2
+                && expires.ends_with(['h', 'd'])
+                && expires[..expires.len() - 1]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit())
+        })
+        .ok_or_else(|| bad("A grant needs params.expires as hours or days, such as 8h or 7d."))?;
     let standing = match object.get("standing") {
         None => false,
         Some(Value::Bool(standing)) => *standing,

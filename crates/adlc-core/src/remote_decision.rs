@@ -856,7 +856,7 @@ fn signed_before_rebase(st: &RunState, issued: &str) -> bool {
 
 /// Whether a branch name holds only letters, digits, `.`, `_`, `-` and `/`, and does not start
 /// with `-`. Such a name means the same in every shell, without quotes.
-fn plain_branch(branch: &str) -> bool {
+pub(crate) fn plain_branch(branch: &str) -> bool {
     !branch.is_empty()
         && !branch.starts_with('-')
         && branch
@@ -1064,7 +1064,7 @@ fn hidden(c: char) -> bool {
 ///
 /// Git expands the path (`--type=path`), so `~` resolves as git resolves it, from `$HOME`. A
 /// path that git cannot expand gives no key, so doctor and `--remote` name no key they cannot read.
-fn signing_key(top: &Path, key: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn signing_key(top: &Path, key: Option<&Path>) -> Option<PathBuf> {
     if let Some(key) = key {
         return Some(key.to_path_buf());
     }
@@ -1834,6 +1834,57 @@ pub(crate) fn sign(prepared: Prepared) -> Result<Value, Refusal> {
 }
 
 impl Prepared {
+    /// Whether the key signs without a prompt that a page click cannot answer: an SSH agent holds
+    /// it, or its private file has no passphrase. A key that needs a touch passes: the touch is not
+    /// a prompt. `public` is the key's public half.
+    pub(crate) fn signs_without_prompt(&self, public: &str) -> bool {
+        let quiet = |program: &str, args: &[&std::ffi::OsStr]| {
+            std::process::Command::new(program)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+        };
+        let held = quiet("ssh-add", &["-L".as_ref()]).is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                line.split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    == public
+            })
+        });
+        if held {
+            return true;
+        }
+        let private = if self.key.extension().is_some_and(|ext| ext == "pub") {
+            self.key.with_extension("")
+        } else {
+            self.key.clone()
+        };
+        private.is_file()
+            && quiet(
+                "ssh-keygen",
+                &[
+                    "-y".as_ref(),
+                    "-P".as_ref(),
+                    "".as_ref(),
+                    "-f".as_ref(),
+                    private.as_os_str(),
+                ],
+            )
+            .is_some_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .split_whitespace()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        == public
+            })
+    }
+
     /// The public half of the signing key, when origin's default branch lists it in
     /// `humanGates.grantKeys`. Otherwise the reason that the run would refuse the decision.
     pub(crate) fn listed_key(&self) -> Result<String, String> {

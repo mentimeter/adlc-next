@@ -163,6 +163,13 @@ pub(crate) fn npm_next(target: &Target) -> String {
 }
 
 fn run(target: Target) -> Result<i32, Failure> {
+    // An eval measures the core that it started with, so nothing replaces it during the eval.
+    if crate::eval::process_env().is_some() {
+        return Err(Failure::new(
+            "An eval process cannot update adlc-next. Nothing changed.",
+            "Update the core outside the eval, then start the eval again.",
+        ));
+    }
     if !cfg!(unix) {
         return Err(Failure::new(
             "adlc-next update works on macOS and Linux only.",

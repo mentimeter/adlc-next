@@ -383,10 +383,10 @@ pub fn read(cwd: &Path, run_id: Option<&str>) -> Result<Value, Refusal> {
     reply["next"] = json!(NEXT);
     // The question that a relayed reopen names, for a run that its certificate closes.
     if run.status == state::RunStatus::Finished
-        && let Ok((commit, _)) = crate::reopen::certified(&repo.top, &run.run)
-        && let Some(question) = adlc_signals::remote::reopen_question(&commit)
+        && let Ok((commit, rounds)) = crate::reopen::certified(&repo.top, &run.run)
+        && let Some(question) = crate::reopen::relay_question(&commit, rounds + 1)
     {
-        reply["reopen"] = json!({"question": question, "commit": commit});
+        reply["reopen"] = json!({"question": question, "commit": commit, "round": rounds + 1});
     }
     Ok(reply)
 }

@@ -1019,6 +1019,25 @@ esac
             assert!(log.contains(&logged), "{args:?}: {log}");
             assert!(log.contains("new doctor ran"), "{args:?}: {log}");
         }
+        // An eval process never replaces the core that it measures.
+        let bed = Bed::new("agent-eval");
+        let assets = bed.archive_release(NEW_VERSION);
+        bed.releases(&[(NEW_VERSION, &assets)]);
+        let eval = ["ADLC", "NEXT", "EVAL"].join("_");
+        let output = bed
+            .command(&["update", "v9.9.9"])
+            .env(eval, bed.root.join("eval.json"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(
+            stderr(&output).contains("An eval process cannot update"),
+            "{}",
+            stderr(&output)
+        );
+        assert!(bed.unchanged());
+        assert!(bed.log().is_empty(), "{}", bed.log());
     }
 
     #[test]

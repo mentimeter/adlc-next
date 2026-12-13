@@ -32,8 +32,14 @@ pub const ROUND_SCHEMA: &str = "adlc.feedback-round/1";
 pub const ROUND_FILE: &str = "feedback-round.json";
 /// The most items that one round takes.
 pub const PICK_LIMIT: usize = 20;
-/// The prefix of a run's reopen question: `reopen-` and 12 hex digits of the certified commit.
+/// The prefix of a run's relayed reopen question.
 pub const QUESTION_PREFIX: &str = "reopen-";
+
+/// The question that a relayed reopen names: `reopen-`, the first 12 hex digits of the certified
+/// commit, `-` and the round that it opens.
+pub(crate) fn relay_question(commit: &str, round: u64) -> Option<String> {
+    adlc_signals::remote::reopen_question(commit).map(|question| format!("{question}-{round}"))
+}
 /// The fields of a listed item that the round record keeps.
 const KEPT: &[&str] = &[
     "id",
@@ -103,8 +109,7 @@ pub(crate) enum Source<'a> {
     /// `approve` action and the reopen question of the certified commit (contract §6,
     /// "`pull-request`: a feedback round").
     Chat {
-        /// The reopen question that the relay names: `reopen-` and 12 hex digits of the
-        /// certified commit.
+        /// The reopen question that the relay names ([`relay_question`]).
         question: &'a str,
         /// The chat that relayed the words.
         session: &'a str,
@@ -846,9 +851,9 @@ pub(crate) fn check(
             }
         }
         Source::Chat { question, .. } => {
-            // The relayed words bind to the round of this certificate only.
-            let current =
-                adlc_signals::remote::reopen_question(&certified_commit).unwrap_or_default();
+            // The relayed words bind to the next round of this certificate only, also when a
+            // later round certifies the same commit again.
+            let current = relay_question(&certified_commit, rounds + 1).unwrap_or_default();
             if *question != current {
                 return Err(Refusal::new(
                     "stale-reopen",

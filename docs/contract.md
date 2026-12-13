@@ -4658,8 +4658,8 @@ line and no statement, and posts nothing.
 
 The reply holds `run`, `pullRequest`, `counts`, `items`, `omitted`, `incomplete` and `next`.
 `pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. For a finished run whose
-chain ends with a certificate, the reply also holds `reopen`: `question`, the run's reopen question (`reopen-` and the
-first 12 hex digits of the certified commit), and `commit`, the certified commit.
+chain ends with a certificate, the reply also holds `reopen`: `question`, the run's reopen question (§7.2, "Feedback
+rounds from the owner's words"), `commit`, the certified commit, and `round`, the round that a reopen opens.
 
 | Kind | Source | Listed when |
 |---|---|---|
@@ -5400,6 +5400,7 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 
 - Without a terminal, such as in the agent's shell, update asks nothing: the target that the command names is the
   decision. Stdin and stdout are both terminals only for a person at a terminal.
+- An eval process (§7.5) refuses every form and installs nothing: an eval measures the core that it started with.
 - A build without a terminal prints the branch, the short commit and its time, and that it builds code that may not be
   reviewed. It has no time limit; the agent may run it in the background.
 - Update refuses when the program was started under a name other than `adlc-next`, such as a link.
@@ -8379,7 +8380,7 @@ decision, as for a relayed plan approval (§7.1, "Plan approval in the chat"). T
 | Field | Value |
 |---|---|
 | `run` | The id of the finished run. |
-| `question` | The run's **reopen question**: `reopen-` and the first 12 hex digits of the certified commit. The `feedback` reply names it in `reopen.question` (§6, "`pull-request`: feedback"). |
+| `question` | The run's **reopen question**: `reopen-`, the first 12 hex digits of the certified commit, `-` and the round that it opens, such as `reopen-0123456789ab-1`. The `feedback` reply names it in `reopen.question` (§6, "`pull-request`: feedback"). |
 | `items` | 1 to 20 distinct item ids from `adlc-next feedback`, as for kind `reopen`. Claude Code's tool takes them as one text, separated by spaces or commas. |
 | `reply` | The owner's words, verbatim. |
 
@@ -8387,9 +8388,9 @@ decision, as for a relayed plan approval (§7.1, "Plan approval in the chat"). T
   `reopen-session`.
 - Under an adapter without its own relayed approval, such as Claude Code, the relay needs the trusted base's chat
   approval (§8, "Plan approval in the chat under Claude Code"), as every relayed approval does.
-- The reopen question binds the certified commit at the tip of the run's chain. Another question refuses
-  `stale-reopen`, and its message names the current question. So a relay for an earlier certificate never opens a
-  later round.
+- The reopen question binds the certified commit at the tip of the run's chain and the next round. Another question
+  refuses `stale-reopen`, and its message names the current question. So a relay for an earlier certificate never
+  opens a later round, also when a later round certifies the same commit again.
 - The core runs every check of a terminal reopen (§6) in the worktree that has the run's branch checked out, as for
   kind `reopen`. Each refusal keeps its code.
 - The round is signed as the owner's decision: `Adlc-Actor: person` and `Adlc-Approval-Source: chat`. The
@@ -8407,8 +8408,9 @@ A remote decision from chat (kind `remote-decision`) lets the owner sign a remot
 on the core's page, in a top-level chat of their own clone. It signs the same decision file as the matching
 `--remote` command of §7.1, "Act on a run from another machine", with the same key, and pushes it the same way.
 
-**The request.** `params` holds `action`, `run` and the fields of that action. Any other field, or a field of
-another action, refuses `bad-request`. The agent cannot name the key.
+**The request.** `params` holds `action`, `run` and the fields of that action. Any other field, a field of another
+action, or a value that does not have the shape that the `--remote` command takes refuses `bad-request`. So no value
+holds shell syntax or starts like an option. The agent cannot name the key.
 
 | `action` | Fields |
 |---|---|
@@ -8426,10 +8428,14 @@ session or a session of unknown ancestry refuses `confirmation-session`. The rel
 Away answers must be off, and an eval process refuses.
 
 **The key.** The page signs with git's `user.signingkey` when `gpg.format` is `ssh`, as the `--remote` commands do
-without `--key`. The request refuses `remote-key`, and shows no page, when there is no such key, when the command
-cannot read its public half, or when `humanGates.grantKeys` on origin's default branch does not list it. The next
-action then names the `--remote` command with `--key`, for the owner's terminal. `ssh-keygen` runs with no standard
-input: a key that needs a touch works, and a key with a passphrase needs an SSH agent that holds it.
+without `--key`. The request refuses `remote-key`, and shows no page, in these cases:
+
+- there is no such key, or the core cannot read its public half;
+- `humanGates.grantKeys` on origin's default branch does not list it;
+- the key cannot sign without a prompt: no SSH agent holds it, and its private file has a passphrase.
+
+The next action then names the `--remote` command with `--key`, for the owner's terminal, with each value quoted for
+the shell. `ssh-keygen` runs with no standard input. A key that needs a touch works: the touch is not a prompt.
 
 **The page** starts under the fixed header "What the click does". It names the action, the key path and its public
 half, and then shows the text that the `--remote` command shows before the owner types the word. The agent's reason
@@ -8437,9 +8443,10 @@ comes last, labelled `Agent's reason (unverified)`, on one line and cut at 300 c
 `Yes, sign this decision` and `Do not sign`.
 
 **The click.** The page follows the rules of `confirm` above: one current page for each session, a forwarded nonce,
-single use and expiry. The core then builds the decision again from the bound request. It signs only when the text
-and the key are the ones that the page showed and the key is still listed. Otherwise it refuses `confirmation-stale`
-and signs nothing. The reply is the reply of the `--remote` command, with `kind: remote-decision`.
+single use and expiry. The core then builds the decision again from the bound request. It signs only when the text,
+the key path and the key's public half are the ones that the page showed and the key is still listed. Otherwise it
+refuses `confirmation-stale` and signs nothing. Building the decision again can fetch from origin or download a
+release, so right before it signs, the core checks again that the page is still current and not expired. The reply is the reply of the `--remote` command, with `kind: remote-decision`.
 
 The packet fields that give the `--remote` commands also give the request for this page: `confirm` in
 `approveElsewhere`, in each question of `answerElsewhere`, in `delegateElsewhere` and in `updateElsewhere` (§7.2,
@@ -8447,6 +8454,9 @@ The packet fields that give the `--remote` commands also give the request for th
 
 Known limits:
 
+- The owner's clone cannot read the run's base, so the page checks the key against origin's default branch. The run
+  checks the decision against its own base (§7.2, "Remote decisions"). When the keys changed after the run started,
+  the page can refuse a key that the run accepts, or sign a decision that the run refuses.
 - The click signs with a key on the machine of the chat. When that machine also holds the run, the decision is only
   as strong as that key: a key that needs the owner's touch for each signature keeps an agent there from signing
   alone. `humanGates.ownerCountersign` and `humanGates.remoteApproval` keep their checks; they cannot tell which
@@ -8458,8 +8468,8 @@ Known limits:
 A run grant from chat (kind `grant`) lets the owner sign a terminal grant (§12, "Run grants") on the core's page.
 
 - `params` holds `scope`, `expires` and an optional `standing`, with the values of `adlc-next grant --scope`,
-  `--expires` and `--standing`. Any other field refuses `bad-request`, so the agent cannot name the repository. An
-  invalid scope or duration refuses `bad-request`.
+  `--expires` and `--standing`. `expires` is digits and `h` or `d`. Any other field refuses `bad-request`, so the
+  agent cannot name the repository. An invalid scope or duration refuses `bad-request`.
 - Only a top-level chat that holds no open run can ask, and only the chat that asked can click. Any other session
   refuses `confirmation-session`. The relay path does not accept this kind. Away answers must be off, and an eval
   process refuses.
@@ -8496,10 +8506,12 @@ a newer base") on the core's page.
   Away answers must be off, and eval runs refuse.
 - The move runs in the worktree that has the run's branch checked out. Without one, the request refuses
   `remote-worktree-missing`. Every check and refusal of `adlc-next move` applies before the page.
+- An interrupted move can leave no checkout on the run's branch. Its recovery reads only the move journal, so it runs
+  from the requesting checkout. The page binds the journal's digest.
 - The page shows the move's own text: the run, the two bases, the commits, the new worktree, the verifier and what
   the owner must do first. For an interrupted move, it says that the click finishes or undoes it.
-- The click builds the move's text again and moves the run only when the text is the one that the page showed.
-  Otherwise it refuses `move-stale`. The reply is the reply of `adlc-next move`, with `kind: move`.
+- The click builds the move's text again and moves the run only when the text is the one that the page showed. For
+  an interrupted move, the journal must be the one that the page showed. Otherwise it refuses `move-stale`. The reply is the reply of `adlc-next move`, with `kind: move`.
 
 #### Remote decisions
 

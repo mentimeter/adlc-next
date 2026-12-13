@@ -10,7 +10,7 @@ use crate::{
     refusal::Refusal,
     remote_decision::{self, Request},
 };
-use adlc_signals::remote::Action;
+use adlc_signals::remote::{self, Action};
 use serde_json::{Value, json};
 
 pub(crate) const KIND: &str = "remote-decision";
@@ -100,13 +100,29 @@ pub fn parse(params: &Value) -> Result<Value, Refusal> {
                 action.as_str()
             )));
         }
+        // Each value must have the shape that the terminal command takes, so that a fallback
+        // command built from it holds no shell syntax and no option.
+        let list = |valid: fn(&str) -> bool| {
+            value.as_array().is_some_and(|list| {
+                !list.is_empty() && list.iter().all(|item| item.as_str().is_some_and(valid))
+            })
+        };
+        let text = |valid: fn(&str) -> bool| value.as_str().is_some_and(valid);
         let ok = match key.as_str() {
-            "items" | "addresses" => value
-                .as_array()
-                .is_some_and(|list| !list.is_empty() && list.iter().all(Value::is_string)),
-            "answers" => value.as_u64().is_some(),
+            "branch" => text(remote_decision::plain_branch),
+            "items" => list(remote::item_id),
+            "addresses" => list(remote::proxy_address),
+            "question" => text(remote::handover_question),
+            "generation" => text(remote::generation),
+            "answers" => value
+                .as_u64()
+                .is_some_and(|count| count <= remote::MAX_ANSWERS),
+            "answer" => text(|answer| remote::ANSWERS.contains(&answer)),
+            "tag" => text(remote::release_tag),
+            "target" => text(|target| remote::TARGETS.contains(&target)),
+            "routes" => text(|routes| remote::repin_question(routes).is_some()),
             "downgrade" => value.is_boolean(),
-            _ => value.as_str().is_some_and(|text| !text.trim().is_empty()),
+            _ => false,
         };
         if !ok {
             return Err(bad(format!("params.{key} has the wrong shape.")));
@@ -165,27 +181,33 @@ fn prepare(repo: &Repo, parsed: &Value) -> Result<remote_decision::Prepared, Ref
     remote_decision::prepare(&repo.top, &request)
 }
 
-/// The command that signs the same decision in the owner's terminal: the last fallback.
+/// The command that signs the same decision in the owner's terminal: the last fallback. `parse`
+/// has checked every value, and each is quoted for the shell too.
 fn command(parsed: &Value) -> String {
+    let quote = adlc_paths::quote::shell_quote;
     let run = parsed["run"].as_str().unwrap_or_default();
-    let list = |key: &str| strings(&parsed[key]).join(" ");
+    let list = |key: &str| {
+        strings(&parsed[key])
+            .iter()
+            .map(|item| quote(item))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let field = |key: &str| quote(parsed[key].as_str().unwrap_or_default());
     match parsed["action"].as_str().unwrap_or_default() {
-        "approve" => format!(
-            "adlc-next approve --remote {} --run {run}",
-            parsed["branch"].as_str().unwrap_or_default()
-        ),
+        "approve" => format!("adlc-next approve --remote {} --run {run}", field("branch")),
         "reopen" => format!("adlc-next reopen --remote --run {run} {}", list("items")),
         "answer" => format!(
             "adlc-next answer --remote --run {run} --generation {} --answers {} {} {}",
-            parsed["generation"].as_str().unwrap_or_default(),
+            field("generation"),
             parsed["answers"],
-            parsed["question"].as_str().unwrap_or_default(),
-            parsed["answer"].as_str().unwrap_or_default()
+            field("question"),
+            field("answer")
         ),
         "update-core" => format!(
             "adlc-next update --remote --run {run} --target {} {}{}",
-            parsed["target"].as_str().unwrap_or_default(),
-            parsed["tag"].as_str().unwrap_or_default(),
+            field("target"),
+            field("tag"),
             if parsed["downgrade"] == json!(true) {
                 " --downgrade"
             } else {
@@ -194,10 +216,10 @@ fn command(parsed: &Value) -> String {
         ),
         "repin" => format!(
             "adlc-next repin --remote --run {run} --routes {}{}",
-            parsed["routes"].as_str().unwrap_or_default(),
+            field("routes"),
             strings(&parsed["addresses"])
                 .iter()
-                .map(|address| format!(" --address {address}"))
+                .map(|address| format!(" --address {}", quote(address)))
                 .collect::<String>()
         ),
         action => format!("adlc-next {action} --remote --run {run}"),
@@ -230,6 +252,20 @@ pub(crate) fn request(
         return Err(crate::approve::eval_refusal());
     }
     let fallback = command(&parsed);
+    let key_refusal = |reason: String| {
+        Refusal::new(
+            "remote-key",
+            reason,
+            format!(
+                "Set git's user.signingkey to an SSH key whose public key is in humanGates.grantKeys, with gpg.format ssh, and load a key with a passphrase into an SSH agent. Then request the page again. Otherwise the owner runs `{fallback} --key <path>` in their own terminal."
+            ),
+        )
+    };
+    if remote_decision::signing_key(&repo.top, None).is_none() {
+        return Err(key_refusal(
+            "No SSH key to sign with: git's user.signingkey is not an SSH key file.".into(),
+        ));
+    }
     let prepared = prepare(repo, &parsed).map_err(|mut refusal| {
         refusal.next = format!(
             "{} Otherwise the owner runs `{fallback}` in their own terminal.",
@@ -239,15 +275,14 @@ pub(crate) fn request(
     })?;
     // A key that the run base does not list signs a decision that the run refuses, so the page
     // is not shown at all.
-    let public = prepared.listed_key().map_err(|reason| {
-        Refusal::new(
-            "remote-key",
-            reason,
-            format!(
-                "Set git's user.signingkey to an SSH key whose public key is in humanGates.grantKeys, with gpg.format ssh, then request the page again. Otherwise the owner runs `{fallback} --key <path>` in their own terminal."
-            ),
-        )
-    })?;
+    let public = prepared.listed_key().map_err(key_refusal)?;
+    // A click cannot answer a passphrase prompt, so such a key must be in an SSH agent.
+    if !prepared.signs_without_prompt(&public) {
+        return Err(key_refusal(format!(
+            "The signing key {} has a passphrase, and no SSH agent holds it, so a click cannot sign with it.",
+            prepared.key.display()
+        )));
+    }
     let cut: String = reason.chars().take(REASON).collect();
     let mut shown_reason = crate::remote_run::one_line(&cut);
     if reason.chars().count() > REASON {
@@ -256,13 +291,14 @@ pub(crate) fn request(
     let detail = format!(
         "{BOUND}\nSign this {} decision with your SSH key {} ({public}), and push it to origin, as the terminal command would.\nThe key may ask for a touch. A key with a passphrase needs an SSH agent that holds it.\n\n{}\n\nAgent's reason (unverified): {shown_reason}",
         parsed["action"].as_str().unwrap_or_default(),
-        prepared.key.display(),
+        crate::remote_run::one_line(&prepared.key.display().to_string()),
         prepared.text,
     );
     let params = json!({
         "request": parsed,
         "text": prepared.text,
         "key": prepared.key.to_string_lossy(),
+        "public": public,
     });
     Ok(Prepared {
         detail,
@@ -301,7 +337,12 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     {
         return Err(stale());
     }
-    prepared.listed_key().map_err(|_| stale())?;
+    // The key must be the one that the page showed: its public half, not only its path.
+    if prepared.listed_key().ok().as_deref() != params["public"].as_str() {
+        return Err(stale());
+    }
+    // The checks above can take a while, so the page must still be the current one.
+    crate::confirm::check_generation(repo, pending)?;
     let mut reply = remote_decision::sign(prepared)?;
     reply["kind"] = json!(KIND);
     reply["text"] = json!(format!(

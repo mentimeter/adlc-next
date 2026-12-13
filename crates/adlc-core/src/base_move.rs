@@ -1120,6 +1120,15 @@ pub(crate) fn preview(cwd: &Path, run_id: &str) -> Result<Option<String>, Refusa
     )))
 }
 
+/// The digest of the journal of an interrupted move of `run_id`, or `None` when no move is
+/// pending. It reads no branch, so it works from any checkout of the repository.
+pub(crate) fn journal_digest(repo: &Repo, run_id: &str) -> Result<Option<String>, Refusal> {
+    let dir = state::run_dir(&repo.common_dir, run_id);
+    Ok(load_journal(&dir)?.map(|journal| {
+        adlc_evidence::sha256(&serde_json::to_vec(&journal).expect("the journal is JSON"))
+    }))
+}
+
 /// Moves the selected run onto the newest commit of origin's default branch, after the owner
 /// confirms. A pending journal makes it finish or undo an interrupted move instead.
 pub fn run(cwd: &Path, run_id: Option<&str>, confirm: &mut dyn Confirm) -> Result<Value, Refusal> {
