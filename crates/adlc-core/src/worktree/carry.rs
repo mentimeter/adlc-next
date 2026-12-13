@@ -5,11 +5,12 @@
 //! fails closed: when a step fails, the session checkout keeps its branch and its changes.
 
 use super::{
-    Carried, HandOff, MARKER, Marker, add, claim, idle, list, read, read_text, run_git,
+    Carried, HOLD, HandOff, MARKER, Marker, Move, add, claim, idle, list, read, read_text, run_git,
     without_global_attributes,
 };
 use crate::git::Repo;
 use crate::settings::WorktreeMode;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -127,6 +128,101 @@ pub(super) fn hand_off(
     })
 }
 
+/// The file in the shared git folder that records the branches freed for OpenChamber's move.
+const MOVES: &str = "moves.json";
+
+/// A branch that the core freed so that OpenChamber can check it out in a new worktree.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Freed {
+    branch: String,
+    request: String,
+    base: String,
+    claimed: u64,
+}
+
+/// Frees `branch` for OpenChamber's move: the copy checks of [`hand_off`] run, then the session
+/// checkout detaches HEAD at the same commit. No file and not the index change. OpenChamber then
+/// checks the branch out in its new worktree and carries the changed files there.
+pub(super) fn free(repo: &Repo, branch: &str, request: &str, now: u64) -> Result<Move, String> {
+    let _lock = super::lock(repo)?;
+    let scratch = repo.common_dir.join("adlc-next");
+    let top = &repo.top;
+    let before = snapshot(top, branch, &scratch)?;
+    let carry = changed_files(top)?;
+    let path = scratch.join(MOVES);
+    let mut freed: Vec<Freed> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    freed.retain(|f| f.branch != branch && now.saturating_sub(f.claimed) < HOLD.as_secs());
+    freed.push(Freed {
+        branch: branch.into(),
+        request: request.into(),
+        base: before.head.clone(),
+        claimed: now,
+    });
+    let text = serde_json::to_string(&freed).expect("serializable moves");
+    adlc_evidence::write_atomic(&path, text.as_bytes())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    let message = format!("adlc-next: free {branch} for a worktree");
+    run_git(
+        top,
+        &[
+            "update-ref",
+            "--no-deref",
+            "-m",
+            &message,
+            "HEAD",
+            &before.head,
+        ],
+    )?;
+    Ok(Move {
+        branch: branch.into(),
+        base: before.head,
+        notice: None,
+        carry: Some(carry),
+    })
+}
+
+/// The files with uncommitted changes, untracked files that are not ignored among them.
+fn changed_files(top: &Path) -> Result<Vec<String>, String> {
+    let status = read_text(
+        top,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+    )
+    .ok_or("cannot read git status")?;
+    Ok(status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// True when the session checkout freed `branch` for OpenChamber's move with this request,
+/// less than [`HOLD`] ago.
+fn freed(repo: &Repo, branch: &str, request: &str) -> bool {
+    let path = repo.common_dir.join("adlc-next").join(MOVES);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let now = super::now_secs();
+    serde_json::from_str::<Vec<Freed>>(&text)
+        .unwrap_or_default()
+        .iter()
+        .any(|f| {
+            f.branch == branch
+                && f.request.trim() == request.trim()
+                && now.saturating_sub(f.claimed) < HOLD.as_secs()
+        })
+}
+
 /// Attaches `branch` to the session checkout again after a failed move, but only while the
 /// worktree does not have it and it still points at `head`. Returns `why`, with what to do
 /// when the branch cannot come back.
@@ -158,11 +254,16 @@ fn give_back(top: &Path, worktree: &Path, branch: &str, head: &str, why: String)
 }
 
 /// True when this checkout is a managed worktree that a hand-off gave the same request on the
-/// same branch. The owner then already chose this branch, so `start` does not ask again.
+/// same branch, or a linked worktree on a branch that the core freed for OpenChamber's move with
+/// the same request. The owner then already chose this branch, so `start` does not ask again.
 pub fn carried(repo: &Repo, request: &str) -> bool {
     let Some(branch) = &repo.branch else {
         return false;
     };
+    // A linked worktree has a `.git` file instead of a folder.
+    if repo.top.join(".git").is_file() && freed(repo, branch, request) {
+        return true;
+    }
     let Some(admin) = read(&repo.top, &["rev-parse", "--absolute-git-dir"]) else {
         return false;
     };

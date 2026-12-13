@@ -114,6 +114,8 @@ pub fn isolated_command(program: impl AsRef<OsStr>) -> Command {
         "CLAUDECODE",
         "CLAUDE_CODE_REMOTE",
         "CLAUDE_CODE_SESSION_ID",
+        // Inside OpenChamber, the core leaves the worktree of a hand-off to OpenChamber.
+        "OPENCHAMBER_RUNTIME",
         // A developer may share one Cargo target folder outside the checkout. Fixture repositories
         // then build in it, reuse each other's builds, and doctor warns about it.
         "CARGO_TARGET_DIR",

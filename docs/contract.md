@@ -6429,6 +6429,19 @@ removes only the copy.
 In the worktree, `start` with the same request on that branch counts as about the branch's commits (§7.2). The owner
 is not asked again.
 
+**In OpenChamber.** OpenChamber sets `OPENCHAMBER_RUNTIME` for the server that loads the adapter. When the core sees
+it, OpenChamber creates the worktree, and the core creates no managed worktree:
+
+- **New work.** The core takes the lock and fetches origin's default branch, as in step 1 of the hand-off of new work.
+  The move starts from `origin/<default>`. No file is carried; uncommitted changes stay in the session checkout.
+- **This branch.** The core takes the lock and refuses as in step 1 of "Continuing this branch". It lists the changed
+  files: tracked changes, deleted files and untracked files that are not ignored. It records the branch, the commit,
+  the request and the time in `adlc-next/moves.json` in the shared git folder. Then it detaches HEAD in the session
+  checkout as in step 6, so the branch is free for the new worktree. No file and not the index change.
+
+In a linked worktree on that branch, `start` with the same request counts as about the branch's commits (§7.2) for 12
+hours after the record. The owner is not asked again.
+
 **The question.** With `ask`, and for an unclear request, the core asks one question before a run exists.
 
 | Case | Question | Options |
@@ -6467,22 +6480,25 @@ The next action of each refusal but the last two tells the agent to ask the owne
 
 The core never takes a worktree that is not idle, and never removes a worktree.
 
-**The reply.** A hand-off reply has no `request`, so the adapter clears the session's saved text. It holds:
+**The reply.** The agent moves the session, then calls `start` there with the request, word for word. It does not
+tell the owner about the move. A hand-off reply has no `request`, so the adapter clears the session's saved text. It
+holds:
 
-- `text`: the agent's instruction. It names the folder and the commit, and tells the agent not to call `start` here. It
-  gives the owner the command below, word for word. For this branch, it also says that ignored files, such as `.env`
-  files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached
-  HEAD.
-- `worktree`: an object with `path`, `reused`, `base` (the commit), `branch` and `command`. `branch` is the carried
-  branch, or null for new work.
-- `command` opens OpenCode in the folder with the request, for example
-  `cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a
-  PowerShell `Set-Location -LiteralPath` command.
+- `text`: the agent's instruction. It ends with the request.
+- `worktree`: an object with `path`, `reused`, `base` (the commit), `branch`, `command` and `move`. `branch` is the
+  carried branch, or null for new work.
 
-When the request holds a control character other than a newline or a tab, `command` opens OpenCode without the
-request. The text then tells the owner to send `/adlc-next` with the request there. When the folder path is not UTF-8
-or holds a control character, `command` is null and the text names the folder. For OpenChamber, the text tells the
-owner to open the folder and send the same request.
+| Field | Managed worktree | In OpenChamber |
+|---|---|---|
+| `text` | Move the session to `path` with the harness's session move tool. When the agent cannot move a session, it gives the owner `command`, word for word. For this branch, it also says that ignored files, such as `.env` files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached HEAD. | Call OpenChamber's `session.moveToWorktree` with the values of `move`. When the move fails, run `undo` for this branch, tell the owner why in one line, and call `start` here. For this branch, it also says that ignored files are not carried. |
+| `path`, `command` | The worktree folder and the command below. | Null. |
+| `move` | Null. | `tool` (`session.moveToWorktree`), `startRef` (`origin/<default>` for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
+
+`command` opens OpenCode in the folder with the request, for example
+`cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a PowerShell
+`Set-Location -LiteralPath` command. When the request holds a control character other than a newline or a tab,
+`command` opens OpenCode without the request, and the text tells the owner to send `/adlc-next` with the request there.
+When the folder path is not UTF-8 or holds a control character, `command` is null and the text names the folder.
 
 The tests are in [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs). The
 [serve vectors](../conformance/vectors/adapter/serve.jsonl) pin the replies without an origin.
@@ -12866,7 +12882,8 @@ the harness is unknown. This happens when the session-start hook did not run in 
 
 The `harness:` line, the `claude-code-session:` line, the `claude-code-model:` line and `harnessUnknown` only inform. The agent's shell can set
 `CLAUDECODE`, `OPENCODE`, `OPENCHAMBER_RUNTIME` and `CLAUDE_CODE_SESSION_ID`. So no gate, guard, grant, eval check or
-step decision reads these variables, and none of them changes what the core allows.
+step decision reads these variables, and none of them changes what the core allows. The hand-off to a worktree (§7.1,
+"In OpenChamber") reads `OPENCHAMBER_RUNTIME` only to choose who creates the worktree.
 
 #### Chat approval
 

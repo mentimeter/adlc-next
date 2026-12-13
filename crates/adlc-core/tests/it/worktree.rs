@@ -635,11 +635,26 @@ fn command(cwd: &Path, settings: &Path, arguments: &str) -> Value {
     )
 }
 
+/// The `command` reply when the core runs inside OpenChamber.
+fn command_in_openchamber(cwd: &Path, settings: &Path, arguments: &str) -> Value {
+    serve_with(
+        cwd,
+        settings,
+        json!({"id":"c-1","session":"s-1","op":"command","arguments":arguments}),
+        &[("OPENCHAMBER_RUNTIME", "desktop")],
+    )
+}
+
 fn serve(cwd: &Path, settings: &Path, request: Value) -> Value {
+    serve_with(cwd, settings, request, &[])
+}
+
+fn serve_with(cwd: &Path, settings: &Path, request: Value, env: &[(&str, &str)]) -> Value {
     let mut child = adlc_conformance::core::clean_command(BIN)
         .arg("serve")
         .current_dir(cwd)
         .env("ADLC_NEXT_SETTINGS", settings)
+        .envs(env.iter().copied())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -674,9 +689,13 @@ fn the_command_reply_hands_the_request_to_the_worktree() {
     let text = reply["text"].as_str().unwrap();
     let open = reply["worktree"]["command"].as_str().unwrap();
     assert!(
-        text.contains("Do not call start here") && text.contains(open),
-        "{text}"
+        text.contains("Do not call start here")
+            && text.contains("session.move")
+            && text.contains(open)
+            && text.ends_with(request),
+        "the agent moves the session, the command is the fallback: {text}"
     );
+    assert!(reply["worktree"]["move"].is_null(), "{reply}");
     if cfg!(unix) {
         assert!(
             open.ends_with("'/adlc-next Add CSV export\nKeep the owner'\\''s columns.'"),
@@ -692,6 +711,128 @@ fn the_command_reply_hands_the_request_to_the_worktree() {
     let reply = command(&f.main, &settings, "");
     assert!(reply.get("worktree").is_none(), "{reply}");
     assert_eq!(worktree::list(&f.common()).len(), 1);
+}
+
+#[test]
+fn in_openchamber_new_work_leaves_the_worktree_to_openchamber() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
+    let f = Fixture::new("worktree-openchamber-new");
+    let settings = f.main.parent().unwrap().join("settings.json");
+    std::fs::write(f.main.join("notes.txt"), "the owner's own work\n").unwrap();
+    let latest = f.advance_origin();
+    let request = "Add CSV export";
+    let reply = command_in_openchamber(&f.main, &settings, request);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply.get("request").is_none(), "no start here: {reply}");
+    assert_eq!(
+        reply["worktree"]["move"],
+        json!({"tool":"session.moveToWorktree","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+        "{reply}"
+    );
+    assert_eq!(reply["worktree"]["base"], json!(latest), "the core fetches");
+    assert!(reply["worktree"]["path"].is_null() && reply["worktree"]["command"].is_null());
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.contains("session.moveToWorktree")
+            && text.contains("origin/main")
+            && text.ends_with(request),
+        "{text}"
+    );
+    assert!(
+        worktree::list(&f.common()).is_empty(),
+        "the core creates no worktree"
+    );
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "main");
+    assert_eq!(
+        git(&f.main, &["status", "--porcelain"]),
+        "?? notes.txt",
+        "the session checkout stays as it was"
+    );
+}
+
+#[test]
+fn in_openchamber_this_branch_is_freed_and_its_changes_are_named() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
+    let f = Fixture::new("worktree-openchamber-branch");
+    let settings = f.main.parent().unwrap().join("settings.json");
+    let head = dirty_topic(&f);
+    let before = state(&f.main);
+    let request = "Continue this branch";
+    // A hidden index flag refuses, and nothing changes.
+    git(&f.main, &["update-index", "--assume-unchanged", "new.txt"]);
+    let exact = bytes(&f);
+    let refused = command_in_openchamber(&f.main, &settings, request);
+    assert_eq!(refused["request"], request, "it starts here: {refused}");
+    assert!(refused.get("worktree").is_none(), "{refused}");
+    assert!(
+        bytes(&f) == exact,
+        "the session checkout is byte for byte the same"
+    );
+    git(
+        &f.main,
+        &["update-index", "--no-assume-unchanged", "new.txt"],
+    );
+    let reply = command_in_openchamber(&f.main, &settings, request);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let planned = &reply["worktree"]["move"];
+    assert_eq!(planned["existingBranch"], "topic", "{reply}");
+    assert!(planned["startRef"].is_null(), "{reply}");
+    let mut carry: Vec<_> = planned["carry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    carry.sort_unstable();
+    assert_eq!(
+        carry,
+        ["README.md", "gone.txt", "new.txt", "notes/draft.txt"],
+        "changed and untracked files, not ignored ones"
+    );
+    assert_eq!(planned["undo"], json!(worktree::undo_command("topic")));
+    assert_eq!(reply["worktree"]["base"], json!(head));
+    let text = reply["text"].as_str().unwrap();
+    assert!(
+        text.contains("session.moveToWorktree")
+            && text.contains("notes/draft.txt")
+            && text.contains(planned["undo"].as_str().unwrap())
+            && text.ends_with(request),
+        "{text}"
+    );
+    // Only HEAD changed: it is detached at the same commit, so the branch is free.
+    assert_eq!(git(&f.main, &["branch", "--show-current"]), "");
+    assert_eq!(git(&f.main, &["rev-parse", "HEAD"]), head);
+    assert_eq!(state(&f.main), before);
+    assert!(worktree::list(&f.common()).is_empty());
+    // OpenChamber checks the branch out in its own worktree. `start` there knows that the owner
+    // chose this branch.
+    let elsewhere = f.main.with_file_name("openchamber-worktree");
+    git(
+        &f.main,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            elsewhere.to_str().unwrap(),
+            "topic",
+        ],
+    );
+    let repo = adlc_core::git::discover(&elsewhere).unwrap();
+    assert!(worktree::carried(&repo, " Continue this branch "));
+    assert!(!worktree::carried(&repo, "Add CSV export"));
+    // The undo gives the branch back to the session checkout.
+    git(&elsewhere, &["checkout", "--quiet", "--detach"]);
+    git(&f.main, &["switch", "--quiet", "topic"]);
+    assert_eq!(state(&f.main), before);
+    let main = adlc_core::git::discover(&f.main).unwrap();
+    assert!(
+        !worktree::carried(&main, request),
+        "the main checkout is not a moved session"
+    );
 }
 
 fn answer(cwd: &Path, settings: &Path, question: &Value, text: &str) -> Value {

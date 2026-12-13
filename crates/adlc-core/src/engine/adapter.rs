@@ -569,8 +569,9 @@ impl Engine {
         if let Some(repo) = &repo {
             worktree::choice::clear(repo, session);
         }
+        let host = worktree::Host::detect();
         let decision =
-            mode.map(|mode| worktree::decide(&self.cwd, mode, args, worktree::now_secs()));
+            mode.map(|mode| worktree::decide_on(host, &self.cwd, mode, args, worktree::now_secs()));
         match (decision, &repo) {
             (Some(Decision::Ask(choice)), Some(repo)) => {
                 worktree::choice::ask(repo, session, choice, args).unwrap_or_else(|refusal| {
@@ -602,9 +603,28 @@ impl Engine {
                         "base":hand_off.base,
                         "branch":hand_off.carried.then_some(&hand_off.branch),
                         "command":command.map(|(command, _)| command),
+                        "move":null,
                     },
                 })
             }
+            Decision::Move(planned) => json!({
+                "ok":true,
+                "text":crate::worktree::move_text(&planned, args),
+                "worktree":{
+                    "path":null,
+                    "reused":false,
+                    "base":planned.base,
+                    "branch":planned.existing_branch(),
+                    "command":null,
+                    "move":{
+                        "tool":"session.moveToWorktree",
+                        "startRef":planned.start_ref(),
+                        "existingBranch":planned.existing_branch(),
+                        "carry":planned.carry.clone().unwrap_or_default(),
+                        "undo":planned.existing_branch().map(crate::worktree::undo_command),
+                    },
+                },
+            }),
             Decision::Here(Here::Failed, Some(why)) => json!({
                 "ok":true,
                 "text":format!(
@@ -631,7 +651,14 @@ impl Engine {
             Answer::Move(work) => {
                 let mode = crate::settings::effective_worktree_mode(&self.cwd)?;
                 Self::decision_reply(
-                    worktree::hand_off_as(&self.cwd, work, mode, &request, worktree::now_secs()),
+                    worktree::hand_off_on(
+                        worktree::Host::detect(),
+                        &self.cwd,
+                        work,
+                        mode,
+                        &request,
+                        worktree::now_secs(),
+                    ),
                     &request,
                 )
             }
