@@ -9,7 +9,7 @@ fn test_first() -> StepContext {
         root: "/repo".into(),
         step: "test-first".into(),
         may_write: vec!["tests/**/*.rs".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     }

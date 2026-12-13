@@ -496,7 +496,7 @@ fn glob_disk_work_is_bounded_and_fails_closed() {
     let mut input = json!({
         "id":"bounded-glob",
         "fixture":{"dirs":dirs},
-        "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},
+        "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"protected":[],"harnessOwned":[]},
         "request":{"tool":"bash","args":{"command":""}}
     });
     let _fixture = materialise_paths(&base, &mut input).unwrap();
@@ -520,7 +520,7 @@ fn context() -> StepContext {
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![".harness/scratch/**".into()],
         scratchpad: None,
     }
@@ -607,9 +607,9 @@ fn narrow_unknown_answers_do_not_change() {
     assert!(reason.contains("Cannot find what this shell command writes"));
     assert!(reason.contains("`.git` folder"));
     assert_eq!(next, "Run the commands separately, or without bash -c.");
-    // Frozen files no longer make a broad step narrow.
+    // Protected files no longer make a broad step narrow.
     let mut ctx = context();
-    ctx.frozen = vec!["src/a.rs".into()];
+    ctx.protected = vec!["src/a.rs".into()];
     assert_eq!(
         decide(&ctx, "bash", &json!({"command":"python3 -c 1"})),
         Decision::Allow

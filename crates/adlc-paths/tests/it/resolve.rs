@@ -23,7 +23,7 @@ fn context(root: &Path) -> StepContext {
         root: root.to_str().unwrap().into(),
         step: "build".into(),
         may_write: vec!["src/**".into(), "tests/**".into()],
-        frozen: vec!["tests/fee_test.rs".into()],
+        protected: vec!["tests/fee_test.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     }
@@ -118,12 +118,12 @@ fn new_file_under_symlinked_dir_outside_may_be_written() {
 }
 
 #[test]
-fn alias_to_frozen_is_denied() {
+fn alias_to_protected_is_denied() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     fs::write(root.join("tests/fee_test.rs"), "").unwrap();
     symlink("../tests/fee_test.rs", root.join("src/alias.rs")).unwrap();
-    assert!(denied(write(&root, "src/alias.rs")).contains("frozen"));
+    assert!(denied(write(&root, "src/alias.rs")).contains("protected"));
 }
 
 #[test]
@@ -192,37 +192,39 @@ fn link_and_target_must_both_be_writable() {
 }
 
 #[test]
-fn frozen_link_and_text_forms_are_denied() {
+fn protected_link_and_text_forms_are_denied() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     fs::write(root.join("src/b.rs"), "").unwrap();
     symlink("../src/b.rs", root.join("tests/fee_test.rs")).unwrap();
-    assert!(denied(write(&root, "tests/fee_test.rs")).contains("frozen"));
+    assert!(denied(write(&root, "tests/fee_test.rs")).contains("protected"));
     symlink("../src", root.join("src/link")).unwrap();
     let mut ctx = context(&root);
-    ctx.frozen = vec!["src/link/b.rs".into()];
-    assert!(denied(decide(&ctx, "write", &json!({"filePath":"src/link/b.rs"}))).contains("frozen"));
+    ctx.protected = vec!["src/link/b.rs".into()];
+    assert!(
+        denied(decide(&ctx, "write", &json!({"filePath":"src/link/b.rs"}))).contains("protected")
+    );
 }
 
 #[test]
 fn symlink_after_missing_dot_dot_is_followed() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
-    fs::write(root.join("frozen.rs"), "").unwrap();
+    fs::write(root.join("protected.rs"), "").unwrap();
     symlink("../../../outside", root.join("src/out")).unwrap();
-    symlink("../frozen.rs", root.join("src/fz")).unwrap();
+    symlink("../protected.rs", root.join("src/fz")).unwrap();
     let mut ctx = context(&root);
-    ctx.frozen.push("frozen.rs".into());
+    ctx.protected.push("protected.rs".into());
     let outside = decide(
         &ctx,
         "write",
         &json!({"filePath":"src/missing/../out/x.rs"}),
     );
-    let frozen = decide(&ctx, "write", &json!({"filePath":"src/missing/../fz"}));
+    let protected = decide(&ctx, "write", &json!({"filePath":"src/missing/../fz"}));
     assert!(
         matches!(&outside, Decision::Deny { .. })
-            && matches!(&frozen, Decision::Deny { reason, .. } if reason.contains("frozen")),
-        "outside: {outside:?}; frozen: {frozen:?}"
+            && matches!(&protected, Decision::Deny { reason, .. } if reason.contains("protected")),
+        "outside: {outside:?}; protected: {protected:?}"
     );
 }
 
@@ -263,15 +265,15 @@ fn physical_walk_resumes_after_missing_dot_dot() {
 }
 
 #[test]
-fn physical_walk_finds_frozen_after_missing_dot_dot() {
+fn physical_walk_finds_protected_after_missing_dot_dot() {
     let scratch = repo();
     let root = scratch.path.join("real/repo");
     fs::create_dir_all(root.join("src/a/b")).unwrap();
-    fs::write(root.join("src/frozen.rs"), "").unwrap();
+    fs::write(root.join("src/protected.rs"), "").unwrap();
     symlink("a/b", root.join("src/l")).unwrap();
-    symlink("../frozen.rs", root.join("src/a/fz")).unwrap();
+    symlink("../protected.rs", root.join("src/a/fz")).unwrap();
     let mut ctx = context(&root);
-    ctx.frozen.push("src/frozen.rs".into());
+    ctx.protected.push("src/protected.rs".into());
     let decision = decide(&ctx, "write", &json!({"filePath":"src/l/missing/../../fz"}));
-    assert!(denied(decision).contains("frozen"));
+    assert!(denied(decision).contains("protected"));
 }

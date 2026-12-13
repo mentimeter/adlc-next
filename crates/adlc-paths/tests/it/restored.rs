@@ -18,7 +18,7 @@ fn context() -> (Scratch, StepContext) {
         root: root.to_str().unwrap().into(),
         step: "build".into(),
         may_write: vec!["src/**".into()],
-        frozen: vec!["tests/**".into()],
+        protected: vec!["tests/**".into()],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -33,7 +33,7 @@ fn restore_globs_also_select_literal_folder_descendants() {
     fs::create_dir_all(&literal).unwrap();
     fs::write(literal.join("evil.txt"), "").unwrap();
     ctx.may_write = vec!["src/**/*.rs".into()];
-    ctx.frozen.clear();
+    ctx.protected.clear();
     for command in ["git restore 'src/*.rs'", "git checkout -- 'src/*.rs'"] {
         let decision = decide(&ctx, "bash", &json!({"command": command}));
         match decision {
@@ -58,21 +58,21 @@ const BRINGS_BACK_WORKTREE: Want = Want::Deny {
     next: &["Run the commands separately"],
 };
 
-const FROZEN_NEXT: &str = "Check out or restore single paths outside the frozen files, such as `git checkout main -- src/a.rs`; switch branches in a step without frozen files.";
+const PROTECTED_NEXT: &str = "Check out or restore single paths outside the protected files, such as `git checkout main -- src/a.rs`; switch branches in a step without protected files.";
 
-const FROZEN: Want = Want::Deny {
+const PROTECTED: Want = Want::Deny {
     reason: &["checkout or restore"],
-    next: &[FROZEN_NEXT],
+    next: &[PROTECTED_NEXT],
 };
 
-const FROZEN_WORKTREE: Want = Want::Deny {
+const PROTECTED_WORKTREE: Want = Want::Deny {
     reason: &["checkout or restore", "repository root"],
-    next: &[FROZEN_NEXT],
+    next: &[PROTECTED_NEXT],
 };
 
 const UNKNOWN: Want = reason(&["Cannot find"]);
 
-/// One row: group, mayWrite, frozen, command and the expected decision.
+/// One row: group, mayWrite, protected, command and the expected decision.
 type Row = (
     &'static str,
     &'static [&'static str],
@@ -83,17 +83,17 @@ type Row = (
 
 #[test]
 fn restores_and_checkouts_get_the_right_decision() {
-    // The steps: `src/**` with `tests/**` frozen is the default.
+    // The steps: `src/**` with `tests/**` protected is the default.
     let src: &[&str] = &["src/**"];
     let all: &[&str] = &["**"];
     let tests: &[&str] = &["tests/**"];
     let none: &[&str] = &[];
     let fee: &[&str] = &["tests/unit/fee_test.rs"];
-    // (group, mayWrite, frozen, command, expected)
+    // (group, mayWrite, protected, command, expected)
     let mut rows: Vec<Row> = Vec::new();
-    let mut add = |group: &'static str, may_write, frozen, commands: &[String], want: Want| {
+    let mut add = |group: &'static str, may_write, protected, commands: &[String], want: Want| {
         for command in commands {
-            rows.push((group, may_write, frozen, command.clone(), want));
+            rows.push((group, may_write, protected, command.clone(), want));
         }
     };
     let texts = |commands: &[&str]| commands.iter().map(|c| c.to_string()).collect::<Vec<_>>();
@@ -245,28 +245,28 @@ fn restores_and_checkouts_get_the_right_decision() {
         "git restore ':/'",
     ];
     add(
-        "whole-worktree forms alone check frozen files",
+        "whole-worktree forms alone check protected files",
         all,
         tests,
         &texts(&whole),
-        FROZEN_WORKTREE,
+        PROTECTED_WORKTREE,
     );
     add(
-        "whole-worktree forms alone check frozen files after cd",
+        "whole-worktree forms alone check protected files after cd",
         all,
         tests,
         &whole.map(|c| format!("cd src && {c}")),
-        FROZEN_WORKTREE,
+        PROTECTED_WORKTREE,
     );
     add(
         "whole-worktree forms alone require a broad mayWrite",
         src,
         none,
         &texts(&["git checkout -f", "git restore -p", "git checkout main"]),
-        FROZEN_WORKTREE,
+        PROTECTED_WORKTREE,
     );
     add(
-        "restore places at or above frozen paths are denied",
+        "restore places at or above protected paths are denied",
         all,
         fee,
         &texts(&[
@@ -277,7 +277,7 @@ fn restores_and_checkouts_get_the_right_decision() {
             "git restore 'tests/u*'",
             "git restore --staged tests",
         ]),
-        FROZEN,
+        PROTECTED,
     );
     add(
         "branch creation alone stays allowed",
@@ -296,10 +296,10 @@ fn restores_and_checkouts_get_the_right_decision() {
 
     let (_scratch, base) = context();
     let mut failures = Vec::new();
-    for (group, may_write, frozen, command, want) in rows {
+    for (group, may_write, protected, command, want) in rows {
         let mut ctx = base.clone();
         ctx.may_write = may_write.iter().map(|p| p.to_string()).collect();
-        ctx.frozen = frozen.iter().map(|p| p.to_string()).collect();
+        ctx.protected = protected.iter().map(|p| p.to_string()).collect();
         let got = decide(&ctx, "bash", &json!({ "command": command }));
         // A denial that names the repository root never shows an empty name.
         if let Decision::Deny { reason, .. } = &got
@@ -324,7 +324,7 @@ fn forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree() {
     {
         checked += 1;
         ctx.may_write = serde_json::from_value(case.value["context"]["mayWrite"].clone()).unwrap();
-        ctx.frozen = serde_json::from_value(case.value["context"]["frozen"].clone()).unwrap();
+        ctx.protected = serde_json::from_value(case.value["context"]["protected"].clone()).unwrap();
         let decision = decide(&ctx, "bash", &case.value["request"]["args"]);
         let passed = match (
             &decision,
@@ -348,7 +348,7 @@ fn forced_checkout_and_pathless_patch_vectors_name_the_whole_worktree() {
 }
 
 #[test]
-fn review_vectors_have_specific_denials_in_frozen_and_broad_steps() {
+fn review_vectors_have_specific_denials_in_protected_and_broad_steps() {
     let (_scratch, mut ctx) = context();
     ctx.may_write = vec!["**".into()];
     let cases = adlc_conformance::vectors::load("path-rules/tool-before.jsonl").unwrap();
@@ -358,7 +358,7 @@ fn review_vectors_have_specific_denials_in_frozen_and_broad_steps() {
         .filter(|case| case.id().starts_with("tool-before.git-review-"))
     {
         let command = case.value["request"]["args"]["command"].as_str().unwrap();
-        ctx.frozen = serde_json::from_value(case.value["context"]["frozen"].clone()).unwrap();
+        ctx.protected = serde_json::from_value(case.value["context"]["protected"].clone()).unwrap();
         ctx.may_write = serde_json::from_value(case.value["context"]["mayWrite"].clone()).unwrap();
         let decision = decide(&ctx, "bash", &json!({"command": command}));
         let passed = match (

@@ -350,7 +350,7 @@ fn raw_paths(
     args.push("--");
     let invalid = || {
         error(
-            "Invalid frozen-file diff; check git and fetch the full head history, then retry.",
+            "Invalid test-file diff; check git and fetch the full head history, then retry.",
             HISTORY_NEXT,
         )
     };

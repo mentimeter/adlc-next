@@ -1029,7 +1029,7 @@ fn settings_shows_the_effective_human_gate_table() {
         json!({"gate":"planApproval.unclear-request","value":"policy","decider":"rules","source":"repository"})
     );
     assert_eq!(row("waiver")["value"], "grant");
-    assert_eq!(row("refreeze")["source"], "default");
+    assert!(rows.iter().all(|row| row["gate"] != "refreeze"), "{reply}");
     assert_eq!(row("policyChange")["source"], "fixed");
 
     config(&repo, json!({"humanGates": {"grantKey": []}}));

@@ -5,10 +5,10 @@
 //! pack and reads the results file that the runner writes. This module finds the form of a
 //! command and decides which frozen test files each command must prove.
 use crate::{
-    freeze::FrozenFile,
     manifest::{Pack, RunnerForm},
     mutation::related::{literal, match_prefix, matches_words},
     static_commands, test_proof,
+    test_record::FrozenFile,
 };
 use adlc_ticket::program::{Word, words};
 use std::{collections::BTreeMap, path::Path};
@@ -188,7 +188,7 @@ pub(crate) struct Required {
 /// cannot read, holds none. The match is the match of the `test-first` focus and skip check
 /// ([`adlc_paths::focus_markers`]).
 pub(crate) fn frozen_marker(
-    frozen: &crate::freeze::Frozen,
+    frozen: &crate::test_record::Frozen,
     top: &Path,
     path: &str,
     markers: &[String],
@@ -202,7 +202,7 @@ pub(crate) fn frozen_marker(
 /// Whether the frozen test file `path` itself holds one of `markers` ([`frozen_marker`]).
 #[cfg(test)]
 pub(crate) fn holds_skip_marker(
-    frozen: &crate::freeze::Frozen,
+    frozen: &crate::test_record::Frozen,
     top: &Path,
     path: &str,
     markers: &[String],

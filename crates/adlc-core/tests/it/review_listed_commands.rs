@@ -122,7 +122,18 @@ impl Fixture {
             .unwrap();
         }
         fixture.repo.write(".adlc/config.json", &config.to_string());
-        fixture.freeze(&[".adlc/config.json"]);
+        // The run reads its config from commits.
+        git(&fixture.repo.top, &["add", ".adlc/config.json"]);
+        git(
+            &fixture.repo.top,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "Configure tests",
+            ],
+        );
         fixture
     }
 
@@ -130,14 +141,6 @@ impl Fixture {
         self.repo
             .top
             .join(format!(".git/adlc-next/runs/{}", self.run))
-    }
-
-    fn freeze(&self, paths: &[&str]) {
-        let paths: Vec<_> = paths.iter().map(|path| (*path).into()).collect();
-        adlc_packs::freeze::freeze(&self.repo.top, &paths)
-            .unwrap()
-            .save(&self.repo.top, &self.run_dir())
-            .unwrap();
     }
 
     fn shell(&self, command: &str, workdir: Option<&str>) -> Value {

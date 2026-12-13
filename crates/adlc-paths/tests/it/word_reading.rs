@@ -14,7 +14,7 @@ fn context(step: &str) -> StepContext {
         } else {
             vec!["src/**".into()]
         },
-        frozen: if narrow {
+        protected: if narrow {
             vec![]
         } else {
             vec!["tests/**".into()]

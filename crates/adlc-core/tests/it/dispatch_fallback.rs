@@ -219,7 +219,7 @@ fn reviewer_prefers_other_family_and_records_fallback_model() {
         repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
         repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
         let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-        adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
         repo.write("src/a.rs", "changed\n");
         review_support::git(&repo.top, &["add", "."]);
         review_support::git(

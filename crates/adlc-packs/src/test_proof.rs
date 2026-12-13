@@ -11,9 +11,9 @@
 //! Each check only refuses. Where the core cannot read the fact, it keeps the exit code.
 use crate::{
     PackError,
-    freeze::FrozenFile,
     manifest::{self, Pack},
     static_commands,
+    test_record::FrozenFile,
 };
 use adlc_mutator::grammar::Sandboxed;
 use std::{
@@ -427,7 +427,7 @@ fn cargo_lines_with(
     }
     Err(PackError::new(
         format!(
-            "The test output does not show that every frozen test ran:\n- {}",
+            "The test output does not show that every test of test-first ran:\n- {}",
             problems.join("\n- ")
         ),
         next,

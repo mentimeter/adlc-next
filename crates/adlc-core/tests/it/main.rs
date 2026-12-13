@@ -79,7 +79,7 @@ mod owner_confirmation;
 mod owner_confirmation_click;
 mod owner_wait_vectors;
 mod plan_hygiene;
-mod plan_hygiene_frozen;
+mod plan_hygiene_locked;
 mod plan_hygiene_stages;
 mod plan_invalid_config;
 mod plan_review;

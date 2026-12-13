@@ -39,18 +39,18 @@ fn transfer_repo() -> Scratch {
 /// The step a row runs in.
 #[derive(Clone, Copy)]
 enum Step {
-    /// `**` with nothing frozen.
+    /// `**` with nothing protected.
     Broad,
-    /// `src/**` and `tests/**`, with `tests/unit/fee_test.rs` frozen.
+    /// `src/**` and `tests/**`, with `tests/unit/fee_test.rs` protected.
     Narrow,
-    /// `src/**` with nothing frozen.
+    /// `src/**` with nothing protected.
     Src,
-    /// `**` with `tests/unit/fee_test.rs` frozen.
+    /// `**` with `tests/unit/fee_test.rs` protected.
     Open,
 }
 
 fn context(scratch: &Scratch, step: Step) -> StepContext {
-    let (may_write, frozen): (&[&str], &[&str]) = match step {
+    let (may_write, protected): (&[&str], &[&str]) = match step {
         Step::Broad => (&["**"], &[]),
         Step::Narrow => (&["src/**", "tests/**"], &["tests/unit/fee_test.rs"]),
         Step::Src => (&["src/**"], &[]),
@@ -61,7 +61,7 @@ fn context(scratch: &Scratch, step: Step) -> StepContext {
         root: scratch.path.join("repo").to_str().unwrap().into(),
         step: "build".into(),
         may_write: may_write.iter().map(|s| s.to_string()).collect(),
-        frozen: frozen.iter().map(|s| s.to_string()).collect(),
+        protected: protected.iter().map(|s| s.to_string()).collect(),
         harness_owned: vec![],
         scratchpad: None,
     }

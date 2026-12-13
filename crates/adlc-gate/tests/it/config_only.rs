@@ -210,7 +210,7 @@ impl Fixture {
         let report = self.report();
         assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
         assert!(
-            report.text.contains("No changed frozen test at base-proof"),
+            report.text.contains("No changed test at base-proof"),
             "{}",
             report.text
         );
@@ -727,7 +727,7 @@ fn request_tests_cannot_be_hidden_by_canceling_a_prior_deletion() {
 }
 
 #[test]
-fn exemption_keeps_mutation_review_and_frozen_config() {
+fn exemption_keeps_mutation_and_review() {
     let f = Fixture::new();
     let steps: Vec<_> = STEPS
         .iter()
@@ -749,12 +749,9 @@ fn exemption_keeps_mutation_review_and_frozen_config() {
         ".adlc/config.json",
         r#"{"signing":{"mode":"git","emailDomain":"example.org"},"other":true}"#,
     );
+    // A config change after the proof is no longer a finding of its own (contract §10).
     f.chain(STEPS, SPEC, true, |_| {});
-    assert!(
-        f.report()
-            .text
-            .contains("Changed frozen file `.adlc/config.json`")
-    );
+    assert!(!f.report().text.contains("Changed frozen file"));
 
     let mut f = Fixture::new();
     f.ticket["title"] = json!("Updated synthetic title");
@@ -763,7 +760,5 @@ fn exemption_keeps_mutation_review_and_frozen_config() {
         &f.ticket.to_string(),
     );
     f.chain(STEPS, SPEC, true, |_| {});
-    assert!(f.report().text.contains(&format!(
-        "Changed frozen file `.adlc/changes/{ID}/ticket.json`"
-    )));
+    assert!(!f.report().text.contains("Changed frozen file"));
 }

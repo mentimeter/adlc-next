@@ -44,7 +44,8 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
             json!({"test":test}).to_string(),
         )
         .unwrap();
-        let error = test_command(&top).expect_err("invalid test config must refuse");
+        let error = test_command(&top, adlc_packs::config::At::Worktree)
+            .expect_err("invalid test config must refuse");
         assert!(error.message.contains(".adlc/config.json"), "{error}");
         assert!(error.message.contains(key), "{error}");
         assert!(!error.next.trim().is_empty());
@@ -126,6 +127,7 @@ fn test_scope_selection_needs_one_entry_covering_every_file() {
         .unwrap();
         let selected = select_test_command(
             &top,
+            adlc_packs::config::At::Worktree,
             &files.into_iter().map(String::from).collect::<Vec<_>>(),
         )
         .unwrap()
@@ -160,6 +162,7 @@ fn test_scope_selection_covers_a_change_with_several_entries() {
         .unwrap();
         select_test_command(
             &top,
+            adlc_packs::config::At::Worktree,
             &files.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
         )
         .unwrap()
@@ -252,28 +255,7 @@ fn test_scope_selection_covers_a_change_with_several_entries() {
 }
 
 #[test]
-fn test_scopes_are_frozen_after_test_first() {
-    use adlc_packs::steps;
-    use serde_json::json;
-    let s =
-        support::TypeScriptScenario::new("frozen-test-scope", false, "git --version", json!({}));
-    let config = |command| json!({"test":{"command":"git --version","scopes":[{"paths":["src/**"],"command":command}]}});
-    std::fs::write(
-        s.top.join(".adlc/config.json"),
-        config("git --version").to_string(),
-    )
-    .unwrap();
-    assert_eq!(steps::test_first(&s.ctx()), steps::Verdict::Pass);
-    std::fs::write(
-        s.top.join(".adlc/config.json"),
-        config("git --help").to_string(),
-    )
-    .unwrap();
-    support::refusal(steps::build(&s.ctx()), "Frozen test or config");
-}
-
-#[test]
-fn skipped_test_first_refuses_invalid_scopes_before_freezing() {
+fn skipped_test_first_refuses_invalid_scopes() {
     use adlc_packs::steps;
     use serde_json::json;
     for prepare in [false, true] {
@@ -284,6 +266,7 @@ fn skipped_test_first_refuses_invalid_scopes_before_freezing() {
             json!({}),
         );
         std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{"command":"git --version","scopes":[{"paths":[],"command":"git --version"}]}}).to_string()).unwrap();
+        support::commit_config(&s.top);
         support::refusal(
             if prepare {
                 steps::prepare_without_test_first(&s.ctx())
@@ -292,7 +275,6 @@ fn skipped_test_first_refuses_invalid_scopes_before_freezing() {
             },
             "test.scopes",
         );
-        assert!(!s.state.join("frozen.json").exists());
     }
 }
 
@@ -334,12 +316,18 @@ fn passing_static_checks_record_only_replacements_that_ran() {
 #[test]
 fn config_reads_only_test_command_and_rejects_wrong_shapes() {
     let top = support::scratch("config");
-    assert_eq!(test_command(&top).unwrap(), None);
+    assert_eq!(
+        test_command(&top, adlc_packs::config::At::Worktree).unwrap(),
+        None
+    );
     std::fs::create_dir_all(top.join(".adlc")).unwrap();
     let file = top.join(".adlc/config.json");
     for text in ["{}", r#"{"test":{"command":null}}"#] {
         std::fs::write(&file, text).unwrap();
-        assert_eq!(test_command(&top).unwrap(), None);
+        assert_eq!(
+            test_command(&top, adlc_packs::config::At::Worktree).unwrap(),
+            None
+        );
     }
     std::fs::write(
         &file,
@@ -347,7 +335,9 @@ fn config_reads_only_test_command_and_rejects_wrong_shapes() {
     )
     .unwrap();
     assert_eq!(
-        test_command(&top).unwrap().as_deref(),
+        test_command(&top, adlc_packs::config::At::Worktree)
+            .unwrap()
+            .as_deref(),
         Some("cargo test --offline")
     );
     for text in [
@@ -358,7 +348,7 @@ fn config_reads_only_test_command_and_rejects_wrong_shapes() {
         r#"{"test":{"command":"  "}}"#,
     ] {
         std::fs::write(&file, text).unwrap();
-        let error = test_command(&top).unwrap_err();
+        let error = test_command(&top, adlc_packs::config::At::Worktree).unwrap_err();
         assert!(error.message.contains(".adlc/config.json"));
         assert!(!error.next.is_empty());
         assert_eq!(
@@ -369,54 +359,10 @@ fn config_reads_only_test_command_and_rejects_wrong_shapes() {
 }
 
 #[test]
-fn static_check_overrides_reject_unknown_keys_and_invalid_shapes() {
+fn test_first_refuses_unknown_static_override() {
     use adlc_packs::steps;
     use serde_json::json;
-    if !support::needs_node(
-        "static_check_overrides_reject_unknown_keys_and_invalid_shapes",
-        false,
-    ) {
-        return;
-    }
-    for (value, expected) in [
-        (
-            json!({"typescript/unknown":"node --version"}),
-            "typescript/unknown",
-        ),
-        (json!([]), "staticChecks"),
-        (json!({"rust/format":42}), "rust/format"),
-    ] {
-        let s = support::TypeScriptScenario::new(
-            "bad-override",
-            false,
-            "node --test test/passing.test.ts",
-            json!({}),
-        );
-        s.built();
-        // Model a run whose invalid override was frozen by an older version.
-        // Keep checking static-checks even after test-first validates new runs.
-        std::fs::write(
-            s.top.join(".adlc/config.json"),
-            json!({"test":{"command":"node --test test/passing.test.ts"},"staticChecks":value})
-                .to_string(),
-        )
-        .unwrap();
-        adlc_packs::freeze::freeze(&s.top, &[".adlc/config.json".into()])
-            .unwrap()
-            .save(&s.top, &s.state)
-            .unwrap();
-        support::refusal(steps::static_checks(&s.ctx()), expected);
-    }
-}
-
-#[test]
-fn test_first_refuses_unknown_static_override_before_freezing() {
-    use adlc_packs::steps;
-    use serde_json::json;
-    if !support::needs_node(
-        "test_first_refuses_unknown_static_override_before_freezing",
-        false,
-    ) {
+    if !support::needs_node("test_first_refuses_unknown_static_override", false) {
         return;
     }
     for required in [false, true] {
@@ -428,61 +374,7 @@ fn test_first_refuses_unknown_static_override_before_freezing() {
         );
         let next = support::refusal(steps::test_first(&s.ctx()), "typescript/security-lnit");
         assert!(next.contains("staticChecks"), "{next}");
-        assert!(!s.state.join("frozen.json").exists());
     }
-}
-
-fn late_override_scenario() -> support::TypeScriptScenario {
-    use adlc_packs::steps;
-    use serde_json::json;
-    let s = support::TypeScriptScenario::new(
-        "late-config",
-        false,
-        "node --test test/passing.test.ts",
-        json!({}),
-    );
-    std::fs::remove_file(s.top.join(".adlc/config.json")).unwrap();
-    assert_eq!(steps::test_first(&s.ctx()), steps::Verdict::Pass);
-    let frozen = adlc_packs::freeze::Frozen::load(&s.state).unwrap().unwrap();
-    // No config was present, but the accepted ticket must still be frozen.
-    assert_eq!(frozen.files.len(), 1);
-    assert_eq!(
-        frozen.files[0].path,
-        format!(".adlc/changes/{}/ticket.json", s.ctx().run)
-    );
-    std::fs::write(
-        s.top.join(".adlc/config.json"),
-        json!({"test":{"command":"node --test test/passing.test.ts"},
-            "staticChecks":{"typescript/security-lint":"node --version"}})
-        .to_string(),
-    )
-    .unwrap();
-    s.change_source("\nexport function risky() { return eval('1'); }\n");
-    s
-}
-
-#[test]
-fn build_refuses_config_created_after_skipped_test_first() {
-    if !support::needs_node(
-        "build_refuses_config_created_after_skipped_test_first",
-        false,
-    ) {
-        return;
-    }
-    let s = late_override_scenario();
-    let next = support::refusal(
-        adlc_packs::steps::static_checks(&s.ctx()),
-        ".adlc/config.json",
-    );
-    assert!(next.contains("restart"), "{next}");
-    assert!(!s.state.join("output/static-checks").exists());
-    let next = support::refusal(adlc_packs::steps::build(&s.ctx()), ".adlc/config.json");
-    assert!(next.contains("restart"), "{next}");
-    assert!(!s.state.join("built.json").exists());
-    assert!(
-        !s.state.join("output/build").exists(),
-        "refuse before running the new commands"
-    );
 }
 
 fn review_commands(top: &std::path::Path, test: serde_json::Value, files: &[&str]) -> Vec<String> {
@@ -492,9 +384,10 @@ fn review_commands(top: &std::path::Path, test: serde_json::Value, files: &[&str
     )
     .unwrap();
     let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
-    let tests = adlc_packs::config::select_review_tests(top, None, &files)
-        .unwrap()
-        .unwrap();
+    let tests =
+        adlc_packs::config::select_review_tests(top, adlc_packs::config::At::Worktree, &files)
+            .unwrap()
+            .unwrap();
     assert!(!tests.full);
     tests.commands
 }
@@ -565,7 +458,8 @@ fn test_scope_dependents_refuse_unknown_names_repeats_and_cycles() {
             json!({"test":{"command":"full","scopes":scopes}}).to_string(),
         )
         .unwrap();
-        let error = test_command(&top).expect_err("invalid dependents must refuse");
+        let error = test_command(&top, adlc_packs::config::At::Worktree)
+            .expect_err("invalid dependents must refuse");
         assert!(error.message.contains(".adlc/config.json"), "{error}");
         assert!(error.message.contains(expected), "{error}");
         assert!(error.next.contains("call done"), "{error}");
@@ -645,4 +539,70 @@ fn mutation_workers_come_from_the_config_at_the_run_base() {
         adlc_packs::mutation::workers_at_base(&top, &base).unwrap(),
         3
     );
+}
+
+#[test]
+fn the_run_reads_its_config_at_the_base_and_a_repaired_command_at_head() {
+    use adlc_packs::config::{At, test_command};
+    let top = support::scratch("run-config-base");
+    let git = |args: &[&str]| {
+        let output = adlc_conformance::test_env::git()
+            .args(args)
+            .current_dir(&top)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    let commit = |config: &str| {
+        std::fs::write(top.join(".adlc/config.json"), config).unwrap();
+        git(&["add", ".adlc/config.json"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "Config",
+        ]);
+    };
+    git(&["init", "--quiet", "--initial-branch=master"]);
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let state = top.join(".git/run");
+    std::fs::create_dir_all(&state).unwrap();
+    for (base, head, worktree, expected) in [
+        // The base command counts; a later commit or a worktree edit changes nothing.
+        (
+            r#"{"test":{"command":"base"}}"#,
+            r#"{"test":{"command":"later"}}"#,
+            r#"{"test":{"command":"edit"}}"#,
+            Some("base"),
+        ),
+        // Without a command at the base, the command that an older run committed counts.
+        (
+            "{}",
+            r#"{"test":{"command":"repaired"}}"#,
+            r#"{"test":{"command":"edit"}}"#,
+            Some("repaired"),
+        ),
+        ("{}", "{}", r#"{"test":{"command":"edit"}}"#, None),
+    ] {
+        commit(base);
+        adlc_packs::changes::record_base(&top, &state).unwrap();
+        commit(head);
+        std::fs::write(top.join(".adlc/config.json"), worktree).unwrap();
+        assert_eq!(
+            test_command(&top, At::Run(&state)).unwrap().as_deref(),
+            expected,
+            "{base} / {head}"
+        );
+        assert_eq!(
+            test_command(&top, At::Worktree).unwrap().as_deref(),
+            Some("edit")
+        );
+    }
 }

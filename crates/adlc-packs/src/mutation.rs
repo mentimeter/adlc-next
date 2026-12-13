@@ -3,10 +3,10 @@ use crate::{
     PackError, changes,
     command::{self, Exit, Kind, Limits},
     config,
-    freeze::{self, Record},
     manifest::{self, Pack},
     static_commands::Resolver,
     steps::{Ctx, Verdict},
+    test_record::{self, Record},
 };
 use adlc_mutator::{
     Generated, Grammar, Input, Mutant, Mutator, MutatorError, RunResult, Runner, TestSelection,
@@ -840,14 +840,14 @@ fn run_classic(
     ctx: &Ctx,
     command: &str,
     packs: &[Pack],
-    frozen: &Record,
+    watched: &test_record::Frozen,
     before: &Value,
 ) -> Result<Baseline, PackError> {
     let mut baseline =
         baseline_watched(ctx.top, command, ctx.deadline, &[], stop_at(packs, command))?;
     baseline.took =
         Duration::from_millis(u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX));
-    frozen.verify(ctx.top, ctx.run_dir)?;
+    watched.unchanged(ctx.top, "the baseline test command")?;
     if changes::snapshot(ctx.top, ctx.run_dir)? != *before {
         return Err(error(
             "The baseline test command changed files. Restore them and stop the command from editing files.",
@@ -1646,16 +1646,12 @@ pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf
     Some((lines.collect::<Vec<_>>().join("\n"), file))
 }
 
-/// The tests that this run created and froze: the files that mutation may add tests to.
+/// The test files that this run created: the files that the input suggests for new tests.
 fn run_owned_tests(top: &Path, state: &Path) -> Vec<String> {
-    if freeze::boundary(state) != "test-first" {
+    let (Ok(base), Ok(packs)) = (changes::base(state), manifest::builtin()) else {
         return vec![];
-    }
-    let (Ok(base), Ok(paths), Ok(packs)) = (
-        changes::base(state),
-        freeze::frozen_paths(state),
-        manifest::builtin(),
-    ) else {
+    };
+    let Ok(paths) = changes::changed_files(top, &base) else {
         return vec![];
     };
     paths
@@ -2126,7 +2122,7 @@ fn post_mutant_reserve_spent(ctx: &Ctx) -> bool {
 
 fn post_mutant_cut(ran_mutants: bool) -> PackError {
     let message = format!(
-        "Every mutant has an outcome, but less than {} s of the step budget is left for the checks and the freeze after them; nothing was frozen.",
+        "Every mutant has an outcome, but less than {} s of the step budget is left for the checks after them.",
         POST_MUTANT_RESERVE.as_secs()
     );
     if ran_mutants {
@@ -2213,7 +2209,7 @@ fn lint_new_tests(
         }
     };
     check_deadline()?;
-    let overrides = config::static_checks(ctx.top, packs)?;
+    let overrides = config::static_checks(ctx.top, config::At::Run(ctx.run_dir), packs)?;
     let resolver = Resolver::new(ctx.top, base, &overrides);
     let choice = crate::rule_packs::at_base(ctx.top, base)?;
     let mut selected = Vec::new();
@@ -2429,62 +2425,6 @@ impl lint_worker::Parent for LintProgress<'_> {
     }
 }
 
-/// The frozen tests that this run created and that only grew since their freeze, with
-/// their new digests. A test that existed at the run base never qualifies. A run-owned
-/// test that changed in another way refuses the step.
-fn grown_tests(
-    ctx: &Ctx,
-    is_test: &dyn Fn(&str) -> bool,
-    frozen: &Record,
-) -> Result<Vec<(String, String)>, PackError> {
-    let changed = freeze::drift(ctx.top, frozen.frozen());
-    if changed.is_empty() || freeze::boundary(ctx.run_dir) != "test-first" {
-        return Ok(vec![]);
-    }
-    let base = changes::base(ctx.run_dir)?;
-    let mut grown = Vec::new();
-    for path in changed {
-        let Some(file) = frozen.frozen().files.iter().find(|file| file.path == path) else {
-            continue;
-        };
-        if path.starts_with(".adlc/")
-            || file.sha256 == "deleted"
-            || !is_test(&path)
-            || changes::existed_at_base(ctx.top, &base, &path)?
-            || freeze::no_symlink(ctx.top, &path).is_err()
-            || !fs::symlink_metadata(ctx.top.join(&path)).is_ok_and(|meta| meta.is_file())
-        {
-            continue;
-        }
-        let Some(old) = frozen_bytes(ctx, &path, &file.sha256) else {
-            continue;
-        };
-        let new = fs::read(ctx.top.join(&path))
-            .map_err(|e| error(format!("Cannot read test `{path}`: {e}.")))?;
-        if !freeze::adds_lines_only(&old, &new) {
-            return Err(PackError::new(
-                format!("Test `{path}`, which this run created at test-first, changed in a way other than added lines."),
-                format!("Restore the frozen lines of `{path}` (see git diff). Mutation may only add tests to it, after or between its frozen lines. Then call done again."),
-            )
-            .with_cause("frozen-changed"));
-        }
-        grown.push((path, adlc_evidence::lower_hex(&Sha256::digest(&new))));
-    }
-    Ok(grown)
-}
-
-/// The bytes that the run froze for a test: the run's copy, or the blob at the
-/// `test-first` commit when no copy exists. Both must match the frozen digest.
-fn frozen_bytes(ctx: &Ctx, path: &str, sha256: &str) -> Option<Vec<u8>> {
-    if let Some(bytes) = freeze::copy(ctx.run_dir, sha256) {
-        return Some(bytes);
-    }
-    let commit = ctx.frozen_at.as_deref()?;
-    let out = changes::git(ctx.top, &["cat-file", "blob", &format!("{commit}:{path}")]).ok()?;
-    (out.status.success() && adlc_evidence::lower_hex(&Sha256::digest(&out.stdout)) == sha256)
-        .then_some(out.stdout)
-}
-
 fn check_inner(
     ctx: &Ctx,
     packs: &[Pack],
@@ -2516,16 +2456,11 @@ fn mutation_check(
     }
     // The same holds for the explained survivors that status shows.
     save_explained(&state, &[])?;
-    let mut frozen = Record::load(ctx.run_dir)?;
+    let frozen = Record::at(ctx)?;
     // Test data of the base config may change here as tests may (contract §6).
     let data = crate::steps::test_data_at_run_base(ctx)?;
     let test_or_data = |file: &str| is_test(packs, file) || data.covers(file);
-    let grown = grown_tests(ctx, &test_or_data, &frozen)?;
-    for (path, sha256) in &grown {
-        frozen.accept_growth(path, sha256.clone());
-    }
-    frozen.verify(ctx.top, ctx.run_dir)?;
-    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     let ticket_path = ctx
         .top
         .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
@@ -2555,33 +2490,28 @@ fn mutation_check(
     let base = changes::base(ctx.run_dir)?;
     let differences = changes::differ(&built, &before);
     for file in &differences {
-        let existed = built["files"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|v| v["path"] == *file && !v["sha256"].is_null())
-            || changes::existed_at_base(ctx.top, &base, file)?;
-        let grew = grown.iter().any(|(path, _)| path == file);
         if file != &notes
-            && !grew
-            && (existed || !test_or_data(file) || !ctx.top.join(file).is_file())
+            && (changes::existed_at_base(ctx.top, &base, file)?
+                || !test_or_data(file)
+                || !ctx.top.join(file).is_file())
         {
             return Err(PackError::new(
-                "Restore the implementation; in this step only new test files, tests added to a test file that this run created, and mutation.json may change.",
-                "Restore the changed implementation and frozen files, then add tests in new test files or as added lines in a test file that this run created, or explain each survivor in mutation.json.",
+                "Restore the implementation; in this step only tests that this run wrote, new test files and mutation.json may change.",
+                "Restore the changed implementation files and the tests that existed at the run base, then add tests to new test files or to test files that this run wrote, or explain each survivor in mutation.json.",
             ).with_cause("code-changed"));
         }
     }
-    let frozen_paths = freeze::frozen_paths(ctx.run_dir)?;
     let new_tests = differences
         .iter()
-        .filter(|file| {
-            *file != &notes
-                && is_test(packs, file)
-                && (!frozen_paths.contains(file) || grown.iter().any(|(path, _)| path == *file))
-        })
+        .filter(|file| *file != &notes && is_test(packs, file))
         .cloned()
         .collect::<Vec<_>>();
+    // A command that edits the tests it runs cannot prove them.
+    let mut watched = frozen.existing_paths(ctx.top);
+    watched.extend(new_tests.iter().cloned());
+    watched.sort();
+    watched.dedup();
+    let watched = test_record::freeze(ctx.top, &watched)?;
     lint_new_tests(ctx, packs, &new_tests, &before, &base)?;
     // The signed static-checks tree, not built.json, determines which files need checks.
     let mut changed =
@@ -2598,8 +2528,8 @@ fn mutation_check(
     };
     if !static_paths.is_empty() {
         let checked =
-            crate::steps::mutation_static_checks(ctx, &frozen, &base, &mut changed, &static_paths);
-        frozen.verify(ctx.top, ctx.run_dir)?;
+            crate::steps::mutation_static_checks(ctx, &watched, &base, &mut changed, &static_paths);
+        watched.unchanged(ctx.top, "mutation")?;
         if changes::snapshot(ctx.top, ctx.run_dir)? != before {
             return Err(error("The static checks changed files. Restore them and stop the checks from editing files.").with_cause("code-changed"));
         }
@@ -2615,12 +2545,13 @@ fn mutation_check(
         .map(|file| file["path"].as_str().expect("snapshot path").to_owned())
         .collect::<Vec<_>>();
     let missing = || error("Set test.command before running mutation.");
-    let selected = config::select_test_command(ctx.top, &files)?.ok_or_else(missing)?;
+    let selected = config::select_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
+        .ok_or_else(missing)?;
     // Mutation runs one command. Several selected commands run test.command instead.
     let command = if selected.commands().len() == 1 {
         selected.command
     } else {
-        config::test_command(ctx.top)?.ok_or_else(missing)?
+        config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)?
     };
     // Reuse the integrity snapshot instead of repeating the Git setup and base
     // hashing before the baseline can start.
@@ -2693,9 +2624,9 @@ fn mutation_check(
         let mut classic = match saved_baseline {
             Some(saved) => Some(saved),
             None if may_switch => None,
-            None => Some(run_classic(ctx, &command, packs, &frozen, &before)?),
+            None => Some(run_classic(ctx, &command, packs, &watched, &before)?),
         };
-        frozen.verify(ctx.top, ctx.run_dir)?;
+        watched.unchanged(ctx.top, "mutation")?;
         let mut changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
         if changed.snapshot()? != before {
             return Err(error(
@@ -2773,7 +2704,7 @@ fn mutation_check(
                 .collect::<Vec<_>>();
             if !syntax_packs.is_empty() {
                 baseline_syntax(ctx.top, ctx.deadline, &syntax_packs)?;
-                frozen.verify(ctx.top, ctx.run_dir)?;
+                watched.unchanged(ctx.top, "mutation")?;
                 if changes::snapshot(ctx.top, ctx.run_dir)? != before {
                     return Err(error(
                         "The baseline syntaxCheck changed files. Restore them and stop the command from editing files.",
@@ -2857,7 +2788,7 @@ fn mutation_check(
             .cloned()
             .unwrap_or_default();
         let verify_related = || {
-            frozen.verify(ctx.top, ctx.run_dir)?;
+            watched.unchanged(ctx.top, "mutation")?;
             if changes::snapshot(ctx.top, ctx.run_dir)? != before {
                 return Err(error(
                     "The related baseline test command changed files. Restore them and stop the command from editing files.",
@@ -2893,7 +2824,7 @@ fn mutation_check(
             &related_baselines,
             &mut recheck_baselines,
             || {
-                frozen.verify(ctx.top, ctx.run_dir)?;
+                watched.unchanged(ctx.top, "mutation")?;
                 if changes::snapshot(ctx.top, ctx.run_dir)? != before {
                     return Err(error(
                         "The recheck baseline test command changed files. Restore them and stop the command from editing files.",
@@ -3004,7 +2935,7 @@ fn mutation_check(
         if classic.is_none()
             && (classic_needed || !switched_decides_all(build.as_ref(), &generated.mutants))
         {
-            let baseline = run_classic(ctx, &command, packs, &frozen, &before)?;
+            let baseline = run_classic(ctx, &command, packs, &watched, &before)?;
             value["baselineMs"] = json!(baseline.took.as_millis());
             value["passedTests"] = json!(baseline.passed);
             value["classicNeeded"] = json!(false);
@@ -3062,7 +2993,7 @@ fn mutation_check(
             &unswitched,
             &mut coverage,
             || {
-                frozen.verify(ctx.top, ctx.run_dir)?;
+                watched.unchanged(ctx.top, "mutation")?;
                 if changes::snapshot(ctx.top, ctx.run_dir)? != before {
                     return Err(error(
                         "The coverage test commands changed files. Restore them and stop the commands from editing files. A test that starts a program without its environment can leave a raw profile file in the checkout: remove that file and let the program keep the environment.",
@@ -3136,9 +3067,9 @@ fn mutation_check(
         // The classic baseline that the loop owes before its first classic mutant. It saves
         // the baseline under the key before any classic verdict.
         let owed = classic.is_none().then(|| {
-            let (command, frozen, before, state) = (&command, &frozen, &before, &state);
+            let (command, watched, before, state) = (&command, &watched, &before, &state);
             Box::new(move || {
-                let baseline = match run_classic(ctx, command, packs, frozen, before) {
+                let baseline = match run_classic(ctx, command, packs, watched, before) {
                     Err(cut) if cut.cause == Some("budget-exhausted") => return Ok(None),
                     ran => ran?,
                 };
@@ -3229,7 +3160,7 @@ fn mutation_check(
         pending_result(&result, reuse, completed_before)?;
         return Err(post_mutant_cut(attempted > 0));
     }
-    frozen.verify(ctx.top, ctx.run_dir)?;
+    watched.unchanged(ctx.top, "mutation")?;
     if changes::snapshot(ctx.top, ctx.run_dir)? != before {
         return Err(error(
             "The test command changed files while running mutants. Restore them and stop it from editing files.",
@@ -3273,14 +3204,6 @@ fn mutation_check(
     }
     let explained = explained(&explanations(ctx)?, &result);
     explained_within_cap(&explained)?;
-    let mut paths = freeze::frozen_paths(ctx.run_dir)?;
-    paths.extend(
-        changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)?
-            .into_iter()
-            .filter(|file| ctx.top.join(file).is_file() && test_or_data(file)),
-    );
-    paths.sort();
-    paths.dedup();
     let count = |outcome: &str| mutants.iter().filter(|m| m["outcome"] == outcome).count();
     let ignored = explanations(ctx)?
         .into_iter()
@@ -3333,7 +3256,6 @@ fn mutation_check(
                 + &related::summary(&result)
         ),
     )?;
-    freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)?;
     changes::save_built(ctx.run_dir, &before)?;
     save_explained(&state, &explained)?;
     // The step passed. Until then, a call with new tests builds on the switched build.

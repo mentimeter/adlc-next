@@ -143,7 +143,7 @@ impl Run {
             id,
             base,
         };
-        adlc_packs::freeze::accept_planner_ticket(&run.repo.top, &run.id, &run.dir()).unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&run.repo.top, &run.id, &run.dir()).unwrap();
         run.commit();
         run
     }
@@ -241,7 +241,7 @@ impl Run {
         )
         .unwrap();
         if let Some(written) = written {
-            adlc_packs::freeze::seal_ticket(&self.repo.top, &self.id, &self.dir(), &written)
+            adlc_packs::test_record::seal_ticket(&self.repo.top, &self.id, &self.dir(), &written)
                 .unwrap();
         }
         self.commit();

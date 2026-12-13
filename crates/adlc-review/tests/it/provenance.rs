@@ -24,6 +24,7 @@ fn context<'a>(
         reviewers: vec!["correctness".into(), "tests".into()],
         may_write: vec!["**".into()],
         frozen: vec![],
+        changed_checks: vec![],
         signals: vec!["behavior-change".into()],
         config,
         provider,

@@ -178,8 +178,8 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
-        file: "planning/frozen-approval.jsonl",
-        id_prefix: "frozen-approval.",
+        file: "planning/locked-approval.jsonl",
+        id_prefix: "locked-approval.",
         fields: &[
             req(
                 "scenario",
@@ -1503,30 +1503,6 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "mirror-branch.",
         fields: &[req("branch", Ty::NonEmptyStr), req("expect", Ty::Bool)],
         check: |_| Ok(()),
-    },
-    Spec {
-        file: "evidence/refreeze.jsonl",
-        id_prefix: "refreeze.",
-        fields: &[
-            opt("note", Ty::NonEmptyStr),
-            req("evidence", Ty::Obj),
-            req("expect", Ty::OneOf(&["valid", "invalid"])),
-        ],
-        check: |_| Ok(()),
-    },
-    Spec {
-        file: "evidence/refreeze-digest.jsonl",
-        id_prefix: "refreeze-digest.",
-        fields: &[req("blobs", Ty::List), req("digest", Ty::NonEmptyStr)],
-        check: |v| {
-            for blob in v["blobs"].as_array().unwrap() {
-                let parts = blob.as_array().filter(|parts| parts.len() == 3);
-                if !parts.is_some_and(|parts| parts.iter().all(|part| part.is_string())) {
-                    return Err("each blobs[] entry is [path, before, after]".into());
-                }
-            }
-            Ok(())
-        },
     },
     Spec {
         file: "test-first/fixture-marker.jsonl",
@@ -3846,7 +3822,7 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),
-            req("frozen", Ty::StrList),
+            req("protected", Ty::StrList),
             req("harnessOwned", Ty::StrList),
             opt("scratchpad", Ty::NonEmptyStr),
         ],
@@ -4456,7 +4432,7 @@ mod tests {
     #[test]
     fn a_windows_expectation_says_why_and_never_allows_a_denial() {
         let file = "path-rules/tool-before.jsonl";
-        let vector = |expect: serde_json::Value| serde_json::json!({"id":"tool-before.schema","section":"8","context":{"harness":"opencode","step":"build","root":"/work/repo","mayWrite":["**"],"frozen":[],"harnessOwned":[]},"request":{"tool":"bash","args":{"command":"ls"}},"expect":expect});
+        let vector = |expect: serde_json::Value| serde_json::json!({"id":"tool-before.schema","section":"8","context":{"harness":"opencode","step":"build","root":"/work/repo","mayWrite":["**"],"protected":[],"harnessOwned":[]},"request":{"tool":"bash","args":{"command":"ls"}},"expect":expect});
         for expect in [
             serde_json::json!({"decision":"allow","windows":{"decision":"deny","reasonContains":"x","because":"why"}}),
             serde_json::json!({"decision":"allow","windows":{"decision":"allow","because":"why"}}),
@@ -4880,9 +4856,9 @@ mod tests {
     }
 
     #[test]
-    fn frozen_approval_vectors_require_scenario_specific_expectations() {
-        let file = "planning/frozen-approval.jsonl";
-        let mut vector = json!({"id":"frozen-approval.schema","section":"7.2","scenario":"active-revision","expect":{"scoped":"allow","folder":"deny","recovery":"agent"}});
+    fn locked_approval_vectors_require_scenario_specific_expectations() {
+        let file = "planning/locked-approval.jsonl";
+        let mut vector = json!({"id":"locked-approval.schema","section":"7.2","scenario":"active-revision","expect":{"scoped":"allow","folder":"deny","recovery":"agent"}});
         check_vector(file, &vector).unwrap();
         vector["expect"].as_object_mut().unwrap().remove("scoped");
         assert!(check_vector(file, &vector).is_err());

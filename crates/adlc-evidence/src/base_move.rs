@@ -4,7 +4,9 @@
 //! The `base-move` statement is a boundary in the run's chain. Statements before it stay in
 //! the chain, signed as they were, but no check counts them as evidence for the moved change.
 
+use crate::Error;
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::Path};
 
 /// The step name of the statement that marks a move onto a newer base.
 pub const BASE_MOVE_STEP: &str = "base-move";
@@ -109,7 +111,7 @@ impl BaseMoveRecord {
             return Some("does not replay the test-first commit as its boundary");
         }
         if self.frozen.is_empty() || self.frozen.len() > BASE_MOVE_FROZEN_LIMIT {
-            return Some("lists no frozen test, or too many");
+            return Some("lists no test of test-first, or too many");
         }
         if self
             .frozen
@@ -120,7 +122,7 @@ impl BaseMoveRecord {
                 .iter()
                 .any(|file| file.path.is_empty() || !oid(&file.blob))
         {
-            return Some("lists frozen tests that are not sorted, unique and named by blob");
+            return Some("lists tests of test-first that are not sorted, unique and named by blob");
         }
         None
     }
@@ -140,6 +142,54 @@ pub fn after_base_move<'a>(steps: impl IntoIterator<Item = &'a str>) -> usize {
         .filter(|(_, step)| *step == BASE_MOVE_STEP)
         .last()
         .map_or(0, |(index, _)| index + 1)
+}
+
+/// Regular-file blob ids of `paths` at `commit`, read with the trusted git. A path
+/// that is missing or not a regular file is left out.
+pub fn regular_blobs(
+    top: &Path,
+    commit: &str,
+    paths: &[String],
+) -> Result<BTreeMap<String, String>, Error> {
+    if paths.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let mut command = crate::git_read_command(top)?;
+    command
+        .args(["ls-tree", "-z", "--end-of-options", commit, "--"])
+        .args(paths);
+    let output = crate::git_output(&mut command, &[]).map_err(|error| {
+        Error::new(
+            format!("Cannot read the test objects: {error}."),
+            "Fetch the run's commits, then retry.",
+        )
+    })?;
+    if !output.status.success() {
+        return Err(Error::new(
+            format!(
+                "Cannot read the test objects at {commit}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+            "Fetch the run's commits, then retry.",
+        ));
+    }
+    let mut blobs = BTreeMap::new();
+    for entry in output.stdout.split(|byte| *byte == 0) {
+        let Ok(entry) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut parts = meta.split(' ');
+        if let (Some(mode), Some("blob"), Some(oid)) = (parts.next(), parts.next(), parts.next())
+            && matches!(mode, "100644" | "100755")
+            && paths.iter().any(|wanted| wanted == path)
+        {
+            blobs.insert(path.to_owned(), oid.to_owned());
+        }
+    }
+    Ok(blobs)
 }
 
 #[cfg(test)]

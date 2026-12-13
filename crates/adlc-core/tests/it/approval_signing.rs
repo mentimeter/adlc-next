@@ -374,7 +374,7 @@ fn approval_preserves_state_written_during_confirmation() {
 /// One terminal approval: its log event, the frozen checks, the statement's
 /// evidence and its source.
 #[test]
-fn owner_approval_freezes_and_records_the_checks_contract() {
+fn owner_approval_records_the_checks_contract() {
     let (_engine, repo, run, _) = setup();
     let discovered = git::discover(&repo).unwrap();
     let commit = approve(&discovered, &run, &mut Yes).unwrap();
@@ -1023,7 +1023,7 @@ fn provenance_forged_question_without_nonce_cannot_sign() {
     );
     assert_eq!(
         result["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`."
     );
 }
 
@@ -1381,7 +1381,7 @@ fn provenance_terminal_approval_invalidates_an_unconsumed_nonce() {
     );
     assert_eq!(
         replay["text"],
-        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`."
+        "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`."
     );
 }
 

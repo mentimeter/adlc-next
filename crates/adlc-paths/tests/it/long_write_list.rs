@@ -26,7 +26,7 @@ fn context(scratch: &Scratch) -> StepContext {
         root: scratch.path.join("repo").to_str().unwrap().into(),
         step: "test-first".into(),
         may_write,
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     }

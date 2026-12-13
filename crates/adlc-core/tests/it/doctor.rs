@@ -1825,6 +1825,33 @@ fn doctor_says_only_the_tool_sends_a_proxy_answer_where_the_repository_allows_on
 }
 
 #[test]
+fn doctor_names_obsolete_re_freeze_keys_and_the_config_still_parses() {
+    let root = scratch_repo("doctor-obsolete-gates");
+    let stub = adlc_models::stub::Stub::start(vec![]);
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    for (gates, line) in [
+        (
+            r#"{"promptRefreeze":"allowed"}"#,
+            "human-gates obsolete: humanGates.promptRefreeze (repository) changes nothing; remove it\n",
+        ),
+        (
+            r#"{"gates":{"refreeze":"person"}}"#,
+            "human-gates obsolete: humanGates.gates.refreeze (repository) changes nothing; remove it\n",
+        ),
+    ] {
+        std::fs::write(
+            root.join(".adlc/config.json"),
+            format!(r#"{{"humanGates":{gates}}}"#),
+        )
+        .unwrap();
+        let output = model_doctor(&root, &stub, false);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(text.contains(line), "{gates}: {text}");
+        assert!(!text.contains("human-gates: missing"), "{gates}: {text}");
+    }
+}
+
+#[test]
 fn doctor_reads_proxy_answers_from_the_default_branch_and_not_the_working_tree() {
     let repo = scratch_repo("doctor-proxy-answers-base");
     let home = support::tool_dir("doctor-proxy-answers-base-home");

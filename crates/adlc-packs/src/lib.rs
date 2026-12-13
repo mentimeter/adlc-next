@@ -6,7 +6,6 @@ mod check_files;
 pub mod command;
 pub mod config;
 pub mod external;
-pub mod freeze;
 pub mod learned_lint;
 pub mod manifest;
 pub mod rule_packs;
@@ -21,6 +20,7 @@ pub mod test_failure;
 mod test_imports;
 pub mod test_modules;
 mod test_proof;
+pub mod test_record;
 pub mod test_results;
 mod test_runner;
 pub mod test_targets;
@@ -215,3 +215,28 @@ mod snapshot_read_tests;
 #[cfg(test)]
 #[path = "../tests/support/test_runner_unit.rs"]
 mod test_runner_unit;
+
+/// Commits `.adlc/config.json`, also its removal. The run's checks read the config from
+/// commits, never from the working tree (contract §6, "The run's config").
+#[cfg(test)]
+pub(crate) fn commit_config_for_tests(top: &std::path::Path) {
+    let git = |args: &[&str]| adlc_conformance::test_env::git_in(top, args);
+    git(&["add", "-A", "--", ".adlc/config.json"]).unwrap();
+    // `diff --quiet` fails when the index holds a change.
+    if git(&["diff", "--cached", "--quiet"]).is_ok() {
+        return;
+    }
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "Config",
+    ])
+    .unwrap();
+}

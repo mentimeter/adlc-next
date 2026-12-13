@@ -242,11 +242,6 @@ fn new_exact_test_kills_survivors_and_is_frozen() {
     std::fs::write(&file,"use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_exactly_free() {\n    assert_eq!(shipping_fee(0, false), 0);\n}\n").unwrap();
     let done = s.done();
     assert!(done["step"].is_null(), "{done}");
-    assert!(
-        adlc_packs::freeze::frozen_paths(&s.state())
-            .unwrap()
-            .contains(&"tests/free_exact.rs".into())
-    );
     let report: Value =
         serde_json::from_slice(&std::fs::read(s.state().join("mutation/result.json")).unwrap())
             .unwrap();

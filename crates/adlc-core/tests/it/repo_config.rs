@@ -11,7 +11,12 @@ fn repository_config_is_accepted_by_every_reader() {
     let text = std::fs::read_to_string(root.join(".adlc/config.json"))
         .expect("restore the repository's .adlc/config.json");
     let full_command = "cargo test --workspace --offline";
-    assert_eq!(test_command(&root).unwrap().as_deref(), Some(full_command));
+    assert_eq!(
+        test_command(&root, adlc_packs::config::At::Worktree)
+            .unwrap()
+            .as_deref(),
+        Some(full_command)
+    );
 
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     let scopes = value["test"]["scopes"].as_array().unwrap();
@@ -103,6 +108,7 @@ fn repository_config_is_accepted_by_every_reader() {
 
     let scoped = select_test_command(
         &root,
+        adlc_packs::config::At::Worktree,
         &[
             "crates/adlc-gate/src/git.rs".into(),
             "crates/adlc-gate/tests/gate.rs".into(),
@@ -117,6 +123,7 @@ fn repository_config_is_accepted_by_every_reader() {
     );
     let scripts = select_test_command(
         &root,
+        adlc_packs::config::At::Worktree,
         &[
             ".github/scripts/pr-intake.ts".into(),
             ".github/scripts/pr-intake.test.ts".into(),
@@ -138,7 +145,9 @@ fn repository_config_is_accepted_by_every_reader() {
             ".adlc/config.json".into(),
         ],
     ] {
-        let selected = select_test_command(&root, &files).unwrap().unwrap();
+        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
+            .unwrap()
+            .unwrap();
         assert_eq!(selected.command, full_command);
         assert!(selected.paths.is_none());
         assert!(selected.more.is_empty());
@@ -155,7 +164,9 @@ fn repository_config_is_accepted_by_every_reader() {
             "docs/contract.md".into(),
         ],
     ] {
-        let selected = select_test_command(&root, &files).unwrap().unwrap();
+        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             selected.command,
             "cargo test --offline -p adlc-conformance -p adlc-core"
@@ -167,9 +178,13 @@ fn repository_config_is_accepted_by_every_reader() {
         );
     }
     assert!(
-        static_checks(&root, adlc_packs::manifest::builtin().unwrap())
-            .unwrap()
-            .is_empty()
+        static_checks(
+            &root,
+            adlc_packs::config::At::Worktree,
+            adlc_packs::manifest::builtin().unwrap()
+        )
+        .unwrap()
+        .is_empty()
     );
 
     let signing = adlc_evidence::signing_settings(&text).unwrap();
@@ -340,6 +355,7 @@ fn repository_gate_and_contract_changes_use_gate_and_core_tests() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let selected = select_test_command(
         &root,
+        adlc_packs::config::At::Worktree,
         &[
             "crates/adlc-gate/src/git.rs".into(),
             "docs/contract.md".into(),
@@ -378,7 +394,9 @@ fn repository_gate_and_contract_changes_use_gate_and_core_tests() {
 fn assert_selected_test_command(files: &[&str], command: &str, paths: Option<&[&str]>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let files: Vec<_> = files.iter().map(|file| (*file).to_owned()).collect();
-    let selected = select_test_command(&root, &files).unwrap().unwrap();
+    let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
+        .unwrap()
+        .unwrap();
     assert_eq!(selected.command, command);
     assert_eq!(
         selected.paths,

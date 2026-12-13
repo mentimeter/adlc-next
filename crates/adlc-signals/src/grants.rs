@@ -138,7 +138,11 @@ impl Grant {
         for item in list {
             let gate = item
                 .as_str()
-                .filter(|gate| names.iter().any(|name| name == gate) && *gate != POLICY_CHANGE)
+                .filter(|gate| {
+                    (names.iter().any(|name| name == gate)
+                        || crate::gates::OBSOLETE_GATES.contains(gate))
+                        && *gate != POLICY_CHANGE
+                })
                 .ok_or_else(|| {
                     fix(
                         "scope",

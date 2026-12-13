@@ -976,7 +976,7 @@ fn a_subagent_verb_as_the_parent_is_denied_and_as_the_child_reaches_the_guard() 
     }
     // A command the guard cannot read says so, and does not blame the session flag.
     for command in [
-        "adlc-next --session s-1:a-1 done --frozen-test-wrong \"tests/a.rs: total (12) is wrong\"",
+        "adlc-next --session s-1:a-1 done --test-report \"tests/a.rs: total (12) is wrong\"",
         "adlc-next --session s-1:a-1 done 2>&1",
     ] {
         let (output, sent) = run(
@@ -1002,7 +1002,7 @@ fn a_subagent_verb_as_the_parent_is_denied_and_as_the_child_reaches_the_guard() 
     // The same report in single quotes reaches the guard as the child session.
     let (_, sent) = run(
         "pre-tool-use",
-        json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"adlc-next --session s-1:a-1 done --frozen-test-wrong 'tests/a.rs: total (12) is wrong'"}}),
+        json!({"session_id":"s-1","agent_id":"a-1","tool_name":"Bash","tool_input":{"command":"adlc-next --session s-1:a-1 done --test-report 'tests/a.rs: total (12) is wrong'"}}),
         json!({"ok":true,"decision":"allow"}),
     );
     assert_eq!(sent[0]["tool"], "adlc_next");

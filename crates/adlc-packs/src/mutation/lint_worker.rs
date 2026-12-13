@@ -5,7 +5,7 @@
 //! line. The parent kills the worker's process group when the time runs out. So a grammar
 //! compile, a file read or a text rule that does not stop cannot hold the step past its
 //! deadline, and a killed worker cannot leave a partial record.
-use crate::{PackError, freeze, manifest};
+use crate::{PackError, manifest, test_record};
 use adlc_lint::{Doc, Grammar};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -143,7 +143,7 @@ pub(crate) fn lint_files(
             return Ok(End::Cut);
         }
         let path = &file.path;
-        freeze::no_symlink(&work.top, path).map_err(|_| {
+        test_record::no_symlink(&work.top, path).map_err(|_| {
             PackError::new(
                 format!("New test `{path}` has a symlink or cannot be inspected."),
                 "Replace the symlink or make the test path readable, then call done again.",

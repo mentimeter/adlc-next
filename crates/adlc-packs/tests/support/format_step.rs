@@ -232,11 +232,7 @@ fn failed_format_check_is_refused_after_the_deadline() {
         late_output: false,
     };
     let error = test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("while `rust/format` ran; nothing was frozen.")
-    );
+    assert!(error.message.contains("while `rust/format` ran."));
     assert!(error.next.contains("retry"));
 }
 

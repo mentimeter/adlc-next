@@ -8,7 +8,7 @@ fn context(step: &str) -> StepContext {
         root: "/work/repo".into(),
         step: step.into(),
         may_write: vec![".adlc/changes/T-x/**".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     }

@@ -45,14 +45,14 @@ impl Fake {
     }
 }
 
-fn step(name: &str, may_write: &[&str], frozen: &[&str]) -> StepContext {
+fn step(name: &str, may_write: &[&str], protected: &[&str]) -> StepContext {
     let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
     StepContext {
         harness: "opencode".into(),
         root: "/work/repo".into(),
         step: name.into(),
         may_write: list(may_write),
-        frozen: list(frozen),
+        protected: list(protected),
         harness_owned: vec![".harness/scratch/**".into()],
         scratchpad: None,
     }
@@ -99,10 +99,10 @@ fn subagent_write_outside_may_write_is_denied_with_reason_and_next() {
             assert!(reason.contains("tests/fee_test.rs"), "{reason}");
             assert!(!next.is_empty());
         }
-        Decision::Allow => panic!("the investigator wrote a frozen file"),
+        Decision::Allow => panic!("the investigator wrote a protected file"),
     }
 
-    // Reading the frozen file is fine.
+    // Reading the protected file is fine.
     assert_eq!(
         decide_for_session(
             &fake,
@@ -225,7 +225,7 @@ fn read_only_step_denials_say_how_to_finish_without_writing() {
         ("src/lib.rs", "may write no files", ""),
         (
             "tests/fee_test.rs",
-            "is frozen",
+            "is protected",
             "Leave `tests/fee_test.rs` unchanged; ",
         ),
     ] {

@@ -1787,7 +1787,7 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         if let Some(parent) = &run.stack_parent {
             ticket["links"]["stack"]["parent"] = json!(parent);
         }
-        let baseline = adlc_packs::freeze::core_run_fields(dir)
+        let baseline = adlc_packs::test_record::core_run_fields(dir)
             .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
         ticket.as_object_mut().unwrap().extend(
             run_fields(&run, st, baseline.as_ref())
@@ -2951,12 +2951,12 @@ pub(crate) fn after_with_eval(
     };
     let editable = crate::planning::ticket_is_editable(&ctx, step);
     let verified = if editable {
-        adlc_packs::freeze::verify_planning_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_planning_ticket(&repo.top, &st.run, &dir)
     } else {
-        adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
     };
     verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-    let sealed = adlc_packs::freeze::core_run_fields(&dir)
+    let sealed = adlc_packs::test_record::core_run_fields(&dir)
         .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
     let mut baseline = run_fields(&run, st, None);
     if let Some(fields) = &sealed {
@@ -3122,12 +3122,12 @@ pub(crate) fn after_with_eval(
         });
     if matches!(step, "plan" | "questions") || initial_approval {
         let verified = if editable {
-            adlc_packs::freeze::accept_planner_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::accept_planner_ticket(&repo.top, &st.run, &dir)
         } else {
-            adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
         };
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-        let expected = adlc_packs::freeze::sealed_ticket_digest(&dir)
+        let expected = adlc_packs::test_record::sealed_ticket_digest(&dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         if st.existing_work.is_none()
             && let Some(issue) = &st.named_issue
@@ -3163,7 +3163,7 @@ pub(crate) fn after_with_eval(
             }
         })?;
         if let Some(written) = written {
-            adlc_packs::freeze::seal_ticket(&repo.top, &st.run, &dir, &written)
+            adlc_packs::test_record::seal_ticket(&repo.top, &st.run, &dir, &written)
                 .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         }
     }

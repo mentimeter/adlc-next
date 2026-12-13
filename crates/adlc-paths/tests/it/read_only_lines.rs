@@ -30,7 +30,7 @@ fn plan(root: &std::path::Path) -> StepContext {
         root: root.to_string_lossy().into_owned(),
         step: "plan".into(),
         may_write: vec![".adlc/changes/T-export/**".into()],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     }

@@ -35,7 +35,7 @@ fn repo(label: &str) -> (Scratch, StepContext) {
         root: root.to_str().unwrap().into(),
         step: "minimal".into(),
         may_write: vec!["**".into()],
-        frozen: vec![
+        protected: vec![
             "tests/old.rs".into(),
             ".adlc/changes/T-x/ticket.json".into(),
         ],
@@ -50,7 +50,7 @@ fn check(ctx: &StepContext, command: &str) -> Decision {
 }
 
 #[test]
-fn minimal_accepts_plain_and_scoped_commits_of_unfrozen_files() {
+fn minimal_accepts_plain_and_scoped_commits_of_unprotected_files() {
     if adlc_conformance::test_env::in_git_isolated_child() {
         return;
     }
@@ -69,7 +69,7 @@ fn minimal_accepts_plain_and_scoped_commits_of_unfrozen_files() {
 }
 
 #[test]
-fn minimal_refuses_frozen_paths_and_unreadable_commit_forms() {
+fn minimal_refuses_protected_paths_and_unreadable_commit_forms() {
     let (_scratch, ctx) = repo("minimal-refused");
     for command in [
         "git add tests/old.rs",
@@ -122,14 +122,14 @@ fn minimal_checks_the_index_and_all_tracked_changes() {
         let Decision::Deny { reason, next } = check(&ctx, command) else {
             panic!("{command} must refuse");
         };
-        assert!(reason.contains("would include frozen `tests/old.rs`"));
+        assert!(reason.contains("would include protected `tests/old.rs`"));
         assert!(next.contains("git commit -m \"<message>\" -- <paths>"));
     }
     git(root, &["add", "tests/old.rs"]);
     for command in ["git commit -m x", "git add a.md && git commit -m x"] {
         assert!(matches!(check(&ctx, command), Decision::Deny { .. }));
     }
-    // An explicit path commit leaves the unrelated frozen index entry alone.
+    // An explicit path commit leaves the unrelated protected index entry alone.
     assert_eq!(check(&ctx, "git commit -m x -- a.md"), Decision::Allow);
     git(root, &["rm", "--cached", "-f", "tests/old.rs"]);
     assert!(matches!(
@@ -147,7 +147,7 @@ fn minimal_unscoped_commits_fail_closed_when_git_cannot_read_the_index() {
         root: scratch.path.to_str().unwrap().into(),
         step: "minimal".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["tests/old.rs".into()],
+        protected: vec!["tests/old.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -227,7 +227,7 @@ fn unreadable_repository_runs_no_hooks() {
         root: scratch.path.to_str().unwrap().into(),
         step: "minimal".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["tests/old.rs".into()],
+        protected: vec!["tests/old.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     };

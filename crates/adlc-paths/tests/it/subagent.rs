@@ -25,7 +25,7 @@ fn context(step: &str) -> StepContext {
         root: "/work/repo".into(),
         step: step.into(),
         may_write: vec![".adlc/changes/T-example/**".into()],
-        frozen: vec!["tests/export.rs".into()],
+        protected: vec!["tests/export.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     }

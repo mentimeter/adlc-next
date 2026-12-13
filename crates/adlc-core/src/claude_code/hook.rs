@@ -277,7 +277,7 @@ pub fn guard_call(input: &Value) -> Result<(String, Value), (String, String)> {
                 return Err((
                     "The guard could not read this adlc-next command, so it cannot tell which session runs it. It reads only one command of plain words and single-quoted text, without double quotes, `$`, backslashes, parentheses, redirects, pipes or chains.".into(),
                     format!(
-                        "Run `adlc-next --session {} {verb} …` alone, with each argument as a plain word or in single quotes, for example --frozen-test-wrong 'tests/a.rs: the expected total (12) is wrong'.",
+                        "Run `adlc-next --session {} {verb} …` alone, with each argument as a plain word or in single quotes, for example --test-report 'tests/a.rs: the expected total (12) is wrong'.",
                         shell_quote(&session)
                     ),
                 ));

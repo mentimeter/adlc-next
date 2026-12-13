@@ -25,13 +25,13 @@ const BROAD_NEXT: [&str; 3] = [
     "Run the commands separately, or without bash -c.",
 ];
 
-fn frozen(step: &str) -> StepContext {
+fn protected(step: &str) -> StepContext {
     StepContext {
         harness: "opencode".into(),
         root: "/work/repo".into(),
         step: step.into(),
         may_write: vec!["**".into()],
-        frozen: vec!["tests/fee_test.rs".into()],
+        protected: vec!["tests/fee_test.rs".into()],
         harness_owned: vec![],
         scratchpad: None,
     }
@@ -40,13 +40,13 @@ fn frozen(step: &str) -> StepContext {
 fn narrow(step: &str) -> StepContext {
     StepContext {
         may_write: vec!["tests/**".into()],
-        frozen: vec![],
-        ..frozen(step)
+        protected: vec![],
+        ..protected(step)
     }
 }
 
-fn frozen_build() -> StepContext {
-    frozen("build")
+fn protected_build() -> StepContext {
+    protected("build")
 }
 
 fn narrow_test_first() -> StepContext {
@@ -67,7 +67,7 @@ fn denial(ctx: &StepContext, command: &str) -> (String, String) {
 #[test]
 fn plain_unlisted_programs_run_in_every_step() {
     for step in STEPS {
-        for ctx in [narrow(step), frozen(step)] {
+        for ctx in [narrow(step), protected(step)] {
             for command in [
                 "node scripts/gen.mjs",
                 "make test",
@@ -106,10 +106,14 @@ fn wrappers_inline_code_and_shell_words_stay_unknown_in_a_narrow_step() {
     ] {
         let (reason, _) = denial(&narrow_test_first(), command);
         assert!(reason.contains("may write only"), "{command}: {reason}");
-        assert_eq!(run(&frozen_build(), command), Decision::Allow, "{command}");
+        assert_eq!(
+            run(&protected_build(), command),
+            Decision::Allow,
+            "{command}"
+        );
     }
     // Code from standard input meets the signing check first, in every step.
-    let (reason, _) = denial(&frozen_build(), "echo make | sh");
+    let (reason, _) = denial(&protected_build(), "echo make | sh");
     assert_eq!(reason, "Cannot read code supplied to this command.");
 }
 
@@ -123,16 +127,16 @@ fn listed_programs_keep_their_rules_in_a_narrow_step() {
     ] {
         denial(&narrow_test_first(), command);
     }
-    for ctx in [narrow_test_first(), frozen_build()] {
+    for ctx in [narrow_test_first(), protected_build()] {
         denial(&ctx, "gh pr merge 7");
     }
 }
 
 #[test]
 fn known_writes_beside_an_unlisted_program_are_still_checked() {
-    let (reason, _) = denial(&frozen_build(), "node gen.mjs > tests/fee_test.rs");
+    let (reason, _) = denial(&protected_build(), "node gen.mjs > tests/fee_test.rs");
     assert!(
-        reason.contains("tests/fee_test.rs") && reason.contains("frozen"),
+        reason.contains("tests/fee_test.rs") && reason.contains("protected"),
         "{reason}"
     );
     for command in ["node gen.mjs > src/lib.rs", "make gen && touch src/a.rs"] {
@@ -147,7 +151,7 @@ fn known_writes_beside_an_unlisted_program_are_still_checked() {
 
 #[test]
 fn the_broad_scan_applies_to_unlisted_programs() {
-    for ctx in [frozen_build(), narrow_test_first()] {
+    for ctx in [protected_build(), narrow_test_first()] {
         for command in [
             "python3 tools/gen.py --out ../notes.txt",
             "node ~/tool.js",
@@ -173,7 +177,7 @@ fn the_broad_scan_applies_to_unlisted_programs() {
     }
     // A link can lead into `.git`, so the broad scan names it. In a narrow step the link is
     // a known write, and the step's write list applies to it first.
-    let (reason, _) = denial(&frozen_build(), "make && ln -s ../x y");
+    let (reason, _) = denial(&protected_build(), "make && ln -s ../x y");
     assert!(reason.contains("link command"), "{reason}");
     let (reason, _) = denial(&narrow_test_first(), "make && ln -s ../x y");
     assert!(
@@ -194,7 +198,7 @@ fn runner_words_beside_an_unlisted_program_keep_the_runner_checks() {
 
 #[test]
 fn a_first_program_named_by_its_path_outside_the_worktree_runs() {
-    for ctx in [frozen_build(), narrow_test_first()] {
+    for ctx in [protected_build(), narrow_test_first()] {
         for command in [
             "~/tools/slot.sh cargo test -p demo",
             "/opt/tools/run-checks --fast",
@@ -217,10 +221,10 @@ fn a_first_program_named_by_its_path_outside_the_worktree_runs() {
     ] {
         denial(&narrow_test_first(), command);
     }
-    let (reason, _) = denial(&frozen_build(), "~/tools/slot.sh > tests/fee_test.rs");
-    assert!(reason.contains("frozen"), "{reason}");
+    let (reason, _) = denial(&protected_build(), "~/tools/slot.sh > tests/fee_test.rs");
+    assert!(reason.contains("protected"), "{reason}");
     assert_eq!(
-        run(&frozen("review"), "~/tools/slot.sh cargo test"),
+        run(&protected("review"), "~/tools/slot.sh cargo test"),
         Decision::Allow
     );
 }
@@ -237,7 +241,7 @@ fn an_active_cargo_wrapper_keeps_cargo_out_of_unlisted_programs() {
         runner_prefix: 1,
         requires_wrapper: true,
     }];
-    for ctx in [frozen_build(), narrow_test_first()] {
+    for ctx in [protected_build(), narrow_test_first()] {
         let run = |command: &str| decide_with(&ctx, &listed, "bash", &json!({"command": command}));
         for command in [
             "slot.sh cargo test -p demo",

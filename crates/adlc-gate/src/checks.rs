@@ -52,8 +52,10 @@ pub(crate) struct Checked {
     pub existing_work: Option<crate::report::ExistingWork>,
     pub express_approved: bool,
     pub config_only_no_test: bool,
-    /// Each valid re-freeze of the tests at build, with its reason.
-    pub refrozen: Vec<crate::refreeze::Refrozen>,
+    /// The tests of `test-first` that a later commit changed. A notice; it never fails.
+    pub changed_tests: Vec<String>,
+    /// The Appendix checks in spec.md differ from the approved ones. A notice; it never fails.
+    pub changed_checks: bool,
     /// One comment line per flaky pass at build, in chain order.
     pub flaky: Vec<String>,
     /// One comment line per statement that records frozen tests that the core did not
@@ -644,6 +646,8 @@ pub(crate) fn check(
     let mut approved_config_reason = false;
     let mut proof_subject = None;
     let mut checks_not_frozen = false;
+    let mut changed_checks = false;
+    let mut changed_tests = Vec::new();
     for statement in latest.values() {
         // Waivers and the statements they waive were checked with their waiver.
         if statement.predicate.step == adlc_evidence::WAIVER_STEP
@@ -709,7 +713,7 @@ pub(crate) fn check(
         if statement.predicate.result == StepResult::Pass {
             match statement.predicate.step.as_str() {
                 "test-first" => {
-                    frozen(
+                    let (_, changed) = test_first_tests(
                         top,
                         change_context,
                         &subject,
@@ -720,8 +724,8 @@ pub(crate) fn check(
                         Some((mutation_tree.as_deref(), &is_test)),
                         &policy.test_data,
                         &mut findings,
-                        secret,
                     )?;
+                    changed_tests.extend(changed);
                 }
                 "base-proof" => proof_subject = Some((subject, *statement)),
                 _ => {}
@@ -787,12 +791,6 @@ pub(crate) fn check(
                 findings.push(
                     "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
                 );
-            } else if approval
-                .is_some_and(|approval| approval.checks.is_some_and(|approved| approved != checks))
-            {
-                findings.push(
-                    "The Appendix checks in spec.md differ from the checks the owner approved; restore the approved checks, or ask the owner to approve the updated plan.".into(),
-                );
             } else if approval.is_some_and(|approval| approval.checks.is_none())
                 && !approved_before_checks(statement)
             {
@@ -801,6 +799,10 @@ pub(crate) fn check(
                 );
             } else {
                 checks_not_frozen = approval.is_some_and(|approval| approval.checks.is_none());
+                // Build runs the current checks; a change shows in the comment (contract §10).
+                changed_checks = approval.is_some_and(|approval| {
+                    approval.checks.is_some_and(|approved| approved != checks)
+                });
                 express_approved = express_signed;
                 if existing
                     && spec
@@ -825,74 +827,8 @@ pub(crate) fn check(
         head,
         &statements,
         moved,
-        &policy.test_data,
         &mut findings,
     )?;
-    // The first freeze after a move onto a newer base is a new freeze, not a re-freeze.
-    let refrozen = crate::refreeze::check(
-        reader,
-        top,
-        change_context,
-        head,
-        current,
-        &policy.test_data,
-        &mut findings,
-        &mut violations,
-    )?
-    .into_iter()
-    .map(|refrozen| crate::refreeze::Refrozen {
-        reason: secret.scrub(&refrozen.reason),
-        grant: refrozen.grant,
-        prompt: refrozen.prompt,
-    })
-    .collect::<Vec<_>>();
-    // A re-freeze that the owner confirmed through the harness's prompt holds only when the
-    // trusted base allows it. Like a prompt plan approval, it fails in `warn` too.
-    let prompt_refreeze = policy
-        .human_gates
-        .as_ref()
-        // As in the core: a base that requires remote approvals offers no prompt re-freeze.
-        .is_some_and(|table| table.prompt_refreeze_allowed && !table.remote_approval_required);
-    if refrozen.iter().any(|refrozen| refrozen.prompt) && !prompt_refreeze {
-        violations.push("Frozen tests changed at build with the owner's confirmation from the harness's question prompt, and the trusted base does not allow that (humanGates.promptRefreeze). A person must confirm the re-freeze on its page in a new run.".into());
-    }
-    // A re-freeze that the policy accepted needs its own valid `refreeze-accept` decision
-    // in the gate-record, under the same grant.
-    for refrozen in &refrozen {
-        let Some(named) = &refrozen.grant else {
-            continue;
-        };
-        let decided = gate_record.as_ref().is_some_and(|record| {
-            record.decisions.iter().any(|decision| {
-                decision.question == adlc_signals::gates::REFREEZE_ACCEPT
-                    && decision.grant.as_deref() == Some(named.as_str())
-                    && decision_by_grant(
-                        policy,
-                        &changed,
-                        &ids,
-                        grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
-                        decision,
-                    )
-            })
-        });
-        if !decided {
-            violations.push(format!(
-                "The human gate policy froze the tests again under grant {}, but the gate-record has no refreeze-accept decision that the trusted base and the run's valid grant allow; a person must decide in a new run.",
-                report_name(named)
-            ));
-        }
-    }
-    // A policy accept in the gate-record needs a re-freeze whose evidence names the policy,
-    // so the status comment never labels a policy re-freeze as the owner's.
-    let accepted_by_policy = gate_record.as_ref().is_some_and(|record| {
-        record
-            .decisions
-            .iter()
-            .any(|decision| decision.question == adlc_signals::gates::REFREEZE_ACCEPT)
-    });
-    if accepted_by_policy && !refrozen.iter().any(|refrozen| refrozen.grant.is_some()) {
-        violations.push("The gate-record lists a refreeze-accept decision by the human gate policy, but no re-freeze evidence names the policy; a person must decide in a new run.".into());
-    }
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
@@ -941,7 +877,7 @@ pub(crate) fn check(
                 findings.push("Missing or invalid base-proof evidence for the config-only exemption; restore and publish the run's original evidence ref, then retry verify.".into());
             }
         }
-        config_only_no_test = frozen(
+        let (skipped, changed) = test_first_tests(
             top,
             change_context,
             &frozen_subject,
@@ -952,8 +888,9 @@ pub(crate) fn check(
             None,
             &policy.test_data,
             &mut findings,
-            secret,
         )?;
+        config_only_no_test = skipped;
+        changed_tests.extend(changed);
     }
     // Name the trust-root opening in the comment whenever the policy decided after the
     // plan in a run that changes the trust root.
@@ -984,7 +921,8 @@ pub(crate) fn check(
         trust_root_opened,
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
-        refrozen,
+        changed_tests,
+        changed_checks,
         flaky,
         unproven,
         checks_not_frozen,
@@ -1794,6 +1732,11 @@ fn human_gate_record(
     }
     let scope = grant.map(|(_, grant)| grant);
     for decision in &record.decisions {
+        // An older run's decision on a gate that no longer exists, such as `refreeze`,
+        // changes nothing (contract §10).
+        if adlc_signals::gates::OBSOLETE_GATES.contains(&decision.gate.as_str()) {
+            continue;
+        }
         let settles = policy
             .human_gates
             .as_ref()
@@ -1816,7 +1759,7 @@ fn human_gate_record(
             ));
             continue;
         }
-        // A decision after the plan (a waiver, a review decision or a re-freeze) needs a
+        // A decision after the plan (a waiver or a review decision) needs a
         // person's grant, then the model approver, for a question that its gate covers.
         if adlc_signals::gates::DECISION_GATES.contains(&decision.gate.as_str()) {
             if !decision_by_grant(policy, changed, signals, grant, decision) {
@@ -2511,8 +2454,11 @@ fn config_only_exemption(
 /// passing mutation tree, if any, and the pack test-name rule.
 type Growth<'a> = (Option<&'a str>, &'a dyn Fn(&str) -> bool);
 
+/// Checks that `step` changed a test, when the run needs one, and returns whether the
+/// config-only exemption skipped that check, with the tests of `step` that a later commit
+/// changed. A later change is a notice for the status comment, not a finding (contract §10).
 #[allow(clippy::too_many_arguments)]
-fn frozen(
+fn test_first_tests(
     top: &Path,
     change: adlc_evidence::Change<'_>,
     first: &str,
@@ -2523,17 +2469,16 @@ fn frozen(
     growth: Option<Growth<'_>>,
     data: &adlc_packs::test_data::TestData,
     findings: &mut Vec<String>,
-    secret: &Secret,
-) -> Result<bool, Error> {
+) -> Result<(bool, Vec<String>), Error> {
     let merge = git::merge_base(top, change.base, first)?;
     let diff = adlc_signals::diff_between(top, &merge, first).map_err(|_| {
         error(
-            format!("Cannot read frozen test objects; fetch the {step} commit."),
+            format!("Cannot read the test objects of {step}; fetch the {step} commit."),
             git::HISTORY_NEXT,
         )
     })?;
     let globs = adlc_packs::steps::may_write_test_first();
-    let mut paths: Vec<_> = diff
+    let paths: Vec<_> = diff
         .files
         .iter()
         .filter(|f| step == "base-proof" || f.status != Status::Deleted)
@@ -2568,12 +2513,8 @@ fn frozen(
     let skipped = step == "base-proof" && needs_test && config_only;
     if needs_test && !skipped {
         findings.push(format!(
-            "No changed frozen test at {step}; write the failing test and restart the run."
+            "No changed test at {step}; write the failing test and restart the run."
         ));
-    }
-    paths.push(".adlc/config.json".into());
-    if step == "base-proof" {
-        paths.push(format!(".adlc/changes/{}/ticket.json", change.run));
     }
     let mut changed = git::changed_frozen_paths(top, change.base, first, head, &paths)?;
     for path in &modules {
@@ -2581,10 +2522,10 @@ fn frozen(
             changed.insert(path.clone());
         }
     }
+    let mut later = Vec::new();
     for path in changed {
-        // A test that the run created at test-first may only grow at mutation (§10).
+        // A test that the run created at test-first may grow at mutation (§10).
         if let Some((Some(tree), is_test)) = growth
-            && !path.starts_with(".adlc/")
             && is_test(&path)
             && diff
                 .files
@@ -2594,12 +2535,9 @@ fn frozen(
         {
             continue;
         }
-        findings.push(format!(
-            "Changed frozen file {}; restart the run with the updated failing tests.",
-            crate::report::name(&secret.scrub(&path))
-        ));
+        later.push(path);
     }
-    Ok(skipped)
+    Ok((skipped, later))
 }
 
 /// Whether a commit after test-first changed the frozen test modules of `path`. Only the
@@ -2702,7 +2640,7 @@ fn grown_at_mutation(
             let Some(bytes) = git::file(top, commit, path)? else {
                 return Ok(false);
             };
-            if bytes != frozen && !adlc_packs::freeze::adds_lines_only(&frozen, &bytes) {
+            if bytes != frozen && !adlc_packs::test_record::adds_lines_only(&frozen, &bytes) {
                 return Ok(false);
             }
         }

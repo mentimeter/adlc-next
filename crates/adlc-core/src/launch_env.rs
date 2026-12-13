@@ -1032,7 +1032,7 @@ pub(crate) fn writes_guarded_folder(
             root: root.into(),
             step: "start".into(),
             may_write: vec!["**".into()],
-            frozen: vec![format!("{folder}/**"), folder.into(), parent.into()],
+            protected: vec![format!("{folder}/**"), folder.into(), parent.into()],
             harness_owned: vec![],
             scratchpad: None,
         };

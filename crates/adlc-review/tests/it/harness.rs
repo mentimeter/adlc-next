@@ -14,6 +14,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         reviewers: vec!["correctness".into(), "tests".into()],
         may_write: vec!["src/**".into()],
         frozen: vec![],
+        changed_checks: vec![],
         signals: vec!["behavior-change".into()],
         config,
         provider: None,
@@ -1012,7 +1013,7 @@ fn fixer_cannot_change_a_review_answer() {
     repo.write("src/a.rs", "fixed\n");
     let error = step::advance(&ctx).unwrap_err();
     assert!(
-        error.contains("frozen") && error.contains("review-r1-correctness.json"),
+        error.contains("protected") && error.contains("review-r1-correctness.json"),
         "{error}"
     );
     assert_eq!(std::fs::read(repo.dir.join("review.json")).unwrap(), before);
@@ -1089,7 +1090,7 @@ fn tests_reviewer_packet_lists_the_files_added_at_mutation() {
             std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
         let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
         let data: serde_json::Value = serde_json::from_str(data).unwrap();
-        let rule = "Mutation must put the tests that kill surviving mutants in new test files, or add them to a test file that this run created at test-first without a change to its frozen lines.";
+        let rule = "Mutation must put the tests that kill surviving mutants in new test files, or add or change tests in a test file that this run created at test-first.";
         if id == "tests" {
             assert_eq!(data["mutationTests"], json!(["tests/base_mutation.rs"]));
             assert!(instructions.contains(rule), "{instructions}");
@@ -1130,7 +1131,7 @@ fn tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass() {
 }
 
 #[test]
-fn tests_reviewer_packet_names_frozen_tests_not_proven_at_build() {
+fn tests_reviewer_packet_names_tests_of_test_first_not_proven_at_build() {
     use adlc_evidence::*;
     let mut repo = Repo::default();
     commit(&repo, "tests/base.rs", "base test\n");
@@ -1160,7 +1161,7 @@ fn tests_reviewer_packet_names_frozen_tests_not_proven_at_build() {
         step::advance(&context(&repo, &config)).unwrap(),
         Action::Continue
     );
-    let rule = "Each entry in `unprovenTests` names frozen test files in `files` that the core did not prove to run";
+    let rule = "Each entry in `unprovenTests` names test files of test-first in `files` that the core did not prove to run";
     for id in ["correctness", "tests"] {
         let packet =
             std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
@@ -1372,4 +1373,32 @@ fn the_review_packet_names_the_visual_changes_with_links_and_no_image_bytes() {
         instructions.contains(adlc_review::reviewers::VISUAL_CHANGES_RULE),
         "{instructions}"
     );
+}
+
+#[test]
+fn checks_changed_after_approval_reach_every_review_packet() {
+    let config = ModelsConfig::builtin();
+    for changed in [
+        vec![],
+        vec!["Check 1 changed after the owner approved the plan. The approved check is `git --version`.".to_string()],
+    ] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "changed\n");
+        let mut ctx = context(&repo, &config);
+        ctx.changed_checks = changed.clone();
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        for name in ["correctness", "tests"] {
+            let text =
+                std::fs::read_to_string(repo.dir.join(format!("review-packet-{name}.txt"))).unwrap();
+            let data: serde_json::Value = serde_json::from_str(
+                text.split_once(adlc_review::packet::DATA_HEADER).unwrap().1,
+            )
+            .unwrap();
+            if changed.is_empty() {
+                assert!(data.get("changedChecks").is_none(), "{name}: {data}");
+            } else {
+                assert_eq!(data["changedChecks"], json!(changed), "{name}: {data}");
+            }
+        }
+    }
 }

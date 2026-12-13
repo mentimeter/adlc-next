@@ -49,7 +49,7 @@ fn context(root: &Path, step: &str, may_write: &[&str]) -> StepContext {
         root: root.to_str().unwrap().into(),
         step: step.into(),
         may_write: may_write.iter().map(|path| path.to_string()).collect(),
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     }

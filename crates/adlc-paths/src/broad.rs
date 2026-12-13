@@ -202,7 +202,7 @@ fn runner_risk_inner(
     }
     if git_dir_risk(".", cwd, root).is_some() {
         return Some(format!(
-            "runs from the frozen .git directory `{}`",
+            "runs from the protected .git directory `{}`",
             cwd.unwrap_or(".")
         ));
     }
@@ -1007,7 +1007,7 @@ fn git_dir_risk(path: &str, cwd: Option<&str>, root: &str) -> Option<String> {
             .chain(&paths.written)
             .any(|path| is_git_dir(path));
     }
-    git_dir.then(|| format!("names the frozen .git directory in `{path}`"))
+    git_dir.then(|| format!("names the protected .git directory in `{path}`"))
 }
 
 fn variable_path(word: &str) -> bool {
@@ -1231,7 +1231,7 @@ mod tests {
         );
         add("ditto as a word", &["make ditto"], Want::No);
         add(
-            "git directory words are frozen",
+            "git directory words are protected",
             &[
                 "python3 gen.py .git",
                 "python3 gen.py .git/config",
@@ -1243,7 +1243,7 @@ mod tests {
             yes(".git"),
         );
         add(
-            "git look-alikes are not frozen",
+            "git look-alikes are not protected",
             &[
                 "python3 gen.py .gitignore .github/x",
                 // A drive-relative word only counts under a Windows root.
@@ -1471,7 +1471,7 @@ mod tests {
             "/work/repo/.git/hooks/pre-commit",
         ] {
             rows.push((
-                "git directory words are frozen",
+                "git directory words are protected",
                 "pytest",
                 words(&["pytest", word]),
                 None,
@@ -1653,7 +1653,7 @@ mod tests {
             root: "/work/repo".into(),
             step: "build".into(),
             may_write: vec!["**".into()],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };

@@ -39,7 +39,7 @@ fn start(repo: &Repo, engine: &Engine) -> String {
     let run = reply["run"].as_str().unwrap().to_owned();
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
-    adlc_packs::freeze::accept_planner_ticket(
+    adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
         &run,
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
@@ -103,7 +103,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
         &format!(".adlc/changes/{run}/ticket.json"),
         &ticket.to_string(),
     );
-    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     let spec_path = format!(".adlc/changes/{run}/spec.md");
     let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\n- Other changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     let spec = if case == "long-approved" {
@@ -246,7 +246,7 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
         &format!(".adlc/changes/{run}/ticket.json"),
         &ticket.to_string(),
     );
-    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\n- Other work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     repo.write(&format!(".adlc/changes/{run}/spec.md"), spec);
     commit(&repo);
@@ -303,7 +303,7 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     let run = report["run"].as_str().unwrap();
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
-    adlc_packs::freeze::accept_planner_ticket(
+    adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
         run,
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
@@ -348,7 +348,7 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
     let run = report["run"].as_str().unwrap();
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
-    adlc_packs::freeze::accept_planner_ticket(
+    adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
         run,
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
@@ -384,7 +384,7 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let mut reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -470,7 +470,7 @@ fn reviewer_variant_keeps_the_gateway_model_in_evidence() {
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -507,7 +507,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::freeze::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let mut reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -742,7 +742,7 @@ fn review_rerun_refuses_a_fix_that_edits_frozen_config() {
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     let message = reply["refusal"]["message"].as_str().unwrap();
     assert!(
-        message.contains("frozen") && message.contains(".adlc/config.json"),
+        message.contains("protected") && message.contains(".adlc/config.json"),
         "{reply}"
     );
     assert!(rerun_commands(&repo).is_empty());
@@ -1589,49 +1589,6 @@ fn failed_review_publication_counts_tries_and_hands_over() {
 }
 
 #[test]
-fn fixer_cannot_change_a_frozen_test() {
-    let repo = Repo::default();
-    let engine = engine(&repo);
-    let run = start(&repo, &engine);
-    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let path = "tests/regression.rs";
-    let test = "#[test]\nfn regression() { assert_eq!(2 + 2, 4); }\n";
-    repo.write(path, test);
-    adlc_packs::freeze::freeze(&repo.top, &[path.into()])
-        .unwrap()
-        .save(&repo.top, &dir)
-        .unwrap();
-    repo.write("src/a.rs", "changed\n");
-    commit(&repo);
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "confirmed");
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-    let state = adlc_review::state::load(&dir).unwrap().unwrap();
-    assert_eq!(state.phase, adlc_review::state::Phase::Fixing);
-    assert!(state.frozen.contains(&path.into()));
-    let decision = write_decision(&engine, &repo, path);
-    assert_eq!(decision["decision"], "deny", "{decision}");
-    assert!(
-        decision["reason"].as_str().unwrap().contains("frozen"),
-        "{decision}"
-    );
-    repo.write(path, &format!("{test}\n// Changed after test-first.\n"));
-    let error = adlc_review::fix::check_fix(&repo.top, &state.to, &state.may_write, &state.frozen)
-        .unwrap_err();
-    assert!(error.contains("frozen") && error.contains(path), "{error}");
-    commit(&repo);
-    let refused = ask(&engine, "done");
-    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-    assert!(
-        refused["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("frozen"),
-        "{refused}"
-    );
-}
-
-#[test]
 fn fixer_change_to_config_is_refused_at_done_without_a_test_first_freeze() {
     for config_exists in [true, false] {
         let repo = Repo::default();
@@ -1666,7 +1623,7 @@ fn fixer_change_to_config_is_refused_at_done_without_a_test_first_freeze() {
             adlc_review::fix::check_fix(&repo.top, &state.to, &state.may_write, &state.frozen)
                 .unwrap_err();
         assert!(
-            error.contains("frozen") && error.contains(".adlc/config.json"),
+            error.contains("protected") && error.contains(".adlc/config.json"),
             "{error}"
         );
         commit(&repo);
@@ -1676,7 +1633,7 @@ fn fixer_change_to_config_is_refused_at_done_without_a_test_first_freeze() {
             refused["refusal"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("frozen"),
+                .contains("protected"),
             "{refused}"
         );
     }

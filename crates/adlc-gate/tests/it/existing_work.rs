@@ -561,17 +561,23 @@ fn rebased_existing_work_passes_by_patch_id() {
 }
 
 #[test]
-fn test_edited_after_base_proof_is_refused() {
+fn test_edited_after_base_proof_shows_in_the_comment() {
     let mut f = Fixture::new();
     f.head = f
         .repo
         .commit("tests/behavior.rs", "#[test] fn answer() {}\n");
     f.chain(STEPS, |_| {});
-    f.fails("Changed frozen file `tests/behavior.rs`");
+    let r = f.report();
+    assert!(
+        r.text
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
+        "{}",
+        r.text
+    );
 }
 
 #[test]
-fn transient_test_edit_after_base_proof_is_refused() {
+fn transient_test_edit_after_base_proof_shows_in_the_comment() {
     let mut f = Fixture::new();
     f.repo
         .commit("tests/behavior.rs", "#[test] fn answer() {}\n");
@@ -580,7 +586,14 @@ fn transient_test_edit_after_base_proof_is_refused() {
         "#[test] fn answer() { assert_eq!(42, 42); }\n",
     );
     f.chain(STEPS, |_| {});
-    f.fails("Changed frozen file `tests/behavior.rs`");
+    let r = f.report();
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
+        "{}",
+        r.text
+    );
 }
 
 #[test]
@@ -642,7 +655,7 @@ fn behavior_change_needs_a_frozen_test_at_base_proof() {
     f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
     f.proof = f.head.clone();
     f.chain(STEPS, |_| {});
-    f.fails("No changed frozen test at base-proof");
+    f.fails("No changed test at base-proof");
 }
 
 #[test]

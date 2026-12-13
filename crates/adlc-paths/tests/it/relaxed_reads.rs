@@ -29,7 +29,7 @@ fn repository() -> Scratch {
         ("crates/a.rs", "a\n"),
         ("target/debug/out.bin", "x\n"),
         ("target/keep.txt", "kept\n"),
-        ("target/frozen.txt", "frozen\n"),
+        ("target/protected.txt", "protected\n"),
         ("node_modules/.cache/x.json", "{}\n"),
         ("node_modules/pkg/index.js", "x\n"),
         ("crates/nested/src/lib.rs", "x\n"),
@@ -44,13 +44,13 @@ fn repository() -> Scratch {
     dir
 }
 
-fn step(root: &std::path::Path, step: &str, may_write: &[&str], frozen: &[&str]) -> StepContext {
+fn step(root: &std::path::Path, step: &str, may_write: &[&str], protected: &[&str]) -> StepContext {
     StepContext {
         harness: "opencode".into(),
         root: root.to_string_lossy().into_owned(),
         step: step.into(),
         may_write: may_write.iter().map(|text| text.to_string()).collect(),
-        frozen: frozen.iter().map(|text| text.to_string()).collect(),
+        protected: protected.iter().map(|text| text.to_string()).collect(),
         harness_owned: vec![],
         scratchpad: None,
     }
@@ -67,7 +67,7 @@ fn allowed(ctx: &StepContext, command: &str) -> bool {
 #[test]
 fn a_plain_removal_of_ignored_untracked_output_passes_the_write_list() {
     let repo = repository();
-    let ctx = step(&repo, "build", &["crates/**"], &["target/frozen.txt"]);
+    let ctx = step(&repo, "build", &["crates/**"], &["target/protected.txt"]);
     for command in [
         "rm -rf target/debug",
         "rm -r target/debug",
@@ -85,18 +85,18 @@ fn a_plain_removal_of_ignored_untracked_output_passes_the_write_list() {
 }
 
 #[test]
-fn removals_that_git_does_not_ignore_or_that_hold_tracked_or_frozen_files_stay_denied() {
+fn removals_that_git_does_not_ignore_or_that_hold_tracked_or_protected_files_stay_denied() {
     let repo = repository();
-    let ctx = step(&repo, "build", &["crates/**"], &["target/frozen.txt"]);
+    let ctx = step(&repo, "build", &["crates/**"], &["target/protected.txt"]);
     for command in [
         // Tracked files and folders, and a mix with ignored output.
         "rm -r docs",
         "rm docs/a.md",
         "rm -r target/debug docs",
-        // A folder that holds a tracked file, and one that holds a frozen file.
+        // A folder that holds a tracked file, and one that holds a protected file.
         "rm -r target",
         "rm target/keep.txt",
-        "rm target/frozen.txt",
+        "rm target/protected.txt",
         // Not ignored: node_modules itself holds other packages.
         "rm -r node_modules",
         "rm -r node_modules/pkg",

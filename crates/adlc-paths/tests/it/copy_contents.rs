@@ -20,7 +20,7 @@ fn outside_cd_folders_do_not_affect_absolute_copy_operands() {
     let mut input = json!({
         "id": "absolute-operands-from-outside",
         "fixture": {"dirs": ["repo/src/x"], "files": ["repo/src/b.rs"]},
-        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**"], "frozen": [], "harnessOwned": []},
+        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**"], "protected": [], "harnessOwned": []},
         "request": {"tool": "bash", "args": {"command": ""}}
     });
     let (fixture, _base) = materialise_repo(&mut input);
@@ -89,7 +89,7 @@ fn hard_link_folder_sources_get_transfer_checks() {
             result["reason"]
                 .as_str()
                 .unwrap()
-                .contains("may hold frozen"),
+                .contains("may hold protected"),
             "{result}"
         );
         assert!(
@@ -118,10 +118,10 @@ fn install_files_check_the_entry_inside_a_destination_folder() {
         assert_eq!(result["decision"], expected, "{command}: {result}");
         if expected == "deny" {
             let reason = result["reason"].as_str().unwrap();
-            // `install -d` writes the folder that holds the frozen file.
+            // `install -d` writes the folder that holds the protected file.
             assert!(
-                reason.contains("tests/unit/fee_test.rs` is frozen")
-                    || reason.contains("`tests/unit` holds frozen `tests/unit/fee_test.rs`"),
+                reason.contains("tests/unit/fee_test.rs` is protected")
+                    || reason.contains("`tests/unit` holds protected `tests/unit/fee_test.rs`"),
                 "{result}"
             );
         }
@@ -138,7 +138,7 @@ fn file_copy_reads_the_destination_through_the_logical_cd_folder() {
             "files": ["repo/src/a/fee_test.rs", "repo/tests/unit/fee_test.rs", "repo/tests/tests/unit"],
             "symlinks": [{"path": "repo/src/l", "target": "../tests/unit/sub"}]
         },
-        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**", "tests/**"], "frozen": ["tests/unit/fee_test.rs"], "harnessOwned": []},
+        "context": {"harness": "opencode", "step": "build", "root": "", "mayWrite": ["src/**", "tests/**"], "protected": ["tests/unit/fee_test.rs"], "harnessOwned": []},
         "request": {"tool": "bash", "args": {"command": "cd src/l/.. && cp a/fee_test.rs ../tests/unit"}}
     });
     let _fixture = materialise_repo(&mut input);
@@ -148,12 +148,12 @@ fn file_copy_reads_the_destination_through_the_logical_cd_folder() {
         result["reason"]
             .as_str()
             .unwrap()
-            .contains("tests/unit/fee_test.rs` is frozen"),
+            .contains("tests/unit/fee_test.rs` is protected"),
         "{result}"
     );
 }
 
-fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> Value {
+fn reply(command: &str, may_write: &[&str], protected: &[&str], owned: &[&str]) -> Value {
     let mut input = json!({
         "id": "copy-contents",
         "fixture": {
@@ -161,7 +161,7 @@ fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> 
         },
         "context": {
             "harness": "opencode", "step": "build", "root": "",
-            "mayWrite": may_write, "frozen": frozen, "harnessOwned": owned
+            "mayWrite": may_write, "protected": protected, "harnessOwned": owned
         },
         "request": {"tool": "bash", "args": {"command": command}}
     });
@@ -170,25 +170,25 @@ fn reply(command: &str, may_write: &[&str], frozen: &[&str], owned: &[&str]) -> 
 }
 
 #[test]
-fn trailing_dot_destination_checks_frozen_descendants_and_patterns() {
-    for (command, frozen) in [
+fn trailing_dot_destination_checks_protected_descendants_and_patterns() {
+    for (command, protected) in [
         ("cp -r src/a 'tests/unit.'", "tests/unit/fee_test.rs"),
         ("cp -r src/a tests/unit", "tests/unit./fee_test.rs"),
     ] {
-        let result = reply(command, &["src/**", "tests/**"], &[frozen], &[]);
+        let result = reply(command, &["src/**", "tests/**"], &[protected], &[]);
         assert_eq!(result["decision"], "deny", "{result}");
         assert!(
             result["reason"]
                 .as_str()
                 .unwrap()
-                .contains("may hold frozen"),
+                .contains("may hold protected"),
             "{result}"
         );
     }
 }
 
 #[test]
-fn recursive_transfers_explain_frozen_descendants_even_when_missing_on_disk() {
+fn recursive_transfers_explain_protected_descendants_even_when_missing_on_disk() {
     for command in [
         "cp -r src/a/. tests/unit/",
         "cp -rT src/a tests/unit/",
@@ -207,7 +207,7 @@ fn recursive_transfers_explain_frozen_descendants_even_when_missing_on_disk() {
             reply["reason"]
                 .as_str()
                 .unwrap()
-                .contains("may hold frozen"),
+                .contains("may hold protected"),
             "{command}: {reply}"
         );
         assert_eq!(
@@ -228,7 +228,7 @@ fn allowing_the_folder_or_a_file_pattern_does_not_cover_its_descendants() {
 }
 
 #[test]
-fn harness_owned_subtrees_need_full_coverage_and_never_override_frozen() {
+fn harness_owned_subtrees_need_full_coverage_and_never_override_protected() {
     let allowed = reply("cp -r src/a src/b", &[], &[], &["src/**"]);
     assert_eq!(allowed["decision"], "allow", "{allowed}");
     let denied = reply("cp -r src/a src/b", &[], &["src/b/held.rs"], &["src/**"]);
@@ -249,7 +249,7 @@ fn subtree_checks_follow_existing_destination_links() {
         "context": {
             "harness": "opencode", "step": "build", "root": "",
             "mayWrite": ["src/**", "tests/**"],
-            "frozen": ["tests/unit/held.rs"], "harnessOwned": []
+            "protected": ["tests/unit/held.rs"], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": "cp -r src/a src/alias"}}
     });
@@ -260,13 +260,13 @@ fn subtree_checks_follow_existing_destination_links() {
         reply["reason"]
             .as_str()
             .unwrap()
-            .contains("may hold frozen"),
+            .contains("may hold protected"),
         "{reply}"
     );
 }
 
 #[test]
-fn file_moves_keep_narrow_and_frozen_glob_allowances() {
+fn file_moves_keep_narrow_and_protected_glob_allowances() {
     let mut input = json!({
         "id": "file-move",
         "fixture": {
@@ -275,20 +275,20 @@ fn file_moves_keep_narrow_and_frozen_glob_allowances() {
         },
         "context": {
             "harness": "opencode", "step": "build", "root": "",
-            "mayWrite": [], "frozen": [], "harnessOwned": []
+            "mayWrite": [], "protected": [], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": ""}}
     });
     let _fixture = materialise_repo(&mut input);
     for program in ["mv", "git mv", "cp -r"] {
         input["request"]["args"]["command"] = json!(format!("{program} src/file.rs src/new.rs"));
-        for (may_write, frozen) in [
+        for (may_write, protected) in [
             (vec!["src/*.rs"], vec![]),
             (vec!["src/file.rs", "src/new.rs"], vec![]),
             (vec!["**"], vec!["**/*_test.rs"]),
         ] {
             input["context"]["mayWrite"] = json!(may_write);
-            input["context"]["frozen"] = json!(frozen);
+            input["context"]["protected"] = json!(protected);
             let reply = tool_before_reply(&input);
             assert_eq!(reply["decision"], "allow", "{program}: {reply}");
         }
@@ -310,7 +310,7 @@ fn a_moved_symlink_is_not_a_folder_but_unreadable_sources_still_deny() {
         "context": {
             "harness": "opencode", "step": "build", "root": "",
             "mayWrite": ["src/**", "tests/**"],
-            "frozen": ["tests/unit/fee_test.rs"], "harnessOwned": []
+            "protected": ["tests/unit/fee_test.rs"], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": "mv src/ua src/x"}}
     });
@@ -349,7 +349,7 @@ fn earlier_commands_can_create_a_missing_folder_source() {
             reply["reason"]
                 .as_str()
                 .unwrap()
-                .contains("may hold frozen"),
+                .contains("may hold protected"),
             "{command}: {reply}"
         );
     }
@@ -370,7 +370,7 @@ fn source_dereference_flags_choose_folder_checks_in_command_order() {
         },
         "context": {
             "harness": "opencode", "step": "build", "root": "",
-            "mayWrite": ["**"], "frozen": ["**/*_test.rs"], "harnessOwned": []
+            "mayWrite": ["**"], "protected": ["**/*_test.rs"], "harnessOwned": []
         },
         "request": {"tool": "bash", "args": {"command": ""}}
     });
@@ -396,7 +396,7 @@ fn source_dereference_flags_choose_folder_checks_in_command_order() {
                 reply["reason"]
                     .as_str()
                     .unwrap()
-                    .contains("may hold frozen"),
+                    .contains("may hold protected"),
                 "{options}: {reply}"
             );
         }
@@ -404,7 +404,7 @@ fn source_dereference_flags_choose_folder_checks_in_command_order() {
     input["request"]["args"]["command"] = json!("mv src/l src/z");
     assert_eq!(tool_before_reply(&input)["decision"], "allow");
     input["context"]["mayWrite"] = json!(["src/**", "tests/**"]);
-    input["context"]["frozen"] = json!(["tests/unit/fee_test.rs"]);
+    input["context"]["protected"] = json!(["tests/unit/fee_test.rs"]);
     for command in ["cp -rLT src/l tests/unit", "cp -rL src/x/unit tests/"] {
         input["request"]["args"]["command"] = json!(command);
         let reply = tool_before_reply(&input);
@@ -413,7 +413,7 @@ fn source_dereference_flags_choose_folder_checks_in_command_order() {
             reply["reason"]
                 .as_str()
                 .unwrap()
-                .contains("may hold frozen"),
+                .contains("may hold protected"),
             "{command}: {reply}"
         );
     }

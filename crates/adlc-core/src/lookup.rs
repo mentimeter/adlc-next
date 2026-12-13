@@ -169,9 +169,7 @@ impl<'a> StoreLookup<'a> {
         };
         for run in runs {
             let dir = state::run_dir(&self.repo.common_dir, &run.run);
-            let checked = adlc_packs::freeze::frozen_paths(&dir)
-                .map_err(|e| Refusal::new("state-unreadable", e.message, e.next))
-                .and_then(|_| self.table.check_binding(&dir));
+            let checked = self.table.check_binding(&dir);
             if let Err(mut refusal) = checked {
                 if runs.len() > 1 {
                     refusal.message = format!("Run {}: {}", run.run, refusal.message);
@@ -267,24 +265,13 @@ impl RunLookup for StoreLookup<'_> {
         if !review_like && !wrapped_test_step {
             return Vec::new();
         }
-        read_listed_commands(&self.repo.top, &dir, step.id, review_like).unwrap_or_default()
+        read_listed_commands(&self.repo.top, &dir, review_like).unwrap_or_default()
     }
 }
 
-fn read_listed_commands(
-    top: &Path,
-    dir: &Path,
-    step: &str,
-    review_like: bool,
-) -> Option<Vec<Listed>> {
-    let frozen = adlc_packs::freeze::Frozen::load(dir).ok()?;
-    let bytes = match frozen {
-        Some(frozen) => frozen.read_matching(top, ".adlc/config.json")?,
-        None if step == "test-first" => committed_test_config(top)?,
-        None => return None,
-    };
-    let text = std::str::from_utf8(&bytes).ok()?;
-    let tests = adlc_packs::config::test_commands_from(text).ok()?;
+fn read_listed_commands(top: &Path, dir: &Path, review_like: bool) -> Option<Vec<Listed>> {
+    let text = adlc_packs::config::run_config_text(top, dir).ok()??;
+    let tests = adlc_packs::config::test_commands_from(&text).ok()?;
     let wrapper_setting = adlc_packs::command::cargo_test_wrapper();
     let wrapper_configured = match &wrapper_setting {
         Ok(Some(_)) | Err(_) => true,
@@ -312,7 +299,7 @@ fn read_listed_commands(
     }
 
     let packs = adlc_packs::manifest::builtin().ok()?;
-    let overrides = adlc_packs::config::static_checks_from(text, packs).ok()?;
+    let overrides = adlc_packs::config::static_checks_from(&text, packs).ok()?;
     let base = adlc_packs::changes::base(dir).ok()?;
     let resolver = Resolver::new(top, &base, &overrides);
     let checks = packs.iter().flat_map(|pack| {
@@ -341,29 +328,16 @@ fn read_listed_commands(
     )
 }
 
-/// The harness-owned folders of the run's config: the frozen config once the run froze it,
-/// and before that the config at the run base. A later change to the config in the worktree
-/// has no effect. A config that cannot be read, that no longer matches its frozen digest, or
-/// that is invalid, holds no folders.
+/// The harness-owned folders of the config at the run base. A later change to the config in
+/// the worktree has no effect. A config that cannot be read, or that is invalid, holds no
+/// folders.
 fn base_harness_owned(repo: &crate::git::Repo, run: &state::RunState) -> Vec<String> {
-    let dir = state::run_dir(&repo.common_dir, &run.run);
-    let frozen = match adlc_packs::freeze::Frozen::load(&dir) {
-        Ok(frozen) => frozen,
-        Err(_) => return Vec::new(),
+    let Ok(base) = crate::signals::trusted_run_base(repo, run) else {
+        return Vec::new();
     };
-    let bytes = match frozen {
-        Some(frozen) if frozen.lists(".adlc/config.json") => {
-            frozen.read_matching(&repo.top, ".adlc/config.json")
-        }
-        _ => {
-            let Ok(base) = crate::signals::trusted_run_base(repo, run) else {
-                return Vec::new();
-            };
-            crate::signals::base_config(&repo.top, base.as_deref())
-                .ok()
-                .flatten()
-        }
-    };
+    let bytes = crate::signals::base_config(&repo.top, base.as_deref())
+        .ok()
+        .flatten();
     let Some(bytes) = bytes else {
         return Vec::new();
     };
@@ -371,27 +345,6 @@ fn base_harness_owned(repo: &crate::git::Repo, run: &state::RunState) -> Vec<Str
         .ok()
         .and_then(|text| config::harness_owned_folders(Some(text)).ok())
         .unwrap_or_default()
-}
-
-fn committed_test_config(top: &Path) -> Option<Vec<u8>> {
-    let mut path = top.to_path_buf();
-    for component in [".adlc", "config.json"] {
-        path.push(component);
-        if std::fs::symlink_metadata(&path)
-            .ok()?
-            .file_type()
-            .is_symlink()
-        {
-            return None;
-        }
-    }
-    let current = adlc_paths::config::read_regular(&top.join(".adlc/config.json")).ok()?;
-    let committed =
-        crate::git::git_read(top, &["cat-file", "blob", "HEAD:.adlc/config.json"]).ok()?;
-    let current_commands =
-        adlc_packs::config::test_commands_from(std::str::from_utf8(&current).ok()?).ok()?;
-    let committed_commands = adlc_packs::config::test_commands_from(&committed).ok()?;
-    (current_commands == committed_commands).then_some(current)
 }
 
 fn listed_wrapped_command(top: &Path, command: &str, wrapper: &str) -> Option<Listed> {
@@ -478,14 +431,6 @@ impl StoreLookup<'_> {
         } else {
             base_harness_owned(self.repo, run)
         };
-        let mut frozen = adlc_packs::freeze::whole_frozen_paths(&state::run_dir(
-            &self.repo.common_dir,
-            &run.run,
-        ))
-        .unwrap_or_else(|_| vec!["**".into()]);
-        // The owner confirmed a change to these frozen tests at build.
-        let unlocked = crate::refreeze::unlocked(run, step.id);
-        frozen.retain(|path| !unlocked.contains(path));
         let state_dir = state::run_dir(&self.repo.common_dir, &run.run);
         let ctx = crate::steps::CheckCtx {
             eval: None,
@@ -495,20 +440,6 @@ impl StoreLookup<'_> {
             answers: &run.answers,
             on_done: false,
         };
-        if crate::planning::ticket_is_editable(&ctx, step.id) {
-            let ticket = format!(".adlc/changes/{}/ticket.json", run.run);
-            frozen.retain(|path| path != &ticket);
-        }
-        // Exact ancestors prevent deleting/moving frozen files through a folder.
-        // Keep the empty ancestor: it protects the root, not its writable children.
-        let frozen: BTreeSet<_> = frozen
-            .iter()
-            .flat_map(|path| {
-                Path::new(path)
-                    .ancestors()
-                    .map(|parent| parent.to_string_lossy().replace('\\', "/"))
-            })
-            .collect();
         let context = StepContext {
             harness: self.harness.to_string(),
             root: self.repo.top.to_string_lossy().into_owned(),
@@ -518,7 +449,7 @@ impl StoreLookup<'_> {
             may_write: if crate::second_opinion_step::review_like(step.id) {
                 vec!["**".into()]
             } else if step.id == "plan-approval"
-                && let Some(paths) = crate::planning::frozen_approval_writes(&ctx)
+                && let Some(paths) = crate::planning::locked_approval_writes(&ctx)
             {
                 paths
             } else if matches!(step.id, "test-first" | "mutation") {
@@ -531,7 +462,7 @@ impl StoreLookup<'_> {
             } else {
                 step.may_write_for(&run.run)
             },
-            frozen: frozen.into_iter().collect(),
+            protected: Vec::new(),
             harness_owned,
             // Test config repair writes only the config, as with `harnessOwned`.
             scratchpad: self.scratchpad.filter(|_| !test_repair).map(str::to_string),
@@ -620,16 +551,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_whole_tree_checkout_reports_the_frozen_reason_before_the_judge_folder() {
-        let (_scratch, engine, _repo, [_, second]) = shared_root_runs("judge-reason-order");
-        let reply = engine.handle(&json!({"session":"h2", "op":"tool-before", "tool":"bash", "args":{"command":"git checkout HEAD~3 -- ."}}));
-        assert_eq!(reply["decision"], "deny", "{second}: {reply}");
-        let reason = reply["reason"].as_str().unwrap();
-        assert!(!reason.contains("packet folder"), "{reason}");
-        assert!(reason.contains("frozen"), "{reason}");
-    }
-
     fn shared_root_runs(label: &str) -> (Scratch, Engine, crate::git::Repo, [String; 2]) {
         let top = temp_repo(label);
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());
@@ -655,33 +576,11 @@ mod tests {
             state.open = 1;
             crate::state::save_atomic(&dir, &state).unwrap();
             std::fs::create_dir_all(top.join("tests")).unwrap();
-            std::fs::write(top.join(frozen), "synthetic frozen test").unwrap();
-            adlc_packs::freeze::freeze(&top, &[frozen.into()])
-                .unwrap()
-                .save(&top, &dir)
-                .unwrap();
+            std::fs::write(top.join(frozen), "synthetic test").unwrap();
             runs.push(run);
         }
         let repo = crate::git::discover(&top).unwrap();
         (top, engine, repo, runs.try_into().unwrap())
-    }
-
-    #[test]
-    fn an_inner_run_cannot_hide_an_outer_runs_frozen_test() {
-        let (_scratch, engine, repo, runs) = shared_root_runs("nested-run-guards");
-        // h2's ancestor becomes a member of the newer run, but must still
-        // inherit the older run through root.
-        crate::state::record_parent(&repo.common_dir, "h2", "sibling").unwrap();
-        crate::state::record_parent(&repo.common_dir, "sibling", "root").unwrap();
-        let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"write", "args":{"filePath":"tests/first.rs", "content":"x"}}));
-        assert_eq!(reply["decision"], "deny", "{reply}");
-        assert!(
-            reply["reason"]
-                .as_str()
-                .unwrap()
-                .starts_with(&format!("Run {}: ", runs[0])),
-            "{reply}"
-        );
     }
 
     #[test]
@@ -773,10 +672,15 @@ mod tests {
     fn a_shared_root_and_its_sibling_obey_every_open_run() {
         let (_scratch, engine, repo, runs) = shared_root_runs("shared-root-guards");
         assert!(runs[0] < runs[1], "the first run must be older");
+        // The first run is at test-first, which writes only tests.
+        let mut state = crate::state::load(&repo.common_dir, &runs[0]).unwrap();
+        state.open = 0;
+        crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, &runs[0]), &state)
+            .unwrap();
         for session in ["root", "sibling", "h1", "h2"] {
-            for path in ["tests/first.rs", "tests/second.rs", "src/lib.rs"] {
+            for path in ["tests/first.rs", "src/lib.rs"] {
                 let reply = engine.handle(&json!({"session":session, "parentSession":(session == "sibling").then_some("root"), "op":"tool-before", "tool":"write", "args":{"filePath":path, "content":"x"}}));
-                let denied = path.starts_with("tests/");
+                let denied = path == "src/lib.rs";
                 assert_eq!(
                     reply["decision"],
                     if denied { "deny" } else { "allow" },
@@ -795,9 +699,10 @@ mod tests {
         let (_scratch, engine, repo, runs) = shared_root_runs("holder-other-run");
         let mut state = crate::state::load(&repo.common_dir, &runs[1]).unwrap();
         state.sessions.insert("h1".into());
+        state.open = 0;
         crate::state::save_atomic(&crate::state::run_dir(&repo.common_dir, &runs[1]), &state)
             .unwrap();
-        let reply = engine.handle(&json!({"session":"h1", "op":"tool-before", "tool":"write", "args":{"filePath":"tests/second.rs", "content":"x"}}));
+        let reply = engine.handle(&json!({"session":"h1", "op":"tool-before", "tool":"write", "args":{"filePath":"src/lib.rs", "content":"x"}}));
         assert_eq!(reply["decision"], "deny", "{reply}");
     }
 
@@ -843,42 +748,6 @@ mod tests {
     }
 
     #[test]
-    fn a_sibling_of_the_holder_cannot_commit_a_frozen_test() {
-        let top = temp_repo("sibling-frozen-commit");
-        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
-        let started =
-            engine.handle(&json!({"session":"root", "op":"start", "request":"Add a check"}));
-        assert_eq!(started["ok"], true, "{started}");
-        let run = started["run"].as_str().unwrap();
-        let repo = crate::git::discover(&top).unwrap();
-        let run_dir = crate::state::run_dir(&repo.common_dir, run);
-        let linked = engine.handle(&json!({"session":"holder", "parentSession":"root", "op":"tool-before", "tool":"read", "args":{"filePath":"README.md"}}));
-        assert_eq!(linked["decision"], "allow", "{linked}");
-        let adopted = engine.handle(&json!({"session":"holder", "op":"next"}));
-        assert_eq!(adopted["ok"], true, "{adopted}");
-        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
-        state.open = 1;
-        crate::state::save_atomic(&run_dir, &state).unwrap();
-        std::fs::create_dir_all(top.join("tests")).unwrap();
-        std::fs::write(top.join("tests/frozen.rs"), "synthetic frozen test").unwrap();
-        adlc_packs::freeze::freeze(&top, &["tests/frozen.rs".into()])
-            .unwrap()
-            .save(&top, &run_dir)
-            .unwrap();
-        for command in [
-            "git add -- tests/frozen.rs",
-            "git commit -m x -- tests/frozen.rs",
-        ] {
-            let reply = engine.handle(&json!({"session":"sibling", "parentSession":"root", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
-            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-            assert!(
-                reply["reason"].as_str().unwrap().contains("frozen"),
-                "{reply}"
-            );
-        }
-    }
-
-    #[test]
     fn tool_before_denies_shell_deletion_of_run_state() {
         let top = temp_repo("protect-run-state");
         let engine = Engine::new(top.to_path_buf(), steps::build_steps());
@@ -920,55 +789,5 @@ mod tests {
         }
         let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":"cargo test"}}));
         assert_eq!(reply["decision"], "allow", "{reply}");
-    }
-
-    #[test]
-    fn tool_before_denies_frozen_ancestors_and_root_but_allows_sibling_writes() {
-        let top = temp_repo("protect-frozen-ancestors");
-        let engine = Engine::new(top.to_path_buf(), steps::build_steps());
-        let started =
-            engine.handle(&json!({"session":"s", "op":"start", "request":"Synthetic change"}));
-        let run = started["run"].as_str().unwrap();
-        let repo = crate::git::discover(&top).unwrap();
-        let run_dir = crate::state::run_dir(&repo.common_dir, run);
-        let mut state = crate::state::load(&repo.common_dir, run).unwrap();
-        state.open = 1;
-        crate::state::save_atomic(&run_dir, &state).unwrap();
-        std::fs::create_dir_all(top.join("tests/sub")).unwrap();
-        std::fs::write(top.join("tests/sub/a.rs"), "synthetic frozen test").unwrap();
-        adlc_packs::freeze::freeze(&top, &["tests/sub/a.rs".into()])
-            .unwrap()
-            .save(&top, &run_dir)
-            .unwrap();
-        #[cfg(unix)]
-        let absolute = top.display().to_string();
-        // Bash treats backslashes as escapes. Use the same canonical spelling
-        // as the rule root, not the temporary directory's possible 8.3 alias.
-        #[cfg(windows)]
-        let absolute = format!("\"{}\"", repo.top.to_string_lossy().replace('\\', "/"));
-        for command in [
-            format!("rm -rf {absolute}"),
-            format!("rm -rf {absolute}/"),
-            format!("rm -rf {absolute}/."),
-            format!("cd / && rm -rf {absolute}"),
-            "rm -r .".into(),
-            "rm -rf ./".into(),
-            "rm -rf tests".into(),
-            "rm -rf tests/sub".into(),
-            "mv tests x".into(),
-        ] {
-            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
-            assert_eq!(reply["decision"], "deny", "{command}: {reply}");
-        }
-        for command in [
-            "echo x > a.rs",
-            "touch new.rs",
-            "mkdir -p tests/new",
-            "echo x > tests/new.rs",
-            "cargo test",
-        ] {
-            let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"bash", "args":{"command":command}}));
-            assert_eq!(reply["decision"], "allow", "{command}: {reply}");
-        }
     }
 }

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 fn guard(step: &str, tool: &str, args: Value, eval: bool) -> Value {
     tool_before_reply(&json!({
         "id": "question-surfaces",
-        "context": {"harness":"opencode", "root":"/work/repo", "step":step, "mayWrite":[], "frozen":[], "harnessOwned":[], "eval":eval},
+        "context": {"harness":"opencode", "root":"/work/repo", "step":step, "mayWrite":[], "protected":[], "harnessOwned":[], "eval":eval},
         "request": {"tool":tool, "args":args}
     }))
 }

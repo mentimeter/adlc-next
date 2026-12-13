@@ -877,7 +877,7 @@ impl Confirm for ChatConfirm<'_> {
             Err(Refusal::new(
                 "forward-mismatch",
                 "Nothing was signed or confirmed.",
-                "Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.",
+                "Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`.",
             ))
         }
     }

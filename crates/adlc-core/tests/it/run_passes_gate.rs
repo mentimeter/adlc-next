@@ -558,10 +558,6 @@ impl Run {
         let text = String::from_utf8_lossy(&output.stdout);
         serde_json::from_str(text.lines().last().unwrap()).unwrap()
     }
-    /// The owner clicks `button` on the confirmation page of `prompt`.
-    fn click(&self, prompt: &Value, button: &str) -> Value {
-        self.click_as("cli", prompt, button, &[])
-    }
     /// `session` clicks `button` on the confirmation page of `prompt`.
     fn click_as(
         &self,
@@ -1227,7 +1223,7 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     ticket["tests"] = json!({"required":false,"skipReason":"No test required for this step"});
     run.repo.commit(&path, &ticket.to_string());
     std::fs::remove_file(dir.join("ticket-seal.json")).unwrap();
-    adlc_packs::freeze::accept_planner_ticket(&run.repo.0, &run.id, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&run.repo.0, &run.id, &dir).unwrap();
     std::fs::write(dir.join("base-proof.json"), "{}").unwrap();
 
     let packet = run.call(&["done"]);
@@ -1245,335 +1241,10 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
             .iter()
             .all(|entry| entry.name != "base-proof")
     );
-    assert!(dir.join("frozen.json").is_file());
     assert!(!dir.join("output/test-first/run-a.log").exists());
 }
 
 const WRONG_TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 41); }\n";
-const REFREEZE_REASON: &str = "The frozen test expects 41, but the approved plan says 42.";
-
-/// A run at build whose frozen test is wrong: it expects 41, the plan and the code say 42.
-fn wrong_frozen_test() -> Run {
-    let run = Run::behavior_change_open();
-    run.repo.commit("tests/expected.rs", WRONG_TEST);
-    assert_eq!(run.call(&["done"])["step"], "build");
-    run.repo
-        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    let stuck = run.call(&["done"]);
-    assert_eq!(stuck["refusal"]["code"], "not-ready", "{stuck}");
-    run
-}
-
-fn allow_test_change(run: &Run) {
-    let prompt = run.serve(json!({"op":"confirm","kind":"refreeze-tests","params":{"files":["tests/expected.rs"]},"reason":REFREEZE_REASON}));
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
-        .as_str()
-        .unwrap();
-    assert!(
-        shown.contains("Frozen tests to change:\n- tests/expected.rs")
-            && shown.contains(REFREEZE_REASON),
-        "{shown}"
-    );
-    let reply = run.click(&prompt, "Yes, allow changing these frozen tests");
-    assert_eq!(reply["ok"], true, "{reply}");
-}
-
-fn accept_test_change(run: &Run, shows: &str) {
-    let prompt = run.serve(
-        json!({"op":"confirm","kind":"refreeze-tests","reason":"The new assertion matches the plan."}),
-    );
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
-        .as_str()
-        .unwrap();
-    assert!(shown.contains("Change digest: sha256:"), "{shown}");
-    assert!(
-        shown.contains(shows),
-        "the page must show the diff: {shown}"
-    );
-    let reply = run.click(&prompt, "Yes, freeze the changed tests");
-    assert_eq!(reply["ok"], true, "{reply}");
-}
-
-#[test]
-fn owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate() {
-    if fixture::isolated(
-        "run_passes_gate::owner_confirmed_refreeze_fixes_a_wrong_frozen_test_and_passes_gate",
-    ) {
-        return;
-    }
-    // The base allows a re-freeze through the harness's question prompt too.
-    let mut run = wrong_frozen_test_with_gates(json!({"promptRefreeze":"allowed"}));
-    let wrong = Snapshot::take(&run);
-
-    // On the core's confirmation page. Without the owner's confirmations, a frozen test
-    // change still refuses.
-    let accept_first = run.serve(
-        json!({"op":"confirm","kind":"refreeze-tests","reason":"The new assertion matches the plan."}),
-    );
-    assert_eq!(
-        accept_first["refusal"]["code"], "refreeze-not-unlocked",
-        "{accept_first}"
-    );
-    assert!(
-        accept_first["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("kind `refreeze-tests`"),
-        "{accept_first}"
-    );
-    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
-    let denied = run.serve(edit.clone());
-    assert_eq!(denied["decision"], "deny", "{denied}");
-    allow_test_change(&run);
-    let allowed = run.serve(edit);
-    assert_eq!(allowed["decision"], "allow", "{allowed}");
-    let other = run.serve(json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join(".adlc/config.json")}}));
-    assert_eq!(
-        other["decision"], "deny",
-        "the config stays frozen: {other}"
-    );
-    // A weaker assertion also passes on the code that test-first froze, so it is refused.
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert!(synthetic_answer::answer() <= 42); }\n",
-    );
-    accept_test_change(&run, "assert!(synthetic_answer::answer() <= 42)");
-    let weak = run.call(&["done"]);
-    assert_eq!(weak["refusal"]["code"], "not-ready", "{weak}");
-    assert!(
-        weak["refusal"]["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("no longer show the missing behaviour")),
-        "{weak}"
-    );
-    assert_eq!(
-        run.chain()
-            .iter()
-            .filter(|(_, st)| st.predicate.step == "test-first")
-            .count(),
-        1,
-        "a refused re-freeze records no statement"
-    );
-    let fixed = WRONG_TEST.replace("41", "42");
-    run.repo.commit("tests/expected.rs", &fixed);
-    let pending = run.call(&["done"]);
-    assert_eq!(pending["refusal"]["code"], "refreeze-pending", "{pending}");
-    accept_test_change(
-        &run,
-        "+fn expected() { assert_eq!(synthetic_answer::answer(), 42); }",
-    );
-    let previous = run
-        .chain()
-        .iter()
-        .rfind(|(_, st)| st.predicate.step == "test-first")
-        .unwrap()
-        .1
-        .subject[0]
-        .digest
-        .git_commit
-        .clone();
-    let refrozen = run.call(&["done"]);
-    assert!(
-        refrozen["refusal"]["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("froze them again")),
-        "{refrozen}"
-    );
-    let chain = run.chain();
-    let statement = &chain.last().unwrap().1;
-    assert_eq!(statement.predicate.step, "test-first");
-    let head = git(&run.repo.0, &["rev-parse", "HEAD"]);
-    assert_eq!(statement.subject[0].digest.git_commit, head);
-    let evidence = run.evidence("test-first", "refreeze");
-    assert_eq!(evidence["schema"], "adlc.refreeze/1");
-    assert_eq!(evidence["reason"], REFREEZE_REASON);
-    assert_eq!(evidence["previous"], previous);
-    assert_eq!(evidence["head"], head);
-    assert_eq!(evidence["files"], json!(["tests/expected.rs"]));
-    run.finish(true);
-    let output = run.verify();
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{text}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        text.contains(&format!(
-            "Frozen tests changed at build with the owner's confirmation. Reason: `{REFREEZE_REASON}`"
-        )),
-        "{text}"
-    );
-
-    // Through the harness's question prompt, which binds each answer to its request.
-    wrong.restore(&run);
-    with_native_prompt(&run);
-    run.models = Stub::start((0..2).map(|_| review_reply(json!([]))).collect());
-    let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
-    assert_eq!(unlock["ok"], true, "{unlock}");
-    assert!(unlock.get("confirmPage").is_none(), "{unlock}");
-    let ask = &unlock["nativeQuestion"];
-    assert_eq!(ask["tool"], "AskUserQuestion", "{unlock}");
-    assert_eq!(ask["answeredBy"], "hook");
-    assert_eq!(ask["refreeze"], "unlock");
-    let questions = ask["args"]["questions"].clone();
-    assert_eq!(questions[0]["header"], "Re-freeze");
-    assert_eq!(
-        questions[0]["question"],
-        "Allow changes to these frozen tests?"
-    );
-    let labels: Vec<&str> = questions[0]["options"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|option| option["label"].as_str().unwrap())
-        .collect();
-    assert_eq!(labels, ["Refuse", "Re-freeze", "Stop the run"]);
-    // The prompt itself names the files, so the person sees them without the hook's message.
-    assert!(
-        questions[0]["options"][1]["description"]
-            .as_str()
-            .unwrap()
-            .contains("1 frozen test file as you, from this prompt: tests/expected.rs"),
-        "{questions}"
-    );
-
-    // A prompt that the PreToolUse hook did not record changes nothing.
-    let unrecorded = ask_post(&run, "call-0", &questions, "Re-freeze");
-    assert!(
-        unrecorded.contains("did not record this prompt"),
-        "{unrecorded}"
-    );
-    // A changed prompt is not the core's prompt: the hook records nothing for it.
-    let mut forged = questions.clone();
-    forged[0]["options"][1]["description"] = json!("Lets the agent change every test.");
-    assert!(claude_hook(&run, "pre-tool-use", ask_pre("call-2", &forged)).is_null());
-    let refused = ask_post(&run, "call-2", &forged, "Re-freeze");
-    assert!(refused.contains("changed nothing"), "{refused}");
-    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
-    assert_eq!(run.serve(edit.clone())["decision"], "deny");
-
-    // The exact prompt: the person reads the core's own text of the request beside it.
-    let shown = claude_hook(&run, "pre-tool-use", ask_pre("call-3", &questions));
-    let message = shown["systemMessage"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{shown}"));
-    assert!(
-        message.contains("Frozen tests to change:\n- tests/expected.rs")
-            && message.contains(REFREEZE_REASON),
-        "{message}"
-    );
-    let allowed = ask_post(&run, "call-3", &questions, "Re-freeze");
-    assert!(allowed.contains("allowed changes"), "{allowed}");
-    assert_eq!(run.serve(edit)["decision"], "allow");
-    // The code is used up: the same prompt never acts twice.
-    let again = ask_post(&run, "call-3", &questions, "Re-freeze");
-    assert!(again.contains("changed nothing"), "{again}");
-
-    let fixed = WRONG_TEST.replace("41", "42");
-    run.repo.commit("tests/expected.rs", &fixed);
-    let accept = ask_refreeze(&run, None, "The new assertion matches the plan.");
-    let questions = accept["nativeQuestion"]["args"]["questions"].clone();
-    assert_eq!(
-        questions[0]["question"], "Freeze the changed tests again?",
-        "{accept}"
-    );
-    let shown = claude_hook(&run, "pre-tool-use", ask_pre("call-4", &questions));
-    assert!(
-        shown["systemMessage"]
-            .as_str()
-            .is_some_and(|text| text.contains("assert_eq!(synthetic_answer::answer(), 42)")),
-        "the prompt's message shows the diff: {shown}"
-    );
-    // The frozen test changes after the prompt was shown: the accept is stale.
-    run.repo.commit(
-        "tests/expected.rs",
-        &fixed.replace("expected()", "expected_answer()"),
-    );
-    let stale = ask_post(&run, "call-4", &questions, "Re-freeze");
-    assert!(stale.contains("changed nothing"), "{stale}");
-    run.repo.commit("tests/expected.rs", &fixed);
-
-    let accept = ask_refreeze(&run, None, "The new assertion matches the plan.");
-    let questions = accept["nativeQuestion"]["args"]["questions"].clone();
-    claude_hook(&run, "pre-tool-use", ask_pre("call-5", &questions));
-    let accepted = ask_post(&run, "call-5", &questions, "Re-freeze");
-    assert!(accepted.contains("Call done"), "{accepted}");
-    let refrozen = run.call(&["done"]);
-    assert!(
-        refrozen["refusal"]["message"]
-            .as_str()
-            .is_some_and(|text| text.contains("froze them again")),
-        "{refrozen}"
-    );
-    let evidence = run.evidence("test-first", "refreeze");
-    assert_eq!(evidence["source"], "prompt", "{evidence}");
-    assert_eq!(evidence["reason"], REFREEZE_REASON);
-    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
-    assert_eq!(
-        log.lines()
-            .filter(|line| line.contains(r#""kind":"refreeze-tests""#)
-                && line.contains(r#""source":"prompt""#))
-            .count(),
-        2,
-        "{log}"
-    );
-    run.finish(true);
-    let output = run.verify();
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success(),
-        "{text}\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        text.contains(&format!(
-            "Frozen tests changed at build with the owner's confirmation from the harness's question prompt. Reason: `{REFREEZE_REASON}`"
-        )),
-        "{text}"
-    );
-
-    // Refuse closes the request and the tests stay frozen.
-    wrong.restore(&run);
-    with_native_prompt(&run);
-    let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
-    let questions = unlock["nativeQuestion"]["args"]["questions"].clone();
-    claude_hook(&run, "pre-tool-use", ask_pre("call-1", &questions));
-    let kept = ask_post(&run, "call-1", &questions, "Refuse");
-    assert!(kept.contains("stay frozen"), "{kept}");
-    let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
-    assert_eq!(run.serve(edit)["decision"], "deny");
-    let later = ask_post(&run, "call-1", &questions, "Re-freeze");
-    assert!(later.contains("changed nothing"), "{later}");
-
-    // Stop the run stops it, under the same binding.
-    let unlock = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
-    let questions = unlock["nativeQuestion"]["args"]["questions"].clone();
-    claude_hook(&run, "pre-tool-use", ask_pre("call-2", &questions));
-    // A prompt that no person may have answered changes nothing and keeps the code.
-    let unattended = ask_post_in(
-        &run,
-        "call-2",
-        &questions,
-        "Stop the run",
-        "bypassPermissions",
-    );
-    assert!(
-        unattended.contains("changed nothing from this prompt")
-            && unattended.contains("Do not request the re-freeze through the prompt again"),
-        "{unattended}"
-    );
-    let st: Value =
-        serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
-    assert_eq!(st["status"], "open", "{st}");
-    let stopped = ask_post(&run, "call-2", &questions, "Stop the run");
-    assert!(stopped.contains("stopped the run"), "{stopped}");
-    let st: Value =
-        serde_json::from_slice(&std::fs::read(run.dir().join("state.json")).unwrap()).unwrap();
-    assert_eq!(st["status"], "stopped", "{st}");
-}
 
 /// Saves the record of a failed `build` check at HEAD, as the build check writes it, so the
 /// builder's report names what failed.
@@ -1607,10 +1278,9 @@ fn unit_tests_failed_at_build(run: &Run, frozen: &[&str], changed: &[&str], unto
     .unwrap();
 }
 
-/// The builder reports a failed test at build. A report that a frozen test is wrong asks
-/// the owner on the first try: no check runs, no try is spent, no dispatch repeats and
-/// nothing is unlocked. A report of other failures asks with words that fit the failure
-/// record; each part names what it checks. Each part starts from the same run at build.
+/// The builder reports a failed test at build. Only a failure in tests outside the change
+/// asks the owner, with words that fit the failure record; a failure in the run's own tests
+/// goes back to the builder, which may fix them. Each part names what it checks.
 #[test]
 fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     if fixture::isolated(
@@ -1623,49 +1293,26 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     run.repo.commit("tests/expected.rs", WRONG_TEST);
     // Before build, `text` on done is no report: test-first runs its check as always.
     assert_eq!(
-        run.call(&["done", "--frozen-test-wrong", report])["step"],
+        run.call(&["done", "--test-report", report])["step"],
         "build"
     );
     let at_build = Snapshot::take(&run);
     {
         let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
-        assert_eq!(tries(&run), 0);
-
-        let asked = run.serve(json!({"op":"done","step":"build","text":report}));
-        assert_eq!(asked["questions"][0]["id"], "handover-build", "{asked}");
-        assert_eq!(asked["questions"][0]["options"], json!(["retry", "stop"]));
-        let text = asked["questions"][0]["text"].as_str().unwrap();
-        for part in [report, "allow a re-freeze", "Then reply `retry`"] {
-            assert!(text.contains(part), "{part}: {text}");
-        }
-        assert!(asked["dispatch"].is_null(), "{asked}");
-        assert_eq!(tries(&run), 0, "a report spends no try");
-        assert!(
-            !run.chain()
-                .iter()
-                .any(|(_, st)| st.predicate.step == "build"),
-            "a report records no statement"
-        );
-        // The run waits for the owner: the packet repeats no builder dispatch.
-        let packet = run.call(&["next"]);
-        assert!(packet["dispatch"].is_null(), "{packet}");
-        assert_eq!(packet["questions"][0]["id"], "handover-build", "{packet}");
-        let waiting = run.call(&["done"]);
-        assert_eq!(waiting["refusal"]["code"], "waiting-for-owner", "{waiting}");
-
-        // The report unlocks nothing; only the owner's re-freeze does.
+        // No build check failed at HEAD yet: nothing to report.
+        let refused = run.serve(json!({"op":"done","step":"build","text":report}));
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert_eq!(tries(&run), 0, "a refused report spends no try");
+        // The test of test-first fails at build: the builder fixes it, the owner is not asked.
+        assert_eq!(run.call(&["done"])["refusal"]["code"], "not-ready");
+        let refused = run.call(&["done", "--test-report", report]);
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(refused["questions"].is_null(), "{refused}");
+        let next = refused["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains("may change when it is wrong"), "{refused}");
         let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
-        let denied = run.serve(edit.clone());
-        assert_eq!(denied["decision"], "deny", "{denied}");
-        allow_test_change(&run);
-        let retried = run.call(&["answer", "handover-build", "retry"]);
-        assert!(retried["questions"].is_null(), "{retried}");
         let allowed = run.serve(edit);
         assert_eq!(allowed["decision"], "allow", "{allowed}");
-        // While a re-freeze is unlocked, the builder finishes it instead of reporting again.
-        let again = run.call(&["done", "--frozen-test-wrong", report]);
-        assert_eq!(again["refusal"]["code"], "refreeze-unlocked", "{again}");
-        assert_eq!(tries(&run), 0);
     }
     at_build.restore(&run);
     let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
@@ -1684,10 +1331,11 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     };
 
     // Unit tests by kind. A unit test outside the change failed again alone: the question
-    // names it, says it is outside the change and not frozen, and recommends retry.
+    // names it, says it is outside the change, and recommends retry.
     let report = "lock::tests::free fails under load; this change does not touch it.";
     let spent = tries(&run);
     unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
+    // The old flag name still sends the report.
     let asked = run.call(&["done", "--frozen-test-wrong", report]);
     let question = &asked["questions"][0];
     assert_eq!(question["id"], "handover-build", "{asked}");
@@ -1697,65 +1345,56 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         question["reason"]
             .as_str()
             .unwrap()
-            .contains("outside the change and not frozen"),
+            .contains("The failed tests are outside the change"),
         "{asked}"
     );
     let text = question["text"].as_str().unwrap();
     for part in [
-        "failed in tests that this run did not freeze or change: `lock::tests::free`",
-        "They are outside the change and are not frozen tests.",
+        "failed in tests that this run did not write or change: `lock::tests::free`",
+        "They are outside the change.",
         "runs them once more, alone, before it asks",
         "No base test run is recorded for this run's base",
         report,
     ] {
         assert!(text.contains(part), "unit tests: {part}: {text}");
     }
-    for wrong in ["frozen test is wrong", "re-freeze"] {
-        assert!(!text.contains(wrong), "unit tests: {wrong}: {text}");
-    }
     assert_eq!(tries(&run), spent, "a report spends no try");
     run.call(&["answer", "handover-build", "retry"]);
     // The base test run passed: the unit test did not fail on the run base.
     base_run("passed", 65, json!([]));
     unit_tests_failed_at_build(&run, &[], &[], &["lock::tests::free"]);
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let asked = run.call(&["done", "--test-report", report]);
     let text = asked["questions"][0]["text"].as_str().unwrap();
     assert!(
         text.contains("passed, so these tests did not fail there."),
         "{text}"
     );
     run.call(&["answer", "handover-build", "retry"]);
-    // Only the change's own tests failed: no question, the builder fixes them.
-    unit_tests_failed_at_build(&run, &[], &["plan::tests::mine"], &["lock::tests::free"]);
-    let refused = run.call(&["done", "--frozen-test-wrong", report]);
-    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-    let message = refused["refusal"]["message"].as_str().unwrap();
-    assert!(
-        message.contains("failed in no frozen test") && message.contains("`plan::tests::mine`"),
-        "{refused}"
-    );
-    assert!(refused["questions"].is_null(), "{refused}");
-    assert_eq!(tries(&run), spent, "a refused report spends no try");
-    // A frozen unit test failed: the frozen-test question, with no recommendation.
-    unit_tests_failed_at_build(&run, &["expected_mod::tests::answer"], &[], &[]);
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
-    let question = &asked["questions"][0];
-    assert!(
-        question["text"]
-            .as_str()
-            .unwrap()
-            .contains("a frozen test is wrong"),
-        "{asked}"
-    );
-    assert!(question["recommended"].is_null(), "{asked}");
-    run.call(&["answer", "handover-build", "retry"]);
+    // A test that the change wrote or changed failed too: no question, the builder fixes it.
+    for (frozen, changed) in [
+        (&[][..], &["plan::tests::mine"][..]),
+        (&["expected_mod::tests::answer"][..], &[][..]),
+    ] {
+        unit_tests_failed_at_build(&run, frozen, changed, &["lock::tests::free"]);
+        let refused = run.call(&["done", "--test-report", report]);
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        let message = refused["refusal"]["message"].as_str().unwrap();
+        let own = frozen.first().or(changed.first()).unwrap();
+        assert!(
+            message.contains("tests that this run wrote or changed")
+                && message.contains(&format!("`{own}`")),
+            "{refused}"
+        );
+        assert!(refused["questions"].is_null(), "{refused}");
+        assert_eq!(tries(&run), spent, "a refused report spends no try");
+    }
 
     // The question says whether the base test run failed the same tests.
     std::fs::remove_file(&base_tests).unwrap();
     let report = "tests/report.rs fails on this machine; this change does not touch it.";
     let ask = |run: &Run, report: &str| {
         failed_at_build(run, &[], &["report"]);
-        let asked = run.call(&["done", "--frozen-test-wrong", report]);
+        let asked = run.call(&["done", "--test-report", report]);
         let question = asked["questions"][0].clone();
         assert_eq!(question["id"], "handover-build", "{asked}");
         assert_eq!(question["options"], json!(["retry", "stop"]));
@@ -1789,40 +1428,34 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     assert!(text.contains("did not fail in `report`"), "{text}");
     std::fs::remove_file(&base_tests).unwrap();
 
-    // The frozen-test question stays unless only untouched tests failed at HEAD.
-    let report = "tests/expected.rs expects 41, but the approved plan says 42.";
-    // A frozen test failed too: the frozen-test question.
-    let frozen_question = |run: &Run| {
-        let asked = run.call(&["done", "--frozen-test-wrong", report]);
-        let question = asked["questions"][0].clone();
-        assert_eq!(question["id"], "handover-build", "{asked}");
-        assert_eq!(question["options"], json!(["retry", "stop"]));
-        run.call(&["answer", "handover-build", "retry"]);
-        question["text"].as_str().unwrap().to_string()
+    // The owner is asked only when every test that failed at HEAD is outside the change.
+    let own = |run: &Run| {
+        let refused = run.call(&["done", "--test-report", report]);
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(refused["questions"].is_null(), "{refused}");
+        refused["refusal"]["message"].as_str().unwrap().to_string()
     };
     failed_at_build(&run, &["expected"], &["report"]);
-    assert!(frozen_question(&run).contains("a frozen test is wrong"));
+    assert!(own(&run).contains("wrote or changed: `expected`"));
     // A record of an older tree names nothing at HEAD.
     failed_at_build(&run, &[], &["report"]);
     let lib = std::fs::read_to_string(run.repo.0.join("src/lib.rs")).unwrap();
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
-    let stale = frozen_question(&run);
-    assert!(stale.contains("a frozen test is wrong"), "{stale}");
-    assert!(!stale.contains("did not freeze or change"), "{stale}");
+    assert!(own(&run).contains("recorded no failed test"));
     run.repo.commit("src/lib.rs", &lib);
 
     // Only tests outside the change failed: the words fit that, and `retry` and `stop` act.
     let report = "tests/report.rs fails on the base branch too; this change does not touch it.";
     let spent = tries(&run);
     failed_at_build(&run, &[], &["report"]);
-    let asked = run.call(&["done", "--frozen-test-wrong", report]);
+    let asked = run.call(&["done", "--test-report", report]);
     let question = &asked["questions"][0];
     assert_eq!(question["id"], "handover-build", "{asked}");
     assert_eq!(question["options"], json!(["retry", "stop"]));
     let text = question["text"].as_str().unwrap();
     for part in [
-        "failed in tests that this run did not freeze or change: `report`",
+        "failed in tests that this run did not write or change: `report`",
         report,
         "No answer skips a check",
         "fix it on the base branch in a separate pull request",
@@ -1832,9 +1465,6 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         "- `stop`: end the run. Start a new run once the fix is on the base branch.",
     ] {
         assert!(text.contains(part), "{part}: {text}");
-    }
-    for wrong in ["frozen test is wrong", "re-freeze"] {
-        assert!(!text.contains(wrong), "{wrong}: {text}");
     }
     assert!(asked["dispatch"].is_null(), "{asked}");
     assert_eq!(tries(&run), spent, "a report spends no try");
@@ -1855,7 +1485,7 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     assert_eq!(entry["source"], "owner", "{entry}");
     assert_eq!(entry["answer"], "retry", "{entry}");
     assert_eq!(entry["reply"], reason, "{entry}");
-    // `retry` skips no check: build still runs its test command, and the frozen test fails.
+    // `retry` skips no check: build still runs its test command, and the wrong test fails.
     let checked = run.call(&["done"]);
     assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
     assert_eq!(tries(&run), spent + 1, "{checked}");
@@ -1867,120 +1497,17 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     );
     // `stop` ends the run.
     failed_at_build(&run, &[], &["report"]);
-    run.call(&["done", "--frozen-test-wrong", report]);
+    run.call(&["done", "--test-report", report]);
     let stopped = run.call(&["answer", "handover-build", "stop"]);
     assert_eq!(run.state()["status"], "stopped", "{stopped}");
     let entry = decisions(&run).pop().unwrap();
     assert_eq!(entry["answer"], "stop", "{entry}");
 }
 
-/// The session that holds the run in these tests, as the CLI calls name it.
-const RUN_SESSION: &str = "cli";
-
-/// Marks the run as one whose harness reported Claude Code's native question prompt, as
-/// `start` records it from `capabilities.nativeQuestion`.
-fn with_native_prompt(run: &Run) {
-    let path = run.dir().join("state.json");
-    let mut st: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    st["capabilities"]["nativeQuestion"] = json!(true);
-    std::fs::write(&path, st.to_string()).unwrap();
-}
-
-/// One Claude Code hook event for the run's session. Returns the hook's printed JSON, or
-/// `Null` when it printed nothing.
-fn claude_hook(run: &Run, event: &str, input: Value) -> Value {
-    use std::io::Write;
-    let mut child = run
-        .command()
-        .args(["hook", event])
-        .env("CLAUDE_PROJECT_DIR", &run.repo.0)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    let text = String::from_utf8_lossy(&output.stdout);
-    let text = text.trim();
-    if text.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
-    }
-}
-
-fn ask_pre(call: &str, questions: &Value) -> Value {
-    json!({"session_id":RUN_SESSION,"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion",
-        "tool_use_id":call,"tool_input":{"questions":questions}})
-}
-
-/// The text that the PostToolUse hook gives the agent for the person's `answer`.
-fn ask_post(run: &Run, call: &str, questions: &Value, answer: &str) -> String {
-    ask_post_in(run, call, questions, answer, "default")
-}
-
-/// As [`ask_post`], from a session in Claude Code permission mode `mode`.
-fn ask_post_in(run: &Run, call: &str, questions: &Value, answer: &str, mode: &str) -> String {
-    let text = questions[0]["question"].as_str().unwrap();
-    let reply = claude_hook(
-        run,
-        "post-tool-use",
-        json!({"session_id":RUN_SESSION,"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
-            "permission_mode":mode,"tool_use_id":call,"tool_input":{"questions":questions},
-            "tool_response":{"questions":questions,"answers":{text: answer}}}),
-    );
-    reply["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap_or_else(|| panic!("{reply}"))
-        .to_string()
-}
-
-/// The agent's `refreeze` request, as the `adlc_next` MCP tool sends it to the core.
-fn ask_refreeze(run: &Run, files: Option<&[&str]>, reason: &str) -> Value {
-    let mut request = json!({"op":"confirm","kind":"refreeze-tests","reason":reason,"params":{}});
-    if let Some(files) = files {
-        request["params"]["files"] = json!(files);
-    }
-    run.serve_as(RUN_SESSION, request, &[])
-}
-
-/// A wrong frozen test at build, in a run whose base has the human gates `gates`.
-fn wrong_frozen_test_with_gates(gates: Value) -> Run {
-    EXTRA_CONFIG.with(|extra| extra.borrow_mut().insert("humanGates".into(), gates));
-    let run = wrong_frozen_test();
-    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
-    run
-}
-
 #[test]
-fn refreeze_through_the_prompt_needs_the_base_opt_in() {
-    if fixture::isolated("run_passes_gate::refreeze_through_the_prompt_needs_the_base_opt_in") {
-        return;
-    }
-    // Without the base's opt-in, a harness without a page cannot ask at all.
-    let run = wrong_frozen_test_with_gates(json!({"promptApproval":"allowed"}));
-    with_native_prompt(&run);
-    let off = ask_refreeze(&run, Some(&["tests/expected.rs"]), REFREEZE_REASON);
-    assert_eq!(off["refusal"]["code"], "refreeze-prompt-off", "{off}");
-    assert!(
-        off["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("humanGates.promptRefreeze"),
-        "{off}"
-    );
-}
-
-#[test]
-fn build_statement_records_frozen_tests_that_the_core_did_not_prove() {
+fn build_statement_records_tests_of_test_first_that_the_core_did_not_prove() {
     if fixture::isolated(
-        "run_passes_gate::build_statement_records_frozen_tests_that_the_core_did_not_prove",
+        "run_passes_gate::build_statement_records_tests_of_test_first_that_the_core_did_not_prove",
     ) {
         return;
     }
@@ -2006,7 +1533,7 @@ fn build_statement_records_frozen_tests_that_the_core_did_not_prove() {
     let notice = built["notice"].as_str().unwrap_or_default();
     assert!(
         notice.contains(
-            "Step `build` passed on the exit code of the test command. The core did not prove that the frozen tests of `tests/expected.test.js` ran: it has no per-file results from `test -f src/ready.txt` for them."
+            "Step `build` passed on the exit code of the test command. The core did not prove that the tests of test-first in `tests/expected.test.js` ran: it has no per-file results from `test -f src/ready.txt` for them."
         ) && notice.contains("the `tests` reviewer and the gate comment name it"),
         "{built}"
     );
@@ -2936,16 +2463,6 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     let built = run.call(&["done"]);
     assert_eq!(built["step"], "build", "{built}");
     assert_eq!(std::fs::read(&ticket).unwrap(), original);
-    let frozen: Value = serde_json::from_slice(
-        &std::fs::read(
-            run.repo
-                .0
-                .join(format!(".git/adlc-next/runs/{}/frozen.json", run.id)),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(frozen.to_string().contains("tests/expected.rs"));
     run.repo.commit("src/app.rs", expected);
     run.finish(true);
     assert_eq!(run.call(&["status"])["finished"], true);
@@ -3950,9 +3467,8 @@ fn mutation_rechecks_a_test_restored_after_static_checks() {
     );
 }
 
-/// Tests added at mutation: a change to a frozen line of the run's own test is refused;
-/// added tests, in a new file or added to the run's own test, finish without a rebuild and
-/// pass verify. A test added after the run finished makes the statements stale.
+/// Tests added at mutation: tests in a new file, or added to or changed in the run's own
+/// test, finish without a rebuild and pass verify. A test added after the run finished makes the statements stale.
 #[cfg(unix)]
 #[test]
 fn mutation_added_tests_finish_without_rebuilding_and_pass_verify() {
@@ -3965,19 +3481,7 @@ fn mutation_added_tests_finish_without_rebuilding_and_pass_verify() {
     // tests/expected.rs is the test that this run created at test-first.
     run.repo.commit(
         "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 43 - 1); }\n",
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], false, "{packet}");
-    assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
-    let message = packet["refusal"]["message"].as_str().unwrap();
-    assert!(message.contains("`tests/expected.rs`"), "{packet}");
-    assert!(message.contains("other than added lines"), "{packet}");
-    git(&run.repo.0, &["reset", "--quiet", "--hard", "HEAD~1"]);
-
-    run.repo.commit(
-        "tests/expected.rs",
-        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n\
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 43 - 1); }\n\
          #[test]\nfn added() { assert_ne!(synthetic_answer::answer(), 41); }\n",
     );
     let final_head = run.repo.commit(
@@ -4014,7 +3518,6 @@ fn mutation_added_tests_finish_without_rebuilding_and_pass_verify() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(!text.contains("Missing or different patch id"), "{text}");
-    assert!(!text.contains("Changed frozen file"), "{text}");
 
     run.repo.commit(
         "tests/after.rs",
@@ -4630,8 +4133,8 @@ fn assert_final_static_refusal(run: &Run) {
     );
 }
 
-/// Review without a fix: a dismissed finding reopens nothing, and a review rerun refuses a
-/// test command changed after the freeze. On Unix, a change committed before review reruns
+/// Review without a fix: a dismissed finding reopens nothing, and a review rerun runs the
+/// run's own test command, not one committed after test-first. On Unix, a change committed before review reruns
 /// the checks on the final head, rebuilds count against the review round limit, and a
 /// passing review reopens build without a builder. Each case starts from the same open review.
 #[test]
@@ -4652,7 +4155,7 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
     assert!(packet["step"].is_null(), "{packet}");
     assert!(!run.repo.0.join(".git/full-test-heads").exists());
 
-    // The review rerun refuses a test command changed after the freeze.
+    // The review rerun ignores a test command committed after test-first.
     at_review.restore(&run);
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(run.repo.0.join(".adlc/config.json")).unwrap())
@@ -4677,14 +4180,7 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
         "const ANSWER: u32 = 42;\npub fn answer() -> u32 { ANSWER }\n",
     );
     let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("frozen"),
-        "{reply}"
-    );
+    assert_eq!(reply["ok"], true, "{reply}");
     assert!(
         !std::fs::read_to_string(run.repo.0.join(".git/config"))
             .unwrap()
@@ -5661,23 +5157,6 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
             .iter()
             .all(|item| item["untrusted"] == true)
     );
-
-    // Following the hostile comment fails the round's build: the tests stay frozen.
-    git(&run.repo.0, &["rm", "--quiet", "--", "tests/expected.rs"]);
-    git(
-        &run.repo.0,
-        &[
-            "commit",
-            "--quiet",
-            "--no-gpg-sign",
-            "-m",
-            "Follow the comment",
-        ],
-    );
-    let denied = run.call(&["done"]);
-    assert_eq!(denied["ok"], false, "{denied}");
-    assert_eq!(run.call(&["next"])["step"], "build");
-    git(&run.repo.0, &["reset", "--quiet", "--hard", "HEAD~1"]);
 
     // The real fix goes through the full checks, review of the new diff and a new certificate.
     let fixed = run.repo.commit(
@@ -6737,16 +6216,6 @@ fn a_moved_run_proves_again_on_the_newer_base_and_passes_gate() {
         packet = run.call(&["done"]);
     }
     assert_eq!(packet["step"], "test-first", "{packet}");
-    // Until test-first passes again, the tests stay the ones that the move kept.
-    let kept = run.repo.head();
-    run.repo
-        .commit("tests/expected.rs", &format!("{MINIMAL_TEST}// changed\n"));
-    let changed = run.call(&["done"]);
-    assert_eq!(
-        changed["refusal"]["code"], "move-frozen-changed",
-        "{changed}"
-    );
-    git(&run.repo.0, &["reset", "--quiet", "--keep", &kept]);
     let proved = run.call(&["done"]);
     assert_eq!(proved["step"], "build", "{proved}");
     assert!(
@@ -6802,7 +6271,7 @@ fn a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing() {
     let at_build = Snapshot::take(&run);
     let verifier = (".github/workflows/verify.yml", MOVE_VERIFIER);
     type Setup = fn(&Run, (&str, &str));
-    let cases: [(&str, Setup, &str); 5] = [
+    let cases: [(&str, Setup, &str); 4] = [
         (
             "no verifier on the newer base",
             |run, _| {
@@ -6842,15 +6311,6 @@ fn a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing() {
                 );
             },
             "move-conflict",
-        ),
-        (
-            "a frozen test changed at build",
-            |run, verifier| {
-                advance_main(run, &[verifier]);
-                run.repo
-                    .commit("tests/expected.rs", &format!("{MINIMAL_TEST}// changed\n"));
-            },
-            "move-refrozen",
         ),
     ];
     for (name, setup, code) in cases {

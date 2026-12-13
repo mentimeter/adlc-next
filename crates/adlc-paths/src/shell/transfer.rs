@@ -827,7 +827,7 @@ mod carry_tests {
             root: root.to_str().unwrap().into(),
             step: "build".into(),
             may_write: vec!["src/**".into()],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };
@@ -879,7 +879,7 @@ mod carry_tests {
             root: root.to_str().unwrap().into(),
             step: "build".into(),
             may_write: vec!["src/**".into()],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };
@@ -919,7 +919,7 @@ mod carry_tests {
                 root: "/work/repo".into(),
                 step: "build".into(),
                 may_write: vec![may_write.into()],
-                frozen: vec![],
+                protected: vec![],
                 harness_owned: vec![],
                 scratchpad: None,
             };
@@ -1532,7 +1532,7 @@ mod carry_tests {
             "context": {
                 "harness": "opencode", "step": "build", "root": "",
                 "mayWrite": ["src/**", "tests/**"],
-                "frozen": [], "harnessOwned": []
+                "protected": [], "harnessOwned": []
             },
             "request": {"tool": "bash", "args": {
                 "command": "cp src/a/fee_test.rs tests/locked/unit"

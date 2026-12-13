@@ -36,16 +36,16 @@ fn typescript_pack_loads_and_owns_source_and_test_globs() {
 }
 
 #[test]
-fn typescript_test_first_requires_red_and_build_refuses_frozen_test_edits() {
+fn typescript_test_first_requires_red_and_build_runs_an_edited_test() {
     if !support::needs_node(
-        "typescript_test_first_requires_red_and_build_refuses_frozen_test_edits",
+        "typescript_test_first_requires_red_and_build_runs_an_edited_test",
         true,
     ) {
         return;
     }
     for (test, red) in [("passing", false), ("failing", true)] {
         let s = Scenario::new(
-            "red-freeze",
+            "red-edit",
             true,
             &format!("node --test test/{test}.test.ts"),
             json!({}),
@@ -61,8 +61,10 @@ fn typescript_test_first_requires_red_and_build_refuses_frozen_test_edits() {
                     .join("output/test-first/typescript-typecheck.log")
                     .is_file()
             );
-            std::fs::write(&file, "// Edited frozen test.\n").unwrap();
-            refusal(steps::build(&s.ctx()), "Frozen test or config");
+            // Build runs the test as the builder left it. The gate comment names the change.
+            let passing = std::fs::read_to_string(s.top.join("test/passing.test.ts")).unwrap();
+            std::fs::write(&file, passing).unwrap();
+            assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
         } else {
             refusal(steps::test_first(&s.ctx()), "passed; it must fail first");
         }
@@ -195,11 +197,8 @@ fn build_counts_an_ordinary_failure_alongside_setup() {
 }
 
 #[test]
-fn test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup() {
-    if !support::needs_node(
-        "test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup",
-        false,
-    ) {
+fn test_first_requires_the_marker_and_tool_on_one_line() {
+    if !support::needs_node("test_first_requires_the_marker_and_tool_on_one_line", false) {
         return;
     }
     let s = Scenario::new(
@@ -216,11 +215,6 @@ fn test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup
     )
     .unwrap();
     let outcome = steps::test_first(&s.ctx());
-    assert!(
-        adlc_packs::freeze::Frozen::load(&s.state)
-            .unwrap()
-            .is_none()
-    );
     setup_refusal(outcome, "node_modules/typescript/bin/tsc");
     std::fs::write(
         &script,
@@ -228,11 +222,6 @@ fn test_first_requires_the_marker_and_tool_on_one_line_and_does_not_freeze_setup
     )
     .unwrap();
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    assert!(
-        adlc_packs::freeze::Frozen::load(&s.state)
-            .unwrap()
-            .is_some()
-    );
 }
 
 const NESTED_TOOL: &str = "require('fs').appendFileSync(require('path').join(__dirname, 'ran.txt'), process.cwd() + '\\n');\n";
@@ -697,7 +686,6 @@ fn test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_con
     ] {
         assert!(next.contains(text), "{next}");
     }
-    assert!(!s.state.join("frozen.json").exists());
     std::fs::write(
         s.top.join(".adlc/config.json"),
         json!({"test":{"command":"node --test test/failing.test.ts"},
@@ -705,6 +693,7 @@ fn test_first_refuses_a_static_check_that_prints_usage_with_no_located_error_con
         .to_string(),
     )
     .unwrap();
+    support::commit_config(&s.top);
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
 }
 
@@ -756,6 +745,7 @@ fn build_with_results(label: &str, mode: &str, results: serde_json::Value, ready
     let config =
         json!({"test": {"command": format!("node scripts/report.mjs {mode}"), "results": results}});
     std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+    support::commit_config(&s.top);
     let file = s.top.join("test/failing.test.ts");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text + "\n// Changed test.\n").unwrap();

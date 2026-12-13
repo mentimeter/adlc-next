@@ -112,7 +112,7 @@ const VITEST_ARGS: &[&str] = &["--reporter=default", "--reporter=json"];
 const JEST_ARGS: &[&str] = &["--json"];
 
 #[test]
-fn build_proves_a_frozen_test_from_the_results_of_vitest_and_jest() {
+fn build_proves_a_test_of_test_first_from_the_results_of_vitest_and_jest() {
     for (label, command, program, reporter) in [
         ("runner-vitest", "./vitest run", "vitest", VITEST_ARGS),
         ("runner-jest", "./jest", "jest", JEST_ARGS),
@@ -179,7 +179,7 @@ fn build_asks_the_runner_through_the_package_script() {
 }
 
 #[test]
-fn build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out() {
+fn build_refuses_when_the_runner_config_leaves_the_test_first_file_out() {
     // The runner config of the change excludes the frozen file, so the runner reports only
     // the other test file and passes.
     let s = vitest("runner-excluded", OTHER, "");
@@ -192,7 +192,7 @@ fn build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out() {
         panic!("a frozen test file that the runner did not run must refuse");
     };
     assert!(
-        message.contains("The runner results do not prove that every frozen test ran and passed")
+        message.contains("The runner results do not prove that every test of test-first ran and passed")
             && message.contains(
                 "`src/new.test.js`: the runner results hold no entry for this file, so the runner did not run it."
             ),
@@ -218,7 +218,7 @@ fn build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out() {
 }
 
 #[test]
-fn build_refuses_a_frozen_test_that_the_runner_reports_as_skipped() {
+fn build_refuses_a_test_of_test_first_that_the_runner_reports_as_skipped() {
     // The frozen file holds no marker that leaves a test out, so each of its tests must run.
     let pack = adlc_packs::manifest::builtin()
         .unwrap()
@@ -272,7 +272,7 @@ fn entry_with(file_status: &str, statuses: &[&str]) -> String {
 }
 
 #[test]
-fn build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker() {
+fn build_allows_a_not_run_test_in_a_test_first_file_that_holds_a_skip_marker() {
     // The frozen test file itself leaves a test out. The builder cannot change a frozen file,
     // so the marker is the choice of the tests. The runner reports such a test as `skipped`
     // or `todo` (vitest), or as `pending` or `todo` (jest, which marks the file `focused`).
@@ -314,7 +314,7 @@ fn build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker() {
 }
 
 #[test]
-fn build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow() {
+fn build_refuses_what_a_skip_marker_in_the_test_first_file_does_not_allow() {
     let marked = "test('adds', () => {});\ntest.skip('later', () => {});\n";
     let vitest = |label: &str, entries: &str| {
         scenario_with_test(
@@ -391,7 +391,7 @@ fn entry_none_passed(file_status: &str, statuses: &[&str]) -> String {
 const WHOLE_SKIP_TEXT: &str = "import { describe, it } from 'vitest';\n\ndescribe.skip('sum', () => {\n  it('adds', () => {});\n  it('keeps', () => {});\n});\n";
 
 #[test]
-fn build_allows_a_frozen_file_that_skips_each_of_its_tests() {
+fn build_allows_a_test_first_file_that_skips_each_of_its_tests() {
     // The frozen file skips each of its tests itself, so no test of it can pass. vitest
     // reports each as `skipped`, jest as `pending`.
     for (label, command, program, test, entry) in [
@@ -416,7 +416,7 @@ fn build_allows_a_frozen_file_that_skips_each_of_its_tests() {
 }
 
 #[test]
-fn build_refuses_a_marked_frozen_file_in_which_no_test_passed() {
+fn build_refuses_a_marked_test_first_file_in_which_no_test_passed() {
     // The frozen file skips `later` but not `adds`. A filter from outside the file, such as
     // a test name filter in the runner config, leaves `adds` out too. So no test passed, and
     // the marker allows that only when the frozen file skips each of its tests.
@@ -444,7 +444,7 @@ fn build_refuses_a_marked_frozen_file_in_which_no_test_passed() {
         };
         assert!(
             message.contains(
-                "`src/new.test.js`: no test of this file passed, and the frozen file does not skip each of its tests: line 1 uses `test`"
+                "`src/new.test.js`: no test of this file passed, and the file at test-first does not skip each of its tests: line 1 uses `test`"
             ),
             "{label}: {message}"
         );
@@ -466,7 +466,7 @@ fn build_refuses_a_marked_frozen_file_in_which_no_test_passed() {
     );
     refusal(
         steps::build(&s.ctx()),
-        "`src/new.test.js`: no test of this file passed, and the frozen file does not skip each of its tests: line 2 holds a `/` outside a comment",
+        "`src/new.test.js`: no test of this file passed, and the file at test-first does not skip each of its tests: line 2 holds a `/` outside a comment",
     );
     // A file that skips each of its tests still refuses a test that failed.
     let s = scenario_with_test(
@@ -480,52 +480,6 @@ fn build_refuses_a_marked_frozen_file_in_which_no_test_passed() {
     refusal(
         steps::build(&s.ctx()),
         "`src/new.test.js`: test `sum t1` did not pass.",
-    );
-}
-
-#[test]
-fn a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing() {
-    // The change cannot add a marker: the frozen check refuses the edited file before the
-    // core reads any results. So only the frozen bytes can hold a marker.
-    let s = vitest("marker-added", &entry_with("passed", &["skipped"]), "");
-    std::fs::write(
-        s.top.join(FROZEN),
-        "test('adds', () => {});\ntest.skip('later', () => {});\n",
-    )
-    .unwrap();
-    let verdict = steps::build(&s.ctx());
-    assert_ne!(verdict, Verdict::Pass);
-    let text = format!("{verdict:?}");
-    assert!(text.contains("src/new.test.js"), "{text}");
-    assert!(!s.state.join("built.json").exists());
-    // With the frozen bytes back, the skipped test refuses, because the file holds no marker.
-    std::fs::write(s.top.join(FROZEN), FROZEN_TEXT).unwrap();
-    refusal(
-        steps::build(&s.ctx()),
-        "`src/new.test.js`: test `sum t0` was skipped or filtered out.",
-    );
-    // A change that makes the frozen file skip each of its tests allows nothing either.
-    let s = vitest(
-        "whole-skip-added",
-        &entry_none_passed("skipped", &["skipped"]),
-        "",
-    );
-    std::fs::write(s.top.join(FROZEN), WHOLE_SKIP_TEXT).unwrap();
-    let verdict = steps::build(&s.ctx());
-    assert_ne!(verdict, Verdict::Pass);
-    assert!(
-        format!("{verdict:?}").contains("src/new.test.js"),
-        "{verdict:?}"
-    );
-    assert!(!s.state.join("built.json").exists());
-    std::fs::write(s.top.join(FROZEN), FROZEN_TEXT).unwrap();
-    let message = refusal(
-        steps::build(&s.ctx()),
-        "`src/new.test.js`: test `sum t0` was skipped or filtered out.",
-    );
-    assert!(
-        !message.contains("no test of this file passed"),
-        "{message}"
     );
 }
 
@@ -628,7 +582,7 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
 }
 
 #[test]
-fn build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove() {
+fn build_notes_tests_of_test_first_that_an_unknown_command_form_does_not_prove() {
     // The command is no form that the core knows, so the exit code alone decides. The run
     // records the frozen test files that the core did not prove.
     for (label, command, program) in [
@@ -719,7 +673,7 @@ fn a_failed_runner_command_fails_as_before() {
 }
 
 #[test]
-fn only_the_scope_command_that_covers_the_frozen_test_is_asked() {
+fn only_the_scope_command_that_covers_the_test_of_test_first_is_asked() {
     // Two scopes: the frozen test is under `src/`, whose command is the runner. The other
     // command covers no frozen test of the pack, so it runs as configured.
     let s = Scenario::new("runner-scopes", true, &support::file_check("missing-full"));
@@ -735,6 +689,7 @@ fn only_the_scope_command_that_covers_the_frozen_test_is_asked() {
         .to_string(),
     )
     .unwrap();
+    crate::support::commit_config(&s.top);
     std::fs::create_dir_all(s.top.join("docs")).unwrap();
     let programs = ["src/vitest", "docs/jest"];
     for program in programs {

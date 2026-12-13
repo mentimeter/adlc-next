@@ -89,27 +89,23 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
 }
 
 #[test]
-fn base_proof_replaces_test_first_and_freezes_tests_before_build() {
-    if fixture::isolated(
-        "existing_work_steps::base_proof_replaces_test_first_and_freezes_tests_before_build",
-    ) {
+fn base_proof_replaces_test_first_before_build() {
+    if fixture::isolated("existing_work_steps::base_proof_replaces_test_first_before_build") {
         return;
     }
     let run = Run::open(true, false, false, false);
     let packet = run.call(&["next"]);
     assert!(packet["dispatch"].is_null(), "{packet}");
     assert!(!packet["mayWrite"].as_array().unwrap().is_empty());
-    assert!(!run.dir().join("frozen.json").exists());
     let packet = run.prove();
     assert_eq!(
         packet["instruction"],
         concat!(
-            "Call done. Only change code to make a failing check pass; never change the frozen tests.",
+            "Call done. Only change code to make a failing check pass.",
             " Static checks: rust/format runs `git --version` (.adlc/config.json staticChecks);",
             " rust/clippy runs `git --version` (.adlc/config.json staticChecks)."
         )
     );
-    assert!(run.dir().join("frozen.json").exists());
     assert!(run.dir().join("ticket-lock.json").exists());
     assert!(run.chain().iter().any(|s| s.predicate.step == "base-proof"));
     assert!(run.chain().iter().all(|s| s.predicate.step != "test-first"));
@@ -140,7 +136,6 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
         "{reply}"
     );
     assert_eq!(run.state()["flail"]["base-proof"], 1);
-    assert!(!run.dir().join("frozen.json").exists());
 }
 
 #[test]
@@ -158,7 +153,6 @@ fn red_base_is_refused_not_counted_as_proof() {
             .contains("base"),
         "{reply}"
     );
-    assert!(!run.dir().join("frozen.json").exists());
     assert!(run.chain().iter().all(|s| s.predicate.step != "base-proof"));
 }
 
@@ -197,10 +191,6 @@ fn approved_config_only_existing_work_reaches_build_without_test_proof() {
     assert_eq!(proof["kind"], "config-only-no-test");
     assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
     assert_eq!(proof["testPathCount"], 0);
-    let frozen: Value =
-        serde_json::from_slice(&std::fs::read(run.dir().join("frozen.json")).unwrap()).unwrap();
-    assert!(frozen.to_string().contains(".adlc/config.json"));
-    assert!(frozen.to_string().contains("ticket.json"));
     let reply = run.call(&["done"]);
     assert_eq!(reply["step"], "static-checks", "{reply}");
     assert!(
@@ -264,10 +254,8 @@ fn legacy_base_proof_survives_missing_raw_evidence_when_freeze_is_independently_
 }
 
 #[test]
-fn missing_raw_evidence_never_waives_tests_or_accepts_a_broken_freeze() {
-    if fixture::isolated(
-        "existing_work_steps::missing_raw_evidence_never_waives_tests_or_accepts_a_broken_freeze",
-    ) {
+fn missing_raw_evidence_never_waives_tests() {
+    if fixture::isolated("existing_work_steps::missing_raw_evidence_never_waives_tests") {
         return;
     }
     let config = Run::open_config_only(true);
@@ -276,14 +264,6 @@ fn missing_raw_evidence_never_waives_tests_or_accepts_a_broken_freeze() {
     let reply = config.call(&["done"]);
     assert!(reply["refusal"].is_object(), "{reply}");
     assert!(config.chain().iter().all(|s| s.predicate.step != "build"));
-
-    let legacy = Run::open(false, false, false, false);
-    legacy.prove();
-    remove_raw_evidence(&legacy);
-    std::fs::write(legacy.dir().join("frozen.json"), r#"{"files":[]}"#).unwrap();
-    let reply = legacy.call(&["done"]);
-    assert!(reply["refusal"].is_object(), "{reply}");
-    assert!(legacy.chain().iter().all(|s| s.predicate.step != "build"));
 }
 
 #[test]
@@ -329,7 +309,6 @@ fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
     let unapproved = Run::open_config_only(false);
     let reply = unapproved.call(&["done"]);
     assert_ne!(reply["step"], "build", "{reply}");
-    assert!(!unapproved.dir().join("frozen.json").exists());
     assert!(
         unapproved
             .chain()
@@ -349,7 +328,6 @@ fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
     );
     let reply = stale.call(&["done"]);
     assert_ne!(reply["step"], "build", "{reply}");
-    assert!(!stale.dir().join("frozen.json").exists());
     assert!(
         stale
             .chain()
@@ -363,7 +341,6 @@ fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
         .commit("src/lib.rs", "pub fn answer() -> u32 { 9 }\n");
     let reply = mixed.call(&["done"]);
     assert_ne!(reply["step"], "build", "{reply}");
-    assert!(!mixed.dir().join("frozen.json").exists());
     assert!(
         mixed
             .chain()
@@ -379,7 +356,6 @@ fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
         restored.repo.commit(path, original);
         let reply = restored.call(&["done"]);
         assert_ne!(reply["step"], "build", "{reply}");
-        assert!(!restored.dir().join("frozen.json").exists());
         assert!(
             restored
                 .chain()
@@ -390,12 +366,11 @@ fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
 }
 
 #[test]
-fn no_tests_required_base_proof_only_freezes() {
-    if fixture::isolated("existing_work_steps::no_tests_required_base_proof_only_freezes") {
+fn no_tests_required_base_proof_runs_no_test() {
+    if fixture::isolated("existing_work_steps::no_tests_required_base_proof_runs_no_test") {
         return;
     }
     let run = Run::open(false, false, false, false);
-    assert!(!run.dir().join("frozen.json").exists());
     run.prove();
     let proof = run.evidence("base-proof", "base-proof");
     assert_eq!(proof["kind"], "no-tests-required");
@@ -403,9 +378,6 @@ fn no_tests_required_base_proof_only_freezes() {
     assert!(proof["runB"].is_null());
     assert!(proof["runC"].is_null());
     assert!(!run.dir().join("output/base-proof/run-a.log").exists());
-    let frozen = std::fs::read_to_string(run.dir().join("frozen.json")).unwrap();
-    assert!(frozen.contains(".adlc/config.json"));
-    assert!(frozen.contains("ticket.json"));
     assert!(
         !run.ticket()["steps"]
             .as_array()
@@ -415,30 +387,24 @@ fn no_tests_required_base_proof_only_freezes() {
 }
 
 #[test]
-fn build_after_base_proof_keeps_frozen_tests_frozen() {
-    if fixture::isolated("existing_work_steps::build_after_base_proof_keeps_frozen_tests_frozen") {
+fn build_after_base_proof_lets_the_builder_fix_a_proved_test() {
+    if fixture::isolated(
+        "existing_work_steps::build_after_base_proof_lets_the_builder_fix_a_proved_test",
+    ) {
         return;
     }
     let run = Run::open(true, false, false, false);
     run.prove();
     run.repo.commit(
         "tests/expected.rs",
-        "#[test]\nfn expected() { assert!(true); }\n",
+        &existing_steps::TEST.replace("fn expected()", "fn answer_is_forty_two()"),
     );
-    let reply = run.call(&["done"]);
-    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-    assert!(reply["refusal"].to_string().contains("frozen"), "{reply}");
-    run.repo.commit("tests/expected.rs", existing_steps::TEST);
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     let reply = run.call(&["next"]);
     assert_eq!(reply["dispatch"]["role"], "builder", "{reply}");
-    assert!(
-        reply["dispatch"]["brief"].to_string().contains("frozen"),
-        "{reply}"
-    );
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
     assert_eq!(run.call(&["done"])["step"], "static-checks");
@@ -557,17 +523,15 @@ fn missing_base_proof_statement_cannot_use_the_freeze_cache_for_build() {
 }
 
 #[test]
-fn deleting_the_freeze_and_ticket_seal_after_base_proof_is_refused() {
+fn deleting_the_ticket_seal_after_base_proof_is_refused() {
     if fixture::isolated(
-        "existing_work_steps::deleting_the_freeze_and_ticket_seal_after_base_proof_is_refused",
+        "existing_work_steps::deleting_the_ticket_seal_after_base_proof_is_refused",
     ) {
         return;
     }
     let run = Run::open(false, false, false, false);
     run.prove();
-    for name in ["frozen.json", "ticket-seal.json"] {
-        std::fs::remove_file(run.dir().join(name)).unwrap();
-    }
+    std::fs::remove_file(run.dir().join("ticket-seal.json")).unwrap();
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
     assert!(reply["refusal"].to_string().contains("ticket"), "{reply}");

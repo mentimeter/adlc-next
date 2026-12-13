@@ -247,7 +247,7 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
     let discovered = git::discover(&repo).unwrap();
     let dir = state::run_dir(&discovered.common_dir, run);
     adlc_ticket::approval::decide(&dir, &covered, &[]).unwrap();
-    adlc_packs::freeze::accept_planner_ticket(&repo, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo, run, &dir).unwrap();
     let check = || {
         adlc_core::planning::check_approval(&CheckCtx {
             eval: Some(&mode),
@@ -306,7 +306,7 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
     let discovered = git::discover(&repo).unwrap();
     let dir = state::run_dir(&discovered.common_dir, run);
-    adlc_packs::freeze::accept_planner_ticket(&repo, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo, run, &dir).unwrap();
     let record: Value =
         serde_json::from_slice(&std::fs::read(dir.join("eval.json")).unwrap()).unwrap();
     assert!(record["public_key"].as_str().unwrap().starts_with("ssh-"));
@@ -2319,7 +2319,7 @@ fn a_failed_ticket_write_stops_and_persists_settlement_progress() {
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
     let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, run);
-    adlc_packs::freeze::accept_planner_ticket(&repo, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo, run, &dir).unwrap();
     let ticket = repo.join(format!(".adlc/changes/{run}/ticket.json"));
     let before = std::fs::read(&ticket).unwrap();
     // The atomic ticket writer cannot replace this directory with its temp file.
@@ -2471,7 +2471,7 @@ fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
     let discovered = git::discover(&repo).unwrap();
-    adlc_packs::freeze::accept_planner_ticket(
+    adlc_packs::test_record::accept_planner_ticket(
         &repo,
         run,
         &state::run_dir(&discovered.common_dir, run),

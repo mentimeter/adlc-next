@@ -398,7 +398,7 @@ fn commands(repo: &Repo, scope: &[String]) -> Result<(Vec<String>, Option<Vec<St
     let refused =
         |error: adlc_packs::PackError| not_run(error.message.trim_end_matches('.'), &error.next);
     if scope.is_empty() {
-        return match adlc_packs::config::test_command(&repo.top) {
+        return match adlc_packs::config::test_command(&repo.top, adlc_packs::config::At::Worktree) {
             Ok(Some(command)) => Ok((vec![command], None)),
             Ok(None) => Err(missing()),
             Err(error) => Err(refused(error)),
@@ -412,7 +412,11 @@ fn commands(repo: &Repo, scope: &[String]) -> Result<(Vec<String>, Option<Vec<St
             &format!("name each path in the repository after {SCOPE_FLAG}"),
         ));
     }
-    match adlc_packs::config::select_test_command(&repo.top, scope) {
+    match adlc_packs::config::select_test_command(
+        &repo.top,
+        adlc_packs::config::At::Worktree,
+        scope,
+    ) {
         Ok(Some(selected)) => {
             let paths = selected.paths.is_some().then(|| scope.to_vec());
             let commands = selected
@@ -681,7 +685,7 @@ fn start_notice(run: &BaseRun) -> Option<String> {
     ))
 }
 
-/// The handover's sentence for failed tests that the run did not freeze or change: whether
+/// The handover's sentence for failed tests that the run did not write or change: whether
 /// the base test run of this run's base failed in the same tests.
 pub(crate) fn handover_text(run_dir: &Path, untouched: &[String]) -> String {
     let Some(run) = for_run(run_dir) else {

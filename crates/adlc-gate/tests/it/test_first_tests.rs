@@ -120,7 +120,7 @@ fn report(deleted_test: bool) -> Report {
 fn test_first_with_no_changed_test_is_still_a_finding_without_behavior_change() {
     let r = report(false);
     assert!(
-        r.text.contains("No changed frozen test at test-first"),
+        r.text.contains("No changed test at test-first"),
         "{}",
         r.text
     );

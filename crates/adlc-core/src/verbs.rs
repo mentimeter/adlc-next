@@ -74,6 +74,10 @@ const fn flag(name: &'static str) -> Flag {
     }
 }
 
+/// The older name of `done --test-report`. The parser still takes it; help and completion
+/// name only the new flag.
+pub(crate) const OLD_TEST_REPORT_FLAG: &str = "--frozen-test-wrong";
+
 const fn valued(name: &'static str, value: Values) -> Flag {
     Flag {
         name,
@@ -137,12 +141,12 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[
             valued("--step", Values::Steps),
-            valued("--frozen-test-wrong", Values::Free),
+            valued("--test-report", Values::Free),
         ],
         args: &[],
-        help: "  done [--step ID] [--frozen-test-wrong REPORT]
-                          report the open step finished; at build, --frozen-test-wrong
-                          reports a wrong frozen test and asks the owner instead",
+        help: "  done [--step ID] [--test-report REPORT]
+                          report the open step finished; at build, --test-report
+                          reports a failing test outside the change and asks the owner",
     },
     Verb {
         name: "answer",

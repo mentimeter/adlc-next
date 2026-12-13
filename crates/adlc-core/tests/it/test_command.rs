@@ -204,7 +204,7 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();
     let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
-    adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
     let write_test = run.guard("write", json!({"filePath":"new.test.js"}));
     assert_eq!(write_test["decision"], "allow", "{write_test}");
     assert_eq!(
@@ -280,7 +280,7 @@ fn git_c_writes_are_denied_during_test_command_repair() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();
     let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
-    adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
     fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
     run.guarded_commit("new.test.js");
 
@@ -305,7 +305,7 @@ fn repair_git_reads_are_guarded_and_root_only() {
     let run = Run::new(steps::build_steps(), None);
     let repo = git::discover(&run.top).unwrap();
     let dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
-    adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&run.top, &run.id, &dir).unwrap();
     fs::write(run.top.join("new.test.js"), "// Synthetic test\n").unwrap();
     run.guarded_commit("new.test.js");
     fs::create_dir(run.top.join("nested")).unwrap();
@@ -596,7 +596,7 @@ fn legacy_test_first_handover_allows_only_the_test_config_fix() {
     });
     let repo = git::discover(&run.top).unwrap();
     let state_dir = adlc_core::state::run_dir(&repo.common_dir, &run.id);
-    adlc_packs::freeze::accept_planner_ticket(&run.top, &run.id, &state_dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&run.top, &run.id, &state_dir).unwrap();
     fs::write(run.top.join("new.test.js"), "// Synthetic failing test\n").unwrap();
     run.commit("new.test.js");
     // A directory is denied even while a missing config can be created.

@@ -62,13 +62,13 @@ pub(crate) fn write_answer(
     if dir.join("ticket-lock.json").exists() {
         return Err(Refusal::new(
             "not-ready",
-            "The ticket is frozen.",
+            "The ticket is locked.",
             "Start a new run to change this decision.",
         ));
     }
-    adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+    adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
         .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-    let expected = adlc_packs::freeze::sealed_ticket_digest(&dir).map_err(io)?;
+    let expected = adlc_packs::test_record::sealed_ticket_digest(&dir).map_err(io)?;
     adlc_ticket::plan::reset_answer_baseline(&repo.top, &st.run, &dir, &question.id)
         .map_err(crate::planning::problems)?;
     let path = repo
@@ -85,7 +85,7 @@ pub(crate) fn write_answer(
     )
     .map_err(|e| crate::planning::ticket_write_error(&repo.top, &st.run, &dir, &e))?;
     if let Some(written) = written {
-        adlc_packs::freeze::seal_ticket(&repo.top, &st.run, &dir, &written)
+        adlc_packs::test_record::seal_ticket(&repo.top, &st.run, &dir, &written)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
     }
     Ok(())
@@ -323,7 +323,7 @@ impl Engine {
         })?;
         let chosen = Self::check_answer_options(&question, text)?;
         let text = chosen.text.as_str();
-        adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         self.packet(st, repo)?;
         if st.capabilities.get("modelPerDispatch") == Some(&true) {

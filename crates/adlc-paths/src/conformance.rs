@@ -127,7 +127,7 @@ pub fn tool_before_reply(input: &Value) -> Value {
             step: string_field(context, "step", place)?,
             root: string_field(context, "root", place)?,
             may_write: list_field(context, "mayWrite", place)?,
-            frozen: list_field(context, "frozen", place)?,
+            protected: list_field(context, "protected", place)?,
             harness_owned: list_field(context, "harnessOwned", place)?,
             scratchpad: match context.get("scratchpad") {
                 None => None,

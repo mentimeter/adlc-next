@@ -33,7 +33,7 @@ const ONE_TEST: &str = "#[test]\nfn missing() {\n    panic!(\"missing behaviour\
 const SUMMARY: &str = "test result: ok. 1 passed; 0 failed";
 
 #[test]
-fn build_refuses_a_frozen_cargo_test_without_a_result_line() {
+fn build_refuses_a_cargo_test_of_test_first_without_a_result_line() {
     // The command passes and prints the tests of another target only, as it does when the
     // change turns the frozen test target off in Cargo.toml.
     let s = cargo_scenario(
@@ -46,7 +46,7 @@ fn build_refuses_a_frozen_cargo_test_without_a_result_line() {
         panic!("a frozen test without a result line must refuse");
     };
     assert!(
-        message.contains("The test output does not show that every frozen test ran")
+        message.contains("The test output does not show that every test of test-first ran")
             && message.contains(
                 "`tests/new.rs`: `./cargo test` printed no result line for the test `missing`."
             ),
@@ -63,7 +63,7 @@ fn build_refuses_a_frozen_cargo_test_without_a_result_line() {
 }
 
 #[test]
-fn build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored() {
+fn build_refuses_a_cargo_test_of_test_first_that_the_output_reports_as_ignored() {
     let s = cargo_scenario(
         "lines-ignored",
         "./cargo test --no-fail-fast",
@@ -77,7 +77,7 @@ fn build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored() {
 }
 
 #[test]
-fn build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates() {
+fn build_needs_no_result_line_for_a_test_that_the_test_first_file_ignores_or_gates() {
     let tests = "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n\n#[test]\n#[ignore = \"slow\"]\nfn slow() {}\n\n#[cfg(windows)]\n#[test]\nfn other_platform() {}\n\nmod api {\n    #[test]\n    fn nested() {}\n}\n";
     let s = cargo_scenario(
         "lines-knowable",
@@ -317,7 +317,7 @@ fn build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree() {
 }
 
 #[test]
-fn build_refuses_a_frozen_test_without_a_line_in_a_cut_log() {
+fn build_refuses_a_test_of_test_first_without_a_line_in_a_cut_log() {
     // The command prints more than the log keeps, and the frozen test has no line in the
     // part that the log keeps.
     let s = cargo_scenario("lines-cut", "./cargo test", ONE_TEST, &[]);

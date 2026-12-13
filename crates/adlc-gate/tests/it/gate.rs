@@ -1341,15 +1341,20 @@ fn a_missing_review_or_a_wrong_subject_fails_enforce_and_warns_in_warn() {
     }
 }
 #[test]
-fn frozen_test_edit_after_test_first_fails() {
+fn a_test_edit_after_test_first_passes_and_the_comment_names_it() {
     let mut f = Fixture::standard();
     f.head = f
         .repo
         .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
     f.chain(None, None, true);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.exit_code(), 1);
-    assert!(r.text.contains("frozen"), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
+        "{}",
+        r.text
+    );
 }
 #[test]
 fn verify_executes_no_pr_file() {
@@ -1480,7 +1485,7 @@ fn off_posts_nothing() {
 }
 
 #[test]
-fn restored_frozen_test_still_fails() {
+fn a_restored_test_edit_still_shows_in_the_comment() {
     let mut f = Fixture::standard();
     f.repo
         .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
@@ -1490,8 +1495,13 @@ fn restored_frozen_test_still_fails() {
     );
     f.chain(None, None, true);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.exit_code(), 1);
-    assert!(r.text.contains("frozen"));
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
+        "{}",
+        r.text
+    );
 }
 
 #[test]
@@ -1716,8 +1726,7 @@ fn plan_and_checks(plan: String, checks: String) -> Vec<EvidenceRef> {
 const AFTER_CHECKS: &str = "2026-12-02T00:00:00Z";
 const BEFORE_CHECKS: &str = "2026-12-01T23:59:59Z";
 const CHECKS_NOTE: &str = "Plan approved before approvals recorded the Appendix checks";
-const CHECKS_DIFFER: &str =
-    "The Appendix checks in spec.md differ from the checks the owner approved";
+const CHECKS_DIFFER: &str = "The Appendix checks in spec.md differ from the checks the owner approved. Build ran the current checks.";
 const CHECKS_MISSING: &str = "Plan approval does not record the approved Appendix checks";
 
 /// A chain for a change that writes `path` after the plan approval. The
@@ -1920,17 +1929,17 @@ fn approved_checks_that_match_the_head_spec_pass_contract() {
 }
 
 #[test]
-fn a_check_changed_after_approval_fails_the_gate_contract() {
+fn a_check_changed_after_approval_passes_and_the_comment_says_so_contract() {
     let changed = CHECKS_SPEC.replace("Check 1: `cargo test`", "Check 1: `true`");
     let added = format!("{CHECKS_SPEC}Check 2: `true`\n");
     let removed = CHECKS_SPEC.replace("Check 1: `cargo test`\n", "");
     for head in [changed.as_str(), added.as_str(), removed.as_str()] {
         let r = approved_checks_report(CHECKS_SPEC, head, AFTER_CHECKS, plan_and_checks);
-        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
         assert!(r.text.contains(CHECKS_DIFFER), "{}", r.text);
         // An old approval time does not excuse a recorded digest that differs.
         let r = approved_checks_report(CHECKS_SPEC, head, BEFORE_CHECKS, plan_and_checks);
-        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
         assert!(r.text.contains(CHECKS_DIFFER), "{}", r.text);
     }
 }
@@ -2300,7 +2309,7 @@ fn last_passed_review_supersedes_earlier_failure() {
 }
 
 #[test]
-fn binary_frozen_test_edit_fails() {
+fn a_binary_test_edit_shows_in_the_comment() {
     let mut f = Fixture::standard();
     std::fs::create_dir_all(f.repo.0.join("tests/__tests__")).unwrap();
     let path = "tests/__tests__/snap.bin";
@@ -2325,9 +2334,9 @@ fn binary_frozen_test_edit_fails() {
     }
     f.chain(None, None, true);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.exit_code(), 1);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(
-        r.text.contains("frozen") && r.text.contains(path),
+        r.text.contains("Tests changed after test-first:") && r.text.contains(path),
         "{}",
         r.text
     );
@@ -2609,18 +2618,11 @@ fn last_failed_test_first_overrides_prior_pass() {
     );
 }
 
-const REFREEZE_REASON: &str = "The fixture put its fake tool inside the checkout.";
-
-/// A run that froze `tests/behavior.rs`, then froze a revised version again at build.
-/// Returns the fixture and the first freeze's commit.
-fn refrozen_fixture(between: impl FnOnce(&Repo)) -> (Fixture, String) {
-    refrozen_fixture_in(Fixture::standard(), between)
-}
-
-/// [`refrozen_fixture`] on a fixture with its own base config.
-fn refrozen_fixture_in(mut f: Fixture, between: impl FnOnce(&Repo)) -> (Fixture, String) {
+/// A run from an older version that froze `tests/behavior.rs`, then froze a revised version
+/// again at build. Returns the fixture and the first `test-first` commit.
+fn refrozen_fixture() -> (Fixture, String) {
+    let mut f = Fixture::standard();
     let old_first = f.first.clone();
-    between(&f.repo);
     f.first = f.repo.commit(
         "tests/behavior.rs",
         "#[test] fn revised_behavior() { assert!(false); }\n",
@@ -2629,32 +2631,21 @@ fn refrozen_fixture_in(mut f: Fixture, between: impl FnOnce(&Repo)) -> (Fixture,
     (f, old_first)
 }
 
-fn refreeze_evidence(
-    f: &Fixture,
-    old_first: &str,
-    edit: impl FnOnce(&mut serde_json::Value),
-) -> EvidenceRef {
-    let blob = |commit: &str| {
-        git(
+/// The chain of [`refrozen_fixture`], with an older version's `refreeze` evidence on the
+/// later `test-first` statement when `evidence` is set.
+fn refrozen_chain(f: &Fixture, old_first: &str, evidence: bool) -> Report {
+    let evidence = evidence.then(|| {
+        let value = json!({"schema":"adlc.refreeze/1","reason":"The fixture put its fake tool inside the checkout.","previous":old_first,"head":f.first,"files":["tests/behavior.rs"],"digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"});
+        let mut evidence = put_evidence(
             &f.repo.0,
-            &["rev-parse", &format!("{commit}:tests/behavior.rs")],
+            ID,
+            EvidenceKind::TestOutput,
+            value.to_string().as_bytes(),
         )
-    };
-    let digest = refreeze_digest(&[("tests/behavior.rs".into(), blob(old_first), blob(&f.first))]);
-    let mut value = json!({"schema":REFREEZE_SCHEMA,"reason":REFREEZE_REASON,"previous":old_first,"head":f.first,"files":["tests/behavior.rs"],"digest":digest});
-    edit(&mut value);
-    let mut evidence = put_evidence(
-        &f.repo.0,
-        ID,
-        EvidenceKind::TestOutput,
-        value.to_string().as_bytes(),
-    )
-    .unwrap();
-    evidence.name = "refreeze".into();
-    evidence
-}
-
-fn refrozen_chain(f: &Fixture, old_first: &str, evidence: Option<EvidenceRef>) -> Report {
+        .unwrap();
+        evidence.name = "refreeze".into();
+        evidence
+    });
     let mut steps = STEPS.to_vec();
     steps.insert(1, "test-first");
     f.chain_steps(&steps, true, |index, st| {
@@ -2671,132 +2662,13 @@ fn refrozen_chain(f: &Fixture, old_first: &str, evidence: Option<EvidenceRef>) -
 }
 
 #[test]
-fn only_latest_test_first_freezes_files() {
-    let (f, old_first) = refrozen_fixture(|_| {});
-    let evidence = refreeze_evidence(&f, &old_first, |_| {});
-    let r = refrozen_chain(&f, &old_first, Some(evidence));
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(
-        r.text.contains(&format!(
-            "Frozen tests changed at build with the owner's confirmation. Reason: `{REFREEZE_REASON}`"
-        )),
-        "{}",
-        r.text
-    );
-}
-
-#[test]
-fn a_prompt_refreeze_holds_only_where_the_trusted_base_allows_it_contract() {
-    let report = |gates: serde_json::Value| {
-        let config =
-            json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":gates});
-        let (f, old_first) = refrozen_fixture_in(Fixture::new(&config.to_string()), |_| {});
-        let evidence = refreeze_evidence(&f, &old_first, |value| {
-            value["source"] = json!("prompt");
-        });
-        refrozen_chain(&f, &old_first, Some(evidence))
-    };
-    let allowed = report(json!({"promptRefreeze":"allowed"}));
-    assert_eq!(allowed.verdict, Verdict::Pass, "{}", allowed.text);
-    assert!(
-        allowed.text.contains(&format!(
-            "Frozen tests changed at build with the owner's confirmation from the harness's question prompt. Reason: `{REFREEZE_REASON}`"
-        )),
-        "{}",
-        allowed.text
-    );
-    // The plan approval's opt-in does not cover a re-freeze, and an `off` wins.
-    for gates in [
-        json!({"level":"strict"}),
-        json!({"promptApproval":"allowed"}),
-        json!({"promptRefreeze":"off"}),
-        // A base that requires remote approvals offers no prompt re-freeze in the core.
-        json!({"promptRefreeze":"allowed","remoteApproval":"required"}),
-    ] {
-        let refused = report(gates.clone());
-        assert_eq!(refused.verdict, Verdict::Fail, "{gates}: {}", refused.text);
-        assert!(
-            refused.text.contains("humanGates.promptRefreeze"),
-            "{}",
-            refused.text
-        );
+fn an_old_chain_with_a_second_test_first_passes_with_or_without_its_refreeze_evidence() {
+    for evidence in [true, false] {
+        let (f, old_first) = refrozen_fixture();
+        let r = refrozen_chain(&f, &old_first, evidence);
+        assert_eq!(r.verdict, Verdict::Pass, "{evidence}: {}", r.text);
+        assert!(!r.text.contains("Frozen"), "{evidence}: {}", r.text);
     }
-    // Any other source is not a re-freeze record the gate knows.
-    let (f, old_first) = refrozen_fixture(|_| {});
-    let evidence = refreeze_evidence(&f, &old_first, |value| {
-        value["source"] = json!("page");
-    });
-    let unknown = refrozen_chain(&f, &old_first, Some(evidence));
-    assert_eq!(unknown.exit_code(), 1, "{}", unknown.text);
-    assert!(unknown.text.contains("unknown source"), "{}", unknown.text);
-}
-
-#[test]
-fn a_later_test_first_without_refreeze_evidence_fails() {
-    let (f, old_first) = refrozen_fixture(|_| {});
-    let r = refrozen_chain(&f, &old_first, None);
-    assert_eq!(r.exit_code(), 1, "{}", r.text);
-    assert!(
-        r.text
-            .contains("re-freeze evidence is missing or does not match the statement"),
-        "{}",
-        r.text
-    );
-}
-
-#[test]
-fn refreeze_evidence_must_match_the_change() {
-    for (edit, expected) in [
-        (
-            json!({"digest":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}),
-            "has a digest that does not match the change",
-        ),
-        (
-            json!({"files":["tests/other.rs"]}),
-            "names other files than the frozen tests that changed",
-        ),
-        (json!({"reason":"  "}), "it has no reason"),
-        (json!({"extra":true}), "is not readable"),
-    ] {
-        let (f, old_first) = refrozen_fixture(|_| {});
-        let evidence = refreeze_evidence(&f, &old_first, |value| {
-            for (key, field) in edit.as_object().unwrap() {
-                value[key] = field.clone();
-            }
-        });
-        let r = refrozen_chain(&f, &old_first, Some(evidence));
-        assert_eq!(r.exit_code(), 1, "{edit}: {}", r.text);
-        assert!(r.text.contains(expected), "{edit}: {}", r.text);
-    }
-    let (f, old_first) = refrozen_fixture(|_| {});
-    let evidence = refreeze_evidence(&f, &old_first, |value| {
-        value["previous"] = json!(f.head);
-    });
-    let r = refrozen_chain(&f, &old_first, Some(evidence));
-    assert!(
-        r.text.contains("names other test-first commits"),
-        "{}",
-        r.text
-    );
-}
-
-#[test]
-fn refreeze_evidence_cannot_cover_a_config_change() {
-    let (f, old_first) = refrozen_fixture(|repo| {
-        repo.commit(
-            ".adlc/config.json",
-            r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"command":"true"}}"#,
-        );
-    });
-    let evidence = refreeze_evidence(&f, &old_first, |_| {});
-    let r = refrozen_chain(&f, &old_first, Some(evidence));
-    assert_eq!(r.exit_code(), 1, "{}", r.text);
-    assert!(
-        r.text
-            .contains("covers a change to the frozen config or ticket"),
-        "{}",
-        r.text
-    );
 }
 
 #[test]
@@ -3041,7 +2913,7 @@ fn other_verbatim_patch_id_failure_names_generic_next_action() {
 }
 
 #[test]
-fn frozen_edit_after_rebase_fails() {
+fn a_test_edit_after_a_rebase_shows_in_the_comment() {
     let mut f = Fixture::standard();
     f.chain(None, None, true);
     f.rebase();
@@ -3049,9 +2921,8 @@ fn frozen_edit_after_rebase_fails() {
         .repo
         .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
     assert!(
-        r.text.contains("Changed frozen file") && r.text.contains("tests/behavior.rs"),
+        r.text.contains("Tests changed after test-first:") && r.text.contains("tests/behavior.rs"),
         "{}",
         r.text
     );
@@ -3237,7 +3108,7 @@ fn refusal_makes_no_comment_calls() {
 }
 
 #[test]
-fn restored_frozen_mode_change_fails() {
+fn a_restored_mode_change_shows_in_the_comment() {
     let mut f = Fixture::standard();
     git(
         &f.repo.0,
@@ -3251,9 +3122,10 @@ fn restored_frozen_mode_change_fails() {
     f.commit_index();
     f.chain(None, None, true);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(
-        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        r.text
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
         "{}",
         r.text
     );
@@ -3273,7 +3145,7 @@ fn unrelated_history_changes_pass() {
 }
 
 #[test]
-fn frozen_path_glob_characters_are_literal() {
+fn test_path_glob_characters_are_literal() {
     let mut f = Fixture::standard();
     f.first = f.repo.commit(
         "tests/[ab].rs",
@@ -3285,9 +3157,9 @@ fn frozen_path_glob_characters_are_literal() {
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     f.head = f.repo.commit("tests/[ab].rs", "#[test] fn literal() {}\n");
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
     assert!(
-        r.text.contains("Changed frozen file `tests/[ab].rs`"),
+        r.text
+            .contains("Tests changed after test-first: `tests/[ab].rs`."),
         "{}",
         r.text
     );
@@ -3505,7 +3377,7 @@ fn merge_side_branch(f: &mut Fixture, edits: &[(&str, Option<&str>)]) {
 }
 
 #[test]
-fn frozen_test_edit_on_side_branch_restored_before_merge_fails() {
+fn a_test_edit_on_a_side_branch_shows_in_the_comment() {
     let mut f = Fixture::standard();
     merge_side_branch(
         &mut f,
@@ -3526,8 +3398,12 @@ fn frozen_test_edit_on_side_branch_restored_before_merge_fails() {
     );
     f.chain(None, None, true);
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
-    assert!(r.text.contains("Changed frozen file"), "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    assert!(
+        r.text.contains("Tests changed after test-first:"),
+        "{}",
+        r.text
+    );
 }
 
 #[test]
@@ -3607,9 +3483,10 @@ fn pruned_rebase_duplicate_patch_uses_earliest_candidate() {
     f.rebase();
     f.prune_old_objects();
     let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(
-        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        r.text
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
         "{}",
         r.text
     );
@@ -3756,7 +3633,7 @@ fn hidden_author_returns_server_edit_error_without_creating() {
 }
 
 #[test]
-fn frozen_file_replaced_by_directory_preserves_findings() {
+fn a_test_replaced_by_a_directory_keeps_the_other_findings() {
     let mut f = Fixture::standard();
     std::fs::remove_file(f.repo.0.join("tests/behavior.rs")).unwrap();
     std::fs::create_dir(f.repo.0.join("tests/behavior.rs")).unwrap();
@@ -3771,7 +3648,8 @@ fn frozen_file_replaced_by_directory_preserves_findings() {
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
     assert!(
-        r.text.contains("Changed frozen file `tests/behavior.rs`"),
+        r.text
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
         "{}",
         r.text
     );
@@ -3891,12 +3769,11 @@ fn test_added_after_build_passes_when_mutation_checked_final_tree() {
 const FROZEN_TEST: &str = "#[test] fn behavior() { assert!(false); }\n";
 const MORE_TEST: &str = "#[test] fn more() { assert!(false); }\n";
 
-fn assert_changed_frozen_test(report: &Report) {
-    assert_eq!(report.verdict, Verdict::Fail, "{}", report.text);
+fn assert_changed_test(report: &Report) {
     assert!(
         report
             .text
-            .contains("Changed frozen file `tests/behavior.rs`"),
+            .contains("Tests changed after test-first: `tests/behavior.rs`."),
         "{}",
         report.text
     );
@@ -3933,7 +3810,7 @@ fn run_owned_test_grown_at_mutation_passes_verify() {
 }
 
 #[test]
-fn run_owned_test_with_a_changed_frozen_line_still_fails_verify() {
+fn run_owned_test_with_a_changed_line_shows_in_the_comment() {
     for changed in [
         format!("#[test] fn behavior() {{ assert!(true); }}\n{MORE_TEST}"),
         MORE_TEST.to_string(),
@@ -3943,7 +3820,7 @@ fn run_owned_test_with_a_changed_frozen_line_still_fails_verify() {
             STEPS,
             Mutation::Covers,
         );
-        assert_changed_frozen_test(&report);
+        assert_changed_test(&report);
     }
     // A commit that changes a frozen line fails even when a later commit only adds.
     let report = stale_after_mutation(
@@ -3957,11 +3834,11 @@ fn run_owned_test_with_a_changed_frozen_line_still_fails_verify() {
         STEPS,
         Mutation::Covers,
     );
-    assert_changed_frozen_test(&report);
+    assert_changed_test(&report);
 }
 
 #[test]
-fn run_owned_test_grown_without_a_passing_mutation_still_fails_verify() {
+fn run_owned_test_grown_without_a_passing_mutation_shows_in_the_comment() {
     let grown = format!("{FROZEN_TEST}{MORE_TEST}");
     // The mutation statement names the build tree, which lacks the added test.
     let report = stale_after_mutation(
@@ -3969,7 +3846,7 @@ fn run_owned_test_grown_without_a_passing_mutation_still_fails_verify() {
         STEPS,
         Mutation::Stale,
     );
-    assert_changed_frozen_test(&report);
+    assert_changed_test(&report);
     // No mutation statement at all.
     let steps = [
         "test-first",
@@ -3983,11 +3860,11 @@ fn run_owned_test_grown_without_a_passing_mutation_still_fails_verify() {
         &steps,
         Mutation::Covers,
     );
-    assert_changed_frozen_test(&report);
+    assert_changed_test(&report);
 }
 
 #[test]
-fn base_test_grown_at_mutation_still_fails_verify() {
+fn base_test_grown_at_mutation_shows_in_the_comment() {
     let mut f = Fixture::standard();
     // Rebuild the branch so that the base already holds the test that test-first edits.
     let old_head = f.head.clone();
@@ -4010,7 +3887,7 @@ fn base_test_grown_at_mutation_still_fails_verify() {
         STEPS,
         Mutation::Covers,
     );
-    assert_changed_frozen_test(&report);
+    assert_changed_test(&report);
 }
 
 #[test]
@@ -4733,13 +4610,13 @@ fn unproven_chain(edit: impl FnOnce(&mut serde_json::Value)) -> Report {
 }
 
 #[test]
-fn gate_comment_names_frozen_tests_not_proven_at_build() {
+fn gate_comment_names_tests_of_test_first_not_proven_at_build() {
     // The record does not fail the gate. The comment names the command and the files.
     let r = unproven_chain(|_| {});
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(
         r.text.contains(
-            "Frozen tests not proven at build: `node scripts/test.mjs` passed, but the core had no per-file results for `src/t10.test.ts`, `src/t11.test.ts`"
+            "Tests of test-first not proven at build: `node scripts/test.mjs` passed, but the core had no per-file results for `src/t10.test.ts`, `src/t11.test.ts`"
         ) && r.text.contains(
             "`src/t19.test.ts` and 2 more. Only the exit code shows that their tests ran."
         ),
@@ -4776,13 +4653,13 @@ fn unproven_tests_evidence_must_match_its_statement() {
         assert_eq!(r.exit_code(), 1, "{}", r.text);
         assert!(
             r.text.contains(
-                "records frozen tests that the core did not prove to run, but its unproven-tests evidence"
+                "records tests of test-first that the core did not prove to run, but its unproven-tests evidence"
             ) && r.text.contains(expected),
             "{expected}: {}",
             r.text
         );
         assert!(
-            !r.text.contains("Frozen tests not proven at build"),
+            !r.text.contains("Tests of test-first not proven at build"),
             "{}",
             r.text
         );
@@ -7448,7 +7325,8 @@ fn a_policy_waiver_that_its_grant_and_record_do_not_allow_fails_in_every_mode() 
 }
 
 #[test]
-fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
+fn review_decisions_need_a_grant_then_the_model_approver_and_old_refreeze_decisions_change_nothing()
+{
     let Some((_folder, key, public)) = grant_key() else {
         return;
     };
@@ -7456,7 +7334,7 @@ fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
     let id = grant["id"].as_str().unwrap().to_string();
     let decisions = json!([
         {"gate":"reviewDecision","question":"handover-review","answer":"accept","approver":"model","grant":id,"reason":"Review reached its rounds limit."},
-        {"gate":"refreeze","question":"refreeze-unlock","answer":"unlock","approver":"model","grant":id,"reason":"The fixture did not run."}
+        {"gate":"refreeze","question":"refreeze-unlock","answer":"unlock","approver":"model","grant":id,"reason":"An older run froze the tests again."}
     ]);
     let report = floor_report(
         None,
@@ -7467,16 +7345,12 @@ fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
         Mode::Enforce,
     );
     assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
-    for line in [
-        format!(
-            "Decided by the human gate policy (`model`, grant `{id}`): `reviewDecision` for `handover-review`: `accept`. Reason: `Review reached its rounds limit.`\n"
-        ),
-        format!(
-            "Decided by the human gate policy (`model`, grant `{id}`): `refreeze` for `refreeze-unlock`: `unlock`. Reason: `The fixture did not run.`\n"
-        ),
-    ] {
-        assert!(report.text.contains(&line), "{line}: {}", report.text);
-    }
+    let line = format!(
+        "Decided by the human gate policy (`model`, grant `{id}`): `reviewDecision` for `handover-review`: `accept`. Reason: `Review reached its rounds limit.`\n"
+    );
+    assert!(report.text.contains(&line), "{line}: {}", report.text);
+    // An older run's re-freeze decision changes nothing and shows no line.
+    assert!(!report.text.contains("refreeze-unlock"), "{}", report.text);
     let edited = |field: &str, value: serde_json::Value| {
         let mut decisions = decisions.clone();
         decisions[0][field] = value;
@@ -7504,7 +7378,7 @@ fn review_and_refreeze_decisions_need_a_grant_then_the_model_approver() {
         (
             "another gate",
             Some(&grant),
-            edited("gate", json!("refreeze")),
+            edited("gate", json!("waiver")),
             RUN_SIGNALS.to_vec(),
         ),
         (
@@ -7781,225 +7655,6 @@ fn the_fixed_floor_holds_when_only_the_organisation_policy_opens_trust_root() {
                 report.text
             );
         }
-    }
-}
-
-/// A re-freeze of `tests/behavior.rs` whose base holds that test when `at_base`, under a
-/// base that names `refreeze` at `grant` and lists `public`. Returns the fixture and the
-/// earlier `test-first` commit.
-fn policy_refrozen_fixture(public: &str, at_base: bool) -> (Fixture, String) {
-    let repo = Repo::new();
-    std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
-    std::fs::create_dir_all(repo.0.join("tests")).unwrap();
-    if at_base {
-        repo.commit(
-            "tests/behavior.rs",
-            "#[test] fn behavior() { assert!(true); }\n",
-        );
-    }
-    let config = json!({"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"level":"autonomous","gates":{"refreeze":"grant"},"grantKeys":[public]}});
-    let base = repo.commit(".adlc/config.json", &config.to_string());
-    let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}});
-    repo.commit(
-        &format!(".adlc/changes/{ID}/ticket.json"),
-        &ticket.to_string(),
-    );
-    let old_first = repo.commit(
-        "tests/behavior.rs",
-        "#[test] fn behavior() { assert!(false); }\n",
-    );
-    repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
-    let first = repo.commit(
-        "tests/behavior.rs",
-        "#[test] fn revised_behavior() { assert!(false); }\n",
-    );
-    let head = repo.commit("src.rs", "fn answer() -> u8 { 43 }\n");
-    (
-        Fixture {
-            repo,
-            base,
-            head,
-            first,
-            comments: FakeComments::default(),
-        },
-        old_first,
-    )
-}
-
-/// The chain of a policy re-freeze: `refreeze` evidence with a `policy` record that
-/// `edit` may change, and a certificate with `record` and the run grant.
-fn policy_refrozen_report(
-    f: &Fixture,
-    old_first: &str,
-    run_grant: &serde_json::Value,
-    record: serde_json::Value,
-    edit: impl FnOnce(&mut serde_json::Value),
-    mode: Mode,
-) -> Report {
-    let files = vec!["tests/behavior.rs".to_string()];
-    let diff = refreeze_cut_diff(&f.repo.0, old_first, &f.first, &files);
-    let id = run_grant["id"].as_str().unwrap().to_string();
-    let refreeze = refreeze_evidence(f, old_first, |value| {
-        value["policy"] = json!({"grant":id,"diff":diff});
-        edit(value);
-    });
-    let entry = |name: &str, value: &serde_json::Value| {
-        let mut entry = put_evidence(
-            &f.repo.0,
-            ID,
-            EvidenceKind::TestOutput,
-            value.to_string().as_bytes(),
-        )
-        .unwrap();
-        entry.name = name.into();
-        entry
-    };
-    let closing = vec![entry("gate-record", &record), entry("run-grant", run_grant)];
-    let mut steps = STEPS.to_vec();
-    steps.insert(1, "test-first");
-    f.chain_steps(&steps, true, |index, st| {
-        if index == 0 {
-            st.subject[0].digest = subject(&f.repo.0, old_first, Some(&f.base)).unwrap();
-        }
-        if index == 1 {
-            st.predicate.evidence.push(refreeze.clone());
-        }
-        if st.predicate.step == "certificate" {
-            st.predicate.evidence.extend(closing.clone());
-        }
-    });
-    f.run(mode, &RepoHost, &Secret::new(String::new()))
-}
-
-fn refreeze_accept(id: &str) -> serde_json::Value {
-    floor_record(json!([
-        {"gate":"refreeze","question":"refreeze-accept","answer":"accept","approver":"model","grant":id,"reason":"Fixed the fixture."}
-    ]))
-}
-
-#[test]
-fn a_policy_refreeze_keeps_its_diff_and_names_the_policy() {
-    let Some((_folder, key, public)) = grant_key() else {
-        return;
-    };
-    let grant = run_grant(&key, &grant_file(&["refreeze"]));
-    let id = grant["id"].as_str().unwrap().to_string();
-    let (f, old_first) = policy_refrozen_fixture(&public, true);
-    let report = policy_refrozen_report(
-        &f,
-        &old_first,
-        &grant,
-        refreeze_accept(&id),
-        |_| {},
-        Mode::Enforce,
-    );
-    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
-    assert!(
-        report.text.contains(&format!(
-            "Frozen tests changed at build with the human gate policy's confirmation (model, grant `{id}`). Reason: `{REFREEZE_REASON}`"
-        )),
-        "{}",
-        report.text
-    );
-}
-
-#[test]
-fn a_policy_refreeze_needs_its_decision_its_diff_and_a_test_from_the_base() {
-    let Some((_folder, key, public)) = grant_key() else {
-        return;
-    };
-    let grant = run_grant(&key, &grant_file(&["refreeze"]));
-    let id = grant["id"].as_str().unwrap().to_string();
-    // Without its decision in the gate-record: a violation, so warn fails too.
-    for mode in [Mode::Warn, Mode::Enforce] {
-        let (f, old_first) = policy_refrozen_fixture(&public, true);
-        let report = policy_refrozen_report(
-            &f,
-            &old_first,
-            &grant,
-            floor_record(json!([])),
-            |_| {},
-            mode,
-        );
-        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
-        assert!(
-            report
-                .text
-                .contains("but the gate-record has no refreeze-accept decision"),
-            "{mode:?}: {}",
-            report.text
-        );
-    }
-    // A diff other than the change's, or a test file that the change added.
-    for (at_base, edit, expected) in [
-        (
-            true,
-            json!({"diff":"diff --git a/tests/other.rs b/tests/other.rs\n"}),
-            "has a policy diff that does not match the change",
-        ),
-        (
-            false,
-            json!({}),
-            "lets the human gate policy freeze again a test file that the change added",
-        ),
-    ] {
-        // A policy decision that is not allowed fails in `warn` too.
-        for mode in [Mode::Warn, Mode::Enforce] {
-            let (f, old_first) = policy_refrozen_fixture(&public, at_base);
-            let report = policy_refrozen_report(
-                &f,
-                &old_first,
-                &grant,
-                refreeze_accept(&id),
-                |value| {
-                    for (key, field) in edit.as_object().unwrap() {
-                        value["policy"][key] = field.clone();
-                    }
-                },
-                mode,
-            );
-            assert_eq!(
-                report.verdict,
-                Verdict::Fail,
-                "{expected} {mode:?}: {}",
-                report.text
-            );
-            assert!(
-                report.text.contains(&format!(
-                    "- The human gate policy froze the tests again, but its re-freeze evidence {expected}; a person must decide in a new run."
-                )),
-                "{expected} {mode:?}: {}",
-                report.text
-            );
-            assert!(
-                !report.text.contains("the human gate policy's confirmation"),
-                "{}",
-                report.text
-            );
-        }
-    }
-    // A policy accept in the gate-record with evidence that names no policy: the comment
-    // would call it the owner's, so it is a violation.
-    for mode in [Mode::Warn, Mode::Enforce] {
-        let (f, old_first) = policy_refrozen_fixture(&public, true);
-        let report = policy_refrozen_report(
-            &f,
-            &old_first,
-            &grant,
-            refreeze_accept(&id),
-            |value| {
-                value.as_object_mut().unwrap().remove("policy");
-            },
-            mode,
-        );
-        assert_eq!(report.verdict, Verdict::Fail, "{mode:?}: {}", report.text);
-        assert!(
-            report
-                .text
-                .contains("but no re-freeze evidence names the policy"),
-            "{mode:?}: {}",
-            report.text
-        );
     }
 }
 

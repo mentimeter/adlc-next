@@ -50,15 +50,15 @@ Commit the file before you start a run.
 - `test.results` is optional. It turns on per-test results for a shipped pack, for example
   `"results": { "typescript": "junit" }`. The value is `"junit"`, `"tap"` or `"libtest-json"`. The test command then
   writes results in that format to the file that
-  `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a frozen test has no passing case there. Each pack README
+  `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a test of `test-first` has no passing case there. Each pack README
   shows a reporter setup, and [the contract](contract.md#per-test-results-at-build) has the exact rule.
 - Without `test.results`, `build` asks a plain `vitest run` or `jest` command for its own results. It adds the
-  reporter options itself and refuses when a frozen test file did not run. For any other command, `build` trusts the
-  exit code and records the frozen tests that it did not prove.
+  reporter options itself and refuses when a test file of `test-first` did not run. For any other command, `build` trusts the
+  exit code and records the tests of `test-first` that it did not prove.
   [The contract](contract.md#runner-results-at-build) has the exact rule.
 
 - `test.dataFiles` is optional. It lists globs of data files that tests read, such as
-  `"dataFiles": ["conformance/vectors/**/*.jsonl"]`. `test-first` may write them, and they freeze with the tests.
+  `"dataFiles": ["conformance/vectors/**/*.jsonl"]`. `test-first` may write them, and they count as tests.
   A glob starts with a named folder and ends with a data file extension. It cannot cover code, scripts, build config
   or trust roots. A schema or a protected file that a test needs is not test data: the builder adds it at `build`.
   The run reads the list from the base branch only.

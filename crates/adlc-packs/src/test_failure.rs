@@ -43,7 +43,7 @@ impl TestNames {
 }
 
 impl TestFailure {
-    /// Whether every failed target is a test that the run did not freeze or change.
+    /// Whether every failed target is a test that the run did not write or change.
     pub fn only_untouched(&self) -> bool {
         (!self.untouched.is_empty() || !self.tests.untouched.is_empty())
             && !self.any_frozen()

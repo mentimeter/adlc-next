@@ -1,6 +1,6 @@
 //! Per-test results at `build`, checked against the conformance vectors.
 
-use adlc_packs::{freeze::FrozenFile, manifest, test_results};
+use adlc_packs::{manifest, test_record::FrozenFile, test_results};
 use std::path::Path;
 
 struct Scratch(adlc_conformance::fixture::Scratch);

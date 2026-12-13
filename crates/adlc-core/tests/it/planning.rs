@@ -1899,7 +1899,7 @@ fn recording_an_owner_answer_records_the_core_ticket_digest() {
     questions(&mut model, run);
     answer(&mut model, "D1", "CSV");
     let path = format!(".adlc/changes/{run}/ticket.json");
-    let frozen = adlc_packs::freeze::freeze(&model.repo, std::slice::from_ref(&path)).unwrap();
+    let frozen = adlc_packs::test_record::freeze(&model.repo, std::slice::from_ref(&path)).unwrap();
     let record: Value = serde_json::from_slice(
         &std::fs::read(
             model

@@ -268,7 +268,7 @@ fn frozen_at(top: &Path, from: &str, commit: &str) -> Result<Vec<FrozenFile>, Re
     let diff = adlc_signals::diff_between(top, from, commit).map_err(|e| {
         refuse(
             "move-read",
-            format!("Cannot read the frozen tests: {e}."),
+            format!("Cannot read the tests of test-first: {e}."),
             "Check the repository with git status, then run adlc-next move again.",
         )
     })?;
@@ -511,24 +511,24 @@ pub(crate) fn prepare(
             "Call next to continue the run.",
         ));
     }
-    let freezes = passing("test-first");
-    let test_first = match freezes.as_slice() {
+    let passes = passing("test-first");
+    let test_first = match passes.as_slice() {
         [] => {
             return Err(refuse(
-                "move-no-freeze",
-                "The run froze no tests, so a move cannot prove them on the newer base.",
+                "move-no-test-first",
+                "The run has no passing test-first, so a move cannot prove its tests on the newer base.",
                 RESTART,
             ));
         }
-        [(_, freeze)] if st.refreeze.is_none() => freeze
+        [(_, statement)] => statement
             .subject
             .first()
             .map(|subject| subject.digest.git_commit.clone())
             .unwrap_or_default(),
         _ => {
             return Err(refuse(
-                "move-refrozen",
-                "The owner froze the run's tests again at build, so a move cannot keep the frozen-test evidence.",
+                "move-test-first-twice",
+                "The run passed test-first more than once, so a move cannot tell which tests to keep.",
                 RESTART,
             ));
         }
@@ -591,21 +591,8 @@ pub(crate) fn prepare(
     let frozen = frozen_at(&repo.top, &from, &test_first)?;
     if frozen.is_empty() || frozen.len() > BASE_MOVE_FROZEN_LIMIT {
         return Err(refuse(
-            "move-no-freeze",
-            "The run's freeze holds no test file that the move can keep, or too many.",
-            RESTART,
-        ));
-    }
-    let paths: Vec<String> = frozen.iter().map(|f| f.path.clone()).collect();
-    let at_head = adlc_evidence::regular_blobs(&repo.top, &head, &paths)
-        .map_err(|e| refuse("move-read", e.message, e.next))?;
-    if frozen
-        .iter()
-        .any(|file| at_head.get(&file.path) != Some(&file.blob))
-    {
-        return Err(refuse(
-            "move-refrozen",
-            "A frozen test differs at HEAD from the freeze, so a move cannot keep the frozen-test evidence.",
+            "move-no-test-first",
+            "The run's test-first commit holds no test file that the move can keep, or too many.",
             RESTART,
         ));
     }
@@ -743,7 +730,7 @@ pub(crate) fn by_hand(repo: &Repo, branch: &str, freeze: &str) -> Result<Refusal
     Ok(refuse(
         "rebase-by-hand",
         format!(
-            "The run branch `{branch}` no longer holds the commit {} that the run's tests were frozen at. A rebase or reset by hand moved it, and the run's recorded base and signed evidence do not follow such a move.",
+            "The run branch `{branch}` no longer holds the commit {} that holds the run's test-first tests. A rebase or reset by hand moved it, and the run's recorded base and signed evidence do not follow such a move.",
             short(freeze)
         ),
         match restore {
@@ -799,26 +786,6 @@ pub(crate) fn check_run(repo: &Repo, dir: &Path, st: &RunState) -> Result<(), Re
         && !same_folder(&repo.top, Path::new(&moved.worktree))
     {
         return Err(wrong_checkout(&st.run, moved));
-    }
-    if let Some(moved) = &st.base_move
-        && moved.held.is_some()
-        && !moved.frozen.is_empty()
-    {
-        // Until test-first passes again, the tests stay the ones that the move kept.
-        let head = crate::statements::head(repo)?;
-        if frozen_at(&repo.top, &moved.to, &head)? != moved.frozen {
-            return Err(refuse(
-                "move-frozen-changed",
-                format!(
-                    "Run {} moved onto a newer base, and its tests differ from the frozen tests that the move kept.",
-                    st.run
-                ),
-                format!(
-                    "Put the tests back as the move left them, for example with `git reset --keep {}` if no other work was committed. Then call done; test-first proves the kept tests on the newer base.",
-                    moved.boundary
-                ),
-            ));
-        }
     }
     if st.existing_work.is_some() {
         return Ok(());
@@ -917,7 +884,7 @@ fn prompt(plan: &Plan, source: &Path, worktree: &Path) -> String {
          2. The core replays the commits on the newer base in the new worktree. The source checkout keeps its files, with HEAD detached at {}. A later write there stays there and needs your reconciliation.\n\
          3. {}\n\
          4. The verifier above is a required check of the default branch, in enforce mode. The branch rules are yours to keep.\n\n\
-         After the move, you approve the plan again, test-first proves the frozen tests on the newer base, and every later check runs again.",
+         After the move, you approve the plan again, test-first proves the run's tests on the newer base, and every later check runs again.",
         plan.run,
         plan.branch,
         short(&plan.from),
@@ -1097,7 +1064,7 @@ fn check_replay(top: &Path, plan: &Plan, record: &BaseMoveRecord) -> Result<(), 
         .iter()
         .any(|file| blobs.get(&file.path) != Some(&file.blob))
     {
-        return Err(changed("changed a frozen test"));
+        return Err(changed("changed a test of test-first"));
     }
     Ok(())
 }
@@ -1363,7 +1330,7 @@ fn finish(
         signals.start_head = Some(record.to.clone());
         crate::signals::move_base(&tree.top, dir, &mut st, &record.to, &signals)?;
         // The run goes back before test-first, so the first freeze no longer holds.
-        adlc_packs::freeze::thaw(dir).map_err(|e| refuse("state-io", e.message, e.next))?;
+        adlc_packs::test_record::thaw(dir).map_err(|e| refuse("state-io", e.message, e.next))?;
         let open = approval.ok_or_else(|| stuck("the run has no plan-approval step"))?;
         let step = state::step_id(dir, st.open).unwrap_or_default();
         st.rebases.push(Rebase {
@@ -1377,7 +1344,6 @@ fn finish(
         st.waiting_for = WaitingFor::Agent;
         st.questions.clear();
         st.team_review_skip = None;
-        st.refreeze = None;
         st.counted_refusal = None;
         st.planning_dirty = None;
         st.minimal_head = None;
@@ -1435,7 +1401,7 @@ fn finish(
         "command": command,
         "push": push,
         "next": format!(
-            "Continue the run in {} with /adlc-next. The run asks for plan approval again, then test-first proves the frozen tests on the newer base; the core puts the build work back when it passes. Do not continue the run in {}, and do not start an older adlc-next on it.",
+            "Continue the run in {} with /adlc-next. The run asks for plan approval again, then test-first proves the run's tests on the newer base; the core puts the build work back when it passes. Do not continue the run in {}, and do not start an older adlc-next on it.",
             journal.worktree, journal.source
         ),
     }))

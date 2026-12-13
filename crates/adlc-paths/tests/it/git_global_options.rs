@@ -19,7 +19,7 @@ fn context() -> (Scratch, StepContext) {
         root: root.to_str().unwrap().into(),
         step: "build".into(),
         may_write: vec!["src/**".into()],
-        frozen: vec!["tests/**".into()],
+        protected: vec!["tests/**".into()],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -112,7 +112,7 @@ fn earlier_writes_cannot_change_the_repository_after_the_folder_check() {
         denied(&ctx, command);
         let mut broad = ctx.clone();
         broad.may_write = vec!["**".into()];
-        broad.frozen.clear();
+        broad.protected.clear();
         denied(&broad, command);
     }
 }
@@ -122,7 +122,7 @@ fn unknown_commands_do_not_hide_an_earlier_repository_move() {
     let (_scratch, mut ctx) = context();
     fs::create_dir_all(Path::new(&ctx.root).join("src/nested/.git")).unwrap();
     ctx.may_write = vec!["**".into()];
-    ctx.frozen.clear();
+    ctx.protected.clear();
     for command in [
         "mv src/nested/.git src/.git && git -C src checkout -- :/ && mystery",
         "mv src/nested/.git src/.git && git -C src checkout -- :/ && git --unknown status",
@@ -143,7 +143,7 @@ fn git_c_writers_beside_other_writes_or_unreadable_text_fail_closed() {
     let protected = scratch.path.join("outside/settings.json");
     let mut broad = ctx.clone();
     broad.may_write = vec!["**".into()];
-    broad.frozen.clear();
+    broad.protected.clear();
     // (command, whether the broad-step reason names `git -C`)
     let mut rows: Vec<(String, bool)> = Vec::new();
     // Other writes that race with the git -C writer.
@@ -259,7 +259,7 @@ fn lines_without_a_risky_git_c_writer_keep_their_existing_behavior() {
     let protected = scratch.path.join("outside/settings.json");
     let mut broad = ctx.clone();
     broad.may_write = vec!["**".into()];
-    broad.frozen.clear();
+    broad.protected.clear();
     // (step, command)
     let mut rows: Vec<(&StepContext, &str)> = Vec::new();
     // Unreadable lines without a git -C writer.
@@ -328,7 +328,7 @@ fn lines_without_a_risky_git_c_writer_keep_their_existing_behavior() {
 #[test]
 fn recursive_removal_transfer_and_restore_keep_the_git_folder() {
     let (_scratch, mut ctx) = context();
-    ctx.frozen.push("src/nested/**".into());
+    ctx.protected.push("src/nested/**".into());
     for command in [
         "git -C src rm -r .",
         "git -C src rm 'nested/*'",
@@ -365,7 +365,7 @@ fn outside_git_reads_are_allowed_but_writes_and_redirects_are_checked() {
         denied(&ctx, &command);
         let mut broad = ctx.clone();
         broad.may_write = vec!["**".into()];
-        broad.frozen.clear();
+        broad.protected.clear();
         if !command.contains("> tests/log") {
             denied(&broad, &command);
         }
@@ -392,7 +392,7 @@ fn unsupported_global_options_keep_the_existing_unknown_command_rule() {
     }
     let mut broad = ctx.clone();
     broad.may_write = vec!["**".into()];
-    broad.frozen.clear();
+    broad.protected.clear();
     for command in ["git -c core.hooksPath=src status", "git --unknown status"] {
         assert_eq!(decision(&broad, command), Decision::Allow, "{command}");
     }
@@ -413,7 +413,7 @@ fn git_c_cannot_select_a_nested_or_bare_repository() {
     ] {
         denied(&ctx, command);
         ctx.may_write = vec!["**".into()];
-        ctx.frozen.clear();
+        ctx.protected.clear();
         denied(&ctx, command);
     }
 }
@@ -534,7 +534,7 @@ fn windows_git_root_relative_folders_are_not_joined_as_relative() {
             root: root.into(),
             step: "build".into(),
             may_write: vec!["**".into()],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };
@@ -547,9 +547,9 @@ fn windows_git_root_relative_folders_are_not_joined_as_relative() {
             "git -C /outside status",
         ] {
             denied(&ctx, command);
-            ctx.frozen = vec!["tests/**".into()];
+            ctx.protected = vec!["tests/**".into()];
             denied(&ctx, command);
-            ctx.frozen.clear();
+            ctx.protected.clear();
         }
         assert_eq!(decision(&ctx, "git -C src rm file"), Decision::Allow);
     }
@@ -562,11 +562,11 @@ fn git_c_does_not_hide_symlink_escapes_or_restored_links() {
     let (scratch, mut ctx) = context();
     let root = Path::new(&ctx.root);
     symlink(scratch.path.join("outside"), root.join("src/outside")).unwrap();
-    symlink(root.join("tests"), root.join("src/frozen")).unwrap();
+    symlink(root.join("tests"), root.join("src/protected")).unwrap();
     denied(&ctx, "git -C src/outside rm file.rs");
-    denied(&ctx, "git -C src/frozen rm file.rs");
+    denied(&ctx, "git -C src/protected rm file.rs");
     ctx.may_write = vec!["**".into()];
-    ctx.frozen.clear();
+    ctx.protected.clear();
     denied(&ctx, "git -C src/outside -C .. rm file.rs");
     denied(
         &ctx,

@@ -5272,7 +5272,7 @@ mod runner_tests {
         };
         for command in [
             "cargo fmt",
-            "cargo fmt -- tests/frozen.rs",
+            "cargo fmt -- tests/protected.rs",
             "cargo fmt --check -- --emit files",
             "cargo fix",
             "cargo clippy --fix",

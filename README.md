@@ -36,7 +36,7 @@ In `adlc-next`, the workflow is code:
 
 - **The core holds all the logic.** It is one Rust binary. The agent asks it what to do next.
 - **The core runs the checks.** The agent cannot report "tests pass". The core runs the tests and reads the result.
-- **Tests are frozen.** After the failing tests are written, the agent cannot change them while it builds.
+- **Tests fail first.** The core proves that the new tests fail before the code changes. A later test change shows on the pull request.
 - **Every checked step leaves signed evidence** in the repository's git refs.
 - **A CI check verifies that evidence** before the pull request can merge.
 
@@ -59,8 +59,8 @@ flowchart LR
 
 1. **P1 · Plan.** The agent writes a short spec: why, what "done" means, and what is out of scope.
 2. **P2 · Approval.** For risky or unclear changes, you read the plan and sign it with your git key.
-3. **P3 · Guardrails.** The agent writes tests that fail. The core runs them and freezes them.
-4. **P4 · Build.** The agent changes the code until the frozen tests and every check pass.
+3. **P3 · Guardrails.** The agent writes tests that fail. The core runs them and proves that they fail.
+4. **P4 · Build.** The agent changes the code until the tests and every check pass.
 5. **P5 · Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
 6. **P6 · Certificate.** The core signs a record of every step and pushes it with the branch.
 7. **P7 · Pull request.** The agent opens the pull request. A person reviews and merges it.

@@ -11,7 +11,7 @@ fn context() -> StepContext {
         root: "/work/repo".into(),
         step: "build".into(),
         may_write: vec!["**".into()],
-        frozen: vec!["".into(), ".git".into(), ".git/adlc-next/**".into()],
+        protected: vec!["".into(), ".git".into(), ".git/adlc-next/**".into()],
         harness_owned: vec![],
         scratchpad: None,
     }
@@ -20,7 +20,7 @@ fn context() -> StepContext {
 #[test]
 fn folder_transfer_denial_names_the_worktree_root() {
     let mut ctx = context();
-    ctx.frozen.clear();
+    ctx.protected.clear();
     let Decision::Deny { reason, .. } = decide(&ctx, "bash", &json!({"command": "cp -r tpl/. ."}))
     else {
         panic!("allowed a folder copy into the root");

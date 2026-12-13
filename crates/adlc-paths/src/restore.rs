@@ -95,7 +95,7 @@ pub(crate) fn safe_path(path: &str) -> bool {
 }
 
 /// `Some` when the call is the pending restore: an allow, or a denial when a
-/// listed path is frozen. `None` leaves the call to the normal decision.
+/// listed path is protected. `None` leaves the call to the normal decision.
 pub(crate) fn check(
     ctx: &StepContext,
     restore: Option<&PendingRestore>,
@@ -116,7 +116,7 @@ pub(crate) fn check(
     }
     let next = "Ask the owner to restore these files to the reviewed tree and commit them, then call done.";
     for path in &restore.paths {
-        if let Some(denial) = crate::decide::frozen_or_git_denial(ctx, path, next) {
+        if let Some(denial) = crate::decide::protected_or_git_denial(ctx, path, next) {
             return Some(denial);
         }
     }
@@ -130,13 +130,13 @@ mod tests {
 
     const TREE: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    fn ctx(step: &str, frozen: &[&str]) -> StepContext {
+    fn ctx(step: &str, protected: &[&str]) -> StepContext {
         StepContext {
             harness: "opencode".into(),
             root: "/work/repo".into(),
             step: step.into(),
             may_write: vec![".adlc/changes/T-x/review-r1-correctness.json".into()],
-            frozen: frozen.iter().map(|p| p.to_string()).collect(),
+            protected: protected.iter().map(|p| p.to_string()).collect(),
             harness_owned: vec![],
             scratchpad: None,
         }
@@ -236,13 +236,13 @@ mod tests {
     }
 
     #[test]
-    fn a_frozen_listed_path_is_denied() {
+    fn a_protected_listed_path_is_denied() {
         let restore = pending(&["src/lib.rs", "tests/fee_test.rs"]);
         let line = restore.command().unwrap();
         let Some(Decision::Deny { reason, next }) =
             run(&ctx("review", &["tests/**"]), &restore, &line)
         else {
-            panic!("a frozen path must deny");
+            panic!("a protected path must deny");
         };
         assert!(reason.contains("tests/fee_test.rs"), "{reason}");
         assert!(next.contains("Ask the owner"), "{next}");

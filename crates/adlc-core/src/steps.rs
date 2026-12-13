@@ -626,7 +626,7 @@ pub(crate) fn binds(id: &str) -> Option<&'static str> {
         "plan-approval" => "plan-approval statement: ticket, previous statement, approved checks",
         "premortem" => "premortem.json: at most three typed items on the approved spec",
         "base-proof" => "base-proof statement with base-proof.json",
-        "test-first" => "test-first statement: the failing test run and the frozen test files",
+        "test-first" => "test-first statement: the failing test run and its test files",
         "build" => "build statement: the test run and every Appendix check",
         "static-checks" => "static-checks statement: the changed languages' pack checks",
         "removal-check" => {

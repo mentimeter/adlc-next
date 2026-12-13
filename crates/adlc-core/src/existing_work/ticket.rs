@@ -20,8 +20,10 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
         return Ok(());
     }
     let error = |e: adlc_packs::PackError| Refusal::new("not-ready", e.message, e.next);
-    adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir).map_err(error)?;
-    adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir).map_err(error)?;
+    adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+        .map_err(error)?;
+    adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+        .map_err(error)?;
     let signals = crate::signals::load(ctx.state_dir)?.ok_or_else(|| {
         Refusal::new(
             "signals-state",
@@ -29,11 +31,11 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
             "Restore signals.json and retry.",
         )
     })?;
-    let mut baseline = adlc_packs::freeze::core_run_fields(ctx.state_dir)
+    let mut baseline = adlc_packs::test_record::core_run_fields(ctx.state_dir)
         .map_err(error)?
         .unwrap_or(json!({}));
     baseline["existingWork"] = for_ticket(work);
-    let expected = adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
+    let expected = adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
     let steps: Vec<_> = signals
         .derived
         .steps
@@ -54,13 +56,14 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     )
     .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;
     if let Some(written) = written {
-        adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
+        adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
             .map_err(error)?;
     }
     if work["intent"]["source"] == "answer"
         && let Some(answer) = st.answers.iter().find(|a| a.question == "D1")
     {
-        let expected = adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
+        let expected =
+            adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
         let written = adlc_ticket::ticket::record_intent_answer_from(
             &path,
             &super::planning_read::question(&work["commitCount"]),
@@ -69,7 +72,7 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
             expected.as_deref(),
         )
         .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;
-        adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
+        adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
             .map_err(error)?;
     }
     Ok(())

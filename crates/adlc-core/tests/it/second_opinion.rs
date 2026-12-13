@@ -91,7 +91,7 @@ fn run_from(
     repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
     repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::freeze::accept_planner_ticket(&repo.top, &run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&repo.top, &run, &dir).unwrap();
     let common = repo.top.join(".git");
     let mut state = adlc_core::state::load(&common, &run).unwrap();
     state.signal_base = Some(adlc_core::state::SignalBase {

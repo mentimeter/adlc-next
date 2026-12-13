@@ -5,13 +5,71 @@ use std::path::Path;
 
 pub const MISSING_TEST_COMMAND: &str = "The repository has no test.command.";
 
+/// Where a reader takes `.adlc/config.json` from.
+#[derive(Debug, Clone, Copy)]
+pub enum At<'a> {
+    /// The file in the working tree, as `doctor` and the planning steps read it.
+    Worktree,
+    /// The run's config (contract §6, "The run's config"): the file at the run base, whose
+    /// run folder this is. When that file has no test command, the file committed at HEAD
+    /// counts instead, so a test command that an older run repaired at `test-first` counts.
+    Run(&'a Path),
+}
+
+/// The text of the run's config ([`At::Run`]), or `None` when neither commit holds it.
+pub fn run_config_text(top: &Path, run_dir: &Path) -> Result<Option<String>, PackError> {
+    config_text(top, At::Run(run_dir)).map_err(|e| {
+        PackError::new(
+            format!(".adlc/config.json: Cannot read the run's config: {e}."),
+            "Check that the run base commit is in the repository, then call done again.",
+        )
+    })
+}
+
+/// The text of `.adlc/config.json` at `at`, or `None` when it holds no such file.
+fn config_text(top: &Path, at: At<'_>) -> Result<Option<String>, std::io::Error> {
+    match at {
+        At::Worktree => {
+            match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
+                Ok(text) => Ok(Some(text)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        At::Run(run_dir) => {
+            let base =
+                crate::changes::base(run_dir).map_err(|e| std::io::Error::other(e.message))?;
+            let read = |commit: &str| {
+                crate::team_rules::base_text(top, commit, ".adlc/config.json")
+                    .map_err(std::io::Error::other)
+            };
+            let at_base = read(&base)?;
+            let has_command = at_base
+                .as_deref()
+                .is_some_and(|text| parse_test_settings(text).is_ok_and(|test| test.is_some()));
+            if has_command {
+                return Ok(at_base);
+            }
+            let head =
+                crate::changes::git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+                    .map_err(|e| std::io::Error::other(e.message))?;
+            if !head.status.success() {
+                return Ok(at_base);
+            }
+            let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+            Ok(read(&head)?.or(at_base))
+        }
+    }
+}
+
 pub fn static_checks(
     top: &Path,
+    at: At<'_>,
     packs: &[crate::manifest::Pack],
 ) -> Result<std::collections::BTreeMap<String, String>, PackError> {
-    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+    let text = match config_text(top, at) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(Default::default()),
         Err(e) => return Err(static_check_error(format!("Cannot read the file: {e}."))),
     };
     static_checks_from(&text, packs)
@@ -67,11 +125,12 @@ pub fn static_checks_from(
 /// A missing file or setting turns on none.
 pub fn test_results(
     top: &Path,
+    at: At<'_>,
     packs: &[crate::manifest::Pack],
 ) -> Result<std::collections::BTreeMap<String, String>, PackError> {
-    match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
-        Ok(text) => test_results_from(&text, packs),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+    match config_text(top, at) {
+        Ok(Some(text)) => test_results_from(&text, packs),
+        Ok(None) => Ok(Default::default()),
         Err(e) => Err(results_error(format!("Cannot read the file: {e}."))),
     }
 }
@@ -118,12 +177,12 @@ pub fn test_results_from(
     Ok(formats)
 }
 
-pub fn test_command(top: &Path) -> Result<Option<String>, PackError> {
-    Ok(test_config(top)?.map(|test| test.command))
+pub fn test_command(top: &Path, at: At<'_>) -> Result<Option<String>, PackError> {
+    Ok(test_config(top, at)?.map(|test| test.command))
 }
 
-pub fn test_commands(top: &Path) -> Result<Vec<String>, PackError> {
-    Ok(commands(test_config(top)?))
+pub fn test_commands(top: &Path, at: At<'_>) -> Result<Vec<String>, PackError> {
+    Ok(commands(test_config(top, at)?))
 }
 
 /// Read test commands from config bytes already read by the caller.
@@ -290,9 +349,10 @@ impl SelectedTest {
 /// `test.command`.
 pub fn select_test_command(
     top: &Path,
+    at: At<'_>,
     files: &[String],
 ) -> Result<Option<SelectedTest>, PackError> {
-    let Some(test) = test_config(top)? else {
+    let Some(test) = test_config(top, at)? else {
         return Ok(None);
     };
     let files: Vec<_> = files
@@ -368,23 +428,10 @@ pub struct ReviewTests {
 /// Review uses scopes as a quick check, not evidence for the whole change.
 pub fn select_review_tests(
     top: &Path,
-    frozen_run: Option<&Path>,
+    at: At<'_>,
     files: &[String],
 ) -> Result<Option<ReviewTests>, PackError> {
-    let test = if let Some(run_dir) = frozen_run {
-        let error = || {
-            PackError::new(
-                "The review test config does not match the frozen .adlc/config.json.",
-                "Restore the frozen config and call done.",
-            )
-        };
-        let bytes = crate::freeze::Frozen::load(run_dir)?
-            .and_then(|frozen| frozen.read_matching(top, ".adlc/config.json"))
-            .ok_or_else(error)?;
-        parse_test_settings(std::str::from_utf8(&bytes).map_err(|_| error())?)?
-    } else {
-        test_config(top)?
-    };
+    let test = test_config(top, at)?;
     let Some(test) = test else {
         return Ok(None);
     };
@@ -441,10 +488,10 @@ fn with_dependents(scopes: &[ScopedCommand], start: Vec<usize>) -> Vec<bool> {
     selected
 }
 
-fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
-    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+fn test_config(top: &Path, at: At<'_>) -> Result<Option<TestSettings>, PackError> {
+    let text = match config_text(top, at) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(None),
         Err(e) => {
             return Err(PackError::new(
                 format!(".adlc/config.json: Cannot read the file: {e}."),
