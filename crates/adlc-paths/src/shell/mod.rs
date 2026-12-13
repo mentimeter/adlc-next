@@ -229,33 +229,41 @@ pub(crate) fn code_mode_signing_denial(code: &str) -> Option<SigningDenial> {
     }
 }
 
-/// Words whose presence keeps a hidden-code finding in Code Mode code: the program, the
-/// approval verb and the git keys that the signing scan reads as signals.
-const CODE_MODE_RESERVED_WORDS: &[&str] = &[
+/// Text whose presence keeps a hidden-code finding in Code Mode code: the program and the
+/// git config keys that the signing scan reads as signals, in key form. `include.` matches
+/// `include.path`, not the JavaScript method `includes`.
+const CODE_MODE_RESERVED_TEXT: &[&str] = &[
     "adlc-next",
-    "approve",
+    "__complete",
     "sshcommand",
     "defaultkeycommand",
-    "credential",
-    "gpg",
+    "credential.",
+    "gpg.",
     "alias.",
-    "include",
+    "include.",
+    "includeif.",
 ];
 
-/// Whether Code Mode code holds reserved text: a reserved marker of the signing scan or a
-/// word of [`CODE_MODE_RESERVED_WORDS`], in any letter case.
+/// Whether Code Mode code holds reserved text: a reserved marker of the signing scan, text of
+/// [`CODE_MODE_RESERVED_TEXT`], or the word `approve` alone, in any letter case. `approved`
+/// and `approver` are other words.
 fn code_mode_reserved_text(code: &str) -> bool {
     let lower = code.to_ascii_lowercase();
-    signing_markers(code)
+    let approve = lower.match_indices("approve").any(|(at, word)| {
+        let word_byte = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+        !lower.as_bytes()[..at].last().is_some_and(word_byte)
+            && !lower.as_bytes().get(at + word.len()).is_some_and(word_byte)
+    });
+    approve
+        || signing_markers(code)
         || dashboard_markers(code)
         || update_markers(code)
         || hook_markers(code)
         || mcp_markers(code)
         || serve_markers(code)
-        || lower.contains("__complete")
-        || CODE_MODE_RESERVED_WORDS
+        || CODE_MODE_RESERVED_TEXT
             .iter()
-            .any(|word| lower.contains(word))
+            .any(|text| lower.contains(text))
 }
 
 /// The agent verbs: the `adlc-next` commands that the agent runs for itself (contract 8,

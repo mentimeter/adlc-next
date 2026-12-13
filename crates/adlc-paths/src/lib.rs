@@ -24,6 +24,7 @@
 mod broad;
 #[cfg(unix)]
 mod carry;
+mod code_mode;
 pub mod config;
 pub mod conformance;
 pub mod decide;
