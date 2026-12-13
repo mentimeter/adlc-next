@@ -530,6 +530,7 @@ impl Engine {
         op: &str,
         obj: &Map<String, Value>,
         session: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
     ) -> Option<Result<Value, Refusal>> {
         match op {
             "command" => Some(match obj.get("arguments") {
@@ -547,7 +548,7 @@ impl Engine {
                 Some(Value::String(args)) if args.trim() == "bug-report" => {
                     Ok(json!({"ok":true,"text":command_text(args)}))
                 }
-                Some(Value::String(args)) => Ok(self.new_request_reply(args, session)),
+                Some(Value::String(args)) => Ok(self.new_request_reply(args, session, announce)),
                 _ => Err(bad_request(
                     "`arguments` must be text.",
                     "Pass the command's arguments as a string, or leave them out to resume.",
@@ -578,7 +579,12 @@ impl Engine {
     }
 
     /// `/adlc-next <request>` starts here, asks where it runs, or hands it to a managed worktree.
-    fn new_request_reply(&self, args: &str, session: &str) -> Value {
+    fn new_request_reply(
+        &self,
+        args: &str,
+        session: &str,
+        announce: &mut dyn FnMut(ReplyBudget),
+    ) -> Value {
         use crate::worktree::{self, Decision};
         let mode = if self.eval.is_some() {
             None
@@ -592,8 +598,13 @@ impl Engine {
             worktree::choice::clear(repo, session);
         }
         let host = worktree::Host::detect();
-        let decision =
-            mode.map(|mode| worktree::decide_on(host, &self.cwd, mode, args, worktree::now_secs()));
+        let decision = mode.map(|mode| {
+            // An unmerged branch can go through both the merge check and the usual hand-off fetch.
+            announce(ReplyBudget::Work(
+                2 * worktree::FETCH_LIMIT + Duration::from_secs(5),
+            ));
+            worktree::decide_on(host, &self.cwd, mode, args, worktree::now_secs())
+        });
         match (decision, &repo) {
             (Some(Decision::Ask(choice)), Some(repo)) => {
                 worktree::choice::ask(repo, session, choice, args).unwrap_or_else(|refusal| {
@@ -611,11 +622,11 @@ impl Engine {
     }
 
     /// The reply for a decision that needs no question.
-    fn decision_reply(decision: crate::worktree::Decision, args: &str) -> Value {
+    pub(super) fn decision_reply(decision: crate::worktree::Decision, args: &str) -> Value {
         use crate::worktree::{Decision, Here};
         match decision {
             Decision::HandOff(hand_off) => {
-                let command = crate::worktree::open_command(&hand_off.path, args);
+                let command = hand_off.open_command(args);
                 json!({
                     "ok":true,
                     "text":crate::worktree::hand_off_text(&hand_off, args),

@@ -1,0 +1,94 @@
+{
+  "decisions": [
+    {
+      "answer": "Local Git: after reading origin's latest default branch, merging the branch into it changes nothing",
+      "answeredAt": 1797151211237,
+      "askedAt": 1797150821116,
+      "id": "D1",
+      "kind": "planning",
+      "options": [
+        "Local Git: after reading origin's latest default branch, merging the branch into it changes nothing",
+        "GitHub: a merged pull request for this branch has the branch's current commit as its head",
+        "Either one"
+      ],
+      "question": "How should the core tell that a branch's pull request is already merged?",
+      "reply": "Local Git. Follow the existing ADLC behavior; ask again only if it is not enough.",
+      "source": "owner"
+    },
+    {
+      "answer": "Never refuse: when the hand-off cannot happen, start a new worktree from origin's default branch and continue",
+      "answeredAt": 1797151215230,
+      "askedAt": 1797150821116,
+      "id": "D2",
+      "kind": "planning",
+      "options": [
+        "Refuse with branch-merged and name the commands that start new work from origin's default branch; OpenChamber still moves from a linked worktree",
+        "Start a normal run here, as today",
+        "Refuse with branch-merged everywhere the hand-off does not already apply, including OpenChamber linked worktrees"
+      ],
+      "question": "What should start do on a merged branch when the hand-off cannot happen: worktree.mode off, eval mode, a failed hand-off, or a linked worktree outside OpenChamber?",
+      "reply": "I don't ever want refusals to start ADLC. When in doubt, start a new worktree from origin main and continue. We should generally optimize ADLC so it always runs.",
+      "source": "owner"
+    },
+    {
+      "answer": "Hand off with no request",
+      "answeredAt": 1797151219826,
+      "askedAt": 1797150821116,
+      "id": "D3",
+      "kind": "planning",
+      "options": [
+        "Refuse, say the branch is already merged, and suggest a request for new work",
+        "Hand off with no request"
+      ],
+      "question": "What should start with no request do on a merged branch?",
+      "reply": "I don't ever want refusals to start ADLC. When in doubt, start a new worktree from origin main and continue. We should generally optimize ADLC so it always runs.",
+      "source": "owner"
+    },
+    {
+      "answer": "Yes, both questions are skipped on a merged branch",
+      "answeredAt": 1797151223919,
+      "askedAt": 1797150821116,
+      "id": "D4",
+      "kind": "planning",
+      "options": [
+        "Yes, both questions are skipped on a merged branch",
+        "Only the 'this branch or new work' question is skipped; ask mode still asks",
+        "No, only start changes"
+      ],
+      "question": "Should /adlc-next <request> also treat a merged branch as new work, without the question 'this branch or new work' and without the worktree.mode ask question?",
+      "reply": "Yes, both skipped. Follow the existing ADLC behavior; ask again only if it is not enough.",
+      "source": "owner"
+    },
+    {
+      "answer": "Fetch origin's default branch without moving any local ref, with the hand-off's 20-second limit",
+      "answeredAt": 1797151227887,
+      "askedAt": 1797150821116,
+      "id": "D5",
+      "kind": "planning",
+      "options": [
+        "Fetch origin's default branch without moving any local ref, with the hand-off's 20-second limit",
+        "Fetch and move the local ref, as the hand-off already does",
+        "Use only the local ref"
+      ],
+      "question": "The local ref of origin's default branch can be stale, as in the run that led to this request. How should start read origin's latest tip for this check?",
+      "reply": "Fetch without moving refs. Follow the existing ADLC behavior; ask again only if it is not enough.",
+      "source": "owner"
+    },
+    {
+      "answer": "approve",
+      "answeredAt": 1797151425122,
+      "id": "approval-8641bf7c06cb",
+      "kind": "approval",
+      "source": "owner"
+    },
+    {
+      "answer": "stop",
+      "answeredAt": 1797156795419,
+      "id": "handover-build",
+      "kind": "handover",
+      "reply": "stop. why couldnt you finish? investigate proper",
+      "source": "owner"
+    }
+  ],
+  "run": "T-01M9Q847QCX1MXCWXSEBYB9PH0"
+}

@@ -2,6 +2,7 @@
 pub mod entry;
 pub mod intent;
 pub(crate) mod local;
+pub(crate) mod merged;
 pub mod owner;
 pub(crate) mod pending;
 pub(crate) mod planner;

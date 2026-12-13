@@ -1829,7 +1829,11 @@ fn changed_route_turn_end_nudges_once_without_spending_or_handover() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|name| name == "NO_PROXY")
+            // `NO_PROXY`, or `NO_PROXY (removed)` where the test process has none.
+            .any(|name| name
+                .as_str()
+                .is_some_and(|name| name.split(' ').next() == Some("NO_PROXY"))),
+        "{state}"
     );
     assert!(!state.to_string().contains("adlc-test-pinned-bypass"));
     state["nudges"]["plan"] = json!(adlc_core::engine::adapter::NUDGE_LIMIT);

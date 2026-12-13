@@ -6,6 +6,7 @@
 //! session there. The reply keeps a command that opens the harness there, for an agent that
 //! cannot move a session.
 
+use crate::existing_work::{local, merged::Merged};
 use crate::settings::WorktreeMode;
 use crate::state::{self, RunStatus};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,8 @@ pub const MARKER: &str = "adlc-next-worktree";
 pub const HOLD: Duration = Duration::from_secs(12 * 60 * 60);
 /// The longest wait for `git fetch` of origin's default branch.
 pub const FETCH_LIMIT: Duration = Duration::from_secs(20);
+/// A `start` param used when OpenChamber could not carry out a merged-branch move.
+pub(crate) const MOVE_FAILED: &str = "worktreeMoveFailed";
 
 mod carry;
 pub mod choice;
@@ -77,6 +80,23 @@ pub struct HandOff {
     pub notice: Option<String>,
     /// True when the worktree holds the session's branch and its uncommitted changes.
     pub carried: bool,
+    /// For a fresh start from a merged branch: whether the tracking ref needs a fetch after moving.
+    refresh_tracking: Option<bool>,
+}
+
+impl HandOff {
+    pub fn open_command(&self, request: &str) -> Option<(String, bool)> {
+        if let Some(refresh) = self.refresh_tracking {
+            let prompt = format!(
+                "{}{}",
+                fresh_start_setup(true, refresh),
+                start_there(request)
+            );
+            open_with_prompt(&self.path, &prompt)
+        } else {
+            open_command(&self.path, request)
+        }
+    }
 }
 
 /// A move that OpenChamber makes: it creates the worktree and moves the session there.
@@ -90,14 +110,20 @@ pub struct Move {
     pub notice: Option<String>,
     /// For this branch: the changed files that OpenChamber carries. `None` for new work.
     pub carry: Option<Vec<String>>,
+    /// For a fresh start from a merged branch: whether the tracking ref needs a fetch after moving.
+    refresh_tracking: Option<bool>,
 }
 
 impl Move {
     /// The ref that the new branch starts from, for new work.
     pub fn start_ref(&self) -> Option<String> {
-        self.carry
-            .is_none()
-            .then(|| format!("origin/{}", self.branch))
+        self.carry.is_none().then(|| {
+            if self.refresh_tracking == Some(true) {
+                self.base.clone()
+            } else {
+                format!("origin/{}", self.branch)
+            }
+        })
     }
 
     /// The branch that the worktree checks out, for this branch.
@@ -221,6 +247,16 @@ pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decisi
 
 /// [`decide`] for `host`. In OpenChamber, the core creates no worktree.
 pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
+    if let Ok(repo) = crate::git::discover(cwd)
+        && let Some(branch) = &repo.branch
+        && !state::find_run(&repo.common_dir, branch)
+            .is_some_and(|run| run.status == RunStatus::Open)
+        && let Ok(work) = local::gather(&repo)
+        && let Some(merged) =
+            crate::existing_work::merged::merged(&repo, work["head"].as_str().unwrap())
+    {
+        return hand_off_merged(host, &repo, merged, mode, now);
+    }
     if mode == WorktreeMode::Off {
         return Decision::Here(Here::Off, None);
     }
@@ -240,6 +276,41 @@ pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now:
         }
     };
     act(host, &facts, work, mode, request, now)
+}
+
+/// On a merged branch `off` and `ask` hand off as `reuse` does.
+pub(crate) fn hand_off_merged(
+    host: Host,
+    repo: &crate::git::Repo,
+    merged: Merged,
+    mode: WorktreeMode,
+    now: u64,
+) -> Decision {
+    let _lock = match lock(repo) {
+        Ok(lock) => lock,
+        Err(why) => return Decision::Here(Here::Failed, Some(why)),
+    };
+    let Merged {
+        branch,
+        tip,
+        tracking_is_current,
+    } = merged;
+    match host {
+        Host::OpenChamber => Decision::Move(Move {
+            branch,
+            base: tip,
+            notice: None,
+            carry: None,
+            refresh_tracking: Some(!tracking_is_current),
+        }),
+        Host::Other => make_new_work(repo, &branch, tip, None, mode, now).map_or_else(
+            |why| Decision::Here(Here::Failed, Some(why)),
+            |mut hand_off| {
+                hand_off.refresh_tracking = Some(!tracking_is_current);
+                Decision::HandOff(hand_off)
+            },
+        ),
+    }
 }
 
 /// Moves a request as `work` after the owner chose it. The checks of `decide` run again.
@@ -346,6 +417,7 @@ fn new_move(repo: &crate::git::Repo, branch: &str) -> Result<Move, String> {
         base,
         notice,
         carry: None,
+        refresh_tracking: None,
     })
 }
 
@@ -357,10 +429,21 @@ fn new_work(
 ) -> Result<HandOff, String> {
     let _lock = lock(repo)?;
     let (base, notice) = fetched_base(repo, branch)?;
-    // `ask` reuses like `reuse` once the owner chose a worktree.
+    make_new_work(repo, branch, base, notice, mode, now)
+}
+
+fn make_new_work(
+    repo: &crate::git::Repo,
+    branch: &str,
+    base: String,
+    notice: Option<String>,
+    mode: WorktreeMode,
+    now: u64,
+) -> Result<HandOff, String> {
+    // All modes except `new` reuse when a hand-off has been chosen.
     if mode != WorktreeMode::New {
         for managed in list(&repo.common_dir) {
-            if !idle(&managed, &repo.common_dir, now) {
+            if managed.path == repo.top || !idle(&managed, &repo.common_dir, now) {
                 continue;
             }
             // The tree is clean, so a detached checkout loses nothing.
@@ -373,6 +456,7 @@ fn new_work(
                     base,
                     notice,
                     carried: false,
+                    refresh_tracking: None,
                 });
             }
         }
@@ -386,12 +470,20 @@ fn new_work(
         base,
         notice,
         carried: false,
+        refresh_tracking: None,
     })
 }
 
 /// Adds a managed worktree with a detached HEAD at `base`. Returns its folder and git folder.
 fn add(repo: &crate::git::Repo, base: &str) -> Result<(PathBuf, PathBuf), String> {
-    let path = new_path(&repo.top).ok_or("the repository folder has no parent folder")?;
+    let checkout = if repo.top.join(".git").is_dir() {
+        &repo.top
+    } else {
+        repo.common_dir
+            .parent()
+            .ok_or("cannot find the main checkout")?
+    };
+    let path = new_path(checkout).ok_or("the repository folder has no parent folder")?;
     let text = path
         .to_str()
         .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
@@ -406,7 +498,7 @@ fn add(repo: &crate::git::Repo, base: &str) -> Result<(PathBuf, PathBuf), String
 }
 
 /// The name of origin's default branch, from its local ref.
-fn default_branch(top: &Path) -> Option<String> {
+pub(crate) fn default_branch(top: &Path) -> Option<String> {
     let reference = match adlc_evidence::default_base(top).ok()? {
         adlc_evidence::DefaultBase::Found(reference) => reference,
         _ => return None,
@@ -641,18 +733,24 @@ pub fn undo_command(branch: &str) -> String {
 /// The command that opens OpenCode in `path` with `/adlc-next <request>`. The second value is
 /// false when the request cannot go on a command line, so the owner pastes it.
 pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
+    let prompt = if request.is_empty() {
+        String::new()
+    } else {
+        format!("/adlc-next {request}")
+    };
+    open_with_prompt(path, &prompt)
+}
+
+fn open_with_prompt(path: &Path, prompt: &str) -> Option<(String, bool)> {
     let folder = path.to_str()?;
     if folder.chars().any(char::is_control) {
         return None;
     }
-    let carried = !request
+    let carried = !prompt
         .chars()
         .any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
-    let open = if carried {
-        format!(
-            "opencode --prompt {}",
-            quote(&format!("/adlc-next {request}"))
-        )
+    let open = if carried && !prompt.is_empty() {
+        format!("opencode --prompt {}", quote(prompt))
     } else {
         "opencode".into()
     };
@@ -666,9 +764,25 @@ pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
 
 /// The steps after the move, and the request, word for word.
 fn start_there(request: &str) -> String {
+    if request.is_empty() {
+        return "Ask the owner for the next request.".into();
+    }
     format!(
         "Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{request}"
     )
+}
+
+/// Prepare a fresh start after the move. Updating the tracking ref here keeps the old checkout's
+/// refs untouched while deciding to hand off.
+fn fresh_start_setup(detached: bool, refresh: bool) -> String {
+    let mut text = String::new();
+    if detached {
+        text.push_str("If HEAD is detached, create and switch to a new branch at HEAD. ");
+    }
+    if refresh {
+        text.push_str("Run `git fetch origin` in the new worktree so start sees its new base. ");
+    }
+    text
 }
 
 /// The `command` reply text for a hand-off to a worktree that the core prepared.
@@ -694,16 +808,25 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
     text.push_str(&format!(
         " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with your session move tool, such as OpenCode's session.move.\n2. In {path}, do the next step.\n\n"
     ));
-    match open_command(&hand_off.path, request) {
+    match hand_off.open_command(request) {
+        Some((command, _)) if request.is_empty() => text.push_str(&format!(
+            "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there:\n\n{command}\n\n"
+        )),
         Some((command, true)) => text.push_str(&format!(
             "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there with the request:\n\n{command}\n\n"
         )),
         Some((command, false)) => text.push_str(&format!(
             "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there, and the owner sends /adlc-next with the request, because a command line cannot carry it:\n\n{command}\n\n"
         )),
+        None if request.is_empty() => text.push_str(
+            "If you cannot move this session, tell the owner to open that folder in OpenCode, and stop.\n\n",
+        ),
         None => text.push_str(
             "If you cannot move this session, tell the owner to open that folder in OpenCode and send /adlc-next with the same request there, and stop.\n\n",
         ),
+    }
+    if let Some(refresh) = hand_off.refresh_tracking {
+        text.push_str(&fresh_start_setup(true, refresh));
     }
     text.push_str(&start_there(request));
     text
@@ -736,10 +859,25 @@ pub fn move_text(planned: &Move, request: &str) -> String {
                 undo = undo_command(&planned.branch)
             ));
         }
-        None => text.push_str(&format!(
-            "`startRef` origin/{} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\nIf the move fails, tell the owner why in one line, and then do the next step here.\n\n",
-            planned.branch
-        )),
+        None => {
+            text.push_str(&format!(
+                "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\n",
+                planned.start_ref().expect("new work has a start ref")
+            ));
+            if planned.refresh_tracking.is_none() {
+                text.push_str("If the move fails, tell the owner why in one line, and then do the next step here.\n\n");
+            } else if request.is_empty() {
+                text.push_str("If the move fails, tell the owner why in one line, then ask for the next request here.\n\n");
+            } else {
+                text.push_str(&format!(
+                    "If the move fails, tell the owner why in one line. Then call start here with the same request and `params: {{ {MOVE_FAILED}: true }}`.\n\n"
+                ));
+            }
+        }
+    }
+    if planned.refresh_tracking == Some(true) {
+        text.push_str("After a successful move: ");
+        text.push_str(&fresh_start_setup(false, true));
     }
     text.push_str(&start_there(request));
     text

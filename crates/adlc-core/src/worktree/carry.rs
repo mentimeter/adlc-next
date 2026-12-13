@@ -119,6 +119,7 @@ pub(super) fn hand_off(
         return Err(undo(give_back(top, &path, branch, &before.head, why)));
     }
     Ok(HandOff {
+        refresh_tracking: None,
         path,
         reused,
         branch: branch.into(),
@@ -177,6 +178,7 @@ pub(super) fn free(repo: &Repo, branch: &str, request: &str, now: u64) -> Result
         ],
     )?;
     Ok(Move {
+        refresh_tracking: None,
         branch: branch.into(),
         base: before.head,
         notice: None,

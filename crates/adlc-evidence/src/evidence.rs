@@ -1198,6 +1198,65 @@ fn ssh_url(url: &str) -> bool {
     }
 }
 
+/// Read one branch of origin and obtain its commit without updating refs or FETCH_HEAD.
+/// The caller supplies the Git deadline and can fall back to its local tracking ref.
+pub fn fetch_branch_tip(repo: &Path, branch: &str) -> Option<String> {
+    let publisher = crate::program::Publisher::new(repo).ok()?;
+    let read = |args: &[&str]| {
+        let mut command = crate::git_publish_command(repo).ok()?;
+        let output = crate::git_output_limited(command.args(args), &[], 64 * 1024).ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8(output.stdout).ok())
+            .flatten()
+    };
+    let (push, _) = push_destinations(&publisher, "origin").ok()?;
+    let destination = read(&["remote", "get-url", "origin"])?;
+    let destination = destination.trim_end_matches(['\r', '\n']);
+    if ssh_url(destination) || push.lines().any(ssh_url) {
+        return None;
+    }
+    let reference = format!("refs/heads/{branch}");
+    let pack = if crate::program::local_url(destination) {
+        Some(format!(
+            "--upload-pack={}",
+            publisher.pack("upload-pack", destination).ok()?
+        ))
+    } else {
+        None
+    };
+    let mut args = vec!["ls-remote", "--refs"];
+    args.extend(pack.as_deref());
+    args.extend(["--", "origin", &reference]);
+    let refs = read(&args)?;
+    let tip = refs.lines().find_map(|line| {
+        let (oid, name) = line.split_once('\t')?;
+        (name == reference && crate::object_id(oid)).then_some(oid)
+    })?;
+    let commit = format!("{tip}^{{commit}}");
+    let have_tip = || git::resolve(repo, &commit).ok().flatten().is_some();
+    if !have_tip() {
+        let mut args = vec![
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--no-write-fetch-head",
+            "--refmap=",
+        ];
+        args.extend(pack.as_deref());
+        args.extend(["--", "origin", &reference]);
+        read(&args)?;
+        if !have_tip() {
+            return None;
+        }
+    }
+    Some(tip.to_owned())
+}
+
 /// Checks that origin accepts a push to a ref under `refs/adlc/`.
 ///
 /// A dry run cannot answer this: it never reaches the server's ref rules. So

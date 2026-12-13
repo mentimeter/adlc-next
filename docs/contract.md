@@ -6351,7 +6351,8 @@ then `worktree.mode` in `.adlc/config.json`. The default is `reuse`.
 | `ask` | Ask the owner each time: here, or new work in a worktree. A new-work answer hands off as with `reuse`. |
 | `off` | Start here. |
 
-The request starts here, as without the setting, when any of these is true:
+The request starts here, as without the setting, when any of these is true. A merged branch can hand off from a
+linked worktree.
 
 - The arguments are empty or `bug-report`, or name settings.
 - The folder is not in a git checkout, or the checkout has a `.git` file. A linked worktree and a submodule have one.
@@ -6366,6 +6367,7 @@ The request starts here, as without the setting, when any of these is true:
 | Session branch | Request | Result |
 |---|---|---|
 | Origin's default branch | Any | New work. |
+| A merged branch | Any | New work. The `off` and `ask` modes act as `reuse`. |
 | Another branch | A direction for this branch | This branch. |
 | Another branch | A direction for new work | New work. |
 | Another branch | Anything else | Unclear. The core asks the question below. |
@@ -6379,6 +6381,10 @@ near misses. `this branch`, `continue`,
 
 A dirty working tree does not stop a hand-off. New work never changes the session's checkout.
 
+`start` also hands off a merged branch, with or without a request. Its clean-tree check still applies. If the core
+cannot prepare a worktree, or is in eval mode, a request starts here as new work. Without a request, the agent asks
+the owner for the next request where it is.
+
 **Hand-off of new work.** The core takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
 
 1. It fetches origin's default branch into its local ref, with the person's git config, no prompt and a limit of 20 s.
@@ -6388,6 +6394,10 @@ A dirty working tree does not stop a hand-off. New work never changes the sessio
 3. Otherwise, it runs `git worktree add --detach` at the first free `<checkout>.worktrees/<n>` folder beside the main
    checkout. `<checkout>` is the name of the main checkout's folder and `<n>` counts from 1.
 4. It writes the hand-off time and the commit to the worktree's `adlc-next-worktree` file.
+
+For a merged branch, step 1 uses the commit from the merge check (§9.3, "A stale default branch at `start`").
+It does not fetch again or move the local ref. A hand-off from a linked worktree still uses the main checkout's folder
+name for step 3.
 
 Worktree writes run the person's git, so the repository's own checkout hooks run. When a step fails, the request
 starts here and the text names the failure.
@@ -6434,6 +6444,9 @@ it, OpenChamber creates the worktree, and the core creates no managed worktree:
 
 - **New work.** The core takes the lock and fetches origin's default branch, as in step 1 of the hand-off of new work.
   The move starts from `origin/<default>`. No file is carried; uncommitted changes stay in the session checkout.
+  For a merged branch, the move uses the checked commit when `origin/<default>` still points to an older commit.
+  If that move fails, the agent calls `start` here with the same request and `params.worktreeMoveFailed: true`.
+  The core checks the merge again and starts here as new work if the branch is still merged.
 - **This branch.** The core takes the lock and refuses as in step 1 of "Continuing this branch". It lists the changed
   files: tracked changes, deleted files and untracked files that are not ignored. It records the branch, the commit,
   the request and the time in `adlc-next/moves.json` in the shared git folder. Then it detaches HEAD in the session
@@ -6480,11 +6493,11 @@ The next action of each refusal but the last two tells the agent to ask the owne
 
 The core never takes a worktree that is not idle, and never removes a worktree.
 
-**The reply.** The agent moves the session, then calls `start` there with the request, word for word. It does not
-tell the owner about the move. A hand-off reply has no `request`, so the adapter clears the session's saved text. It
-holds:
+**The reply.** The agent moves the session, then calls `start` there with the request, word for word. If there is no
+request, it asks the owner for the next request after the move. It does not tell the owner about the move. A hand-off
+reply has no `request`, so the adapter clears the session's saved text. It holds:
 
-- `text`: the agent's instruction. It ends with the request.
+- `text`: the agent's instruction. It ends with the request if there is one.
 - `worktree`: an object with `path`, `reused`, `base` (the commit), `branch`, `command` and `move`. `branch` is the
   carried branch, or null for new work.
 
@@ -6492,13 +6505,15 @@ holds:
 |---|---|---|
 | `text` | Move the session to `path` with the harness's session move tool. When the agent cannot move a session, it gives the owner `command`, word for word. For this branch, it also says that ignored files, such as `.env` files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached HEAD. | Call OpenChamber's `session.moveToWorktree` with the values of `move`. When the move fails, run `undo` for this branch, tell the owner why in one line, and call `start` here. For this branch, it also says that ignored files are not carried. |
 | `path`, `command` | The worktree folder and the command below. | Null. |
-| `move` | Null. | `tool` (`session.moveToWorktree`), `startRef` (`origin/<default>` for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
+| `move` | Null. | `tool` (`session.moveToWorktree`), `startRef` (the default ref or checked commit for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
 
-`command` opens OpenCode in the folder with the request, for example
+`command` opens OpenCode in the folder, with the request if there is one, for example
 `cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a PowerShell
 `Set-Location -LiteralPath` command. When the request holds a control character other than a newline or a tab,
 `command` opens OpenCode without the request, and the text tells the owner to send `/adlc-next` with the request there.
 When the folder path is not UTF-8 or holds a control character, `command` is null and the text names the folder.
+For a fresh start from a merged branch, the instructions create a branch in a detached managed worktree before
+`start`. If the local tracking ref is stale, the instructions refresh it after the move.
 
 The tests are in [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs). The
 [serve vectors](../conformance/vectors/adapter/serve.jsonl) pin the replies without an origin.
@@ -9197,9 +9212,12 @@ An empty reply refuses `not-an-answer`. The tests are in the `linked_material` m
 
 #### Existing work: selecting it
 
-An absent, null, empty or whitespace-only `request` selects existing work. No new verb or mode word is needed.
+After a successful entry decision, `start` checks whether merging the branch into origin's latest default tip
+changes any file (§9.3, "A stale default branch at `start`"). If the merge succeeds and changes no file, the branch
+counts as merged. `start` skips the relation check and hands off as new work (§7.1, "New work in a worktree").
 
-With non-blank text and a successful entry decision, the core checks whether the request is about those commits.
+On other branches, an absent, null, empty or whitespace-only `request` selects existing work. With non-blank text
+and a successful entry decision, the core checks whether the request is about those commits.
 
 - **Related:** Select existing work. The owner's words are the intent. The five-word rule (see intent below) does not
   apply, and there is no later intent question. The owner read still happens on the first `done` of `plan`. The planner
@@ -9250,7 +9268,8 @@ still applies. Calls admitted before the question or parent link was saved are n
 These do not fall back:
 
 - Detached HEAD and an open run still refuse.
-- The clean-tree rules above still apply. A request with a fixed step table keeps its dirty-tree allowance.
+- The clean-tree rules above still apply. A request with a fixed step table keeps its dirty-tree allowance on
+  branches that are not merged.
 - Read failures and trusted-program failures refuse.
 
 Setup changes are what `init` writes (§7.1):
@@ -16803,8 +16822,16 @@ Limits:
 The run base comes from the local ref of origin's default branch, for example `refs/remotes/origin/main`. That ref can
 be behind origin when the clone did not fetch. The run base would then count merged commits as part of the change.
 
+The merged-branch check uses the default branch named by the clone's local default ref. It does not discover a
+different default branch from origin. It reads the current tip of that branch from origin with trusted git and the
+publication probe's pins. It skips the remote read for an SSH fetch or push URL.
+
+If the clone does not hold that commit, the check fetches it with `--no-write-fetch-head` and an empty `--refmap=`.
+The read and fetch share a 20 s limit and move no refs. When origin cannot supply the commit, the check uses the
+local tip without adding a notice. If the clone has a custom merge driver, the core keeps the existing-work path.
+
 - The probe's `ls-remote` also reads origin's branch for that local ref, for example `refs/heads/main`. `start` makes
-  no other network read for this check.
+  no other network read for the stale-base check.
 - When origin's tip differs from the local ref, `HEAD` contains it, and the local ref does not, `start` refuses with
   `stale-base`. The refusal names the local ref and both commits. Its next action is `git fetch origin`, then
   `start` again.

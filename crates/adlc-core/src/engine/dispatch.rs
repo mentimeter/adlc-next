@@ -51,7 +51,7 @@ impl Engine {
         };
         let eval_deadline =
             (op == "done").then(|| std::time::Instant::now() + crate::eval::OWNER_SETTLE_LIMIT);
-        if let Some(reply) = self.adapter_handle(op, obj, &session) {
+        if let Some(reply) = self.adapter_handle(op, obj, &session, announce) {
             return reply;
         }
         // Only the core's own routes record an answer's `source`, such as `prompt` for the

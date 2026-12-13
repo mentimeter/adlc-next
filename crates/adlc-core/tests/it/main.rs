@@ -70,6 +70,7 @@ mod learn_propose;
 mod learn_retire;
 mod legacy_relation_budget;
 mod lifecycle;
+mod merged_branch;
 mod mutation_step;
 mod no_checkout;
 mod opencode_adapter;

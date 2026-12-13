@@ -121,8 +121,9 @@ pub const VERBS: &[Verb] = &[
         flags: &[valued("--grant", Values::Free)],
         args: &[Values::Free],
         help: "  start [--grant ID] [<request…>]
-                          begin a run on this branch, with a person's grant;
-                          with no request, for the branch's existing commits",
+                          begin a run, with an optional grant; with no request,
+                          check existing commits. From a merged branch, hand off
+                          to a worktree at origin's default tip when possible",
     },
     Verb {
         name: "next",
