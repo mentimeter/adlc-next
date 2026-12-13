@@ -207,6 +207,32 @@ struct Disk<'a> {
     cwd: &'a Path,
 }
 
+/// Read Git's checkout metadata directly so a Tab press does not have to wait for
+/// two Git processes. Use Git for an unfamiliar layout or a non-branch symref.
+fn checkout_by_files(cwd: &Path) -> Option<crate::git::Repo> {
+    let top = crate::git::checkout_top(cwd).ok()?;
+    let (git_dir, common_dir) = crate::launch_env::git_folders_by_files(&top).ok()?;
+    if !common_dir.join("objects").is_dir() || !common_dir.join("refs").is_dir() {
+        return None;
+    }
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim_end();
+    let branch = if adlc_evidence::object_id(head) {
+        None
+    } else {
+        let branch = head.strip_prefix("ref: refs/heads/")?;
+        if branch.is_empty() {
+            return None;
+        }
+        Some(branch.to_owned())
+    };
+    Some(crate::git::Repo {
+        top,
+        common_dir,
+        branch,
+    })
+}
+
 impl Sources for Disk<'_> {
     fn values(&self, values: Values, previous: Option<&str>) -> Vec<String> {
         if values == Values::DashboardRows {
@@ -215,7 +241,9 @@ impl Sources for Disk<'_> {
                 .map(|view| view.runs.iter().map(|row| row.n.to_string()).collect())
                 .unwrap_or_default();
         }
-        let Ok(repo) = crate::git::discover(self.cwd) else {
+        let Some(repo) =
+            checkout_by_files(self.cwd).or_else(|| crate::git::discover(self.cwd).ok())
+        else {
             return vec![];
         };
         let run = || {

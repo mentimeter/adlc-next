@@ -21,18 +21,7 @@ pub struct Repo {
 /// config does not move it. Git comes from the trusted lookup and runs with clone
 /// programs turned off.
 pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
-    let here = cwd
-        .canonicalize()
-        .map_err(|e| no_repo(cwd, &format!("cannot resolve the folder: {e}")))?;
-    let Some(top) = here.ancestors().find(|p| p.join(".git").exists()) else {
-        return Err(no_repo(cwd, "no folder above it holds a .git entry"));
-    };
-    if here.strip_prefix(top).is_ok_and(|rest| {
-        rest.components().next() == Some(std::path::Component::Normal(".git".as_ref()))
-    }) {
-        return Err(no_repo(cwd, "it is inside the git folder"));
-    }
-    let top = plain_path(top.to_path_buf());
+    let top = checkout_top(cwd)?;
     let out = trusted(
         &top,
         cwd,
@@ -63,6 +52,21 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
         common_dir,
         branch,
     })
+}
+
+pub(crate) fn checkout_top(cwd: &Path) -> Result<PathBuf, Refusal> {
+    let here = cwd
+        .canonicalize()
+        .map_err(|e| no_repo(cwd, &format!("cannot resolve the folder: {e}")))?;
+    let Some(top) = here.ancestors().find(|p| p.join(".git").exists()) else {
+        return Err(no_repo(cwd, "no folder above it holds a .git entry"));
+    };
+    if here.strip_prefix(top).is_ok_and(|rest| {
+        rest.components().next() == Some(std::path::Component::Normal(".git".as_ref()))
+    }) {
+        return Err(no_repo(cwd, "it is inside the git folder"));
+    }
+    Ok(plain_path(top.to_path_buf()))
 }
 
 /// Whether `cwd` is outside every git checkout: no folder from it upward has a `.git`

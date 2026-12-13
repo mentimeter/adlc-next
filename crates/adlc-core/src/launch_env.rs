@@ -544,7 +544,7 @@ pub fn common_dirs_by_files(cwd: &Path) -> Result<Vec<PathBuf>, String> {
         .map_err(|e| format!("cannot resolve {}: {e}", cwd.display()))?;
     let mut found = Vec::new();
     for top in here.ancestors().filter(|dir| dir.join(".git").exists()) {
-        let common = git_folder_by_files(top)?;
+        let (_, common) = git_folders_by_files(top)?;
         if !found.contains(&common) {
             found.push(common);
         }
@@ -552,8 +552,8 @@ pub fn common_dirs_by_files(cwd: &Path) -> Result<Vec<PathBuf>, String> {
     Ok(found)
 }
 
-/// The shared git folder of the `.git` entry in `top`, which exists.
-fn git_folder_by_files(top: &Path) -> Result<PathBuf, String> {
+/// The checkout's own git folder and its shared git folder.
+pub(crate) fn git_folders_by_files(top: &Path) -> Result<(PathBuf, PathBuf), String> {
     let dot_git = top.join(".git");
     let unreadable = |why: String| format!("cannot read {}: {why}", dot_git.display());
     let git_dir = if dot_git.is_dir() {
@@ -571,14 +571,15 @@ fn git_folder_by_files(top: &Path) -> Result<PathBuf, String> {
     };
     let common = match std::fs::read_to_string(git_dir.join("commondir")) {
         Ok(text) => git_dir.join(text.trim()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir,
-        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => git_dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => git_dir.clone(),
         Err(e) => return Err(unreadable(format!("its `commondir`: {e}"))),
     };
     // The same spelling as `git::discover`, without the Windows verbatim prefix.
     common
         .canonicalize()
         .map(crate::git::plain_path)
+        .map(|common| (git_dir, common))
         .map_err(|e| unreadable(format!("its git folder {}: {e}", common.display())))
 }
 
