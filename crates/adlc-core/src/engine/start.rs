@@ -10,7 +10,7 @@ use crate::ids;
 use crate::refusal::Refusal;
 use crate::settings::Settings;
 use crate::state::{self, RunState, RunStatus, WaitingFor};
-use crate::timing;
+use crate::{timing, worktree};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -507,8 +507,69 @@ impl Engine {
         // owner question must leave the branch and its unchecked work alone.
         let mut screened_work = None;
         let mut relation_work_frame = false;
-        if let Some(text) = request.as_deref() {
-            match crate::existing_work::local::gather(repo) {
+        let work = crate::existing_work::local::gather(repo);
+        let mut merged_here = false;
+        let mut worktree_notice = None;
+        if approved_work.is_none()
+            && let Ok(work) = &work
+        {
+            let head = work["head"].as_str().unwrap();
+            if phased {
+                check_start_git_deadline(phased)?;
+                announce(ReplyBudget::Staged(
+                    worktree::FETCH_LIMIT + Duration::from_secs(10),
+                    "git",
+                ));
+            }
+            let merged = crate::existing_work::merged::merged(repo, head);
+            if phased {
+                check_start_git_deadline(phased)?;
+                announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+            }
+            if let Some(merged) = merged {
+                if git::discover(&repo.top)?.branch != repo.branch
+                    || crate::existing_work::local::read(&repo.top, &["rev-parse", "HEAD"])? != head
+                {
+                    return Err(stale_existing_work_choice());
+                }
+                crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
+                let host = worktree::Host::detect();
+                let move_failed = host == worktree::Host::OpenChamber
+                    && obj
+                        .get("params")
+                        .and_then(|params| params.get(worktree::MOVE_FAILED))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                if self.eval.is_none() && !move_failed {
+                    match crate::settings::effective_worktree_mode(&repo.top) {
+                        Ok(mode) => match worktree::hand_off_merged(
+                            host,
+                            repo,
+                            merged,
+                            mode,
+                            worktree::now_secs(),
+                        ) {
+                            worktree::Decision::Here(_, notice) => worktree_notice = notice,
+                            decision => {
+                                return Ok(Self::decision_reply(
+                                    decision,
+                                    request.as_deref().unwrap_or(""),
+                                ));
+                            }
+                        },
+                        Err(refusal) => worktree_notice = Some(refusal.message),
+                    }
+                }
+                if request.is_none() {
+                    return Ok(json!({
+                        "ok": true, "waitingFor": "owner", "text": "Ask the owner for the next request.",
+                    }));
+                }
+                merged_here = true;
+            }
+        }
+        if let Some(text) = request.as_deref().filter(|_| !merged_here) {
+            match work {
                 Ok(work) => {
                     if self.table.signal_driven() {
                         crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
@@ -633,22 +694,26 @@ impl Engine {
         // baseline, later checks use the strict rule (#509).
         let ignore_baseline =
             ignore_baseline.or_else(|| crate::ignore_baseline::current(repo).ok());
-        let mut existing_work = match crate::existing_work::local::gather(repo) {
-            Ok(work) => Some(work),
-            Err(error)
-                if request.is_some()
-                    && matches!(
-                        error.code,
-                        "no-existing-work"
-                            | "existing-work-has-ticket"
-                            | "existing-work-no-base"
-                            | "existing-work-many-bases"
-                            | "existing-work-on-default-branch"
-                    ) =>
-            {
-                None
+        let mut existing_work = if merged_here {
+            None
+        } else {
+            match crate::existing_work::local::gather(repo) {
+                Ok(work) => Some(work),
+                Err(error)
+                    if request.is_some()
+                        && matches!(
+                            error.code,
+                            "no-existing-work"
+                                | "existing-work-has-ticket"
+                                | "existing-work-no-base"
+                                | "existing-work-many-bases"
+                                | "existing-work-on-default-branch"
+                        ) =>
+                {
+                    None
+                }
+                Err(error) => return Err(report_repair(error)),
             }
-            Err(error) => return Err(report_repair(error)),
         };
         if request.is_some() && screened_work.is_some() && existing_work.is_none() {
             return Err(report_repair(stale_existing_work_choice()));
@@ -946,6 +1011,9 @@ impl Engine {
                 route_notice,
                 core_notice,
                 build_notice,
+                worktree_notice.map(|why| {
+                    format!("Could not prepare a worktree ({why}). The request runs here.")
+                }),
             ]
             .into_iter()
             .flatten()

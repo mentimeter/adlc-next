@@ -1515,19 +1515,16 @@ impl Publisher {
     pub(crate) fn pack(&self, pack: &str, destinations: &str) -> Result<String, Error> {
         let mut hooks = self.hooks.clone();
         for destination in destinations.lines().filter(|url| local_url(url)) {
-            let output = publish_base(&self.repo, &self.trusted)
-                .0
-                .arg("-C")
-                .arg(local_path(destination)?)
-                .args([
-                    "config",
-                    "--includes",
-                    "--null",
-                    "--name-only",
-                    "--get-regexp",
-                    "^hook\\..*\\.(command|event)$",
-                ])
-                .output();
+            let mut command = publish_base(&self.repo, &self.trusted).0;
+            command.arg("-C").arg(local_path(destination)?).args([
+                "config",
+                "--includes",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                "^hook\\..*\\.(command|event)$",
+            ]);
+            let output = crate::git_output(&mut command, &[]);
             // Missing or invalid destinations still get git's normal transport error.
             let Ok(output) = output else { continue };
             if !output.status.success() {
