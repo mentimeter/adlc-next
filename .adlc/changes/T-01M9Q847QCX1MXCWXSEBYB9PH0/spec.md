@@ -30,17 +30,6 @@ Boundary: branches that are not merged keep today's behavior.
 - The `ask` mode question still applies to the command step, because the owner chose to be asked.
 - Uncommitted changes on a merged branch still refuse with `uncommitted-changes` at `start`, as today.
 
-## Outside states
-
-Origin is the outside dependency. `start` reads origin's default branch with one fetch that moves no local ref.
-
-- Origin's tip already holds the branch's change: hand off. Test: `crates/adlc-core/tests/it/merged_branch.rs`.
-- Origin's tip lacks the change, for example an open or unmerged pull request: today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`.
-- The change was merged, then reverted on origin: today's path, because a merge would change files. Test: `crates/adlc-core/tests/it/merged_branch.rs`.
-- The merge would conflict with origin's tip: today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`.
-- The fetch fails or times out: the check uses the local ref, and the reply's notice names `git fetch origin`. Test: `crates/adlc-core/tests/it/merged_branch.rs`.
-- No origin, or no local ref of the default branch: today's entry refusals, before any fetch. Cannot happen: the existing-work entry decision refuses or falls back first.
-
 ## Out of scope
 
 - Reading pull request state from GitHub.
@@ -51,6 +40,15 @@ Origin is the outside dependency. `start` reads origin's default branch with one
 ## Changed tests
 
 - `crates/adlc-core/tests/it/main.rs`: add `mod merged_branch;` for the new test module.
+
+## Outside states
+
+- origin — tip already holds the branch's change: start hands off as new work. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — tip lacks the change, such as an unmerged pull request: start keeps today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — change merged, then reverted: start keeps today's path, because a merge would change files. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — merge would conflict with the tip: start keeps today's path. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — fetch fails or times out: the check uses the local ref and the notice names `git fetch origin`. Test: `crates/adlc-core/tests/it/merged_branch.rs`
+- origin — no remote or no local default-branch ref: today's entry refusals apply before any fetch. Cannot happen: the existing-work entry decision refuses or falls back first.
 
 ---
 
