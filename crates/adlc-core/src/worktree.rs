@@ -1,8 +1,10 @@
 //! New work in its own worktree (contract 7.1, "New work in a worktree").
 //!
-//! The core decides whether a `/adlc-next <request>` is new work that should move, then creates
-//! or reuses a managed worktree. The adapter cannot move a session yet, so the reply hands the
-//! owner a command that opens the harness there with the request.
+//! The core decides whether a `/adlc-next <request>` is new work that should move. In OpenChamber,
+//! the agent moves the session with OpenChamber's own worktree action, and the core only prepares
+//! the checkout. Elsewhere the core creates or reuses a managed worktree, and the agent moves the
+//! session there. The reply keeps a command that opens the harness there, for an agent that
+//! cannot move a session.
 
 use crate::settings::WorktreeMode;
 use crate::state::{self, RunStatus};
@@ -77,10 +79,58 @@ pub struct HandOff {
     pub carried: bool,
 }
 
+/// A move that OpenChamber makes: it creates the worktree and moves the session there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Move {
+    /// Origin's default branch for new work, or the carried branch.
+    pub branch: String,
+    /// The commit that the new worktree starts from.
+    pub base: String,
+    /// Set when the fetch of origin's default branch failed.
+    pub notice: Option<String>,
+    /// For this branch: the changed files that OpenChamber carries. `None` for new work.
+    pub carry: Option<Vec<String>>,
+}
+
+impl Move {
+    /// The ref that the new branch starts from, for new work.
+    pub fn start_ref(&self) -> Option<String> {
+        self.carry
+            .is_none()
+            .then(|| format!("origin/{}", self.branch))
+    }
+
+    /// The branch that the worktree checks out, for this branch.
+    pub fn existing_branch(&self) -> Option<&str> {
+        self.carry.is_some().then_some(self.branch.as_str())
+    }
+}
+
+/// The harness that runs the core, as far as worktrees go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    /// OpenChamber creates worktrees and moves sessions with its own action.
+    OpenChamber,
+    /// Any other harness: the core creates the worktree.
+    Other,
+}
+
+impl Host {
+    /// OpenChamber sets `OPENCHAMBER_RUNTIME` for the OpenCode server that loads the adapter.
+    pub fn detect() -> Self {
+        if std::env::var_os("OPENCHAMBER_RUNTIME").is_some_and(|value| !value.is_empty()) {
+            Self::OpenChamber
+        } else {
+            Self::Other
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Here(Here, Option<String>),
     HandOff(HandOff),
+    Move(Move),
     Ask(Choice),
 }
 
@@ -166,6 +216,11 @@ pub fn about(request: &str) -> Option<Work> {
 
 /// Decides where a new request runs and prepares the worktree for a hand-off.
 pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
+    decide_on(Host::Other, cwd, mode, request, now)
+}
+
+/// [`decide`] for `host`. In OpenChamber, the core creates no worktree.
+pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
     if mode == WorktreeMode::Off {
         return Decision::Here(Here::Off, None);
     }
@@ -184,7 +239,7 @@ pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decisi
             None => return Decision::Ask(Choice::BranchOrNew),
         }
     };
-    act(&facts, work, mode, request, now)
+    act(host, &facts, work, mode, request, now)
 }
 
 /// Moves a request as `work` after the owner chose it. The checks of `decide` run again.
@@ -195,23 +250,51 @@ pub fn hand_off_as(
     request: &str,
     now: u64,
 ) -> Decision {
+    hand_off_on(Host::Other, cwd, work, mode, request, now)
+}
+
+/// [`hand_off_as`] for `host`.
+pub fn hand_off_on(
+    host: Host,
+    cwd: &Path,
+    work: Work,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+) -> Decision {
     if mode == WorktreeMode::Off {
         return Decision::Here(Here::Off, None);
     }
     match facts(cwd) {
-        Ok(facts) => act(&facts, work, mode, request, now),
+        Ok(facts) => act(host, &facts, work, mode, request, now),
         Err(here) => Decision::Here(here, None),
     }
 }
 
-fn act(facts: &Facts, work: Work, mode: WorktreeMode, request: &str, now: u64) -> Decision {
-    let result = match work {
-        Work::New => new_work(&facts.repo, &facts.default, mode, now),
-        Work::ThisBranch => carry::hand_off(&facts.repo, &facts.branch, mode, request, now),
-    };
-    match result {
-        Ok(hand_off) => Decision::HandOff(hand_off),
-        Err(why) => Decision::Here(Here::Failed, Some(why)),
+fn act(
+    host: Host,
+    facts: &Facts,
+    work: Work,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+) -> Decision {
+    let failed = |why| Decision::Here(Here::Failed, Some(why));
+    match (host, work) {
+        (Host::OpenChamber, Work::New) => {
+            new_move(&facts.repo, &facts.default).map_or_else(failed, Decision::Move)
+        }
+        (Host::OpenChamber, Work::ThisBranch) => {
+            carry::free(&facts.repo, &facts.branch, request, now)
+                .map_or_else(failed, Decision::Move)
+        }
+        (Host::Other, Work::New) => {
+            new_work(&facts.repo, &facts.default, mode, now).map_or_else(failed, Decision::HandOff)
+        }
+        (Host::Other, Work::ThisBranch) => {
+            carry::hand_off(&facts.repo, &facts.branch, mode, request, now)
+                .map_or_else(failed, Decision::HandOff)
+        }
     }
 }
 
@@ -233,13 +316,8 @@ fn lock(repo: &crate::git::Repo) -> Result<crate::file_lock::Held, String> {
     Ok(crate::file_lock::Held::new(lock))
 }
 
-fn new_work(
-    repo: &crate::git::Repo,
-    branch: &str,
-    mode: WorktreeMode,
-    now: u64,
-) -> Result<HandOff, String> {
-    let _lock = lock(repo)?;
+/// Fetches origin's `branch` and reads its commit. The notice says why a fetch failed.
+fn fetched_base(repo: &crate::git::Repo, branch: &str) -> Result<(String, Option<String>), String> {
     let notice = fetch(&repo.top, branch).err().map(|why| {
         format!(
             "Could not fetch origin's {branch} ({why}). The worktree starts from the local origin/{branch}; run git fetch origin there if start reports a stale base."
@@ -256,6 +334,29 @@ fn new_work(
         ],
     )
     .ok_or_else(|| format!("cannot read {tracking}"))?;
+    Ok((base, notice))
+}
+
+/// New work in OpenChamber: the core only fetches. OpenChamber creates the worktree.
+fn new_move(repo: &crate::git::Repo, branch: &str) -> Result<Move, String> {
+    let _lock = lock(repo)?;
+    let (base, notice) = fetched_base(repo, branch)?;
+    Ok(Move {
+        branch: branch.into(),
+        base,
+        notice,
+        carry: None,
+    })
+}
+
+fn new_work(
+    repo: &crate::git::Repo,
+    branch: &str,
+    mode: WorktreeMode,
+    now: u64,
+) -> Result<HandOff, String> {
+    let _lock = lock(repo)?;
+    let (base, notice) = fetched_base(repo, branch)?;
     // `ask` reuses like `reuse` once the owner chose a worktree.
     if mode != WorktreeMode::New {
         for managed in list(&repo.common_dir) {
@@ -523,19 +624,26 @@ fn without_global_attributes(command: &mut Command) -> &mut Command {
         })
 }
 
+/// One shell word: single-quoted for a POSIX shell, or for PowerShell on Windows.
+fn quote(value: &str) -> String {
+    if cfg!(windows) {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+/// The command that gives `branch` back to the session checkout when OpenChamber's move fails.
+pub fn undo_command(branch: &str) -> String {
+    format!("git switch {}", quote(branch))
+}
+
 /// The command that opens OpenCode in `path` with `/adlc-next <request>`. The second value is
 /// false when the request cannot go on a command line, so the owner pastes it.
 pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
     let folder = path.to_str()?;
     if folder.chars().any(char::is_control) {
         return None;
-    }
-    fn quote(value: &str) -> String {
-        if cfg!(windows) {
-            format!("'{}'", value.replace('\'', "''"))
-        } else {
-            format!("'{}'", value.replace('\'', "'\\''"))
-        }
     }
     let carried = !request
         .chars()
@@ -556,20 +664,26 @@ pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
     Some((command, carried))
 }
 
-/// The `command` reply text for a hand-off.
+/// The steps after the move, and the request, word for word.
+fn start_there(request: &str) -> String {
+    format!(
+        "Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{request}"
+    )
+}
+
+/// The `command` reply text for a hand-off to a worktree that the core prepared.
 pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
     let short = &hand_off.base[..hand_off.base.len().min(12)];
     let how = if hand_off.reused { "reused" } else { "created" };
+    let path = hand_off.path.display();
     let mut text = if hand_off.carried {
         format!(
-            "This request continues the branch {branch}, so it runs in its own worktree on that branch. Do not call start here. adlc-next {how} {path} on {branch} at {short} and copied the uncommitted changes there. Ignored files, such as .env files and build output, were not copied; copy the ones the work needs to {path} by hand. This checkout keeps its own copy of the changes, with HEAD detached at {short}, so the branch can be checked out in the worktree. Work on in the worktree.",
+            "This request continues the branch {branch}, so it runs in its own worktree on that branch. adlc-next {how} {path} on {branch} at {short} and copied the uncommitted changes there. Ignored files, such as .env files and build output, were not copied; copy the ones the work needs to {path} yourself. This checkout keeps its own copy of the changes, with HEAD detached at {short}, so the branch can be checked out in the worktree.",
             branch = hand_off.branch,
-            path = hand_off.path.display(),
         )
     } else {
         format!(
-            "This request is new work, so it runs in its own worktree. Do not call start here. adlc-next {how} {} at origin's {} ({short}).",
-            hand_off.path.display(),
+            "This request is new work, so it runs in its own worktree. adlc-next {how} {path} at origin's {} ({short}).",
             hand_off.branch
         )
     };
@@ -577,17 +691,57 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
         text.push(' ');
         text.push_str(notice);
     }
+    text.push_str(&format!(
+        " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with your session move tool, such as OpenCode's session.move.\n2. In {path}, do the next step.\n\n"
+    ));
     match open_command(&hand_off.path, request) {
         Some((command, true)) => text.push_str(&format!(
-            "\n\nGive the owner this command word for word. It opens OpenCode there with the request:\n\n{command}\n\nIn OpenChamber, the owner opens that folder and sends /adlc-next with the same request."
+            "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there with the request:\n\n{command}\n\n"
         )),
         Some((command, false)) => text.push_str(&format!(
-            "\n\nGive the owner this command word for word. It opens OpenCode there:\n\n{command}\n\nThe request holds characters that a command line cannot carry, so the owner sends /adlc-next with the request there."
+            "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there, and the owner sends /adlc-next with the request, because a command line cannot carry it:\n\n{command}\n\n"
         )),
         None => text.push_str(
-            "\n\nTell the owner to open that folder in OpenCode or OpenChamber and send /adlc-next with the same request there.",
+            "If you cannot move this session, tell the owner to open that folder in OpenCode and send /adlc-next with the same request there, and stop.\n\n",
         ),
     }
+    text.push_str(&start_there(request));
+    text
+}
+
+/// The `command` reply text for a move that OpenChamber makes.
+pub fn move_text(planned: &Move, request: &str) -> String {
+    let short = &planned.base[..planned.base.len().min(12)];
+    let mut text = match &planned.carry {
+        None => format!(
+            "This request is new work, so this session moves to its own worktree at origin's {} ({short}).",
+            planned.branch
+        ),
+        Some(_) => format!(
+            "This request continues the branch {branch}, so this session moves to its own worktree on that branch. adlc-next detached HEAD in this checkout at {short}, so the branch is free for the worktree.",
+            branch = planned.branch
+        ),
+    };
+    if let Some(notice) = &planned.notice {
+        text.push(' ');
+        text.push_str(notice);
+    }
+    text.push_str(" Do not call start before the move, and do not tell the owner about the move.\n\n1. Call OpenChamber's session.moveToWorktree for this session, with a short `worktree` name for the task, ");
+    match &planned.carry {
+        Some(files) => {
+            let files = serde_json::to_string(files).expect("serializable file list");
+            text.push_str(&format!(
+                "`existingBranch` {branch} and `carry` {files}. Ignored files, such as .env files and build output, do not move; copy the ones the work needs into the new worktree yourself.\n2. In the new worktree, do the next step.\n\nIf the move fails, run `{undo}` in this checkout, tell the owner why in one line, and then do the next step here.\n\n",
+                branch = planned.branch,
+                undo = undo_command(&planned.branch)
+            ));
+        }
+        None => text.push_str(&format!(
+            "`startRef` origin/{} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\nIf the move fails, tell the owner why in one line, and then do the next step here.\n\n",
+            planned.branch
+        )),
+    }
+    text.push_str(&start_there(request));
     text
 }
 
