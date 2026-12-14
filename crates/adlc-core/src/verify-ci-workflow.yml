@@ -4,6 +4,11 @@
 # pinned adlc-next release and checks the archive against the release's SHA256SUMS file before it
 # runs anything. It posts one status comment on the pull request.
 #
+# Install: the job downloads the release with this repository's GITHUB_TOKEN only. That token can
+# read the release only when the release is public. Init pins the newest published release that has
+# the Linux archive; `adlc-next doctor` warns when the pinned release does not have it. For a private
+# release, replace the install step with another way to put the binary in $RUNNER_TEMP/adlc-bin.
+#
 # Trust: the pull request cannot change this job.
 # - `pull_request_target` runs this file from the repository's own branch, never from the pull
 #   request. Keep it that way: do not change the trigger to `pull_request`.

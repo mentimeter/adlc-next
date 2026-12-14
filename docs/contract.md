@@ -5060,10 +5060,22 @@ reads them from the root manifests and the git identity.
   See "The learn job in CI" below.
 - With `--verify-ci`, it also adds the pull request verify workflow `.github/workflows/adlc-verify.yml`. A present
   file is never changed: `init` prints `verify-ci: kept`. The workflow runs on `pull_request_target`, has empty default
-  permissions and pins its actions to full commit SHAs. It installs the release of this binary's version after it
-  checks the archive against the release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit
-  and runs `adlc-next verify --mode warn` (§10). The conformance check is
+  permissions and pins its actions to full commit SHAs. It installs the pinned release after it checks the archive
+  against the release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit and runs
+  `adlc-next verify --mode warn` (§10). The conformance check is
   `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
+- The pinned release is the newest published release of `mentimeter/adlc-next` that has the assets
+  `adlc-next-<version>-x86_64-unknown-linux-musl.tar.gz` and `SHA256SUMS`. A draft does not count. Init lists the
+  releases through `GITHUB_API_URL` (default `https://api.github.com`) with the token from `GH_TOKEN`, `GITHUB_TOKEN` or
+  `gh auth token`.
+  - Init lists them before it writes anything, and only when the workflow file is missing.
+  - When the list fails or no release has both assets, init refuses `init-verify-release` and writes nothing. The next
+    action names the fix: publish a public release first, or fix the network or token.
+  - `init` prints `verify-ci: added (<path>, adlc-next <version>)`.
+  - The conformance checks are `init_verify_ci_writes_the_workflow_once_and_never_overwrites_it` and
+    `init_verify_ci_without_an_installable_release_writes_nothing` in
+    [`init.rs`](../crates/adlc-core/tests/it/init.rs), and `the_newest_release_with_the_archive_and_sums_is_pinned` in
+    [`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
 
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
@@ -5154,6 +5166,20 @@ present and passes the safety check. See "The learn job in CI" below.
 | `learn-ci: present (.github/workflows/adlc-learn.yml, unsigned by choice)` | The file is there, passes the check and holds the unsigned mark. |
 | `learn-ci: absent (…). To propose learnings every week: adlc-next init --learn-ci` | The file is not there. The job is opt-in, so this is not a missing prerequisite. |
 | `learn-ci: warning: … is present, but <rule> (<code>). Fix: …` | The file breaks a rule of the check. |
+
+**Verify job.** When `.github/workflows/adlc-verify.yml` is present, doctor prints one `verify-ci` line after the
+`learn-ci` line. It reads the single `ADLC_NEXT_VERSION` value of the file and lists the releases as `init --verify-ci`
+does (§7.1). A missing file prints no line. The conformance check is
+`doctor_names_a_workflow_whose_release_cannot_be_installed` in
+[`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
+
+| Line | When |
+|---|---|
+| `verify-ci: present (…, adlc-next <version>)` | A published release `v<version>` has the Linux archive and `SHA256SUMS`. |
+| `verify-ci: warning: … installs adlc-next <version>, but no published release v<version> has …. Fix: …` | No such release. The job cannot install `adlc-next`. |
+| `verify-ci: note: … installs adlc-next <version>; cannot list the releases …` | The release list failed. |
+| `verify-ci: note: … has no single ADLC_NEXT_VERSION value, …` | The owner changed the install step. |
+| `verify-ci: warning: cannot read …` | The file cannot be read. |
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.

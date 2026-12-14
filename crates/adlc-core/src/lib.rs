@@ -103,6 +103,7 @@ mod timing;
 mod uninstall_binary;
 pub mod update;
 pub mod verbs;
+pub mod verify_release;
 mod visual_step;
 pub mod waive;
 pub mod worktree;

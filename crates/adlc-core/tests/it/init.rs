@@ -1005,6 +1005,39 @@ fn verify_workflow_path(r: &Repo) -> std::path::PathBuf {
     r.0.join(adlc_core::init::VERIFY_WORKFLOW_PATH)
 }
 
+const RELEASES_PATH: &str = "/repos/mentimeter/adlc-next/releases?per_page=100";
+
+/// A release as the GitHub API lists it, with these asset names.
+fn release(version: &str, draft: bool, assets: &[String]) -> Value {
+    let assets: Vec<_> = assets
+        .iter()
+        .map(|name| serde_json::json!({"name": name}))
+        .collect();
+    serde_json::json!({"tag_name": format!("v{version}"), "draft": draft, "assets": assets})
+}
+
+/// A release with the Linux archive and `SHA256SUMS`.
+fn installable_release(version: &str) -> Value {
+    release(
+        version,
+        false,
+        &[
+            adlc_core::verify_release::archive_name(version),
+            adlc_core::verify_release::SUMS.into(),
+        ],
+    )
+}
+
+/// `init` with the releases that the loopback host lists.
+fn init_with_releases(r: &Repo, server: &crate::pull_server::Server, args: &[&str]) -> Output {
+    r.command(BIN)
+        .args(args)
+        .env("GITHUB_API_URL", &server.url)
+        .env("GH_TOKEN", ["synthetic", "read"].join("-"))
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
     let r = Repo::new();
@@ -1031,16 +1064,23 @@ fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
         help.contains("init [--learn-ci [--unsigned]] [--verify-ci]"),
         "{help}"
     );
-    let o = r
-        .command(BIN)
-        .args(["init", "--verify-ci"])
-        .output()
-        .unwrap();
+    // The newest release predates the archive, so init pins the one before it.
+    let server = crate::pull_server::Server::new();
+    server.respond(serde_json::json!([
+        release("9.9.0", false, &["adlc-next.zip".into()]),
+        installable_release("9.8.7"),
+    ]));
+    let o = init_with_releases(&r, &server, &["init", "--verify-ci"]);
     let text = String::from_utf8_lossy(&o.stdout).into_owned();
     assert_eq!(o.status.code(), Some(0), "{text}");
     assert!(
-        text.contains("verify-ci: added (.github/workflows/adlc-verify.yml)"),
+        text.contains("verify-ci: added (.github/workflows/adlc-verify.yml, adlc-next 9.8.7)"),
         "{text}"
+    );
+    assert!(text.contains("public release v9.8.7"), "{text}");
+    assert_eq!(
+        *server.requests.lock().unwrap(),
+        [format!("GET {RELEASES_PATH} HTTP/1.1")]
     );
     assert!(text.contains("required status check"), "{text}");
     assert!(
@@ -1050,15 +1090,12 @@ fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
     let path = verify_workflow_path(&r);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        adlc_core::init::current_verify_workflow()
+        adlc_core::init::verify_workflow("9.8.7")
     );
     // A present file is never changed, also with the learn job in the same call.
+    // Init lists no release for it.
     fs::write(&path, "# owned by the repository\n").unwrap();
-    let o = r
-        .command(BIN)
-        .args(["init", "--verify-ci", "--learn-ci"])
-        .output()
-        .unwrap();
+    let o = init_with_releases(&r, &server, &["init", "--verify-ci", "--learn-ci"]);
     let text = String::from_utf8_lossy(&o.stdout).into_owned();
     assert_eq!(o.status.code(), Some(0), "{text}");
     assert!(
@@ -1070,6 +1107,41 @@ fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
         fs::read_to_string(&path).unwrap(),
         "# owned by the repository\n"
     );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn init_verify_ci_without_an_installable_release_writes_nothing() {
+    let archive = adlc_core::verify_release::archive_name("2.0.0");
+    let sums = adlc_core::verify_release::SUMS.to_owned();
+    // (HTTP status, release list, text of the refusal)
+    let rows = [
+        (200, serde_json::json!([]), "Publish a public release"),
+        (
+            200,
+            serde_json::json!([release("2.0.0", true, &[archive.clone(), sums.clone()])]),
+            "Publish a public release",
+        ),
+        (
+            200,
+            serde_json::json!([release("2.0.0", false, std::slice::from_ref(&archive))]),
+            "Publish a public release",
+        ),
+        (404, serde_json::json!({}), "Cannot list the releases"),
+    ];
+    for (status, releases, expected) in rows {
+        let r = Repo::new();
+        let server = crate::pull_server::Server::new();
+        server.respond_path(RELEASES_PATH, status, releases.clone());
+        let o = init_with_releases(&r, &server, &["init", "--verify-ci"]);
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(o.status.code(), Some(1), "{releases}: {text}");
+        assert!(text.starts_with("init-verify-release: "), "{text}");
+        assert!(text.contains(expected), "{text}");
+        assert!(text.contains("init --verify-ci again"), "{text}");
+        assert!(!r.0.join(".github").exists(), "{text}");
+        assert!(!r.0.join(".adlc/config.json").exists(), "{text}");
+    }
 }
 
 #[cfg(unix)]
@@ -1105,9 +1177,9 @@ fn step<'a>(workflow: &'a str, marker: &str) -> &'a str {
 
 #[test]
 fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
-    let text = adlc_core::init::current_verify_workflow();
+    let text = adlc_core::init::verify_workflow("1.2.3");
     assert!(!text.contains("@VERSION@"));
-    assert!(text.contains(&format!("ADLC_NEXT_VERSION: '{}'", adlc_core::version())));
+    assert!(text.contains("ADLC_NEXT_VERSION: '1.2.3'"));
 
     // Empty default permissions; the one job asks only for what it needs.
     assert!(text.contains("\npermissions: {}\n"), "{text}");

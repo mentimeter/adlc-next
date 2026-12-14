@@ -2001,6 +2001,11 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
         )?;
         writeln!(out, "{}", crate::learn::ci::doctor_line(&repo.top))?;
+        if let Some(line) =
+            crate::verify_release::doctor_line(&repo.top, &crate::verify_release::GitHubReleases)
+        {
+            writeln!(out, "{line}")?;
+        }
     } else {
         writeln!(out, "{OUTSIDE_REPOSITORY_LINE}")?;
     }
