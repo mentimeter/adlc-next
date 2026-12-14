@@ -2025,30 +2025,90 @@ fn doctor_reads_chat_approval_from_the_default_branch_as_the_core_does() {
 }
 
 #[cfg(unix)]
-#[test]
-fn doctor_warns_when_the_machine_lock_cannot_be_opened() {
-    let root = scratch_repo("doctor-machine-lock");
-    let temp = root.join("tmp");
-    std::fs::create_dir_all(&temp).unwrap();
-    let uid = String::from_utf8(
-        std::process::Command::new("id")
-            .arg("-u")
-            .output()
-            .unwrap()
-            .stdout,
-    )
-    .unwrap();
-    let name = format!("adlc-next-heavy-step-{}.lock", uid.trim());
-    std::os::unix::fs::symlink(root.join("elsewhere"), temp.join(&name)).unwrap();
+fn old_machine_lock_path(temp: &Path) -> std::path::PathBuf {
+    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success(), "{uid:?}");
+    let uid = String::from_utf8(uid.stdout).unwrap();
+    temp.join(format!("adlc-next-heavy-step-{}.lock", uid.trim()))
+}
+
+#[cfg(unix)]
+fn doctor_with_temp(root: &Path, temp: &Path) -> std::process::Command {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let paths = std::iter::once(Path::new(BIN).parent().unwrap().to_path_buf())
+        .chain(std::env::split_paths(&inherited));
     let mut command = support::command();
     command
         .arg("doctor")
-        .current_dir(&root)
-        .env("HOME", root.join("home"))
-        .env("TMPDIR", &temp);
-    let text = String::from_utf8_lossy(&command.output().unwrap().stdout).into_owned();
-    assert!(text.contains("machine-lock: warning"), "{text}");
-    assert!(!root.join("elsewhere").exists(), "the link was followed");
+        .current_dir(root)
+        .env("HOME", temp.join("home"))
+        .env("PATH", std::env::join_paths(paths).unwrap())
+        .env("TMPDIR", temp)
+        .env_remove("ADLC_NEXT_MACHINE_LOCK");
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_ignores_the_old_machine_lock_files() {
+    let root = scratch_repo("doctor-machine-lock");
+    let temp = adlc_conformance::fixture::Scratch::temp("doctor-machine-lock");
+    let target = temp.join("elsewhere");
+    std::os::unix::fs::symlink(&target, old_machine_lock_path(&temp)).unwrap();
+    let output = doctor_with_temp(&root, &temp).output().unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !text.lines().any(|line| line.starts_with("machine-lock:")),
+        "{text}"
+    );
+    assert!(!target.exists(), "the link was followed");
+}
+
+#[cfg(unix)]
+#[test]
+fn base_tests_run_while_the_old_lock_file_is_held() {
+    use std::time::{Duration, Instant};
+
+    let root = scratch_repo("doctor-held-lock");
+    commit_config(&root, r#"{"test":{"command":"git --version"}}"#);
+    let temp = adlc_conformance::fixture::Scratch::temp("doctor-held-lock");
+    let lock = std::fs::File::create(old_machine_lock_path(&temp)).unwrap();
+    lock.lock().unwrap();
+    let output = temp.join("doctor-output");
+    let mut child = doctor_with_temp(&root, &temp)
+        .arg("--run-base-tests")
+        .stdout(std::fs::File::create(&output).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let timely = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let status = child.wait().unwrap();
+    let text = std::fs::read_to_string(output).unwrap();
+    assert!(
+        timely,
+        "doctor did not finish while the old lock was held:\n{text}"
+    );
+    assert!(status.success(), "{status}: {text}");
+    assert!(
+        text.lines().any(|line| line.starts_with("base-tests: ok")),
+        "{text}"
+    );
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.starts_with("base-tests: waiting")),
+        "{text}"
+    );
 }
 
 #[test]
