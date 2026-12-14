@@ -950,7 +950,7 @@ fn record_broad_tests(
         .map(|name| format!("`{name}`"))
         .collect();
     notices.push(format!(
-        "Step `{step}` left the broad tests to CI. The gate requires {} to pass on the pull request head.",
+        "Step `{step}` left the broad tests to the CI checks {}.",
         checks.join(", ")
     ));
     Ok(())

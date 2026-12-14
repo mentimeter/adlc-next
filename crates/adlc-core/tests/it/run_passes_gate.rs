@@ -1702,7 +1702,7 @@ fn build_records_that_ci_runs_the_broad_tests() {
     assert_eq!(built["step"], "static-checks", "{built}");
     assert!(
         built["notice"].as_str().unwrap().contains(
-            "Step `build` left the broad tests to CI. The gate requires `tests (ubuntu-latest)` to pass on the pull request head."
+            "Step `build` left the broad tests to the CI checks `tests (ubuntu-latest)`."
         ),
         "{built}"
     );
@@ -1728,7 +1728,7 @@ fn build_records_that_ci_runs_the_broad_tests() {
             .unwrap();
             assert_eq!(
                 record,
-                json!({"schema":"adlc.broad-tests/1","verifiedBy":"ci","ciChecks":["tests (ubuntu-latest)"]})
+                json!({"schema":"adlc.broad-tests/1","broadTests":"ci","ciChecks":["tests (ubuntu-latest)"]})
             );
         }
     }

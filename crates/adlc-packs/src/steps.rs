@@ -2170,9 +2170,8 @@ pub fn statement_unproven(
 }
 
 /// With `test.broadTests` set to `ci`, `build` runs only the test targets of the changed
-/// tests and of the tests of test-first. CI runs the broad tests, and the gate requires
-/// its checks (contract §11, "Broad tests in CI"). A command that the pack cannot limit
-/// runs as configured.
+/// tests and of the tests of test-first. CI runs the broad tests (contract §11, "Broad
+/// tests in CI"). A command that the pack cannot limit runs as configured.
 fn narrow_for_ci(
     ctx: &Ctx,
     selected: config::SelectedTest,
@@ -2212,7 +2211,7 @@ pub fn statement_broad_tests(
         config::ci_checks(top, config::At::Run(run_dir))?.map(|checks| {
             serde_json::json!({
                 "schema": adlc_evidence::BROAD_TESTS_SCHEMA,
-                "verifiedBy": "ci",
+                "broadTests": "ci",
                 "ciChecks": checks,
             })
         }),
