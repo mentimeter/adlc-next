@@ -782,7 +782,7 @@ fn in_openchamber_new_work_leaves_the_worktree_to_openchamber() {
     assert!(reply.get("request").is_none(), "no start here: {reply}");
     assert_eq!(
         reply["worktree"]["move"],
-        json!({"tool":"session.moveToWorktree","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+        json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
         "{reply}"
     );
     assert_eq!(reply["worktree"]["base"], json!(latest), "the core fetches");

@@ -409,7 +409,7 @@ fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
     };
     assert_eq!(
         replies[0]["result"]["sessionTitle"],
-        "Export rows in all supported formats · plan"
+        "P1 Plan · Export rows in all supported formats"
     );
     assert_eq!(
         replies[1]["result"]["sessionTitle"],
@@ -417,7 +417,7 @@ fn opencode_sets_the_session_title_once_when_start_and_next_agree() {
     );
     assert_eq!(
         replies[2],
-        json!([{"sessionID":"title-session","title":"Export rows in all supported formats · plan"}])
+        json!([{"sessionID":"title-session","title":"P1 Plan · Export rows in all supported formats"}])
     );
     assert_eq!(replies[3], json!([]));
 }

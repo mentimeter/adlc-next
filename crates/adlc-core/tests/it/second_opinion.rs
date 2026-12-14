@@ -315,7 +315,7 @@ fn second_opinion_waits_for_a_new_verdict_each_round() {
     let packet = next(&engine);
     assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
     assert_eq!(
-        packet["dispatch"]["title"], "second-opinion · verifier",
+        packet["dispatch"]["title"], "P5 Review · Check second-opinion findings",
         "{packet}"
     );
     assert_eq!(packet["waitingFor"], "agent", "{packet}");

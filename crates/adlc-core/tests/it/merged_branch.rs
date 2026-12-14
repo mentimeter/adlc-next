@@ -372,7 +372,7 @@ fn a_merged_branch_in_openchamber_moves_from_a_linked_worktree() {
     assert_eq!(reply["worktree"]["base"], tip, "{reply}");
     assert_eq!(
         reply["worktree"]["move"],
-        json!({"tool":"session.moveToWorktree","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+        json!({"tool":"session.moveToWorktree","worktree":"add-a-payment-retry","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
         "{reply}"
     );
     assert!(reply["worktree"]["path"].is_null(), "{reply}");

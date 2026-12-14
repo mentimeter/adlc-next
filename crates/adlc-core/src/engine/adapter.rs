@@ -651,6 +651,7 @@ impl Engine {
                     "command":null,
                     "move":{
                         "tool":"session.moveToWorktree",
+                        "worktree":crate::worktree::worktree_name(args),
                         "startRef":planned.start_ref(),
                         "existingBranch":planned.existing_branch(),
                         "carry":planned.carry.clone().unwrap_or_default(),

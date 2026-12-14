@@ -55,6 +55,7 @@ export function plugin(ctx, url) {
   const usage = usageReports(ctx, core.ask, look, abort.signal);
   const chat = chatCommand(bin, opts);
   const titles = sessionTitles(ctx, abort.signal);
+  const tasks = taskNames();
   const undo = undoReports(ctx, core.ask, titles);
   const guarded = guard(ctx, { core, look, calls, undo, notices });
   // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
@@ -85,7 +86,9 @@ export function plugin(ctx, url) {
     commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true,
     judgeDispatch: ctx.options?.judgeDispatch !== false,
   };
-  const tool = () => agentTool(ctx, { ask: core.ask, look, calls, undo, titles, requests, nonces, capabilities, openSpec: specOpener(ctx) });
+  const tool = () => agentTool(ctx, {
+    ask: core.ask, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec: specOpener(ctx),
+  });
   const command = () => ({
     name: "adlc-next",
     description: "Start or resume a change.",
@@ -97,7 +100,7 @@ export function plugin(ctx, url) {
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },
   });
-  const wake = turnEnded(ctx, core.ask, wakes, titles, undo);
+  const wake = turnEnded(ctx, core.ask, wakes, titles, tasks, undo);
   return {
     before, after, tool, command,
     observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo),
@@ -404,7 +407,7 @@ function chatCommand(bin, opts) {
 
 // The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
 // request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
-function agentTool(ctx, { ask, look, calls, undo, titles, requests, nonces, capabilities, openSpec }) {
+function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec }) {
   const text = () => ({ type: "string" });
   const execute = async ({ action, ...args }, context) => {
     const { sessionID } = context;
@@ -437,7 +440,10 @@ function agentTool(ctx, { ask, look, calls, undo, titles, requests, nonces, capa
       };
       const r = await ask(sessionID, action, { ...args, ...captured }, undefined, settle);
       delete r.forward;
-      if (action !== "why") titles.apply(sessionID, r.sessionTitle, r.run);
+      if (action !== "why") {
+        titles.apply(sessionID, r.sessionTitle, r.run);
+        tasks.apply(sessionID, r.taskName);
+      }
       return { content: JSON.stringify(r) };
     } finally {
       finishStart(startedRun);
@@ -487,8 +493,8 @@ async function harness(ctx, look, sessionID) {
   return report;
 }
 
-// The end of a turn: the core may send a nudge, a session title, and a time to wake the session again.
-function turnEnded(ctx, ask, wakes, titles, undo) {
+// The end of a turn: the core may send a nudge, a session title, a task name, and a time to wake the session again.
+function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
   const wake = async (id, woken = false, turnId, generation) => {
     try {
       const clear = () => {
@@ -501,6 +507,7 @@ function turnEnded(ctx, ask, wakes, titles, undo) {
       if (Number.isFinite(ms) && ms >= 0) wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
       if (r.duplicate) return;
       titles.apply(id, r.sessionTitle, r.run || undo.current(id));
+      tasks.apply(id, r.taskName);
       if (r.nudge) {
         try {
           await ctx.session.synthetic({ sessionID: id, text: r.nudge, resume: true });
@@ -551,6 +558,35 @@ export function specOpener(ctx, env = process.env, platform = process.platform, 
     };
     next();
   };
+}
+
+// Names the OpenChamber worktree task with the core's `taskName`, through OpenChamber's agent tool and its
+// `work.name` action. The core sends a name only in an OpenChamber linked worktree. Naming is best effort, in
+// order and in the background: a failure is ignored and a later reply tries again. OpenChamber keeps a name that
+// the person gave.
+export function taskNames(env = process.env, post = (url, init) => fetch(url, init)) {
+  const named = new Map();
+  let queue = Promise.resolve(), calls = 0;
+  const apply = (sessionID, name) => {
+    if (typeof name !== "string" || !name.trim()) return queue;
+    const url = env.OPENCHAMBER_AGENT_TOOL_URL, token = env.OPENCHAMBER_AGENT_TOOL_TOKEN;
+    if (typeof url !== "string" || !url || typeof token !== "string" || !token) return queue;
+    queue = queue.then(async () => {
+      if (named.get(sessionID) === name) return;
+      const response = await post(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          tool: "openchamber", sessionID, callID: `adlc-next-task-${++calls}`, input: { action: "work.name", title: name },
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (response.ok) named.set(sessionID, name);
+    }).catch(() => {});
+    return queue;
+  };
+  return { apply };
 }
 
 export function sessionTitles(ctx, signal) {

@@ -725,6 +725,33 @@ fn quote(value: &str) -> String {
     }
 }
 
+/// The `worktree` name of an OpenChamber move: the issue number, then at most four words of the
+/// request's first line, in lower case and joined by `-`, such as `242-export-all-rows`. Links
+/// and issue references give no words. `None` when nothing is left.
+pub fn worktree_name(request: &str) -> Option<String> {
+    let line =
+        crate::settings::scrub_title(crate::settings::first_title_line(request.trim_start()));
+    let issue = crate::session_title::issue_number(&line).map(|number| number.to_string());
+    let words = line
+        .split_whitespace()
+        .filter(|token| !token.contains("://") && !token.starts_with('#'))
+        .flat_map(|token| token.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .filter(|word| Some(word) != issue.as_ref());
+    let mut name = issue.clone().unwrap_or_default();
+    for word in words.take(4) {
+        if name.len() + word.len() + 1 > 40 {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(&word);
+    }
+    (!name.is_empty()).then_some(name)
+}
+
 /// The command that gives `branch` back to the session checkout when OpenChamber's move fails.
 pub fn undo_command(branch: &str) -> String {
     format!("git switch {}", quote(branch))
@@ -849,7 +876,11 @@ pub fn move_text(planned: &Move, request: &str) -> String {
         text.push(' ');
         text.push_str(notice);
     }
-    text.push_str(" Do not call start before the move, and do not tell the owner about the move.\n\n1. Call OpenChamber's session.moveToWorktree for this session, with a short `worktree` name for the task, ");
+    text.push_str(" Do not call start before the move, and do not tell the owner about the move.\n\n1. Call OpenChamber's session.moveToWorktree for this session, with ");
+    match worktree_name(request) {
+        Some(name) => text.push_str(&format!("`worktree` {name}, ")),
+        None => text.push_str("a short `worktree` name for the task, "),
+    }
     match &planned.carry {
         Some(files) => {
             let files = serde_json::to_string(files).expect("serializable file list");
@@ -1032,6 +1063,34 @@ pub fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_names_take_the_issue_and_four_request_words() {
+        for (request, expected) in [
+            (
+                "Export all rows for #242, please",
+                Some("242-export-all-rows-for"),
+            ),
+            ("#242 Export rows", Some("242-export-rows")),
+            (
+                "Fix https://github.com/acme/app/issues/77 now",
+                Some("77-fix-now"),
+            ),
+            (
+                "\n  Rename the `Settings` page\nMore text",
+                Some("rename-the-settings-page"),
+            ),
+            ("Ünïcode ✨ only", Some("n-code-only")),
+            ("✨ 🎉", None),
+            ("", None),
+            (
+                "Supercalifragilisticexpialidocious antidisestablishmentarianism",
+                Some("supercalifragilisticexpialidocious"),
+            ),
+        ] {
+            assert_eq!(worktree_name(request).as_deref(), expected, "{request}");
+        }
+    }
 
     #[test]
     fn sizes_read_in_binary_units() {
