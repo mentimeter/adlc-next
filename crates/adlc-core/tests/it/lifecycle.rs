@@ -639,7 +639,7 @@ fn session_title_failed_close_clears_an_earlier_pass() {
     std::fs::write(dir.join("pull-request.json"), r#"{"number":470}"#).unwrap();
     assert_eq!(
         model.one(Call::send("status"))["sessionTitle"],
-        "Export rows · PR #470 · certified"
+        "✓ PR #470 · Export rows"
     );
     let path = dir.join("state.json");
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -680,7 +680,7 @@ fn session_title_failed_close_clears_an_earlier_pass() {
     let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_ne!(saved["close"]["result"], "pass", "{saved}");
     assert_eq!(
-        last["sessionTitle"], "Export rows · PR #470 · not certified",
+        last["sessionTitle"], "⚠ PR #470 not certified · Export rows",
         "{last}"
     );
     let status = model.one(Call::send("status"));
@@ -801,16 +801,16 @@ fn finished_session_title_rejects_fifo_and_symlink_records_without_blocking() {
             .unwrap()
             .success()
     );
-    assert_uncertified(&mut model, "Export rows · not certified");
+    assert_uncertified(&mut model, "⚠ Not certified · Export rows");
     std::fs::remove_file(&pr).unwrap();
     std::os::unix::fs::symlink(&original_pr, &pr).unwrap();
-    assert_uncertified(&mut model, "Export rows · not certified");
+    assert_uncertified(&mut model, "⚠ Not certified · Export rows");
     std::fs::remove_file(&pr).unwrap();
     std::fs::copy(&original_pr, pr).unwrap();
     std::os::unix::fs::symlink(original_pr, dir.join("close-result.json")).unwrap();
     let status = model.one(Call::send("status"));
     assert_eq!(status["ok"], true, "{status}");
-    assert_eq!(status["sessionTitle"], "Export rows · PR #470 · certified");
+    assert_eq!(status["sessionTitle"], "✓ PR #470 · Export rows");
 }
 
 #[test]

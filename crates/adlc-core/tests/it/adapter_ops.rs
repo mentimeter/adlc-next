@@ -1344,7 +1344,7 @@ fn a_stale_wake_after_the_owner_answer_is_silent_and_spends_no_nudge() {
     let reply = model.one(Call::send_with("turn-ended", json!({"wake":true})));
     assert_eq!(
         reply,
-        json!({"id":reply["id"],"ok":true,"nudge":null,"sessionTitle":"Export rows · questions"})
+        json!({"id":reply["id"],"ok":true,"nudge":null,"sessionTitle":"P1 Plan · Export rows"})
     );
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
@@ -2899,7 +2899,7 @@ fn turn_ended_does_not_undo_concurrent_adoption() {
     assert_eq!(saved, adopted, "the nudge overwrote saved progress");
     assert_eq!(
         reply,
-        json!({"ok":true,"nudge":null,"sessionTitle":"Synthetic change · questions"})
+        json!({"ok":true,"nudge":null,"sessionTitle":"P1 Plan · Synthetic change"})
     );
 }
 /// A turn end is silent when the state or the whole folder of a discovered run disappears.
