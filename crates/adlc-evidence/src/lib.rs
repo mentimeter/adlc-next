@@ -90,9 +90,9 @@ pub use memo::{
     reuse_commit, reuse_merge_base, reuse_object_output, reuse_object_reads,
 };
 pub use program::{
-    GitReader, gh_auth_command, gh_read_command, git_checkout_command, git_publish_command,
-    git_read_command, git_write_command, local_url, owner_only_group, publication_programs,
-    signing_programs,
+    CheckoutSettings, GitReader, gh_auth_command, gh_read_command, git_checkout_command,
+    git_publish_command, git_read_command, git_write_command, local_url, owner_only_group,
+    publication_programs, signing_programs,
 };
 pub use remote::{
     DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, countersign_ref,

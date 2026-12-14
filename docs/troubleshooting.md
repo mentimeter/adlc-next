@@ -18,8 +18,9 @@ This page covers the problems that people meet most often.
 
 ## Read doctor's output
 
-`adlc-next doctor` prints one line for each check. This table explains each line. A missing prerequisite or pack tool still exits with zero, so read
-every line.
+`adlc-next doctor` prints one line for each check. A missing prerequisite or pack tool still exits with zero, so read
+every line. In a terminal, doctor groups the lines under headings and marks each one: `✅` passes, `⚠️` needs a fix,
+`💡` is a note and `❌` means doctor stopped. This table explains each line by its name.
 
 | Line | What it means | What to do |
 |---|---|---|

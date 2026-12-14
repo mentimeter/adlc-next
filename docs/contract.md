@@ -2383,6 +2383,8 @@ with `build` run beside this list and are not part of it.
 - When a done-when check fails, the core does not start the test commands. The trace records them with exit
   `not-run`, and the refusal says that they did not run and why.
 - A missing program is a setup error, not a failed check. Then every command still runs.
+- A check that edits the code can make a test fail. So when a command fails, the core reads the tree again. If a
+  command changed the code, the refusal adds the changed paths.
 - The per-test proof, the flaky rerun and the changed-tree check read the same commands in any order.
 
 The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
@@ -5008,6 +5010,21 @@ access. It never shows a key, a token or the authentication output. Each prerequ
 - `<name>: ok`
 - `<name>: missing: <what>. Fix: <command>`
 
+**On a terminal.** When stdout is a terminal, doctor shows the same lines in a view for a person. When stdout is not a
+terminal, such as in an agent's shell, a pipe or a file, the lines stay exactly as this section gives them.
+[`doctor_view.rs`](../crates/adlc-core/src/doctor_view.rs) holds the view and its tests.
+
+- Lines group under bold section headings, in doctor's order: Integration, Tools, Repository, Models and Signing. A
+  line of an unknown name, or of a section shown before, stays in the current section.
+- Each line starts with a mark, then the bold name, then the text, wrapped to the terminal width.
+- The mark comes from the text: `✅` (`+`) for a passing check, `⚠️` (`!`) for a line with a fix or a missing,
+  warning or failed state, `💡` (`i`) for a note, `❌` (`x`) when doctor stopped, and `▫️` (`-`) for the rest.
+- A `Fix:` part starts its own line, after `→` (`->`).
+- Model lines drop the `model ` prefix under the Models heading.
+- `OK` shows as `✅ OK: doctor found nothing to fix`.
+- The symbols in brackets apply with `TERM=dumb` or a non-UTF-8 locale, as in the dashboard (§7.1, "Dashboard").
+  Colour and bold follow the same rules. The exit code does not change.
+
 **GitHub access.** The `gh-auth` line checks GitHub the way the core reads it (§7.2, Owner read: repository and
 API). In a repository, doctor uses the same origin binding, `GITHUB_API_URL`, `GITHUB_REPOSITORY` and token lookup.
 It reads the repository with one REST request.
@@ -5597,8 +5614,9 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 
 **Branches.**
 
-- Update reads the branch's commit, then asks:
-  `Install adlc-next from branch <branch> at <short commit> (<time>)? This builds code that may not be reviewed. [y/N]`
+- Update reads the branch's commit, then asks on two lines:
+  `Install adlc-next from branch <branch> at <short commit> (<time>)?` and
+  `This builds code that may not be reviewed. [y/N]`
 - `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
 - On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
   after the answer changes nothing.
@@ -5632,6 +5650,12 @@ the lock is held, and changes nothing.
 renames it into place. The new file must not exist before, so a link there refuses. The rename is atomic, and
 doctor's pin stays valid when the integration is enabled. Then update runs the new binary's `doctor`. A
 disabled integration stays disabled. When doctor fails, update exits one and says that the new binary is installed.
+
+**On a terminal.** When stdout is a terminal, update's own lines after the build stand apart: each one has a blank
+line before it, a mark (`✅` for the install, `🧹` for removed worktrees, `🩺` before doctor, `🔄` for the restart
+notice) and bold text. The restart notice shows its first sentence in bold and wraps the rest. Doctor shows its
+terminal view. Off a terminal, the lines stay plain. A branch build gives cargo the install folder's `bin` last on
+`PATH`, so cargo does not warn that the folder is missing from `PATH`.
 
 **Restart.** A successful install says that every OpenCode instance that uses this binary must restart to load the
 new core and plugin.

@@ -1501,21 +1501,8 @@ fn run_checks_with(
     ctx: &Ctx,
     step: &str,
     checks: Vec<CheckCommand>,
-    reruns: Option<&mut Reruns>,
-) -> Result<(), PackError> {
-    run_checks_before_tests(ctx, step, checks, reruns, &mut || Ok(()))
-}
-
-/// [`run_checks_with`], with `before_tests` called once, just before the first test command
-/// starts. An error from it ends the checks: the test commands do not start.
-fn run_checks_before_tests(
-    ctx: &Ctx,
-    step: &str,
-    checks: Vec<CheckCommand>,
     mut reruns: Option<&mut Reruns>,
-    before_tests: &mut dyn FnMut() -> Result<(), PackError>,
 ) -> Result<(), PackError> {
-    let mut tests_started = false;
     let mut failures = Vec::new();
     let mut setup_error: Option<PackError> = None;
     // Whether a test outside the run's change failed.
@@ -1534,13 +1521,6 @@ fn run_checks_before_tests(
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
         let appendix = matches!(check.source, CheckSource::Appendix);
-        if !tests_started && matches!(check.source, CheckSource::Test { .. }) {
-            tests_started = true;
-            // After a failure the step refuses anyway, and the tree is read after the commands.
-            if failures.is_empty() && setup_error.is_none() {
-                before_tests()?;
-            }
-        }
         if check_failed && matches!(check.source, CheckSource::Test { .. }) {
             // The trace shows the command as not run.
             if let Ok(limits) = limits(ctx, step, &check.id) {
@@ -2194,7 +2174,8 @@ fn build_checked<'a>(
     step: &str,
     full: bool,
 ) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
-    let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+    let before_base = changes::base(ctx.run_dir)?;
+    let changed = changes::ChangeSnapshot::read(ctx.top, &before_base)?;
     let frozen = Record::at_with(ctx, Some(&changed.paths))?;
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
@@ -2309,25 +2290,7 @@ fn build_checked<'a>(
     let (result, passed) = std::thread::scope(|scope| {
         let side = (!overlap.is_empty())
             .then(|| scope.spawn(move || crate::trace::recording(|| run_overlap(ctx, overlap))));
-        // A done-when check that edits the code would change what the test commands test.
-        let mut checks_left_the_code = || {
-            let now =
-                changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?.snapshot()?;
-            let moved = changes::differ(&before, &now);
-            let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, moved)?;
-            if paths.is_empty() {
-                Ok(())
-            } else {
-                Err(code_changed("A done-when check", &paths))
-            }
-        };
-        let result = run_checks_before_tests(
-            ctx,
-            "build",
-            checks,
-            Some(&mut reruns),
-            &mut checks_left_the_code,
-        );
+        let result = run_checks_with(ctx, "build", checks, Some(&mut reruns));
         // Wait for the static commands too, so none outlives this check.
         let passed = side.map_or_else(Vec::new, |side| match side.join() {
             Ok((passed, trace)) => {
@@ -2357,6 +2320,28 @@ fn build_checked<'a>(
         crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
     }
     watched.unchanged(ctx.top, "the build checks")?;
+    // The test commands run after the done-when checks, so a check that edited the code can
+    // make a test fail. A failed run reads the tree once more and says so. A passing run reads
+    // it below, as every run did before.
+    let result = result.map_err(|mut error| {
+        if error.kind != crate::ErrorKind::Setup
+            && let Ok(now) = changes::ChangeSnapshot::read(ctx.top, &before_base)
+                .and_then(|snapshot| snapshot.snapshot())
+            && let Ok(paths) = without_check_outputs(
+                ctx.top,
+                ctx.run_dir,
+                &before,
+                changes::differ(&before, &now),
+            )
+            && !paths.is_empty()
+        {
+            error.message.push('\n');
+            error
+                .message
+                .push_str(&code_changed("A build check command", &paths).message);
+        }
+        error
+    });
     if issues.is_empty() {
         let result = match result {
             Err(error) if error.kind != crate::ErrorKind::Setup => return Err(error),
