@@ -292,6 +292,57 @@ fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
 }
 
 #[test]
+fn a_recorded_answer_asks_for_no_ticket_write_at_a_reopened_approval() {
+    use adlc_ticket::plan::{Progress, Stage, TicketWrite};
+    let (_dir, original) = ticket();
+    let top = original.parent().unwrap();
+    let run = "T-00000000000000000000000000";
+    let change = top.join(format!(".adlc/changes/{run}"));
+    let state = top.join("state");
+    std::fs::create_dir_all(&change).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    let path = change.join("ticket.json");
+    let mut value: Value = serde_json::from_slice(&std::fs::read(&original).unwrap()).unwrap();
+    value["id"] = json!(run);
+    value["decisions"] = json!([{"id":"D1","question":"Keep the plan?","answer":"Yes","by":"owner","specSection":null,"noChange":true}]);
+    std::fs::write(&path, value.to_string()).unwrap();
+    std::fs::write(
+        change.join("spec.md"),
+        include_str!("../fixtures/specs/listed.md"),
+    )
+    .unwrap();
+    std::fs::write(
+        change.join("questions.json"),
+        json!([{"id":"D1","text":"Keep the plan?","options":[],"recommended":"Yes","reason":"Meets the request."}]).to_string(),
+    )
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    // A late signal reopens plan approval after the core locked the ticket.
+    let progress = adlc_ticket::plan::check_step(
+        top,
+        run,
+        &state,
+        &[("D1", "Yes")],
+        &adlc_ticket::program::Lookup::from_env(top),
+        Stage::Approval,
+        &mut |write| match write {
+            TicketWrite::Before => Err(std::io::Error::other("the ticket is locked")),
+            TicketWrite::After(_) => panic!("a recorded answer must not write the ticket"),
+        },
+    )
+    .unwrap_or_else(|e| panic!("a recorded answer must not need a ticket write: {e:?}"));
+    let Progress::Ask(questions) = progress else {
+        panic!("the reopened approval must ask the owner")
+    };
+    assert!(
+        questions[0].id.starts_with("approval-"),
+        "{}",
+        questions[0].id
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
 fn an_answer_can_link_to_a_new_changed_tests_section() {
     use adlc_ticket::plan::{CheckError, Stage, check_decisions, check_plan, check_step};
     let (_dir, original) = ticket();

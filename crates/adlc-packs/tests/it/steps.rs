@@ -55,7 +55,7 @@ fn build_records_the_test_and_each_check() {
             Some("exec sleep 30"),
             Duration::from_secs(3),
             [json!(0), json!(0), json!("timeout")],
-            &["test-failed"],
+            &[steps::TIMED_OUT_CAUSE],
         ),
         (
             "a failed check",
@@ -225,6 +225,52 @@ fn scoped_scenario() -> Scenario {
     )
     .unwrap();
     s
+}
+
+/// At `test-first`, a changed test module of a Cargo test target limits the command to
+/// that target and a filter for the module (contract §11.1, "Cargo test targets at
+/// `test-first`"). A filter that matches no failing test cannot pass the step. Each row:
+/// name, what the fake Cargo does after it saves its arguments, and whether the step passes.
+#[cfg(unix)]
+#[test]
+fn test_first_limits_cargo_to_the_changed_test_module() {
+    for (name, body, passes) in [
+        (
+            "a failing test in the module",
+            "echo 'test foo::missing ... FAILED'; exit 101",
+            true,
+        ),
+        ("a filter that matches no test", "exit 0", false),
+    ] {
+        let s = Scenario::new(
+            &format!("module-filter-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod foo;\n").unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > .git/cargo-args\n{body}\n"),
+            0o755,
+        );
+        std::fs::write(
+            s.top.join("tests/it/foo.rs"),
+            "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+        )
+        .unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        assert_eq!(args.trim_end(), "test --test it -- foo::", "{name}");
+        if passes {
+            assert_eq!(verdict, Verdict::Pass, "{name}");
+        } else {
+            let message = refusal(verdict, "./cargo test --test it -- foo::");
+            assert!(message.contains("must fail first"), "{name}: {message}");
+        }
+    }
 }
 
 #[test]
@@ -1723,6 +1769,101 @@ fn a_test_command_stopped_at_its_time_limit_gets_no_rerun() {
     assert!(!message.contains("rerun"), "{message}");
     assert!(!s.state.join("output/build/test-rerun.log").exists());
     assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+/// A test command that the core stops at its time limit goes to the owner when no test
+/// failed before the stop (contract §6, "`build`: a test command stopped at its time
+/// limit"). Each row: name, what the fake Cargo prints before it hangs, whether the change
+/// also holds a file outside every scope, and whether the stop is the change's fault.
+#[cfg(unix)]
+#[test]
+fn a_test_command_stopped_at_its_time_limit_goes_to_the_owner() {
+    let started = "printf '%s\\n' '     Running tests/it/main.rs (target/debug/deps/it-0)'";
+    for (name, before, outside, real) in [
+        ("no failed test", started.to_string(), false, false),
+        (
+            "a test failed before the stop",
+            format!("{started} 'test it::slow ... FAILED'"),
+            false,
+            true,
+        ),
+        (
+            "a file outside every scope",
+            started.to_string(),
+            true,
+            false,
+        ),
+    ] {
+        let s = Scenario::new(
+            &format!("timed-out-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{
+                "command":"./cargo test --workspace",
+                "scopes":[{"paths":["src/**","tests/**"],"command":"./cargo test -p scoped"}]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        // The fake Cargo reads its behaviour from the Git folder, so changing it changes
+        // no file of the run.
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nexec sh .git/fake-cargo.sh \"$@\"\n",
+            0o755,
+        );
+        let behave = |body: &str| {
+            std::fs::write(s.top.join(".git/fake-cargo.sh"), format!("{body}\n")).unwrap();
+        };
+        behave("exit 1");
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        s.red();
+        std::fs::write(s.top.join("src/slow.rs"), "// Synthetic change.\n").unwrap();
+        if outside {
+            let path = s.top.join("Cargo.toml");
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str("\n# Outside every test scope.\n");
+            std::fs::write(path, text).unwrap();
+        }
+        behave(&format!("{before}\nexec sleep 30"));
+        let (verdict, trace) =
+            adlc_packs::trace::recording(|| steps::build(&s.budget(Duration::from_secs(3))));
+        let Verdict::NotReady { message, next } = verdict else {
+            panic!("{name}: expected a refusal, got {verdict:?}");
+        };
+        let cause = if real {
+            "test-failed"
+        } else {
+            steps::TIMED_OUT_CAUSE
+        };
+        assert!(trace.causes.contains(&cause), "{name}: {:?}", trace.causes);
+        assert_eq!(
+            next.contains("fix every failed check"),
+            real,
+            "{name}: {next}"
+        );
+        assert_eq!(
+            message.contains("The whole test command `./cargo test --workspace` ran because no test.scopes entry covers the changed file `Cargo.toml`."),
+            outside,
+            "{name}: {message}"
+        );
+        if name == "no failed test" {
+            for fact in [
+                "Test command (scope `src/**, tests/**`) (`./cargo test -p scoped`) ran for ",
+                " s, and the core stopped it at the step time limit.",
+                "The last test target that started was `tests/it/main.rs (target/debug/deps/it-0)`. 0 of 1 started test targets finished, and no failed test was seen before the stop.",
+                "Check 1 (`test -f Cargo.toml`) passed.",
+                "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit.",
+            ] {
+                assert!(message.contains(fact), "{name}: {fact}\n{message}");
+            }
+            assert!(next.starts_with("Do not change code for this"), "{next}");
+        }
+    }
 }
 
 #[cfg(unix)]

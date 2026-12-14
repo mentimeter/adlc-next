@@ -2330,7 +2330,8 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
-  no scope applies. The time limit is the 1500 s step budget of `build`.
+  no scope applies. The time limit is the step budget of `build` (§7.3, "Time limits for `start` and `done`"), from
+  `test.budgetSeconds` in the checkout's config.
 - `adlc-next doctor --run-base-tests --scope <path>` runs the test command that `build` selects for a change to the
   given paths instead, by the same scope rules (§11, "Scoped test commands"). `--scope` can repeat. When the rules
   select several commands, they run in config order, and the first that does not pass ends the run. The record then
@@ -2416,7 +2417,7 @@ file before it starts.
 
 | Rerun | Result |
 |---|---|
-| Not allowed | The first failure refuses `not-ready` and counts as a try. |
+| Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
 
@@ -2443,6 +2444,39 @@ The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_
 `a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
 `a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### `build`: a test command stopped at its time limit
+
+The time limit of a test command is the rest of the step limit (§7, "Time limits for `start` and `done`"). A stop
+at that limit is not a fault in the change, so the builder cannot fix it. The core gives such a stop to the owner at
+once.
+
+The rule applies at `build` when both of these hold:
+
+- A selected test command ended at its time limit, and its whole output names no failed test before the stop.
+- No other command failed. A command that did not start because no time was left does not count as a failure.
+
+Then the refusal has the cause `test-command-timed-out`, not `test-failed`, and:
+
+- It adds no try. The run opens `handover-build` with `retry` and `stop` at once, and `done` refuses with
+  `waiting-for-owner` until the owner answers. So the same command cannot run again on the same tree without the owner.
+- Its next action does not tell the builder to fix a failed check.
+- Its message names, for each stopped command, the command and how long it ran. For a Cargo command it says how far
+  the command got: the last test target that started, how many started targets finished, and that no failed test was
+  seen.
+- It names the result of each done-when check: passed, failed, or not run because no time was left.
+- When the step ran `test.command` because a changed file has no covering `test.scopes` entry ("Scoped test
+  commands", rule 7), it names each such file.
+- It says that the likely cause is load on the machine or a suite that needs more time than the step limit.
+
+`static-checks` notes the same cause for the build checks that it runs on a moved tree. There, the refusal counts as a
+try as usual. A test command that fails with an exit code, or whose output names a failed test before the stop, refuses
+as "`build`: a failed test command" says.
+
+The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owner` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
+`a_build_test_command_at_its_time_limit_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the failure text
 
@@ -2559,7 +2593,7 @@ replaced lint check uses only the common rules, in process.
 
 A deadline cut returns one of two results:
 
-- **Counted refusal.** Lint began with at least half of the 1500 s step budget left, and the call recorded no clean file.
+- **Counted refusal.** Lint began with at least half of the run's step budget left, and the call recorded no clean file.
   The core returns a counted `not-ready` refusal that names the test. It asks the builder to split or simplify the test.
 - **Progress.** In every other case, the cut returns progress and asks the builder to call done again.
 
@@ -2653,7 +2687,7 @@ The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 
 #### Mutation: deadline
 
-The mutation step's intended hard deadline is the start of the check plus the 1500 s step budget. The new-test lint
+The mutation step's intended hard deadline is the start of the check plus the run's step budget. The new-test lint
 is bounded by the worker kill. The other unbounded operations above can still pass the deadline.
 
 - The baseline and every `syntaxCheck` share that deadline. This includes resumed calls.
@@ -7919,9 +7953,19 @@ the file. The warning tells the agent not to edit, restore, stash or commit the 
 
 #### Time limits for `start` and `done`
 
-The commands of each step check share a hard 1500 s step budget. The core allows 1560 s for a command-only `done`.
-This leaves 60 s for output draining, state checks and the reply. A test command may use the whole remaining
-budget. Other commands keep their own 600 s cap.
+The commands of each step check share a hard step budget. The budget is 1500 s by default.
+
+- `test.budgetSeconds` in `.adlc/config.json` sets the budget. The value is a whole number from 300 to 3600.
+- The run reads the key from the config at the run base only. A config that the run changes does not count. A base
+  config that the reader refuses gives the default.
+- The config reader refuses a value outside the bounds, or one that is not a whole number. The next action names the
+  allowed range.
+- The step deadline, the reply limit of `done`, the mutation estimate and `doctor --run-base-tests` all use this
+  budget. The gate does not read the key.
+
+The core allows the budget plus 60 s for a command-only `done`: 1560 s by default. The 60 s are for output draining,
+state checks and the reply. A test command may use the whole remaining budget. Other commands keep their own 600 s
+cap.
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in [`engine.rs`](../crates/adlc-core/src/engine.rs) pins
 this margin.
 
@@ -10225,6 +10269,9 @@ The pinning tests are `plan_refusals_with_only_new_problems_add_no_try` and
 `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/it/planning.rs),
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
+A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
+"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries.
+
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
 - A `setup` refusal leaves the step's try count unchanged.
@@ -10876,7 +10923,12 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
 - The top folder is the nearest folder, from the working folder upward, that has a `.git` entry.
 - Git comes from the trusted lookup. It runs with `GIT_WORK_TREE` set to the top folder, so a `core.worktree` in clone
   config does not move it.
-- Git then reads the shared git folder and the current branch.
+- One git process then reads the shared git folder and the git folder of the current worktree.
+- The core reads the current branch from the `HEAD` file in the worktree's git folder:
+  - `ref: refs/heads/<name>` with a valid branch name gives the branch `<name>`.
+  - A commit id gives no branch: the HEAD is detached.
+  - For anything else, git reads the branch with `symbolic-ref --short`. Examples are the reftable ref store, which
+    keeps a placeholder in the file, and a `HEAD` that is a symbolic link.
 - A working folder outside a clone, or inside the git folder, refuses `no-repo`.
 - `tool-before` is the one exception. When no folder from the working folder upward has a `.git` entry of any kind,
   and neither `GIT_DIR` nor `GIT_COMMON_DIR` is set, it allows the call. No run can exist there, and the adapters let
@@ -18242,9 +18294,25 @@ one `--test <name>` per target. It does this only when all of these hold:
 
 - The command is `cargo test`, with only package, feature, profile, job and network options. It has no target, test
   name filter or `--` argument.
-- Each covered test file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`.
+- Each covered test file is `<crate>/tests/<name>.rs`, `<crate>/tests/<name>/main.rs` or a test module of a target.
 - That crate's `Cargo.toml` names its package and has no `[[test]]` table and no `autotests` key.
 - The command selects that package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
+
+A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for which all of these hold:
+
+- `<crate>/tests/<name>/main.rs` exists and declares the module with a plain `mod <module>;` line at the start of a
+  line. An attribute on that line or on the line above, such as `#[path]` or `#[cfg]`, means no.
+- No other Rust file of the target names the module as `<module>::`, `crate::<module>` or `super::<module>`. Such a
+  module is a shared support module.
+
+A file in a deeper folder, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of a target.
+
+When every covered file is a test module of a target, the command also gets `--` and one `<module>::` filter per
+module, such as `cargo test --offline -p demo --test it -- worktree:: merged_branch::`. libtest runs a test that matches
+any filter. When one covered file is a whole target, the command gets no filter. A filter that matches no failing test
+cannot pass the step: Cargo exits with 0, and `test-first` refuses because no test failed.
+
+A changed test data file has no target, so the command runs as configured.
 
 Otherwise the command runs as configured. A missing target would make Cargo exit with an error, and that error must
 never count as the failing test. The base proof, `build` and mutation always run the selected command as configured.
@@ -19621,7 +19689,7 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command`, `scopes`, `results` and `dataFiles`. Each scope needs two keys:
+Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles` and `budgetSeconds`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -19641,6 +19709,8 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 `test.results` is the third key of `test`. See "Per-test results at `build`".
 
 `test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
+
+`test.budgetSeconds` is the fifth key of `test`. It sets the step budget. See "Time limits for `start` and `done`".
 
 Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.

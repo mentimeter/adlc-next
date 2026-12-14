@@ -14,10 +14,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Hard limit shared by every command in a step check, including mutation.
-// The core sends the adapter a reply limit of this budget plus a margin for
-// output draining, state checks and the refusal (contract §7.3).
+// Hard limit shared by every command in a step check, including mutation, when the
+// repository config sets no `test.budgetSeconds`. The core sends the adapter a reply
+// limit of the run's budget plus a margin for output draining, state checks and the
+// refusal (contract §7.3).
 pub const STEP_BUDGET: Duration = Duration::from_secs(1500);
+/// The step budget of the run in `run_dir`: `test.budgetSeconds` of the config at the run
+/// base, so a change cannot raise its own limit. Without a readable run base, or with a
+/// base config that the reader refuses, it is [`STEP_BUDGET`].
+pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
+    changes::base(run_dir)
+        .and_then(|base| config::step_budget(top, Some(&base)))
+        .unwrap_or(STEP_BUDGET)
+}
 pub struct ExistingWork {
     pub head: String,
     pub intent_source: String,
@@ -1516,6 +1525,12 @@ fn run_checks_before_tests(
     // Whether a done-when check failed. The test commands after it then do not start.
     let mut check_failed = false;
     let mut skipped = Vec::new();
+    // Test commands that the core stopped at their time limit before any test failed.
+    let mut timed_out = Vec::new();
+    // Whether a command failed in a way that the change can cause and the builder can fix.
+    let mut real_failure = false;
+    // The result of each done-when check, for a refusal at the time limit.
+    let mut check_results = Vec::new();
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
         let appendix = matches!(check.source, CheckSource::Appendix);
@@ -1547,7 +1562,11 @@ fn run_checks_before_tests(
             check_failed = true;
         }
         match result {
-            Ok(ran) if ran.passed() => {}
+            Ok(ran) if ran.passed() => {
+                if appendix {
+                    check_results.push(format!("{label} (`{command}`) passed."));
+                }
+            }
             Ok(ran) => {
                 let rerun = reruns.as_deref().map_or(Rerun::None, |reruns| {
                     reruns.attempt(ctx, step, &check, &ran)
@@ -1566,20 +1585,51 @@ fn run_checks_before_tests(
                     .as_deref_mut()
                     .map(|reruns| reruns.note_failure(ctx, step, &check, &ran))
                     .unwrap_or_default();
-                crate::trace::cause(
-                    if matches!(step, "static-checks" | "mutation-static-checks") {
-                        "static-check-failed"
-                    } else if matches!(&check.source, CheckSource::Test { .. }) {
-                        "test-failed"
-                    } else {
-                        "check-failed"
-                    },
-                );
+                // A test command stopped at its time limit is no fault of the change
+                // unless a test failed before the stop (contract §6, "`build`: a test
+                // command stopped at its time limit").
+                let stopped = (step == "build"
+                    && matches!(check.source, CheckSource::Test { .. })
+                    && ran.exit == Exit::TimedOut)
+                    .then(|| {
+                        crate::test_targets::CargoProgress::of(&full_output(
+                            ctx, step, &check, &ran,
+                        ))
+                    })
+                    .filter(|progress| !progress.failed);
+                if let Some(progress) = stopped {
+                    let cargo = command.split_whitespace().next().is_some_and(|program| {
+                        Path::new(program)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            == Some("cargo")
+                    });
+                    timed_out.push((
+                        label.clone(),
+                        command.clone(),
+                        ran.took,
+                        cargo.then_some(progress),
+                    ));
+                } else {
+                    real_failure = true;
+                    crate::trace::cause(
+                        if matches!(step, "static-checks" | "mutation-static-checks") {
+                            "static-check-failed"
+                        } else if matches!(&check.source, CheckSource::Test { .. }) {
+                            "test-failed"
+                        } else {
+                            "check-failed"
+                        },
+                    );
+                }
                 let exit = match ran.exit {
                     Exit::Code(code) => format!("exit code {code}"),
                     Exit::Signal => "a signal".into(),
                     Exit::TimedOut => "a timeout".into(),
                 };
+                if appendix {
+                    check_results.push(format!("{label} (`{command}`) failed with {exit}."));
+                }
                 if matches!(check.source, CheckSource::Test { .. })
                     && matches!(ran.exit, Exit::Code(_))
                     && let Some(rerun) =
@@ -1628,6 +1678,18 @@ fn run_checks_before_tests(
                 if let Some(cause) = e.cause {
                     crate::trace::cause(cause);
                 }
+                if e.cause == Some("budget-exhausted") {
+                    if appendix {
+                        check_results.push(format!(
+                            "{label} (`{command}`) did not run, because no time was left."
+                        ));
+                    }
+                } else {
+                    real_failure = true;
+                    if appendix {
+                        check_results.push(format!("{label} (`{command}`) could not run."));
+                    }
+                }
                 failures.push(format!("{label} (`{command}`): {e}"));
             }
         }
@@ -1638,6 +1700,35 @@ fn run_checks_before_tests(
             if skipped.len() == 1 { "command" } else { "commands" },
             skipped.join(", ")
         ));
+    }
+    if !timed_out.is_empty() && !failures.is_empty() {
+        if real_failure {
+            crate::trace::cause("test-failed");
+        } else {
+            crate::trace::cause(TIMED_OUT_CAUSE);
+            let mut facts = Vec::new();
+            for (label, command, took, progress) in timed_out {
+                facts.push(format!(
+                    "{label} (`{command}`) ran for {} s, and the core stopped it at the step time limit.",
+                    took.as_secs()
+                ));
+                if let Some(progress) = progress {
+                    facts.push(progress.text());
+                }
+            }
+            facts.extend(check_results);
+            facts.push(TIMED_OUT_CAUSE_TEXT.into());
+            failures.push(facts.join("\n"));
+            let mut message = failures.join("\n");
+            let mut next = TIMED_OUT_NEXT.to_owned();
+            if let Some(setup) = setup_error {
+                message.push('\n');
+                message.push_str(&setup.message);
+                next.push('\n');
+                next.push_str(&setup.next);
+            }
+            return Err(PackError::new(message, next).with_cause(TIMED_OUT_CAUSE));
+        }
     }
     if failures.is_empty() {
         setup_error.map_or(Ok(()), Err)
@@ -1664,6 +1755,13 @@ fn run_checks_before_tests(
         Err(PackError::new(failures.join("\n"), next))
     }
 }
+/// The trace cause of a `build` refusal whose only failure is a test command that the core
+/// stopped at its time limit (contract §6, "`build`: a test command stopped at its time
+/// limit"). The core then asks the owner at once and adds no try.
+pub const TIMED_OUT_CAUSE: &str = "test-command-timed-out";
+const TIMED_OUT_CAUSE_TEXT: &str = "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit. The change has nothing to fix for this.";
+const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
+
 /// The next action for a failure in a test that the run did not write or change
 /// (contract §6, "A test outside the change fails").
 const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--test-report <report>` on the command line) that names the test and why. The core then asks the owner.";
@@ -2239,6 +2337,21 @@ fn build_checked<'a>(
             Err(_) => Vec::new(),
         });
         (result, passed)
+    });
+    let result = result.map_err(|mut error| {
+        if error.cause == Some(TIMED_OUT_CAUSE) && !selected.uncovered.is_empty() {
+            error.message.push_str(&format!(
+                "\nThe whole test command `{}` ran because no test.scopes entry covers {} {}.",
+                selected.command,
+                if selected.uncovered.len() == 1 {
+                    "the changed file"
+                } else {
+                    "the changed files"
+                },
+                backticked(&selected.uncovered)
+            ));
+        }
+        error
     });
     if step == "build" {
         crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;

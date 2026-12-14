@@ -723,7 +723,15 @@ fn baseline(
     deadline: Instant,
     packs: &[(&Pack, Vec<String>)],
 ) -> Result<Duration, PackError> {
-    baseline_watched(top, command, deadline, packs, None).map(|baseline| baseline.took)
+    baseline_watched(
+        top,
+        command,
+        deadline,
+        crate::steps::STEP_BUDGET,
+        packs,
+        None,
+    )
+    .map(|baseline| baseline.took)
 }
 
 /// The failed-test line of the first pack that has one. A command with a `--` word passes
@@ -800,6 +808,7 @@ fn baseline_watched(
     top: &Path,
     command: &str,
     deadline: Instant,
+    budget: Duration,
     packs: &[(&Pack, Vec<String>)],
     stop: Option<&manifest::StopAt>,
 ) -> Result<Baseline, PackError> {
@@ -809,7 +818,7 @@ fn baseline_watched(
             "The mutation step budget ran out before the baseline could finish.",
             format!(
                 "The test command may hang. A fresh mutation step has a budget of {} seconds. Check the new test files for hangs; fix or remove those files. If it still hangs with no new tests, restore the implementation from build. Call done to continue once the command can finish within the budget.",
-                crate::steps::STEP_BUDGET.as_secs()
+                budget.as_secs()
             ),
         ).with_cause("budget-exhausted")
     };
@@ -843,8 +852,14 @@ fn run_classic(
     watched: &test_record::Frozen,
     before: &Value,
 ) -> Result<Baseline, PackError> {
-    let mut baseline =
-        baseline_watched(ctx.top, command, ctx.deadline, &[], stop_at(packs, command))?;
+    let mut baseline = baseline_watched(
+        ctx.top,
+        command,
+        ctx.deadline,
+        crate::steps::step_budget(ctx.top, ctx.run_dir),
+        &[],
+        stop_at(packs, command),
+    )?;
     baseline.took =
         Duration::from_millis(u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX));
     watched.unchanged(ctx.top, "the baseline test command")?;
@@ -882,7 +897,7 @@ fn switched_decides_all(build: Option<&switched::Build>, mutants: &[Mutant]) -> 
 
 /// The refusal of a call that finished no mutant because the step budget cut the classic
 /// baseline that a mutant needed. A call that finished mutants reports progress instead.
-fn lazy_cut(result: &Value, completed_before: usize) -> Result<(), PackError> {
+fn lazy_cut(result: &Value, completed_before: usize, budget: Duration) -> Result<(), PackError> {
     let mutants = result["mutants"].as_array().into_iter().flatten();
     let finished = mutants
         .clone()
@@ -896,7 +911,7 @@ fn lazy_cut(result: &Value, completed_before: usize) -> Result<(), PackError> {
     Err(PackError::new(
         format!(
             "The step budget ran out in the classic baseline, which a mutant that the switched build cannot decide needs; no mutant finished in this call.{}",
-            estimate(result, pending)
+            estimate(result, pending, budget)
         ),
         "Call done to continue. The next call runs the classic baseline before the mutants.",
     ))
@@ -1121,8 +1136,14 @@ pub fn mutate_reply(input: &Value) -> Value {
         // waits only for a switched build that no coverage measurement comes before.
         let defer = input["switched"] == true && input["coverage"] != true;
         let selected_baseline = || -> Result<Baseline, PackError> {
-            let mut baseline =
-                baseline_watched(top, command, deadline, &[], stop_at(packs, command))?;
+            let mut baseline = baseline_watched(
+                top,
+                command,
+                deadline,
+                crate::steps::STEP_BUDGET,
+                &[],
+                stop_at(packs, command),
+            )?;
             // A reused baseline gives the same limit as the run that it saved.
             baseline.took =
                 Duration::from_millis(u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX));
@@ -1827,7 +1848,7 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
 /// The time left for the pending mutants, so the agent and the owner can plan around it.
 /// Each pending mutant counts at the mean time of the mutants that this result finished.
 /// Before any finished, it counts at the selected baseline, which leaves out the rebuild.
-pub(crate) fn estimate(result: &Value, pending: usize) -> String {
+pub(crate) fn estimate(result: &Value, pending: usize, budget: Duration) -> String {
     let finished = result["mutants"]
         .as_array()
         .into_iter()
@@ -1858,7 +1879,7 @@ pub(crate) fn estimate(result: &Value, pending: usize) -> String {
     };
     let total = each.saturating_mul(u64::try_from(pending).unwrap_or(u64::MAX));
     // The work after the mutants keeps a 60 s reserve in each call.
-    let per_call = u64::try_from(crate::steps::STEP_BUDGET.as_millis())
+    let per_call = u64::try_from(budget.as_millis())
         .unwrap_or(u64::MAX)
         .saturating_sub(60_000)
         .max(1);
@@ -1912,6 +1933,7 @@ pub(crate) fn pending_result(
     result: &Value,
     reuse: bool,
     completed_before: usize,
+    budget: Duration,
 ) -> Result<(), PackError> {
     let mutants = result["mutants"]
         .as_array()
@@ -1927,7 +1949,7 @@ pub(crate) fn pending_result(
             .find(|m| m["outcome"] == "pending")
             .expect("pending mutant");
         let mut error = no_progress(mutant, Duration::from_millis(baseline_of(result).0));
-        error.message.push_str(&estimate(result, pending));
+        error.message.push_str(&estimate(result, pending, budget));
         return Err(error);
     }
     let mut error = PackError::new(
@@ -1935,7 +1957,7 @@ pub(crate) fn pending_result(
             "Ran {} of {} mutants; call done to continue.{}",
             mutants.len() - pending,
             mutants.len(),
-            estimate(result, pending)
+            estimate(result, pending, budget)
         ),
         "Call done to continue the saved mutation run.",
     );
@@ -2194,8 +2216,8 @@ fn lint_new_tests(
     if paths.is_empty() {
         return Ok(());
     }
-    let began_with_half_budget =
-        ctx.deadline.saturating_duration_since(Instant::now()) >= crate::steps::STEP_BUDGET / 2;
+    let began_with_half_budget = ctx.deadline.saturating_duration_since(Instant::now())
+        >= crate::steps::step_budget(ctx.top, ctx.run_dir) / 2;
     let deadline = ctx
         .deadline
         .checked_sub(Duration::from_secs(2))
@@ -3151,13 +3173,14 @@ fn mutation_check(
     );
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
     ran?;
+    let budget = crate::steps::step_budget(ctx.top, ctx.run_dir);
     if baseline_cut {
-        lazy_cut(&result, completed_before)?;
+        lazy_cut(&result, completed_before, budget)?;
     }
     stall_after_mutants();
     if post_mutant_reserve_spent(ctx) {
         // A pending mutant keeps its own progress or no-progress reply.
-        pending_result(&result, reuse, completed_before)?;
+        pending_result(&result, reuse, completed_before, budget)?;
         return Err(post_mutant_cut(attempted > 0));
     }
     watched.unchanged(ctx.top, "mutation")?;
@@ -3168,7 +3191,7 @@ fn mutation_check(
     }
     let totals = report(&result, attempted);
     save_totals(&state, &totals)?;
-    pending_result(&result, reuse, completed_before)?;
+    pending_result(&result, reuse, completed_before, budget)?;
     // No mutant is pending, so nothing needs the measured build again.
     let _ = fs::remove_dir_all(state.join("coverage"));
     let mutants = result["mutants"].as_array().expect("checked mutants");

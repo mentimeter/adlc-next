@@ -48,6 +48,8 @@ enum Start {
     StaticEscalation,
     /// Planned, and approved by a core before approval schema 3.
     Schema2,
+    /// Planned, with a planner question that the owner answered.
+    Answered,
 }
 
 #[test]
@@ -162,6 +164,16 @@ impl Run {
     fn build_open() -> Self {
         Self::open_with_command(false, None)
     }
+    /// A documentation run at build, whose plan holds an answered planner question.
+    fn answered_open() -> Self {
+        Self::open_with_mode(
+            false,
+            Self::test_config(false, None),
+            Self::default_static_checks(),
+            |_| {},
+            Start::Answered,
+        )
+    }
     /// A documentation run at build, approved by a core before approval schema 3.
     fn schema_2_open() -> Self {
         Self::open_with_mode(
@@ -247,7 +259,7 @@ impl Run {
         start: Start,
         clone: CloneKind,
     ) -> Self {
-        let minimal = !matches!(start, Start::Planned | Start::Schema2);
+        let minimal = !matches!(start, Start::Planned | Start::Schema2 | Start::Answered);
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if behavior_change {
@@ -408,7 +420,7 @@ impl Run {
                 Start::StaticEscalation => {
                     run.repo.commit("README.md", "# Synthetic guide\n");
                 }
-                Start::Planned | Start::Schema2 => unreachable!(),
+                Start::Planned | Start::Schema2 | Start::Answered => unreachable!(),
             }
             let mut packet = run.call(&["done"]);
             if start == Start::Deferred {
@@ -440,9 +452,25 @@ impl Run {
             support::planning::SPEC.replace("cargo test", "git version"),
         )
         .unwrap();
+        if start == Start::Answered {
+            std::fs::write(
+                folder.join("questions.json"),
+                json!([{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+            )
+            .unwrap();
+        }
         let mut packet = run.call(&["done"]);
         if !minimal {
             assert_eq!(packet["step"], "questions");
+            if start == Start::Answered {
+                assert_eq!(packet["questions"][0]["id"], "D1", "{packet}");
+                assert_eq!(run.call(&["answer", "D1", "CSV"])["ok"], true);
+                let path = folder.join("ticket.json");
+                let mut ticket: Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                ticket["decisions"][0]["noChange"] = json!(true);
+                std::fs::write(path, ticket.to_string()).unwrap();
+            }
             assert_eq!(run.call(&["done"])["step"], "plan-approval");
             if start == Start::Schema2 {
                 approve_with_schema_2(&run);
@@ -2567,144 +2595,150 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
     ) {
         return;
     }
-    let run = Run::build_open();
-    let at_build = Snapshot::take(&run);
-
-    // A late ownership change asks a person, without a second opinion.
-    std::fs::create_dir_all(run.repo.0.join(".github")).unwrap();
-    run.repo
-        .commit(".github/CODEOWNERS", "* @example/synthetic-owners\n");
-    let late = run.call(&["done"]);
-    // The earlier approval did not cover the ownership change, so a person approves again.
-    assert_eq!(late["step"], "plan-approval", "{late}");
-    let question = late["questions"][0]["text"].as_str().unwrap_or_default();
-    assert!(
-        question.contains("`ownership-change`: `.github/CODEOWNERS`"),
-        "{late}"
-    );
-    assert!(!question.contains("`trust-root-change`"), "{late}");
-    let why = question
-        .split("#### Why a person decides")
-        .nth(1)
-        .unwrap_or_else(|| panic!("no Why a person decides block: {late}"));
-    for part in [
-        "`ownership-change`",
-        "`ownershipChange` needs a person",
-        "The second opinion does not run",
-        "`humanGates.gates.ownershipChange`",
-        "`signals.trust-root-change.paths`",
-        "`.adlc/config.json`",
+    // A planner question that the owner answered needs no ticket write when approval reopens.
+    for (label, open) in [
+        ("no planner question", Run::build_open as fn() -> Run),
+        ("an answered planner question", Run::answered_open),
     ] {
-        assert!(why.contains(part), "{part}: {late}");
-    }
-    support::signing::approve_signal_plan(&run.repo.0, &run.id);
-    let approval = run
-        .chain()
-        .into_iter()
-        .rfind(|(_, st)| st.predicate.step == "plan-approval")
-        .unwrap()
-        .1;
-    assert!(
-        approval
-            .predicate
-            .signals
-            .iter()
-            .any(|id| id == "ownership-change"),
-        "{:?}",
-        approval.predicate.signals
-    );
-    // A person approved; the schedule holds no second opinion for an ownership-only run.
-    let steps = step_ids(&run);
-    assert!(
-        steps.iter().any(|step| step == "plan-approval"),
-        "{steps:?}"
-    );
-    assert!(
-        !steps.iter().any(|step| step == "second-opinion"),
-        "{steps:?}"
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert_ne!(packet["step"], "plan-approval", "{packet}");
-    assert_ne!(packet["step"], "second-opinion", "{packet}");
+        let run = open();
+        let at_build = Snapshot::take(&run);
 
-    // A late trust-root change reopens approval and adds a second opinion.
-    at_build.restore(&run);
-    std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
-    run.repo.commit(
-        ".github/workflows/README.md",
-        "# Synthetic workflow documentation\n",
-    );
-    let ticket = run
-        .repo
-        .0
-        .join(format!(".adlc/changes/{}/ticket.json", run.id));
-    let original = std::fs::read(&ticket).unwrap();
-    let late = run.call(&["done"]);
-    // The earlier approval did not cover the trust-root change, so it reopens.
-    assert_eq!(late["step"], "plan-approval", "{late}");
-    let question = late["questions"][0]["text"].as_str().unwrap_or_default();
-    assert!(
-        question.contains("Raised after the last approval")
-            && question.contains("`trust-root-change`: `.github/workflows/README.md`"),
-        "{late}"
-    );
-    assert_eq!(
-        std::fs::read(&ticket).unwrap(),
-        original,
-        "execution must not refresh the committed ticket"
-    );
-    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
-    support::signing::approve_signal_plan(&run.repo.0, &run.id);
-    let approvals: Vec<_> = run
-        .chain()
-        .into_iter()
-        .filter(|(_, st)| st.predicate.step == "plan-approval")
-        .map(|(_, st)| st.predicate.signals)
-        .collect();
-    assert_eq!(approvals.len(), 2, "{approvals:?}");
-    assert!(
-        !approvals[0].iter().any(|id| id == "trust-root-change"),
-        "{approvals:?}"
-    );
-    assert!(
-        approvals[1].iter().any(|id| id == "trust-root-change"),
-        "{approvals:?}"
-    );
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "static-checks", "{packet}");
-    assert!(packet["questions"].is_null(), "{packet}");
-    let packet = run.call(&["done"]);
-    assert_eq!(packet["step"], "second-opinion", "{packet}");
-    let packet = run.call(&["done"]);
-    let opinion = run
-        .chain()
-        .into_iter()
-        .find(|(_, st)| st.predicate.step == "second-opinion")
-        .unwrap()
-        .1;
-    assert_eq!(opinion.predicate.result, StepResult::Pass);
-    assert_eq!(opinion.predicate.reviewers.len(), 1);
-    assert_eq!(opinion.predicate.reviewers[0].id, "second-opinion");
-    assert!(
-        opinion
-            .predicate
-            .signals
-            .iter()
-            .any(|signal| signal == "trust-root-change")
-    );
-    assert_eq!(packet["ok"], true, "{packet}");
-    assert!(packet["step"].is_null(), "{packet}");
-    assert_eq!(std::fs::read(&ticket).unwrap(), original);
-    assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
-    assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
-    let output = run.verify();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+        // A late ownership change asks a person, without a second opinion.
+        std::fs::create_dir_all(run.repo.0.join(".github")).unwrap();
+        run.repo
+            .commit(".github/CODEOWNERS", "* @example/synthetic-owners\n");
+        let late = run.call(&["done"]);
+        // The earlier approval did not cover the ownership change, so a person approves again.
+        assert_eq!(late["step"], "plan-approval", "{label}: {late}");
+        let question = late["questions"][0]["text"].as_str().unwrap_or_default();
+        assert!(
+            question.contains("`ownership-change`: `.github/CODEOWNERS`"),
+            "{label}: {late}"
+        );
+        assert!(!question.contains("`trust-root-change`"), "{label}: {late}");
+        let why = question
+            .split("#### Why a person decides")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{label}: no Why a person decides block: {late}"));
+        for part in [
+            "`ownership-change`",
+            "`ownershipChange` needs a person",
+            "The second opinion does not run",
+            "`humanGates.gates.ownershipChange`",
+            "`signals.trust-root-change.paths`",
+            "`.adlc/config.json`",
+        ] {
+            assert!(why.contains(part), "{label}: {part}: {late}");
+        }
+        support::signing::approve_signal_plan(&run.repo.0, &run.id);
+        let approval = run
+            .chain()
+            .into_iter()
+            .rfind(|(_, st)| st.predicate.step == "plan-approval")
+            .unwrap()
+            .1;
+        assert!(
+            approval
+                .predicate
+                .signals
+                .iter()
+                .any(|id| id == "ownership-change"),
+            "{:?}",
+            approval.predicate.signals
+        );
+        // A person approved; the schedule holds no second opinion for an ownership-only run.
+        let steps = step_ids(&run);
+        assert!(
+            steps.iter().any(|step| step == "plan-approval"),
+            "{label}: {steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|step| step == "second-opinion"),
+            "{label}: {steps:?}"
+        );
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["ok"], true, "{label}: {packet}");
+        assert_ne!(packet["step"], "plan-approval", "{label}: {packet}");
+        assert_ne!(packet["step"], "second-opinion", "{label}: {packet}");
+
+        // A late trust-root change reopens approval and adds a second opinion.
+        at_build.restore(&run);
+        std::fs::create_dir_all(run.repo.0.join(".github/workflows")).unwrap();
+        run.repo.commit(
+            ".github/workflows/README.md",
+            "# Synthetic workflow documentation\n",
+        );
+        let ticket = run
+            .repo
+            .0
+            .join(format!(".adlc/changes/{}/ticket.json", run.id));
+        let original = std::fs::read(&ticket).unwrap();
+        let late = run.call(&["done"]);
+        // The earlier approval did not cover the trust-root change, so it reopens.
+        assert_eq!(late["step"], "plan-approval", "{label}: {late}");
+        let question = late["questions"][0]["text"].as_str().unwrap_or_default();
+        assert!(
+            question.contains("Raised after the last approval")
+                && question.contains("`trust-root-change`: `.github/workflows/README.md`"),
+            "{label}: {late}"
+        );
+        assert_eq!(
+            std::fs::read(&ticket).unwrap(),
+            original,
+            "{label}: execution must not refresh the committed ticket"
+        );
+        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+        support::signing::approve_signal_plan(&run.repo.0, &run.id);
+        let approvals: Vec<_> = run
+            .chain()
+            .into_iter()
+            .filter(|(_, st)| st.predicate.step == "plan-approval")
+            .map(|(_, st)| st.predicate.signals)
+            .collect();
+        assert_eq!(approvals.len(), 2, "{label}: {approvals:?}");
+        assert!(
+            !approvals[0].iter().any(|id| id == "trust-root-change"),
+            "{label}: {approvals:?}"
+        );
+        assert!(
+            approvals[1].iter().any(|id| id == "trust-root-change"),
+            "{label}: {approvals:?}"
+        );
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "static-checks", "{label}: {packet}");
+        assert!(packet["questions"].is_null(), "{label}: {packet}");
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], "second-opinion", "{label}: {packet}");
+        let packet = run.call(&["done"]);
+        let opinion = run
+            .chain()
+            .into_iter()
+            .find(|(_, st)| st.predicate.step == "second-opinion")
+            .unwrap()
+            .1;
+        assert_eq!(opinion.predicate.result, StepResult::Pass);
+        assert_eq!(opinion.predicate.reviewers.len(), 1);
+        assert_eq!(opinion.predicate.reviewers[0].id, "second-opinion");
+        assert!(
+            opinion
+                .predicate
+                .signals
+                .iter()
+                .any(|signal| signal == "trust-root-change")
+        );
+        assert_eq!(packet["ok"], true, "{label}: {packet}");
+        assert!(packet["step"].is_null(), "{label}: {packet}");
+        assert_eq!(std::fs::read(&ticket).unwrap(), original);
+        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
+        assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+        let output = run.verify();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 /// Checks that HEAD is the core's decision record commit, which changes only the record, and

@@ -394,8 +394,11 @@ impl Engine {
             .as_ref()
             .filter(|mode| mode.uses_owner_model())
             .map_or(Duration::ZERO, |_| crate::eval::OWNER_SETTLE_LIMIT);
+        // The run's step budget comes from the config at the run base.
+        let commands = adlc_packs::steps::step_budget(&repo.top, &dir);
         let limit = done_reply_budget(
             open.id,
+            commands,
             judge
                 .as_ref()
                 .map_or(Duration::ZERO, crate::signals::Judge::budget),
@@ -408,7 +411,7 @@ impl Engine {
             && crate::second_opinion_step::load(&dir, open.id).is_ok_and(|state| {
                 state.is_some_and(|s| s.phase == adlc_review::state::Phase::Fixing)
             }) {
-            Some(limit.unwrap_or(DONE_REPLY_MARGIN) + adlc_packs::steps::STEP_BUDGET)
+            Some(limit.unwrap_or(DONE_REPLY_MARGIN) + commands)
         } else {
             limit
         };
@@ -589,7 +592,9 @@ impl Engine {
                 Err(Self::setup_refusal(st, open.id, message, next))
             }
             Outcome::Refused(refusal) => {
-                if let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &refusal.next) {
+                if !(open.id == "build" && Self::test_command_timed_out())
+                    && let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &refusal.next)
+                {
                     return Err(Refusal::new(refusal.code, refusal.message, next));
                 }
                 Err(self.flail(

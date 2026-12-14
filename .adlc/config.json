@@ -17,9 +17,11 @@
         "paths": [
           "crates/adlc-conformance/**",
           "crates/adlc-core/**",
+          "adapters/**",
           "conformance/vectors/*.jsonl",
           "conformance/vectors/adapter/**",
-          "conformance/vectors/planning/**",
+          "conformance/vectors/feedback/**",
+          "conformance/vectors/learn/**",
           "docs/**"
         ],
         "command": "cargo test --offline -p adlc-conformance -p adlc-core"

@@ -251,8 +251,10 @@ fn announce_publication(repo: &Repo, announce: &mut dyn FnMut(ReplyBudget)) -> b
     true
 }
 
+/// `commands` is the run's step budget ([`adlc_packs::steps::step_budget`]).
 fn done_reply_budget(
     step: &str,
+    commands: Duration,
     judge: Duration,
     review_available: bool,
     owner: Duration,
@@ -264,9 +266,7 @@ fn done_reply_budget(
     let check = match step {
         "review" | "second-opinion" if review_available => adlc_models::call::review_step_budget(),
         "premortem" if review_available => crate::premortem_step::call_budget(),
-        "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => {
-            adlc_packs::steps::STEP_BUDGET
-        }
+        "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => commands,
         "advisory-check" => crate::advisory_step::BUDGET,
         _ => Duration::ZERO,
     };
@@ -951,6 +951,20 @@ impl Engine {
         } else {
             next
         };
+        if step == "build" && Self::test_command_timed_out() {
+            // A time limit is no fault of the change: the owner decides at once, and the
+            // refusal adds no try (contract §6, "`build`: a test command stopped at its
+            // time limit").
+            st.nudges.remove(step);
+            let text = handover::owner_text(
+                "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
+                &message,
+                &next,
+                "the agent calls done again, and the core runs the build checks again.",
+            );
+            let (id, text) = Self::open_handover(st, step, text);
+            return Refusal::new(code, message, handover::agent_next(&id, &text));
+        }
         let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
         let free = plan_step
             && (adlc_packs::trace::noted("plan-rules")
@@ -968,6 +982,12 @@ impl Engine {
         });
         let next = handover.map_or(next, |(id, text)| handover::agent_next(&id, &text));
         Refusal::new(code, message, next)
+    }
+
+    /// True when the current `done` refused only because a test command stopped at its
+    /// time limit before any test failed.
+    pub(crate) fn test_command_timed_out() -> bool {
+        adlc_packs::trace::noted(adlc_packs::steps::TIMED_OUT_CAUSE)
     }
 
     /// A plan-rules refusal adds no try when none of its problems was seen at
@@ -2419,28 +2439,35 @@ mod tests {
 
     #[test]
     fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
-        let commands = adlc_packs::steps::STEP_BUDGET;
         let review = adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Frontier);
         let judge = Duration::from_secs(145);
         let margin = Duration::from_secs(60);
-        assert_eq!(
-            done_reply_budget(
-                "static-checks",
-                Duration::ZERO,
-                false,
-                Duration::ZERO,
-                false
-            ),
-            Some(commands + margin)
-        );
-        assert_eq!(
-            done_reply_budget("build", judge, true, Duration::ZERO, false),
-            Some(commands + judge + margin)
-        );
-        assert_eq!(
-            done_reply_budget("review", judge, true, Duration::ZERO, true),
-            Some(review + judge + margin)
-        );
+        // The default budget, and the bounds of `test.budgetSeconds`.
+        for commands in [
+            adlc_packs::steps::STEP_BUDGET,
+            Duration::from_secs(300),
+            Duration::from_secs(3600),
+        ] {
+            assert_eq!(
+                done_reply_budget(
+                    "static-checks",
+                    commands,
+                    Duration::ZERO,
+                    false,
+                    Duration::ZERO,
+                    false
+                ),
+                Some(commands + margin)
+            );
+            assert_eq!(
+                done_reply_budget("build", commands, judge, true, Duration::ZERO, false),
+                Some(commands + judge + margin)
+            );
+            assert_eq!(
+                done_reply_budget("review", commands, judge, true, Duration::ZERO, true),
+                Some(review + judge + margin)
+            );
+        }
     }
 
     fn engine(repo: &Path) -> Engine {
@@ -2537,10 +2564,13 @@ mod tests {
         Outcome::Pass
     }
     fn custom(repo: &Path, check: fn(&CheckCtx) -> Outcome) -> Engine {
+        custom_step(repo, "custom", check)
+    }
+    fn custom_step(repo: &Path, id: &'static str, check: fn(&CheckCtx) -> Outcome) -> Engine {
         Engine::new(
             repo.to_path_buf(),
             StepTable::new(vec![Step {
-                id: "custom",
+                id,
                 instruction: "Answer, then call done.",
                 may_write: &[],
                 why: "Test hooks",
@@ -2581,6 +2611,40 @@ mod tests {
             "{:?}",
             st.questions
         );
+    }
+
+    fn build_times_out(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause(adlc_packs::steps::TIMED_OUT_CAUSE);
+        Outcome::Refused(Refusal::new(
+            "not-ready",
+            "Test command (`./cargo test`) failed with a timeout.\nNo test failed.",
+            "Do not change code for this: no test failed.",
+        ))
+    }
+
+    #[test]
+    fn a_build_test_command_at_its_time_limit_asks_the_owner_without_a_try() {
+        let top = temp_repo("build-test-timeout");
+        let engine = custom_step(&top, "build", build_times_out);
+        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+        let run = started["run"].as_str().unwrap().to_string();
+        let repo = git::discover(&top).unwrap();
+        let reply = ask(&engine, "done", json!({}));
+        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+        let next = reply["refusal"]["next"].as_str().unwrap();
+        assert!(next.contains("answer handover-build"), "{next}");
+        assert!(!next.contains("fix every failed check"), "{next}");
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(st.flail.get("build").copied().unwrap_or(0), 0);
+        assert_eq!(st.waiting_for, WaitingFor::Owner);
+        let question = st
+            .questions
+            .iter()
+            .find(|q| q.id == format!("{HANDOVER_PREFIX}build"))
+            .expect("the build handover is open");
+        assert_eq!(question.options, ["retry", "stop"]);
+        let again = ask(&engine, "done", json!({}));
+        assert_eq!(again["refusal"]["code"], "waiting-for-owner", "{again}");
     }
 
     #[test]

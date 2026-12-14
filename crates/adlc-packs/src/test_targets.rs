@@ -40,6 +40,7 @@ pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> 
                 paths: scope.paths.clone(),
             })
             .collect(),
+        uncovered: selected.uncovered.clone(),
     }
 }
 
@@ -48,9 +49,14 @@ pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> 
 /// Every condition must hold:
 /// - the command is `cargo test` with only package, feature, profile and network
 ///   options, and no target, filter or `--` arguments;
-/// - each file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`;
+/// - each file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, or a test
+///   module `<crate>/tests/<name>/<module>.rs` (see [`module_of`]);
 /// - that crate's `Cargo.toml` is a plain package without `[[test]]` or `autotests`;
 /// - the command selects that package.
+///
+/// When every file is a test module, the command ends with `--` and one `<module>::`
+/// filter per module. libtest runs a test that matches any filter. When one file is a
+/// whole target, the command has no filter, so that target runs all its tests.
 pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
     if files.is_empty() {
         return None;
@@ -69,8 +75,23 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
     };
     let selection = packages(args)?;
     let mut targets: Vec<String> = Vec::new();
+    let mut filters: Vec<String> = Vec::new();
+    let mut whole = false;
     for file in files {
-        let (dir, target) = target_of(file)?;
+        let (dir, target) = match target_of(file) {
+            Some(found) => {
+                whole = true;
+                found
+            }
+            None => {
+                let (dir, target, module) = module_of(top, file)?;
+                let filter = format!("{module}::");
+                if !filters.contains(&filter) {
+                    filters.push(filter);
+                }
+                (dir, target)
+            }
+        };
         let package = package_name(&top.join(dir).join("Cargo.toml"))?;
         let selected = match &selection {
             Selection::Packages(names) => names.contains(&package.as_str()),
@@ -89,7 +110,104 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
         narrowed.push_str(" --test ");
         narrowed.push_str(&target);
     }
+    if !whole {
+        narrowed.push_str(" --");
+        for filter in filters {
+            narrowed.push(' ');
+            narrowed.push_str(&filter);
+        }
+    }
     Some(narrowed)
+}
+
+/// The crate folder, the test target and the module name of a test module file
+/// `<crate>/tests/<name>/<module>.rs`, or `None`.
+///
+/// Every condition must hold, so that the filter `<module>::` selects the tests of that
+/// file and nothing that other tests share:
+/// - `<crate>/tests/<name>/main.rs` exists and declares the module with a plain
+///   `mod <module>;` line at its start, with no attribute such as `#[path]` or `#[cfg]`
+///   on it or on the line above;
+/// - no other file of the target names the module as `<module>::`, `crate::<module>` or
+///   `super::<module>`. Such a module is a shared support module.
+pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, String, String)> {
+    let (dir, rest) = match file.split_once("/tests/") {
+        Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
+        _ => ("", file.strip_prefix("tests/")?),
+    };
+    let (target, module_file) = rest.split_once('/')?;
+    let module = module_file.strip_suffix(".rs")?;
+    let identifier = |name: &str, extra: u8| {
+        name.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == extra)
+    };
+    if !identifier(target, b'-') || !identifier(module, b'_') || matches!(module, "main" | "mod") {
+        return None;
+    }
+    let folder = top.join(dir).join("tests").join(target);
+    let main = std::fs::read_to_string(folder.join("main.rs")).ok()?;
+    let declaration = format!("mod {module};");
+    let mut declared = false;
+    let mut above = "";
+    for line in main.lines() {
+        if line.trim_end() == declaration && !above.trim_start().starts_with("#[") {
+            declared = true;
+        } else if names_module(line, module) {
+            return None;
+        }
+        if !line.trim().is_empty() {
+            above = line;
+        }
+    }
+    if !declared {
+        return None;
+    }
+    // Read every other Rust file of the target, at most `FILES` of them.
+    const FILES: usize = 512;
+    let (own, main_file) = (folder.join(module_file), folder.join("main.rs"));
+    let mut folders = vec![folder];
+    let mut read = 0;
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(&next).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let kind = entry.file_type().ok()?;
+            if kind.is_dir() {
+                folders.push(path);
+            } else if path != own
+                && path != main_file
+                && path.extension().is_some_and(|ext| ext == "rs")
+            {
+                read += 1;
+                let text = std::fs::read_to_string(&path).ok()?;
+                if read > FILES || text.lines().any(|line| names_module(line, module)) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some((dir, target.to_string(), module.to_string()))
+}
+
+/// Whether `line` names `module` as a path: `<module>::`, `crate::<module>` or
+/// `super::<module>`, at a word start.
+fn names_module(line: &str, module: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = line.as_bytes();
+    line.match_indices(module).any(|(at, _)| {
+        let end = at + module.len();
+        if bytes.get(end).copied().is_some_and(word) {
+            return false;
+        }
+        let before = &line[..at];
+        let starts = at == 0 || !word(bytes[at - 1]);
+        let qualified = before.ends_with("crate::") || before.ends_with("super::");
+        (starts && line[end..].starts_with("::")) || qualified
+    })
 }
 
 /// The failed integration test targets of a `cargo test --no-fail-fast` run, or
@@ -752,6 +870,26 @@ mod tests {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
         }
+        // A test target whose test files are modules of `tests/it/main.rs`.
+        for (file, text) in [
+            (
+                "crates/core/tests/it/main.rs",
+                "//! Tests.\nmod foo;\nmod bar;\nmod support;\n#[path = \"other.rs\"]\nmod pathed;\n#[cfg(unix)]\nmod gated;\nmod deep;\nmod inline {\n    mod inner;\n}\n",
+            ),
+            (
+                "crates/core/tests/it/foo.rs",
+                "use crate::support::helper;\n#[test]\nfn one() {}\n",
+            ),
+            ("crates/core/tests/it/bar.rs", "#[test]\nfn two() {}\n"),
+            ("crates/core/tests/it/support.rs", "pub fn helper() {}\n"),
+            ("crates/core/tests/it/deep/mod.rs", "mod x;\n"),
+            ("crates/core/tests/it/deep/x.rs", "#[test]\nfn three() {}\n"),
+            ("crates/custom/tests/it/main.rs", "mod foo;\n"),
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
         root
     }
 
@@ -789,6 +927,27 @@ mod tests {
             .as_deref(),
             Some("cargo +stable test --package=demo-core --test a_b-c")
         );
+        // A test module gets its target and a filter for its tests.
+        for (files, narrowed) in [
+            (
+                &["crates/core/tests/it/foo.rs"][..],
+                "cargo test --offline -p demo-core --test it -- foo::",
+            ),
+            (
+                &["crates/core/tests/it/foo.rs", "crates/core/tests/it/bar.rs"],
+                "cargo test --offline -p demo-core --test it -- foo:: bar::",
+            ),
+            (
+                &["crates/core/tests/plan.rs", "crates/core/tests/it/foo.rs"],
+                "cargo test --offline -p demo-core --test plan --test it",
+            ),
+        ] {
+            assert_eq!(
+                cargo_test_targets(&top, "cargo test --offline -p demo-core", files).as_deref(),
+                Some(narrowed),
+                "{files:?}"
+            );
+        }
     }
 
     #[test]
@@ -823,6 +982,20 @@ mod tests {
             ],
             &["crates/core/tests/bad name.rs"],
             &[],
+            // A shared support module, attributes on the declaration, a module in a deeper
+            // folder, an undeclared file and a crate with a `[[test]]` table.
+            &["crates/core/tests/it/support.rs"],
+            &["crates/core/tests/it/pathed.rs"],
+            &["crates/core/tests/it/gated.rs"],
+            &["crates/core/tests/it/deep/x.rs"],
+            &["crates/core/tests/it/inner.rs"],
+            &["crates/core/tests/it/undeclared.rs"],
+            &["crates/core/tests/it/main.rs.orig"],
+            &["crates/custom/tests/it/foo.rs"],
+            &[
+                "crates/core/tests/it/foo.rs",
+                "crates/core/tests/it/support.rs",
+            ],
         ] {
             assert_eq!(
                 cargo_test_targets(&top, "cargo test --offline -p demo-core", files),
@@ -860,6 +1033,7 @@ mod tests {
                 command: "cargo test --offline -p demo-gate".into(),
                 paths: vec!["crates/gate/**".into()],
             }],
+            uncovered: vec![],
         };
         let narrowed = for_test_first(
             &top,
@@ -882,6 +1056,7 @@ mod tests {
             command: "cargo test --workspace --offline".into(),
             paths: None,
             more: vec![],
+            uncovered: vec![],
         };
         let kept = for_test_first(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
         assert_eq!(kept.command, full.command);
@@ -1323,6 +1498,22 @@ impl CargoProgress {
             progress.line(line);
         }
         progress
+    }
+
+    /// How far a stopped command got, as sentences for the owner.
+    pub fn text(&self) -> String {
+        let Some(last) = &self.last_started else {
+            return "The output named no Cargo test target that started, so the core cannot say how far the tests got.".into();
+        };
+        let failed = if self.failed {
+            "a test failed before the stop"
+        } else {
+            "no failed test was seen before the stop"
+        };
+        format!(
+            "The last test target that started was `{last}`. {} of {} started test targets finished, and {failed}.",
+            self.finished, self.started
+        )
     }
 }
 

@@ -1263,7 +1263,11 @@ fn same_key_check_that_finishes_the_next_mutant_reports_progress() {
             message: format!(
                 "Ran 2 of {} mutants; call done to continue.{}",
                 result["mutants"].as_array().unwrap().len(),
-                crate::mutation::estimate(&result, result["mutants"].as_array().unwrap().len() - 2)
+                crate::mutation::estimate(
+                    &result,
+                    result["mutants"].as_array().unwrap().len() - 2,
+                    crate::steps::STEP_BUDGET
+                )
             ),
             next: "Call done to continue the saved mutation run.".into(),
         }
@@ -1279,7 +1283,11 @@ fn different_key_check_that_finishes_a_mutant_counts() {
             message: format!(
                 "Ran 1 of {} mutants; call done to continue.{}",
                 result["mutants"].as_array().unwrap().len(),
-                crate::mutation::estimate(&result, result["mutants"].as_array().unwrap().len() - 1)
+                crate::mutation::estimate(
+                    &result,
+                    result["mutants"].as_array().unwrap().len() - 1,
+                    crate::steps::STEP_BUDGET
+                )
             ),
             next: "Call done to continue the saved mutation run.".into(),
         }
@@ -1309,7 +1317,10 @@ fn resumed_call_that_finishes_a_mutant_reports_progress() {
     result["mutants"][1]["outcome"] = json!("killed");
     let mutants = result["mutants"].as_array().unwrap();
     assert_eq!(
-        Verdict::from(crate::mutation::pending_result(&result, reuse, 1).unwrap_err()),
+        Verdict::from(
+            crate::mutation::pending_result(&result, reuse, 1, crate::steps::STEP_BUDGET)
+                .unwrap_err()
+        ),
         Verdict::Progressed {
             message: format!(
                 "Ran 2 of {} mutants; call done to continue. Estimated time left: about 1 min for 1 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
@@ -1330,7 +1341,8 @@ fn progress_estimates_the_time_left_from_the_mutants_that_finished() {
     ];
     mutants.extend((0..40).map(|i| json!({"id":format!("p{i}"),"outcome":"pending"})));
     let result = json!({"key":"k","binaryVersion":crate::binary_version(),"baselineMs":5000,"mutants":mutants});
-    let error = crate::mutation::pending_result(&result, false, 0).unwrap_err();
+    let error =
+        crate::mutation::pending_result(&result, false, 0, crate::steps::STEP_BUDGET).unwrap_err();
     assert_eq!(
         error.message,
         "Ran 3 of 43 mutants; call done to continue. Estimated time left: about 60 min for 40 pending mutants at about 90 s each (the mean of 2 finished mutants), over about 3 more done calls."
@@ -1341,7 +1353,8 @@ fn progress_estimates_the_time_left_from_the_mutants_that_finished() {
         mutant["outcome"] = json!("pending");
         mutant["timeoutMs"] = json!(0);
     }
-    let error = crate::mutation::pending_result(&first, false, 0).unwrap_err();
+    let error =
+        crate::mutation::pending_result(&first, false, 0, crate::steps::STEP_BUDGET).unwrap_err();
     assert!(
         error.message.ends_with(
             " Estimated time left: about 4 min for 43 pending mutants at about 5 s each (the baseline test run, without rebuilds), over about 1 more done calls."
@@ -1364,7 +1377,10 @@ fn fresh_call_that_leaves_mutants_pending_counts() {
         let result = progress_result();
         let mutants = result["mutants"].as_array().unwrap();
         assert_eq!(
-            Verdict::from(crate::mutation::pending_result(&result, reuse, 0).unwrap_err()),
+            Verdict::from(
+                crate::mutation::pending_result(&result, reuse, 0, crate::steps::STEP_BUDGET)
+                    .unwrap_err()
+            ),
             Verdict::NotReady {
                 message: format!(
                     "Ran 1 of {} mutants; call done to continue. Estimated time left: about 1 min for 2 pending mutants at about 1 s each (the baseline test run, without rebuilds), over about 1 more done calls.",
