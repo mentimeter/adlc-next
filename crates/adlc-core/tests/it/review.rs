@@ -388,7 +388,11 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let mut reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
-    for id in ["correctness", "security", "tests"] {
+    for (id, words) in [
+        ("correctness", "Correctness"),
+        ("security", "Security"),
+        ("tests", "Tests"),
+    ] {
         assert_eq!(
             reply["dispatch"]["role"],
             format!("reviewer.{id}"),
@@ -396,7 +400,7 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
         );
         assert_eq!(
             reply["dispatch"]["title"],
-            format!("review · {id}"),
+            format!("P5 Review · {words}"),
             "{reply}"
         );
         assert_eq!(

@@ -259,9 +259,22 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     fs::write(path, config.to_string()).unwrap();
     run.guarded_commit(CONFIG);
     let configured = run.ask("next", json!({}));
-    for field in ["instruction", "dispatch", "mayWrite"] {
+    for field in ["instruction", "mayWrite"] {
         assert_eq!(missing[field], configured[field], "{field}");
     }
+    // The refused done in between counts a try, so only the title's try number moves.
+    let (mut before, mut after) = (missing["dispatch"].clone(), configured["dispatch"].clone());
+    assert_eq!(
+        before["title"], "P3 Test · Write failing tests (try 2)",
+        "{missing}"
+    );
+    assert_eq!(
+        after["title"], "P3 Test · Write failing tests (try 3)",
+        "{configured}"
+    );
+    before["title"] = Value::Null;
+    after["title"] = Value::Null;
+    assert_eq!(before, after);
     assert_eq!(run.done()["step"], "build");
     fs::write(run.top.join("result.txt"), "Synthetic result\n").unwrap();
     let spec = run.top.join(format!(".adlc/changes/{}/spec.md", run.id));
