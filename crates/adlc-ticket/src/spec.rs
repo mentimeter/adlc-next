@@ -686,7 +686,7 @@ impl Spec {
             .filter(|(_, path)| !is_test(path))
             .map(|(line, path)| problem(
                 Some(line),
-                format!("### Test plan puts a new test in `{path}`. That path does not match any pack's testFiles globs, so test-first may not write it."),
+                format!("### Test plan puts a new test in `{path}`. That path matches no pack's testFiles glob and no test.dataFiles glob, so test-first may not write it."),
                 format!("Put each new test in a file that matches one of these globs: {globs}. Name it as Test: `<path>` under ### Test plan. If `{path}` is an existing file that holds unit tests, such as a `#[cfg(test)]` module, do not name it on a Test: line: list it under ## Changed tests with a reason. Then call done."),
             ))
             .collect()

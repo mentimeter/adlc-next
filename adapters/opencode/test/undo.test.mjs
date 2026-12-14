@@ -287,6 +287,20 @@ test("a failed manual-stop notice can be retried", async () => {
   assert.equal(f.notes.length, 1);
 });
 
+test("plugin copies that share storage send one manual-stop notice per session", async () => {
+  // Each row: how the two copies handle the same undo event.
+  for (const row of ["at the same time", "one after the other"]) {
+    const f = fixture(), other = undoReports(f.ctx, f.ask, f.titles);
+    f.answer({ manualStop: "Confirm a stop." });
+    const event = { type: "session.revert.staged", created: 10, data: { sessionID: "session", revert: { messageID: "start" } } };
+    if (row === "at the same time") await Promise.all([f.undo.event(event), other.event(event)]);
+    else { await f.undo.event(event); await new Promise(setImmediate); await other.event(event); }
+    await new Promise(setImmediate);
+    assert.equal(f.requests.length, 2, row);
+    assert.equal(f.notes.length, 1, row);
+  }
+});
+
 test("warns once when the core cannot prove the revert", async () => {
   const f = fixture();
   f.answer({ manualStop: "The undo could not be checked. Confirm a stop to release this run." });

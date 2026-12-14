@@ -706,8 +706,9 @@ the packs in use and says that new tests go only there.
 
 - Under `### Test plan`, the planner names each new test file as ``Test: `<path>` ``.
 - At `plan`, `questions` and `plan-approval`, the core refuses each such path that matches no pack's `testFiles`
-  globs. The refusal's next action names the allowed globs. It also says that an existing file with unit tests, such
-  as a `#[cfg(test)]` module, goes under `## Changed tests` with a reason instead.
+  globs and is not test data by the config at the run base ("Test data files"). The refusal's next action names the
+  allowed globs, the `test.dataFiles` globs too. It also says that an existing file with unit tests, such as a
+  `#[cfg(test)]` module, goes under `## Changed tests` with a reason instead.
 - The core does not add a refused path to the run's scope. The planner moves the test to an allowed file.
 
 For example, a Rust crate with inline tests in `src/lib.rs` puts new tests in a `src/tests.rs` child module.
@@ -8287,8 +8288,10 @@ call. Pass the same `kind` and the owner's words verbatim in a nonblank `reply`.
 a run when more than one pending confirmation might match.
 
 The core acts only when there is one unambiguous, eligible pending confirmation of that kind and, when supplied, run.
-A missing, wrong or ambiguous match refuses. The agent must relay a go-ahead for the current pending action, not an
-answer to an earlier request or a different action. A question form selection is not a chat go-ahead.
+A missing, wrong or ambiguous match refuses. When the session has no pending confirmation of that kind at all, the
+refusal is `confirmation-not-open`, and its next action says to call `confirm` with the kind and a short reason first.
+The agent must relay a go-ahead for the current pending action, not an answer to an earlier request or a different
+action. A question form selection is not a chat go-ahead.
 
 The relay uses no judge or nonce. The core trusts the agent to relay an actual go-ahead; it does not independently judge
 the words. It scrubs the words and caps them at 300 Unicode characters, including an ellipsis when shortened. The run
@@ -11882,7 +11885,8 @@ Current context can omit messages without a completed compaction. So a missing s
 the compaction id is unchanged. A snapshot never stops a run. A staged undo without proof returns `manualStop` with
 the existing owner-confirmed stop action, except when the reported ordered context shows that the boundary is later
 than every matching start message. An event strictly older than every matching start, an unrelated session and a
-snapshot receive no such notice.
+snapshot receive no such notice. The adapter shows the notice once per session, also when several copies of the
+adapter handle the session's events.
 
 Before stopping, the core locks and reloads the run and checks the proof again. It clears open questions and keeps
 progress, answers and `waitingFor`, as for a confirmed stop. It records `stopped.policy: undo` and appends the

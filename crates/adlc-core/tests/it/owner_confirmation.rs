@@ -350,6 +350,23 @@ fn relay_requires_a_current_matching_request_and_eligible_session() {
         conflicting["refusal"]["code"], "bad-request",
         "{conflicting}"
     );
+    // The owner's words before the session opened any confirmation.
+    let unopened = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","reply":"stop for now"}),
+    ));
+    assert_eq!(
+        unopened["refusal"]["code"], "confirmation-not-open",
+        "{unopened}"
+    );
+    assert!(
+        unopened["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("kind stop and a short reason"),
+        "{unopened}"
+    );
+    assert_eq!(current(&model, &run)["status"], "open");
     let prompt = model.one(Call::send_with(
         "confirm",
         json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
@@ -376,7 +393,7 @@ fn relay_requires_a_current_matching_request_and_eligible_session() {
         "confirm",
         json!({"kind":"stop","reply":"stop it"}),
     ));
-    assert_eq!(replay["ok"], false, "{replay}");
+    assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
 }
 
 #[test]

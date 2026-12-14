@@ -1419,6 +1419,8 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     let mut found = None;
     let mut candidate_error = None;
     let mut expired_match = false;
+    // Whether any current confirmation has the kind of a relayed answer.
+    let mut any_match = false;
     let mut count = 0;
     let now = crate::engine::now_millis();
     let paths = confirmation_paths(&dir)?;
@@ -1442,6 +1444,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         if count > 1024 {
             return Err(io_error("too many pending confirmations"));
         }
+        any_match |= same;
         if same {
             if matches!(&answer, Answer::Relay { .. }) {
                 let (session, generation, _) =
@@ -1477,6 +1480,19 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     let Some((path, pending, identity)) = found else {
         if let Some(error) = candidate_error {
             return Err(error);
+        }
+        // Words for a confirmation that this session never opened: the open call is missing.
+        if let Answer::Relay { kind, .. } = &answer
+            && !any_match
+            && read_generation(&dir, answerer)?.is_none()
+        {
+            return Err(refused(
+                "confirmation-not-open",
+                format!("No `{kind}` confirmation is open, so the owner's words answer nothing."),
+                format!(
+                    "First call confirm with kind {kind} and a short reason, and without reply. Then show the owner the confirmation and pass their words in reply."
+                ),
+            ));
         }
         return Err(refused(
             "confirmation-stale",
