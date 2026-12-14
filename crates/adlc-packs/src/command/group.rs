@@ -37,15 +37,26 @@ thread_local! {
 
 /// Runs `f` with `dir` as the run folder that records the groups of the
 /// commands that `f` starts on this thread.
+/// It also records the running command for `status` ([`super::running`]).
 pub fn recording_in<T>(dir: &Path, f: impl FnOnce() -> T) -> T {
-    struct Restore(Option<PathBuf>);
+    struct Restore(Option<PathBuf>, PathBuf);
     impl Drop for Restore {
         fn drop(&mut self) {
+            super::running::clear(&self.1);
             RUN_DIR.with(|run_dir| *run_dir.borrow_mut() = self.0.take());
         }
     }
-    let _restore = Restore(RUN_DIR.with(|run_dir| run_dir.replace(Some(dir.to_path_buf()))));
+    super::running::reset();
+    let _restore = Restore(
+        RUN_DIR.with(|run_dir| run_dir.replace(Some(dir.to_path_buf()))),
+        dir.to_path_buf(),
+    );
     f()
+}
+
+/// The run folder set for this thread, if any.
+pub(super) fn run_dir() -> Option<PathBuf> {
+    RUN_DIR.with(|run_dir| run_dir.borrow().clone())
 }
 
 /// The record of one started group. Dropping it stops the group's watchdog
@@ -185,7 +196,7 @@ fn new_token() -> String {
     )
 }
 
-fn now_millis() -> u64 {
+pub(super) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis().min(u64::MAX as u128) as u64)

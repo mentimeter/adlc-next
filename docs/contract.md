@@ -7196,6 +7196,8 @@ A row has two more fields that appear only when they apply:
     the row ignores it.
 - `mutantLeftover` is the same field that `status` gives (§7.2). It shows a mutant that a stopped or crashed
   mutation step left in a source file.
+- `runningCheck` is the same field that `status` gives (§7.2, "`status`: a running check"). It shows what a running
+  `done` call checks now.
 
 | Threshold | Value |
 |---|---|
@@ -7896,6 +7898,39 @@ the file. The warning tells the agent not to edit, restore, stash or commit the 
 
 - For `mutant`, it tells the agent to call `done` first, because `done` restores the file.
 - For the other states, it tells the agent to relay `message` and `next` to the owner.
+
+#### `status`: a running check
+
+A `done` call holds the run lock for its whole check, which can take many minutes. While the lock is busy and the
+`done` marker exists (§8, "The Claude Code adapter"), `status` does not wait for the lock. It reads the run without
+the lock, writes nothing and adds `runningCheck`. See [done_running.rs](../crates/adlc-core/src/done_running.rs).
+
+| Field | Value |
+|---|---|
+| `step` | The step that the running `done` checks, from its marker. |
+| `since` | When the `done` call took the lock. |
+| `command` | The command that the check runs now, or null between commands. |
+| `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
+
+`command` holds these fields:
+
+- `id` and `kind` are those of the log's `commands` (§13, "Timing in the log").
+- `text` is the command text after the secret scrub.
+- `startedAt`, `elapsedMs`, `deadlineAt` and `leftMs` give the start, the elapsed time, the command's time limit as a
+  time, and the time left until that limit.
+- `earlier` is `{ms, exit}` of the last run of the same command text in this run, or null.
+- `progress` appears for a Cargo command. It holds `lastStarted`, the last test target that the command's log named
+  as started, and the counts `started` and `finished`, and `failed`.
+
+How the core keeps the record:
+
+- Each command that a check starts writes `check-command.json` in the run folder, and clears its entry when it ends.
+  The file goes when the check ends. See [running.rs](../crates/adlc-packs/src/command/running.rs).
+- `check-command-times.json` keeps the time of the last run of each command text, at most 100 texts.
+- A marker beside a free lock is stale. `status` then takes the lock as before and has no `runningCheck`.
+- The Dashboard row has the same `runningCheck` field while the run is open and its lock is busy.
+
+The packet of a heavy step (§13) says that `status` answers what runs and how long it takes.
 
 #### Time limits for `start` and `done`
 

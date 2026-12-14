@@ -16,6 +16,7 @@ use std::{
 mod group;
 #[cfg(windows)]
 mod job;
+pub mod running;
 pub use group::{
     GROUPS_DIR, TOKEN_ENV as GROUP_TOKEN_ENV, end_recorded as end_recorded_groups, process_lives,
     process_start, recording_in as recording_groups_in, stale_recorded as stale_recorded_groups,
@@ -756,9 +757,13 @@ fn execute(
         started: Instant,
         exit: Exit,
         took: Option<Duration>,
+        running: Option<running::Entry>,
     }
     impl Drop for Record<'_> {
         fn drop(&mut self) {
+            if let Some(running) = self.running.take() {
+                running.end(self.exit, self.took);
+            }
             crate::trace::command(
                 self.limits,
                 self.took.unwrap_or_else(|| self.started.elapsed()),
@@ -771,6 +776,7 @@ fn execute(
         started,
         exit: Exit::Signal,
         took: None,
+        running: Some(running::begin(command, limits)),
     };
     let stdout = reader(
         child.stdout.take().expect("piped stdout"),

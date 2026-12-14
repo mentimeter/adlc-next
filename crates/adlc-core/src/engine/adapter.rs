@@ -2020,6 +2020,121 @@ mod done_running_tests {
         );
     }
 
+    /// A slow Cargo test command runs in a `build` check while the check holds the run lock.
+    /// `status` answers without the lock: it names the command, its times, the last test target
+    /// that started, the finished commands and the earlier time of the same command. The
+    /// dashboard row has the same field. After the command ends, its entry is gone, and a
+    /// marker beside a free lock is ignored.
+    #[cfg(unix)]
+    #[test]
+    fn status_names_the_command_that_a_running_check_runs() {
+        use adlc_packs::command::{self, Kind, Limits};
+        use std::os::unix::fs::PermissionsExt;
+        let (top, engine, dir, _run) = started("done-running-status");
+        let target = "tests/report.rs (target/debug/deps/report-0a1b)";
+        // The first run ends at once. The second one waits until the test releases it.
+        let script = top.join("cargo");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho '     Running {target}'\nif [ -e once ]; then while [ ! -e release ]; do sleep 0.05; done; fi\ntouch once\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let limits = Limits {
+            kind: Kind::Test,
+            id: "test".into(),
+            timeout: Duration::from_secs(600),
+            log: Some(dir.join("output/build/test.log")),
+            ..Limits::default()
+        };
+        let record = dir.join(command::running::FILE);
+        let lock = state::lock(&dir).unwrap();
+        let marker = crate::done_running::Marker::begin(&dir, "s-1", Some("build"));
+        // A failed check below still ends the waiting command, so the scope can end.
+        struct Release(PathBuf);
+        impl Drop for Release {
+            fn drop(&mut self) {
+                let _ = std::fs::write(&self.0, "");
+            }
+        }
+        std::thread::scope(|scope| {
+            let release = Release(top.join("release"));
+            let worker = scope.spawn(|| {
+                command::recording_groups_in(&dir, || {
+                    (0..2)
+                        .map(|_| {
+                            command::run_test(&top, "./cargo test", &limits)
+                                .unwrap()
+                                .exit
+                        })
+                        .collect::<Vec<_>>()
+                })
+            });
+            let waited = std::time::Instant::now();
+            loop {
+                let running: Value = std::fs::read(&record)
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default();
+                let log =
+                    std::fs::read_to_string(dir.join("output/build/test.log")).unwrap_or_default();
+                let second = running["finished"]
+                    .as_array()
+                    .is_some_and(|finished| !finished.is_empty());
+                if second && running["running"].is_object() && log.contains("Running") {
+                    break;
+                }
+                assert!(waited.elapsed() < Duration::from_secs(60), "no command ran");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let asked = std::time::Instant::now();
+            let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
+            assert!(asked.elapsed() < Duration::from_secs(10), "{reply}");
+            assert_eq!(reply["ok"], true, "{reply}");
+            let check = &reply["runningCheck"];
+            assert_eq!(check["step"], "build", "{reply}");
+            let running = &check["command"];
+            assert_eq!(running["text"], "./cargo test", "{reply}");
+            assert_eq!(running["kind"], "test", "{reply}");
+            let started = running["startedAt"].as_u64().unwrap();
+            let deadline = running["deadlineAt"].as_u64().unwrap();
+            assert_eq!(deadline - started, 600_000, "{reply}");
+            let left = running["leftMs"].as_u64().unwrap();
+            assert!(left > 0 && left <= 600_000, "{reply}");
+            assert!(running["elapsedMs"].as_u64().unwrap() < 600_000, "{reply}");
+            assert_eq!(running["progress"]["lastStarted"], target, "{reply}");
+            assert_eq!(running["earlier"]["exit"], 0, "{reply}");
+            assert_eq!(check["finished"][0]["id"], "test", "{reply}");
+            assert_eq!(check["finished"][0]["exit"], 0, "{reply}");
+            let view = crate::dashboard::collect(&top, None, false, now_millis()).unwrap();
+            let row = serde_json::to_value(&view.runs[0]).unwrap();
+            assert_eq!(
+                row["runningCheck"]["command"]["text"], "./cargo test",
+                "{row}"
+            );
+            assert_eq!(
+                row["runningCheck"]["command"]["deadlineAt"], deadline,
+                "{row}"
+            );
+            drop(release);
+            let exits = worker.join().unwrap();
+            assert_eq!(exits, [command::Exit::Code(0); 2]);
+        });
+        assert!(!record.exists(), "the command record outlived its check");
+        let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
+        assert_eq!(reply["runningCheck"]["command"], Value::Null, "{reply}");
+        // A marker that a process left beside a free lock is ignored.
+        std::mem::forget(marker);
+        drop(lock);
+        let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(reply.get("runningCheck").is_none(), "{reply}");
+        let view = crate::dashboard::collect(&top, None, false, now_millis()).unwrap();
+        assert!(view.runs[0].running_check.is_none());
+    }
+
     /// `done` removes its marker when it returns.
     #[test]
     fn done_leaves_no_marker() {
