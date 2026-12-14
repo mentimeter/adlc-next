@@ -753,6 +753,16 @@ pub struct GitReader {
     filters: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 
+/// The settings that [`GitReader::open_with_settings`] reads with its filter scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckoutSettings {
+    /// The person's system or global `core.autocrlf` is true. Clone config does not count.
+    pub autocrlf: bool,
+    /// The clone's own config sets `core.worktree`. `None` when the scan fell back to the
+    /// plain scan, so the caller must read the key itself.
+    pub core_worktree: Option<bool>,
+}
+
 impl GitReader {
     pub fn open(repo: &Path) -> Result<Self, Error> {
         Self::open_config(repo, false).map(|(reader, _)| reader)
@@ -761,10 +771,16 @@ impl GitReader {
     /// Batch the filter scan with the system/global checkout preference. Only
     /// this config read sees global settings; file-reading commands stay isolated.
     pub fn open_with_checkout(repo: &Path) -> Result<(Self, bool), Error> {
+        Self::open_config(repo, true).map(|(reader, settings)| (reader, settings.autocrlf))
+    }
+
+    /// Like [`Self::open_with_checkout`], and also whether the clone sets `core.worktree`.
+    /// One git process reads all three.
+    pub fn open_with_settings(repo: &Path) -> Result<(Self, CheckoutSettings), Error> {
         Self::open_config(repo, true)
     }
 
-    fn open_config(repo: &Path, checkout: bool) -> Result<(Self, bool), Error> {
+    fn open_config(repo: &Path, checkout: bool) -> Result<(Self, CheckoutSettings), Error> {
         let trusted = trusted_program("git", repo)?;
         let mut command = base_read_command(repo, &trusted);
         if checkout {
@@ -788,7 +804,7 @@ impl GitReader {
                 "--null",
                 "--show-scope",
                 "--get-regexp",
-                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.autocrlf)$",
+                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.(autocrlf|worktree))$",
             ]);
         } else {
             command.args([
@@ -807,6 +823,7 @@ impl GitReader {
         }
         let mut drivers = std::collections::BTreeSet::new();
         let mut autocrlf = false;
+        let mut core_worktree = false;
         let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
         let mut names = Vec::new();
         if checkout {
@@ -828,7 +845,11 @@ impl GitReader {
                 if newlines > 1 || (newlines == 1 && possible_valueless_key) {
                     let reader = Self::open(repo)?;
                     let autocrlf = reader.checkout_autocrlf()?;
-                    return Ok((reader, autocrlf));
+                    let settings = CheckoutSettings {
+                        autocrlf,
+                        core_worktree: None,
+                    };
+                    return Ok((reader, settings));
                 }
                 let (name, value) = match entry[1].iter().position(|b| *b == b'\n') {
                     Some(newline) => (&entry[1][..newline], &entry[1][newline + 1..]),
@@ -841,6 +862,12 @@ impl GitReader {
                             b"true" | b"yes" | b"on" | b"1" | b""
                         );
                     }
+                    continue;
+                }
+                // Only the clone's own config counts, as for the isolated read that
+                // `git config --get core.worktree` makes.
+                if name == b"core.worktree" {
+                    core_worktree |= !matches!(entry[0], b"system" | b"global");
                     continue;
                 }
                 if matches!(entry[0], b"system" | b"global") {
@@ -883,7 +910,10 @@ impl GitReader {
                 trusted,
                 filters,
             },
-            autocrlf,
+            CheckoutSettings {
+                autocrlf,
+                core_worktree: checkout.then_some(core_worktree),
+            },
         ))
     }
 

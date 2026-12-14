@@ -2033,6 +2033,16 @@ fn starts(events: &[Value], args: impl Fn(&[Value]) -> bool) -> usize {
         .count()
 }
 
+/// A git start of the clean check that reads one setting on its own: the owner's
+/// `config --system|--global --includes --get core.autocrlf`, or `config --get core.worktree`.
+/// The changed-line read of a pack reads `core.autocrlf` from every scope, so it is not one.
+fn settings_read(args: &[Value]) -> bool {
+    let has = |word: &str| args.iter().any(|arg| arg == word);
+    has("config")
+        && has("--get")
+        && ((has("--includes") && has("core.autocrlf")) || has("core.worktree"))
+}
+
 /// The git work of a checked `done`, as GIT_TRACE2 shows it: what it reads once, how often
 /// it checks the tree, and what it does before and after the person's check command.
 #[test]
@@ -2076,6 +2086,11 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         starts(&events, |args| args.iter().any(|arg| arg == "status")),
         2,
         "build: one checked done needs only the pre-check and post-check status reads"
+    );
+    assert_eq!(
+        starts(&events, settings_read),
+        0,
+        "build: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
     // A person's check command never inherits a live batch.
     let mut open = 0;
@@ -2129,6 +2144,11 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         starts(&events, |args| args.iter().any(|arg| arg == "status")),
         2,
         "static-checks: one checked done needs only the pre-check and post-check status reads"
+    );
+    assert_eq!(
+        starts(&events, settings_read),
+        0,
+        "static-checks: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
     assert_eq!(
         starts(&events, |args| {

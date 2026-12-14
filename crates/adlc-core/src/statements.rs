@@ -534,8 +534,9 @@ fn collect(
             "Flatten the submodules or record the step without them, then retry done.",
         ));
     }
-    let reader = adlc_evidence::GitReader::open(top).map_err(failure)?;
-    let autocrlf = reader.checkout_autocrlf().map_err(failure)?;
+    // One git process scans the filters and reads `core.autocrlf` and `core.worktree`.
+    let (reader, settings) = adlc_evidence::GitReader::open_with_settings(top).map_err(failure)?;
+    let autocrlf = settings.autocrlf;
     let command = || {
         let mut command = reader.command();
         command.args([
@@ -573,8 +574,13 @@ fn collect(
         }
         Ok(output.stdout)
     };
-    let worktree =
-        adlc_evidence::git_output(command().args(["config", "--get", "core.worktree"]), &[])
+    let core_worktree = match settings.core_worktree {
+        Some(set) => set,
+        None => {
+            let worktree = adlc_evidence::git_output(
+                command().args(["config", "--get", "core.worktree"]),
+                &[],
+            )
             .map_err(|e| {
                 Refusal::new(
                     "evidence",
@@ -582,7 +588,17 @@ fn collect(
                     "Repair the git config, then retry done.",
                 )
             })?;
-    if worktree.status.success() {
+            if worktree.status.code() != Some(0) && worktree.status.code() != Some(1) {
+                return Err(Refusal::new(
+                    "evidence",
+                    String::from_utf8_lossy(&worktree.stderr).trim(),
+                    "Repair the git config, then retry done.",
+                ));
+            }
+            worktree.status.success()
+        }
+    };
+    if core_worktree {
         let gitdir = read_bytes(&["rev-parse", "--absolute-git-dir"])?;
         let gitdir = byte_path(Path::new(""), gitdir.strip_suffix(b"\n").unwrap_or(&gitdir))?;
         let module = gitdir.ancestors().any(|folder| {
@@ -600,12 +616,6 @@ fn collect(
                 "Remove it with git config --unset core.worktree, then retry done.",
             ));
         }
-    } else if worktree.status.code() != Some(1) {
-        return Err(Refusal::new(
-            "evidence",
-            String::from_utf8_lossy(&worktree.stderr).trim(),
-            "Repair the git config, then retry done.",
-        ));
     }
     let index = read_bytes(&["ls-files", "-v", "-z"])?;
     let flagged: Vec<_> = index
@@ -1848,6 +1858,20 @@ mod tests {
         }
         let repo = flagged_repo("status-crlf");
         let config = repo.top.join(".git/person-config");
+        // A global core.worktree is the person's, not the clone's, so the clean check does not
+        // refuse it. The setting that accepts also checks this.
+        let decoy = flagged_repo("status-crlf-decoy");
+        super::git(
+            &repo.top,
+            &[
+                "config",
+                "--file",
+                config.to_str().unwrap(),
+                "core.worktree",
+                decoy.top.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
         for setting in ["true", "false"] {
             super::git(
                 &repo.top,
