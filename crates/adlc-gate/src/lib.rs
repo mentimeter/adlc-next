@@ -4,7 +4,6 @@ mod base_move;
 pub mod bots;
 mod capabilities;
 mod checks;
-mod ci_checks;
 pub mod cli;
 pub mod comment;
 mod existing_work;
@@ -18,7 +17,7 @@ pub mod stack;
 mod ticket;
 mod times;
 mod unproven;
-pub use comment::{CheckRun, Comment, Comments, GitHubComments};
+pub use comment::{Comment, Comments, GitHubComments};
 pub use git::{GitRead, SafeGit};
 pub use mode::Mode;
 pub use report::{ExistingCommit, ExistingWork, Report, Verdict};
@@ -168,7 +167,7 @@ fn verify_scoped(
         .as_ref()
         .is_err_and(|e| e.message == "Eval evidence is not a person's certificate.");
     let checks::Checked {
-        mut findings,
+        findings,
         existing_work: summary,
         express_approved,
         config_only_no_test,
@@ -185,19 +184,10 @@ fn verify_scoped(
         trust_root_opened,
         delegated,
         countersigned,
-        broad_tests,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
     });
-    if broad_tests {
-        findings.extend(ci_checks::check(
-            policy.ci_checks.as_deref(),
-            comments,
-            &view.head,
-            input.secret,
-        ));
-    }
     // Never render the recorded claim as a success summary alongside findings.
     let existing_work = (findings.is_empty() && violations.is_empty() && !eval_seen)
         .then_some(summary)

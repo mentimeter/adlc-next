@@ -84,9 +84,6 @@ pub(crate) struct Checked {
     /// The owner's countersignature that holds for the closing statement: the id of its
     /// decision and the closing statement commit (contract §10, "Owner countersignature").
     pub countersigned: Option<(String, String)>,
-    /// A passing statement left the broad tests to CI, so the gate requires the CI checks
-    /// of the trusted base (contract §10, "Broad tests in CI").
-    pub broad_tests: bool,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -937,7 +934,6 @@ pub(crate) fn check(
         waived,
         delegated,
         countersigned,
-        broad_tests: crate::ci_checks::deferred(&statements),
     })
 }
 

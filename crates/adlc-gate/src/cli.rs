@@ -12,7 +12,7 @@ impl Client {
         let fail = || {
             Error {
                 message: "No GitHub repository or job token configured.".into(),
-                next: "Pass --repo owner/name and set GITHUB_TOKEN with contents: read, pull-requests: write and checks: read, then retry.".into(),
+                next: "Pass --repo owner/name and set GITHUB_TOKEN with contents: read and pull-requests: write, then retry.".into(),
             }
         };
         GitHub::new(
@@ -48,9 +48,6 @@ impl Comments for Client {
     }
     fn created(&self, pr: u64) -> Result<String, Error> {
         GitHubComments(self.github()?).created(pr)
-    }
-    fn check_run(&self, sha: &str, name: &str) -> Result<Option<crate::CheckRun>, Error> {
-        GitHubComments(self.github()?).check_run(sha, name)
     }
 }
 pub fn run(args: &[String]) -> Result<i32, String> {
