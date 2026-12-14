@@ -19,18 +19,26 @@ const causes = {
   refusal: /adlc-next refused to serve:/,
 };
 
-async function exercise(t, mode, args) {
+async function exercise(t, mode, args, queued = 0) {
   const dir = await mkdtemp(join(tmpdir(), "adlc-failure-cause-"));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   const closed = [];
   let answered = false;
+  const sent = Promise.withResolvers();
   const mock = t.mock.method(childProcess, "spawn", (bin, argv, opts) => {
     // The first reply takes longer than the shortened limit, as on a loaded runner.
     const child = spawn(process.execPath, [fixture, mode, "0", "150", "[]", ...argv], opts);
     // This listener runs before the shim reads the line, so the next request limit sees the flag.
     child.stdout.once("data", () => { answered = true; });
+    if (queued) {
+      const write = child.stdin.write.bind(child.stdin);
+      t.mock.method(child.stdin, "write", (line, ...rest) => {
+        if (JSON.parse(line).op === args.action) sent.resolve();
+        return write(line, ...rest);
+      });
+    }
     closed.push(new Promise(resolve => child.once("close", resolve)));
     return child;
   });
@@ -46,7 +54,15 @@ async function exercise(t, mode, args) {
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
-    return await fake.drive({ args });
+    const call = fake.drive({ args });
+    if (queued) {
+      await Promise.race([sent.promise, call]);
+      for (let i = 0; i < queued; i++) {
+        // The command sends a request without another guard check and may fail during cleanup.
+        void fake.drive({ kind: "command", session: `waiting-${i}` }).catch(() => {});
+      }
+    }
+    return await call;
   } finally {
     fake.stop();
     await cleanup?.();
@@ -57,9 +73,9 @@ async function exercise(t, mode, args) {
   }
 }
 
-async function failure(t, mode, args) {
+async function failure(t, mode, args, queued) {
   try {
-    await exercise(t, mode, args);
+    await exercise(t, mode, args, queued);
   } catch (error) {
     return error.message;
   }
@@ -82,6 +98,19 @@ test("a core that stays silent after the time limit is stopped as a timeout", as
   const message = await failure(t, "silent-done", { action: "done" });
   only(message, "timeout");
   assert.match(message, recovery);
+});
+
+test("a stopped core names the stalled request, its wait and the queue", async t => {
+  const message = await failure(t, "silent-done", { action: "done" }, 2);
+  only(message, "timeout");
+  assert.match(message, /^adlc-next did not answer after its time limit/);
+  assert.match(message, /\. The done request waited \d+\.\d s; 2 other requests were waiting\.$/);
+});
+
+test("a missed limit names the request, its wait and the queue", async t => {
+  const message = await failure(t, "silent-start", { action: "start", request: "Edit README.md" }, 1);
+  assert.match(message, /^adlc-next missed the start time limit and is still running/);
+  assert.match(message, /\. The start request waited \d+\.\d s; 1 other request was waiting\.$/);
 });
 
 test("a core that exits names its exit code", async t => {
