@@ -5,7 +5,8 @@
 //! example OpenCode's `.opencode/.gitignore`. `start` saves each untracked ignore file and
 //! every file it hides, with a content hash. A later clean check exempts a saved ignore
 //! file only while its bytes are unchanged, and still counts each file it hides that is
-//! new or changed since start.
+//! new or changed since start. The diff that signals read drops the same files, so an
+//! unchanged harness file raises no signal.
 //!
 //! The owner can also hide files with clone-local sources: `.git/info/exclude` or
 //! `core.excludesFile`. These sources cannot exempt a change either. So `start` also saves
@@ -110,12 +111,33 @@ pub(crate) fn for_step(repo: &Repo, step: &str) -> Result<Option<Baseline>, Refu
     else {
         return Ok(None);
     };
-    // A missing or unreadable file exempts nothing, which is the strict rule.
-    let path = state::run_dir(&repo.common_dir, &run.run).join(FILE);
-    Ok(std::fs::read(path)
+    Ok(saved(&state::run_dir(&repo.common_dir, &run.run)))
+}
+
+/// The baseline that `start` saved in the run folder `dir`. A missing or unreadable
+/// file gives `None`, which exempts nothing: the strict rule.
+fn saved(dir: &Path) -> Option<Baseline> {
+    std::fs::read(dir.join(FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Baseline>(&bytes).ok())
-        .filter(|baseline| baseline.schema == SCHEMA))
+        .filter(|baseline| baseline.schema == SCHEMA)
+}
+
+/// Drops from `diff` each untracked file that the baseline in the run folder `dir`
+/// exempts, by the rules of [`Baseline::apply`]. The signals then read the same change
+/// as the clean check. A file that is tracked now always stays.
+pub(crate) fn drop_exempt(
+    top: &Path,
+    dir: &Path,
+    diff: &mut adlc_signals::Diff,
+) -> Result<(), Refusal> {
+    let Some(baseline) = saved(dir) else {
+        return Ok(());
+    };
+    let exempt = baseline.exempt(top)?;
+    diff.files
+        .retain(|file| file.status != adlc_signals::Status::Added || !exempt.contains(&file.path));
+    Ok(())
 }
 
 /// Saves the baseline in a new run folder. A tree without untracked ignore files and
@@ -313,9 +335,45 @@ impl Baseline {
         untracked: &mut Vec<String>,
         changed: &mut Vec<String>,
     ) -> Result<(), Refusal> {
+        let (exempt, local) = self.unchanged(top, untracked)?;
+        untracked.retain(|path| !exempt.contains(path) && !local.contains(path));
+        if exempt.is_empty() {
+            return Ok(());
+        }
+        for (path, now) in hidden(reader, top, &exempt, LIMITS)? {
+            if self.hidden.get(&path) != Some(&now) {
+                changed.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// The untracked paths that [`Baseline::apply`] exempts now: saved, unchanged
+    /// ignore files and locally hidden files, and each file that those ignore files
+    /// hide whose hash is unchanged.
+    fn exempt(&self, top: &Path) -> Result<BTreeSet<String>, Refusal> {
+        let reader = GitReader::open(top).map_err(failure)?;
+        let untracked = reader.untracked().map_err(failure)?;
+        let (sources, mut out) = self.unchanged(top, &untracked)?;
+        for (path, now) in hidden(&reader, top, &sources, LIMITS)? {
+            if self.hidden.get(&path) == Some(&now) {
+                out.insert(path);
+            }
+        }
+        out.extend(sources);
+        Ok(out)
+    }
+
+    /// The saved ignore files, then the saved locally hidden files, in `untracked`
+    /// whose hash is unchanged since start.
+    fn unchanged(
+        &self,
+        top: &Path,
+        untracked: &[String],
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), Refusal> {
         let mut exempt = BTreeSet::new();
         let mut local = BTreeSet::new();
-        for path in untracked.iter() {
+        for path in untracked {
             if is_ignore_file(path) {
                 if let Some(saved) = self.ignore_files.get(path)
                     && *saved == digest(top, path)?
@@ -329,16 +387,7 @@ impl Baseline {
                 local.insert(path.clone());
             }
         }
-        untracked.retain(|path| !exempt.contains(path) && !local.contains(path));
-        if exempt.is_empty() {
-            return Ok(());
-        }
-        for (path, now) in hidden(reader, top, &exempt, LIMITS)? {
-            if self.hidden.get(&path) != Some(&now) {
-                changed.push(path);
-            }
-        }
-        Ok(())
+        Ok((exempt, local))
     }
 }
 
@@ -721,6 +770,22 @@ mod tests {
         changed
     }
 
+    /// The paths of the signal diff against HEAD, without and with the saved baseline.
+    fn diff_paths(repo: &Repo, baseline: &Baseline) -> (Vec<String>, Vec<String>) {
+        let dir = repo.top.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        save(&dir, baseline).unwrap();
+        let mut diff = adlc_signals::read_diff(&repo.top, Some("HEAD")).unwrap();
+        let paths = |diff: &adlc_signals::Diff| {
+            let mut paths: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
+            paths.sort();
+            paths
+        };
+        let all = paths(&diff);
+        drop_exempt(&repo.top, &dir, &mut diff).unwrap();
+        (all, paths(&diff))
+    }
+
     #[test]
     fn start_saves_the_ignore_file_and_the_files_it_hides_but_not_committed_ignores() {
         let (_tmp, repo) = repo();
@@ -734,6 +799,17 @@ mod tests {
             [".opencode/deps/a/lib.txt", ".opencode/settings.json"]
         );
         assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
+        // The signal diff drops the same unchanged files.
+        let (all, kept) = diff_paths(&repo, &baseline);
+        assert_eq!(
+            all,
+            [
+                ".opencode/.gitignore",
+                ".opencode/deps/a/lib.txt",
+                ".opencode/settings.json"
+            ]
+        );
+        assert_eq!(kept, Vec::<String>::new());
     }
 
     #[test]
@@ -770,6 +846,12 @@ mod tests {
                     .any(|path| path == expected),
                 "{expected}: {:?}",
                 changes(&repo, &baseline)
+            );
+            // The signal diff keeps it too, so it still raises its signals.
+            let (_, kept) = diff_paths(&repo, &baseline);
+            assert!(
+                kept.iter().any(|path| path == expected),
+                "{expected}: {kept:?}"
             );
         }
     }
@@ -860,6 +942,9 @@ mod tests {
             Some(&EXCLUDES_FILE.to_owned())
         );
         assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
+        let (all, kept) = diff_paths(&repo, &baseline);
+        assert!(all.iter().any(|path| path == "scratch.txt"), "{all:?}");
+        assert_eq!(kept, Vec::<String>::new());
     }
 
     #[test]

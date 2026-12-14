@@ -671,35 +671,77 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
     ) {
         return;
     }
-    // A harness wrote a self-ignoring ignore file before the run (#509).
-    let r = Run::new("signals-ignore-baseline");
-    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
-    r.commit_all();
-    std::fs::create_dir_all(r.repo.join(".opencode")).unwrap();
-    std::fs::write(
-        r.repo.join(".opencode/.gitignore"),
-        "package.json\n.gitignore\n",
-    )
-    .unwrap();
-    std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
-    let started = r.call(&["start", "Edit README.md"]);
-    assert_eq!(started["ok"], true, "{started}");
-    let id = started["run"].as_str().unwrap();
-    let baseline = r
-        .repo
-        .join(format!(".git/adlc-next/runs/{id}/ignore-baseline.json"));
-    assert!(baseline.is_file(), "{started}");
-    std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
-    r.commit_all();
-    std::fs::write(r.repo.join(".opencode/package.json"), "{\"edited\":true}\n").unwrap();
-    let done = r.call(&["done"]);
-    assert_eq!(done["refusal"]["code"], "uncommitted-changes", "{done}");
-    let message = done["refusal"]["message"].as_str().unwrap();
-    assert!(message.contains(".opencode/package.json"), "{done}");
-    assert!(!message.contains(".opencode/.gitignore"), "{done}");
-    std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
-    let done = r.call(&["done"]);
-    assert_ne!(done["refusal"]["code"], "uncommitted-changes", "{done}");
+    // A harness wrote a self-ignoring ignore file before the run (#509). Each row
+    // names what happens to the edited hidden file before the last `done`: put back,
+    // so the saved files raise no signal, or committed, so it raises its signal.
+    for (row, commit) in [("restored", false), ("committed", true)] {
+        let r = Run::new("signals-ignore-baseline");
+        std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+        r.commit_all();
+        std::fs::create_dir_all(r.repo.join(".opencode")).unwrap();
+        std::fs::write(
+            r.repo.join(".opencode/.gitignore"),
+            "package.json\n.gitignore\n",
+        )
+        .unwrap();
+        std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
+        let started = r.call(&["start", "Edit README.md"]);
+        assert_eq!(started["ok"], true, "{row}: {started}");
+        let id = started["run"].as_str().unwrap();
+        let baseline = r
+            .repo
+            .join(format!(".git/adlc-next/runs/{id}/ignore-baseline.json"));
+        assert!(baseline.is_file(), "{row}: {started}");
+        std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+        r.commit_all();
+        std::fs::write(r.repo.join(".opencode/package.json"), "{\"edited\":true}\n").unwrap();
+        let done = r.call(&["done"]);
+        assert_eq!(
+            done["refusal"]["code"], "uncommitted-changes",
+            "{row}: {done}"
+        );
+        let message = done["refusal"]["message"].as_str().unwrap();
+        assert!(message.contains(".opencode/package.json"), "{row}: {done}");
+        assert!(!message.contains(".opencode/.gitignore"), "{row}: {done}");
+        if commit {
+            signing_fixture::git(&r.repo, &["add", "--force", ".opencode/package.json"]);
+            signing_fixture::git(
+                &r.repo,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Harness file"],
+            );
+        } else {
+            std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
+        }
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], true, "{row}: {done}");
+        let saved = r.saved(id);
+        let reasons: Vec<&str> = saved["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|signal| signal["id"] == "trust-root-change")
+            .map(|signal| signal["reason"].as_str().unwrap())
+            .collect();
+        if commit {
+            assert!(
+                reasons
+                    .iter()
+                    .any(|reason| reason.contains(".opencode/package.json")),
+                "{row}: {saved}"
+            );
+            assert_ne!(done["step"], Value::Null, "{row}: {done}");
+        } else {
+            // The unchanged saved files raise nothing, so no step is added.
+            assert_eq!(saved["signals"], json!([]), "{row}: {saved}");
+            assert!(done["step"].is_null(), "{row}: {done}");
+        }
+        assert!(
+            reasons
+                .iter()
+                .all(|reason| !reason.contains(".opencode/.gitignore")),
+            "{row}: {saved}"
+        );
+    }
 }
 
 /// The local-exclude kinds of the start-ignore vectors need a signal-driven table.
