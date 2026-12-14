@@ -452,6 +452,7 @@ fn sync_answers(
     // A recorded answer needs no write, so it needs no write permission: a late
     // signal can reopen plan approval after the ticket is locked.
     let recorded = ticket::decisions(&plan.ticket);
+    let mut new = Vec::new();
     for question in questions {
         if let Some((_, answer)) = answers.iter().find(|(id, _)| *id == question.id) {
             if saved.get(&question.id).is_none() {
@@ -464,32 +465,42 @@ fn sync_answers(
                 ticket::write_json(&state_dir.join("decisions.json"), &saved)
                     .map_err(|e| io_problem("decisions.json", e))?;
             }
-            if recorded.iter().any(|d| d.id == question.id) {
-                continue;
+            if !recorded.iter().any(|d| d.id == question.id) {
+                let stated = stated_section(plan, &saved[&question.id], question, answer);
+                new.push((question, *answer, stated));
             }
-            let expected = ticket_written(TicketWrite::Before).map_err(CheckError::Write)?;
-            let path = plan.change_dir.join("ticket.json");
-            let written = match stated_section(plan, &saved[&question.id], question, answer) {
-                Some(section) => ticket::record_confirmed_answer(
-                    &path,
-                    &question.id,
-                    &question.text,
-                    answer,
-                    section.name(),
-                    expected.as_deref(),
-                ),
-                None => ticket::record_answer(
-                    &path,
-                    &question.id,
-                    &question.text,
-                    answer,
-                    expected.as_deref(),
-                ),
-            }
-            .map_err(CheckError::Write)?;
-            if let Some(digest) = written {
-                ticket_written(TicketWrite::After(digest)).map_err(CheckError::Write)?;
-            }
+        }
+    }
+    // The core links new answers only when it can link all of them. Otherwise the planner
+    // changes the spec, and a confirmed link to a section it then edits would break.
+    if new.iter().any(|(_, _, stated)| stated.is_none()) {
+        for entry in &mut new {
+            entry.2 = None;
+        }
+    }
+    for (question, answer, stated) in new {
+        let expected = ticket_written(TicketWrite::Before).map_err(CheckError::Write)?;
+        let path = plan.change_dir.join("ticket.json");
+        let written = match stated {
+            Some(section) => ticket::record_confirmed_answer(
+                &path,
+                &question.id,
+                &question.text,
+                answer,
+                section.name(),
+                expected.as_deref(),
+            ),
+            None => ticket::record_answer(
+                &path,
+                &question.id,
+                &question.text,
+                answer,
+                expected.as_deref(),
+            ),
+        }
+        .map_err(CheckError::Write)?;
+        if let Some(digest) = written {
+            ticket_written(TicketWrite::After(digest)).map_err(CheckError::Write)?;
         }
     }
     Ok(())

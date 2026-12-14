@@ -103,6 +103,8 @@ published JSON Schema.
   - The core records a confirmed link itself when it records an owner answer that is the question's `recommended`
     text, byte for byte. It names the first section above the `---` line that reflects the answer and is unchanged
     since the answer. Another answer, or an answer with added conditions, gets no link from the core.
+  - The core links the answers that it records together only when it can link each of them. Otherwise the planner
+    links them all.
   - When each answer has a link that the core accepts, the `questions` packet dispatches no planner.
   - A section reflects an answer when both rules hold after the core normalizes the texts. To normalize, the core
     lowercases the text, removes each `` ` `` and `*`, and makes each run of whitespace one space.
