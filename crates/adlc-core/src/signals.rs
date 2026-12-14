@@ -807,14 +807,15 @@ fn shallow(top: &Path) -> Result<bool, Refusal> {
 const UNSHALLOW: &str = "Run `git fetch --unshallow origin`, then call start again.";
 /// Whether the repository names a remote called `origin`.
 fn origin_configured(top: &Path) -> Result<bool, Refusal> {
-    let out = adlc_evidence::git_output(reader(top)?.args(["remote"]), &[])
-        .map_err(start_read_failure)?;
-    if !out.status.success() {
-        return Err(start_read_failure(git_stderr("remote", &out.stderr)));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .any(|remote| remote.trim() == "origin"))
+    let remotes = adlc_evidence::reuse_remotes(top, || {
+        let out = adlc_evidence::git_output(reader(top)?.args(["remote"]), &[])
+            .map_err(start_read_failure)?;
+        if !out.status.success() {
+            return Err(start_read_failure(git_stderr("remote", &out.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })?;
+    Ok(remotes.iter().any(|remote| remote == "origin"))
 }
 /// The run base and its label. `start` never fetches: in a shallow clone that
 /// lacks the history the base needs, it refuses with the fetch command.

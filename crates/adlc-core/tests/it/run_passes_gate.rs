@@ -2043,6 +2043,47 @@ fn settings_read(args: &[Value]) -> bool {
         && ((has("--includes") && has("core.autocrlf")) || has("core.worktree"))
 }
 
+/// Each read phase of `events` starts at most one filter and hook scan for each repository
+/// and scan form, and at most one `git remote`. A check boundary starts a new read phase.
+fn assert_config_reads_once_per_phase(events: &[Value], label: &str) {
+    let mut seen = std::collections::BTreeSet::new();
+    for event in events {
+        if matches!(
+            event["event"].as_str(),
+            Some("adlc_check_started" | "adlc_check_finished")
+        ) {
+            seen.clear();
+            continue;
+        }
+        if event["event"] != "start" {
+            continue;
+        }
+        let args: Vec<&str> = event["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let read = if args.last() == Some(&"remote") {
+            "remote".to_string()
+        } else if args.iter().any(|arg| arg.starts_with("^(filter\\.")) {
+            let repo = args
+                .iter()
+                .find(|arg| arg.starts_with("safe.directory="))
+                .copied()
+                .unwrap_or_default();
+            let form = args.contains(&"--show-scope");
+            format!("scan {repo} {form}")
+        } else {
+            continue;
+        };
+        assert!(
+            seen.insert(read.clone()),
+            "{label}: one read phase repeats {read}: {args:?}"
+        );
+    }
+}
+
 /// The git work of a checked `done`, as GIT_TRACE2 shows it: what it reads once, how often
 /// it checks the tree, and what it does before and after the person's check command.
 #[test]
@@ -2082,6 +2123,7 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         0,
         "build: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
+    assert_config_reads_once_per_phase(&events, "build");
     // A person's check command never inherits a live batch.
     let mut open = 0;
     let mut commands = 0;
@@ -2140,6 +2182,7 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         0,
         "static-checks: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
+    assert_config_reads_once_per_phase(&events, "static-checks");
     assert_eq!(
         starts(&events, |args| {
             args.iter().any(|arg| arg == "config") && args.iter().any(|arg| arg == "--list")
