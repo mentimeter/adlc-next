@@ -163,6 +163,52 @@ fn scoped_scenario() -> Scenario {
     s
 }
 
+/// At `test-first`, a changed test module of a Cargo test target limits the command to
+/// that target and a filter for the module (contract §11.1, "Cargo test targets at
+/// `test-first`"). A filter that matches no failing test cannot pass the step. Each row:
+/// name, what the fake Cargo does after it saves its arguments, and whether the step passes.
+#[cfg(unix)]
+#[test]
+fn test_first_limits_cargo_to_the_changed_test_module() {
+    for (name, body, passes) in [
+        (
+            "a failing test in the module",
+            "echo 'test foo::missing ... FAILED'; exit 101",
+            true,
+        ),
+        ("a filter that matches no test", "exit 0", false),
+    ] {
+        let s = Scenario::new(
+            &format!("module-filter-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod foo;\n").unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > .git/cargo-args\n{body}\n"),
+            0o755,
+        );
+        std::fs::write(
+            s.top.join("tests/it/foo.rs"),
+            "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+        )
+        .unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        assert_eq!(args.trim_end(), "test --test it -- foo::", "{name}");
+        if passes {
+            assert_eq!(verdict, Verdict::Pass, "{name}");
+        } else {
+            let message = refusal(verdict, "./cargo test --test it -- foo::");
+            assert!(message.contains("must fail first"), "{name}: {message}");
+        }
+    }
+}
+
 #[test]
 fn build_falls_back_when_the_change_leaves_every_scope() {
     let s = scoped_scenario();
