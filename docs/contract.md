@@ -8022,7 +8022,8 @@ How the core keeps the record:
 - A marker beside a free lock is stale. `status` then takes the lock as before and has no `runningCheck`.
 - The Dashboard row has the same `runningCheck` field while the run is open and its lock is busy.
 
-The packet of a heavy step (§13) says that `status` answers what runs and how long it takes.
+While a `done` runs, the MCP server's still-running reply and the Claude Code turn-end nudge (§8) say that `status`
+answers what runs and how long it takes.
 
 #### Time limits for `start` and `done`
 
