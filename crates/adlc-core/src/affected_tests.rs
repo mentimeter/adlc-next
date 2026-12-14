@@ -7,6 +7,13 @@
 //! that it stays unchanged. A name that the spec only names together with a test file,
 //! such as a test name, is searched in those test files only. The search is bounded, so
 //! its result is the same for the same commit and spec.
+//!
+//! A file holds a name only as code. A word in a string literal or a comment, such as a
+//! fixture label, is no use of the name. A file stem names a module, so it counts only as a
+//! module reference: an import, or a path such as `stem::item`. A flag counts as text
+//! anywhere, because tests pass flags as strings.
+
+mod code_text;
 
 use crate::refusal::Refusal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +23,9 @@ use std::path::Path;
 pub(crate) const MAX_TERMS: usize = 32;
 /// A name that more test files than this hold is too common to point at a test.
 pub(crate) const MAX_TERM_FILES: usize = 10;
+/// The most test files that one search reads to tell code from text. A name that more test
+/// files hold as text is too common, as if more than [`MAX_TERM_FILES`] held it as code.
+const MAX_CANDIDATE_FILES: usize = 100;
 /// The shortest name that the search looks for.
 const MIN_TERM_CHARS: usize = 5;
 /// File stems that name no single module.
@@ -90,11 +100,26 @@ pub(crate) struct Hints {
     pub common: Vec<String>,
 }
 
+/// Where a name comes from. It sets what counts as a use of the name in a test file. A name
+/// that the spec gives in more than one form keeps the widest form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    /// The stem of a file path, such as `timing` from `src/timing.rs`. It names a module, so
+    /// only a module reference uses it: an import, or a path such as `timing::phase`.
+    Stem,
+    /// A symbol, such as `LegacyWriter`. Code outside strings and comments uses it.
+    Symbol,
+    /// A flag, such as `legacy-rows`. Any text uses it, as tests pass flags as strings.
+    Flag,
+}
+
 /// A name to search for, and the test files that the spec names it in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Term {
     /// The name, as literal text.
     pub name: String,
+    /// What counts as a use of the name.
+    pub kind: Kind,
     /// The test files that every line which names it also names. Empty when one such line
     /// names no test file: then every test file can hold it.
     pub files: Vec<String>,
@@ -120,8 +145,9 @@ pub(crate) struct Term {
 /// searched only in the files that bind it. A name on a line without a test file is
 /// searched in every test file.
 pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<Term>, bool) {
-    // Each name, with its bound files, or `None` once a line names it without a test file.
-    let mut found: Vec<(String, Option<BTreeSet<String>>)> = Vec::new();
+    // Each name, with its kind and bound files, or `None` once a line names it without a
+    // test file.
+    let mut found: Vec<(String, Kind, Option<BTreeSet<String>>)> = Vec::new();
     let mut truncated = false;
     for line in span_lines(spec) {
         if is_check_line(line) || is_unchanged_line(line) {
@@ -135,21 +161,22 @@ pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<Term>, b
             .map(str::to_string)
             .collect();
         for span in spans {
-            let Some(name) = term(span, is_test) else {
+            let Some((name, kind)) = term(span, is_test) else {
                 continue;
             };
-            let index = match found.iter().position(|(known, _)| *known == name) {
+            let index = match found.iter().position(|(known, ..)| *known == name) {
                 Some(index) => index,
                 None if found.len() == MAX_TERMS => {
                     truncated = true;
                     continue;
                 }
                 None => {
-                    found.push((name, Some(BTreeSet::new())));
+                    found.push((name, kind, Some(BTreeSet::new())));
                     found.len() - 1
                 }
             };
-            let entry = &mut found[index].1;
+            found[index].1 = found[index].1.max(kind);
+            let entry = &mut found[index].2;
             match (entry.as_mut(), line_files.is_empty()) {
                 (Some(_), true) => *entry = None,
                 (Some(files), false) => files.extend(line_files.iter().cloned()),
@@ -159,8 +186,9 @@ pub(crate) fn terms(spec: &str, is_test: &dyn Fn(&str) -> bool) -> (Vec<Term>, b
     }
     let terms = found
         .into_iter()
-        .map(|(name, files)| Term {
+        .map(|(name, kind, files)| Term {
             name,
+            kind,
             files: files.map(Vec::from_iter).unwrap_or_default(),
         })
         .collect();
@@ -208,7 +236,7 @@ fn is_check_line(line: &str) -> bool {
     })
 }
 
-fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
+fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<(String, Kind)> {
     let span = span.trim();
     if span.is_empty()
         || span.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -216,7 +244,7 @@ fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
     {
         return None;
     }
-    let (name, plain_ok) = if span.contains('/') || file_name(span) {
+    let (name, plain_ok, kind) = if span.contains('/') || file_name(span) {
         if is_test(span) {
             return None;
         }
@@ -225,12 +253,20 @@ fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
         if GENERIC_STEMS.contains(&stem) {
             return None;
         }
-        (stem, true)
+        (stem, true, Kind::Stem)
     } else if let Some(flag) = span.strip_prefix('-') {
-        (flag.trim_start_matches('-').split('=').next()?, true)
+        (
+            flag.trim_start_matches('-').split('=').next()?,
+            true,
+            Kind::Flag,
+        )
     } else {
         let name = span.trim_end_matches("()");
-        (name.rsplit("::").next()?.rsplit('.').next()?, false)
+        (
+            name.rsplit("::").next()?.rsplit('.').next()?,
+            false,
+            Kind::Symbol,
+        )
     };
     if name.chars().count() < MIN_TERM_CHARS
         || !name
@@ -251,7 +287,7 @@ fn term(span: &str, is_test: &dyn Fn(&str) -> bool) -> Option<String> {
     let code_like = name.contains(['_', '-'])
         || name.chars().any(|c| c.is_ascii_digit())
         || name.chars().skip(1).any(char::is_uppercase);
-    (plain_ok || code_like).then(|| name.to_string())
+    (plain_ok || code_like).then(|| (name.to_string(), kind))
 }
 
 /// Whether a token ends in a short file extension, such as `rows.rs` or `flags.ts`.
@@ -265,10 +301,11 @@ fn file_name(span: &str) -> bool {
     })
 }
 
-/// Search the test files committed at `HEAD` for each term, as literal text.
+/// Search the test files committed at `HEAD` for each term.
 ///
 /// A term bound to test files finds only those files. Files under `.adlc/` are left out.
-/// A repository without a commit has no hints.
+/// A file holds a term by its [`Kind`]: see [`holds`]. A repository without a commit has no
+/// hints.
 pub(crate) fn search(
     top: &Path,
     terms: &[Term],
@@ -280,6 +317,19 @@ pub(crate) fn search(
         if !term.files.is_empty() {
             files.retain(|file| term.files.contains(file));
         }
+        if term.kind != Kind::Flag {
+            if files.len() > MAX_CANDIDATE_FILES {
+                hints.common.push(term.name.clone());
+                continue;
+            }
+            let mut held = Vec::new();
+            for file in files {
+                if file_holds(top, &file, term)? {
+                    held.push(file);
+                }
+            }
+            files = held;
+        }
         if files.len() > MAX_TERM_FILES {
             hints.common.push(term.name.clone());
             continue;
@@ -289,6 +339,76 @@ pub(crate) fn search(
         }
     }
     Ok(hints)
+}
+
+/// Whether the committed test file `path` holds `term`. A file that cannot be read counts as
+/// holding it, so the hint errs toward naming the file.
+fn file_holds(top: &Path, path: &str, term: &Term) -> Result<bool, Refusal> {
+    let object = format!("HEAD:{path}");
+    let output = crate::git::git_input(top, &["show", &object], &[])?;
+    if !output.status.success() {
+        return Ok(true);
+    }
+    Ok(holds(path, &String::from_utf8_lossy(&output.stdout), term))
+}
+
+/// Whether the text of the test file `path` holds `term`:
+/// - A flag is held by any text.
+/// - A symbol is held by code outside string literals and comments.
+/// - A file stem is held by a module reference in code: the stem as a path part, as in
+///   `stem::item`, or on an import line, as in `use crate::stem;` or `import x from "./stem"`.
+fn holds(path: &str, content: &str, term: &Term) -> bool {
+    if term.kind == Kind::Flag {
+        return true;
+    }
+    let code = code_text::mask(path, content);
+    if term.kind == Kind::Symbol {
+        return code.contains(&term.name);
+    }
+    let name = term.name.as_str();
+    if words(&code, name)
+        .any(|at| code[at + name.len()..].starts_with("::") || code[..at].ends_with("::"))
+    {
+        return true;
+    }
+    code.lines()
+        .zip(content.lines())
+        .any(|(code_line, line)| import_line(code_line) && words(line, name).next().is_some())
+}
+
+/// The byte offsets of `word` in `text` where it is not part of a longer name.
+fn words<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let name_char = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |at| {
+            !text[..*at].chars().next_back().is_some_and(name_char)
+                && !text[at + word.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(name_char)
+        })
+}
+
+/// Whether a line of code, with its strings blanked, imports a module.
+fn import_line(code_line: &str) -> bool {
+    const KEYWORDS: [&str; 8] = [
+        "use",
+        "pub use",
+        "mod",
+        "pub mod",
+        "import",
+        "from",
+        "export",
+        "extern crate",
+    ];
+    let line = code_line.trim_start();
+    KEYWORDS.iter().any(|keyword| {
+        line.strip_prefix(keyword)
+            .is_some_and(|rest| rest.starts_with([' ', '\t', '{', '(', '*']))
+    }) || line.starts_with("#include")
+        || line.contains("require(")
+        || (line.starts_with('}') && words(line, "from").next().is_some())
 }
 
 /// The test files committed at `HEAD` that hold `term`.
@@ -513,6 +633,129 @@ mod tests {
         );
         // One line without a test file makes the name free again.
         assert_eq!(bound("exit_codes"), Some(vec![]));
+    }
+
+    #[test]
+    fn a_name_keeps_the_widest_form_the_spec_gives_it() {
+        let spec = "Edit `src/timing.rs`, `--legacy-rows`, `LegacyWriter` and `src/rows_out.rs`.\nAlso `rows_out` and `legacy-rows`.";
+        let (terms, _) = terms(spec, &rust_test);
+        let kinds: Vec<_> = terms.iter().map(|t| (t.name.as_str(), t.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                ("timing", Kind::Stem),
+                ("legacy-rows", Kind::Flag),
+                ("LegacyWriter", Kind::Symbol),
+                ("rows_out", Kind::Symbol),
+            ]
+        );
+    }
+
+    /// Each row: the kind, the name, the test file text, and whether the file holds the name.
+    #[test]
+    fn a_file_holds_a_name_by_its_kind() {
+        let rs = "tests/a.rs";
+        let ts = "tests/a.test.ts";
+        let rows: [(Kind, &str, &str, &str, bool); 17] = [
+            // A string label or a comment is no use of a symbol.
+            (
+                Kind::Symbol,
+                "timing",
+                rs,
+                "let l = \"timing\"; // timing\n",
+                false,
+            ),
+            (
+                Kind::Symbol,
+                "base_tests",
+                rs,
+                "let x = r#\"base_tests\"#;\n",
+                false,
+            ),
+            (
+                Kind::Symbol,
+                "write_all",
+                ts,
+                "it('write_all', () => {});\n",
+                false,
+            ),
+            (
+                Kind::Symbol,
+                "write_all",
+                rs,
+                "rows::write_all(&mut out);\n",
+                true,
+            ),
+            (
+                Kind::Symbol,
+                "legacy_rows",
+                rs,
+                "fn legacy_rows() {}\n",
+                true,
+            ),
+            // A flag is text, even in a string or a comment.
+            (
+                Kind::Flag,
+                "legacy-rows",
+                rs,
+                "run(&[\"--legacy-rows\"]);\n",
+                true,
+            ),
+            (Kind::Flag, "legacy-rows", rs, "// --legacy-rows\n", true),
+            // A stem is a module reference only.
+            (Kind::Stem, "timing", rs, "let timing = 1;\n", false),
+            (Kind::Stem, "timing", rs, "let l = \"timing\";\n", false),
+            (
+                Kind::Stem,
+                "base_tests",
+                rs,
+                "let base_tests = vec![];\n",
+                false,
+            ),
+            (Kind::Stem, "timing", rs, "use rows::timing;\n", true),
+            (Kind::Stem, "timing", rs, "mod timing;\n", true),
+            (Kind::Stem, "timing", rs, "rows::timing::phase();\n", true),
+            (
+                Kind::Stem,
+                "timing",
+                rs,
+                "use crate::timing_extra;\n",
+                false,
+            ),
+            (
+                Kind::Stem,
+                "timing",
+                ts,
+                "import { t } from \"./timing\";\n",
+                true,
+            ),
+            (
+                Kind::Stem,
+                "timing",
+                ts,
+                "const t = require('./timing');\n",
+                true,
+            ),
+            (
+                Kind::Stem,
+                "timing",
+                ts,
+                "describe(\"timing\", () => {});\n",
+                false,
+            ),
+        ];
+        for (kind, name, path, text, expected) in rows {
+            let term = Term {
+                name: name.into(),
+                kind,
+                files: vec![],
+            };
+            assert_eq!(
+                holds(path, text, &term),
+                expected,
+                "{kind:?} {name} in {text}"
+            );
+        }
     }
 
     #[test]
