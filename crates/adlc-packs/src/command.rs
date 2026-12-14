@@ -29,12 +29,6 @@ pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 /// at once. The time only covers a reader thread that the machine starts late.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
-/// Every command that the core starts gets this variable, set to [`MACHINE_LOCK_HELD`].
-/// A core that a test starts then runs under the outer core's machine-wide lock and
-/// does not wait for it (contract §13).
-pub const MACHINE_LOCK_ENV: &str = "ADLC_NEXT_MACHINE_LOCK";
-/// The value of [`MACHINE_LOCK_ENV`] in commands that the core starts.
-pub const MACHINE_LOCK_HELD: &str = "held";
 pub struct Limits {
     pub kind: Kind,
     pub id: String,
@@ -486,7 +480,6 @@ fn run_with_env_inner(
     remove_env: &[&str],
     wrap_cargo: bool,
 ) -> Result<(Ran, Option<String>), PackError> {
-    gate()?;
     let mut started = false;
     let result = execute(
         top,
@@ -511,56 +504,8 @@ fn run_with_env_inner(
     result
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Gate {
-    Open,
-    Closed,
-    Tripped,
-}
-
-thread_local! {
-    static GATE: std::cell::Cell<Gate> = const { std::cell::Cell::new(Gate::Open) };
-}
-
-/// Runs `f` with command starts closed on this thread. A command that would
-/// start fails instead, without a trace entry. Returns whether one tried.
-/// The core uses this while another run holds the machine-wide lock: a check
-/// that runs no command then never waits for the lock.
-pub fn with_commands_closed<T>(f: impl FnOnce() -> T) -> (T, bool) {
-    struct Restore(Gate);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            GATE.with(|gate| gate.set(self.0));
-        }
-    }
-    let restore = Restore(GATE.with(|gate| gate.replace(Gate::Closed)));
-    let out = f();
-    let tripped = GATE.with(|gate| gate.get()) == Gate::Tripped;
-    drop(restore);
-    (out, tripped)
-}
-
-/// True when this thread may start commands. A second thread does not inherit a
-/// closed gate, so a caller checks this before it starts commands on one.
-pub fn commands_open() -> bool {
-    GATE.with(|gate| gate.get() == Gate::Open)
-}
-
-fn gate() -> Result<(), PackError> {
-    GATE.with(|gate| {
-        if gate.get() == Gate::Open {
-            return Ok(());
-        }
-        gate.set(Gate::Tripped);
-        Err(PackError::new(
-            "Another run holds the machine-wide lock, so the command did not start.",
-            "Call done again after the other run's step ends.",
-        ))
-    })
-}
-
-#[cfg(test)]
-mod gate_tests {
+#[cfg(all(test, windows))]
+mod process_tests {
     use super::*;
 
     #[cfg(windows)]
@@ -622,22 +567,6 @@ mod gate_tests {
             "an argument ran as a command"
         );
     }
-
-    #[test]
-    fn closed_commands_do_not_start_and_report_the_try() {
-        let top = adlc_conformance::fixture::Scratch::temp("gate-marker");
-        let marker = top.join("marker");
-        let command = format!("git init --quiet {}", marker.display());
-        let (result, tripped) =
-            with_commands_closed(|| run(&top, &command, &Limits::default()).map(|_| ()));
-        assert!(tripped);
-        assert!(result.unwrap_err().message.contains("machine-wide lock"));
-        assert!(!marker.exists(), "the closed command started");
-        let ((), tripped) = with_commands_closed(|| ());
-        assert!(!tripped);
-        // The gate opens again after the closure.
-        run(&top, "git --version", &Limits::default()).unwrap();
-    }
 }
 
 struct ProcessEnv<'a, 'b> {
@@ -676,8 +605,6 @@ fn execute(
         words.next();
     }
     words.next(); // The resolved program, not an argument.
-    // A nested core must not wait for the lock that this core holds.
-    child.env(MACHINE_LOCK_ENV, MACHINE_LOCK_HELD);
     // Caller-owned isolation settings override leading command assignments.
     child.envs(env.set.iter().copied());
     for name in env.remove {

@@ -39,6 +39,15 @@ fn session_name(session: &str) -> String {
     format!("{safe}-{hash:016x}")
 }
 
+/// The effective user id. This is a call into the C library, a boundary with
+/// the operating system; the standard library has no safe form of it.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn euid() -> u32 {
+    // SAFETY: `geteuid` takes no arguments, cannot fail and touches no memory.
+    unsafe { libc::geteuid() }
+}
+
 #[cfg(unix)]
 fn folder_in(
     temp: &std::path::Path,
@@ -59,7 +68,7 @@ fn folder_in(
         return None;
     }
 
-    let uid = crate::machine_lock::euid();
+    let uid = euid();
     let private = |path: &std::path::Path| -> Option<()> {
         let metadata = std::fs::symlink_metadata(path).ok()?;
         (metadata.is_dir() && metadata.uid() == uid && metadata.permissions().mode() & 0o077 == 0)
@@ -115,7 +124,7 @@ mod tests {
         let other = adlc_conformance::fixture::Scratch::temp("core-scratch-link");
         let target = other.join("target");
         std::fs::create_dir_all(&target).unwrap();
-        let uid = crate::machine_lock::euid();
+        let uid = euid();
         std::os::unix::fs::symlink(&target, other.join(format!("adlc-next-scratch-{uid}")))
             .unwrap();
         assert_eq!(folder_in(&other, "ses_3", &[]), None);

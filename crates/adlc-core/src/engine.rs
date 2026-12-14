@@ -112,10 +112,6 @@ pub struct Engine {
     /// Whether the process runs in a Claude Code cloud session. Only a notice reads it.
     cloud_session: bool,
     title_certificates: session_titles::CertificateMemo,
-    machine_lock_dir: PathBuf,
-    /// False in a core that a command of another core's check started. That
-    /// core already holds the machine-wide lock, so a wait here would deadlock.
-    machine_lock: bool,
     /// Whether requests come through `adlc-next serve`, the request interface of harness
     /// plugins. A run whose adapter reports `nativeQuestion` has no plugin there, so serve
     /// refuses its owner ops (contract §8, "The serve verb").
@@ -145,9 +141,6 @@ const HOST_REPLY_LIMIT: Duration = Duration::from_secs(600);
 
 pub(crate) enum ReplyBudget {
     Work(Duration),
-    /// The one work frame of a `done` that waits for the machine-wide lock.
-    /// The text says what the run waits for.
-    Waiting(Duration, String),
     Staged(Duration, &'static str),
     Publication(Duration),
 }
@@ -288,9 +281,6 @@ impl Engine {
             grant: None,
             cloud_session: false,
             title_certificates: Default::default(),
-            // scratch: allow: production code; the shared machine-wide lock folder.
-            machine_lock_dir: std::env::temp_dir(),
-            machine_lock: !crate::machine_lock::inherited(),
             serve: false,
             claude_mcp: false,
         }
@@ -305,14 +295,6 @@ impl Engine {
     /// Marks this engine as the one behind `adlc-next mcp`.
     pub fn with_claude_mcp(mut self) -> Self {
         self.claude_mcp = true;
-        self
-    }
-
-    /// Tests put the machine-wide lock in their own folder.
-    #[cfg(test)]
-    pub(crate) fn with_machine_lock_dir(mut self, dir: PathBuf) -> Self {
-        self.machine_lock_dir = dir;
-        self.machine_lock = true;
         self
     }
 
@@ -429,7 +411,7 @@ impl Engine {
                                 ReplyBudget::Publication(_) => {
                                     adlc_evidence::set_git_deadline(None)
                                 }
-                                ReplyBudget::Work(_) | ReplyBudget::Waiting(..) => {}
+                                ReplyBudget::Work(_) => {}
                             }
                             announce(budget);
                         });
@@ -2560,6 +2542,7 @@ mod tests {
             }],
         }
     }
+    #[cfg(target_os = "linux")]
     fn passes(_: &CheckCtx) -> Outcome {
         Outcome::Pass
     }
@@ -2702,16 +2685,6 @@ mod tests {
         );
     }
 
-    fn runs_a_command(ctx: &CheckCtx) -> Outcome {
-        match adlc_packs::command::run(ctx.top, "git --version", &Default::default()) {
-            Ok(_) => Outcome::Pass,
-            Err(error) => Outcome::NotReady {
-                message: error.message,
-                next: error.next,
-            },
-        }
-    }
-
     /// A check command group that a killed core left in the run folder.
     #[cfg(target_os = "linux")]
     fn left_group(run_dir: &Path, token: &str) -> std::process::Child {
@@ -2767,8 +2740,7 @@ mod tests {
                 dispatch: None,
             }])
             .unwrap(),
-        )
-        .with_machine_lock_dir(top.join(".git/machine-lock"));
+        );
         let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
         let run = started["run"].as_str().unwrap();
         let repo = git::discover(&top).unwrap();
@@ -2804,8 +2776,7 @@ mod tests {
                 dispatch: None,
             }])
             .unwrap(),
-        )
-        .with_machine_lock_dir(top.join(".git/machine-lock"));
+        );
         let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
         let run = started["run"].as_str().unwrap();
         let repo = git::discover(&top).unwrap();
@@ -2817,158 +2788,6 @@ mod tests {
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(ended(group), "status left the recorded group");
         assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_heavy_done_without_a_command_does_not_wait_for_a_busy_machine_lock() {
-        let repo = temp_repo("machine-lock-no-command");
-        let locks = repo.join(".git/machine-lock");
-        std::fs::create_dir_all(&locks).unwrap();
-        let engine = Engine::new(
-            repo.to_path_buf(),
-            StepTable::new(vec![Step {
-                id: "build",
-                instruction: "Call done.",
-                may_write: &[],
-                why: "Test hooks",
-                check: passes,
-                dispatch: None,
-            }])
-            .unwrap(),
-        )
-        .with_machine_lock_dir(locks.clone());
-        ask(&engine, "start", json!({"request":"Synthetic request"}));
-        let _holder =
-            crate::machine_lock::acquire(&locks, "T-other at build", Duration::ZERO, &mut |_| {
-                panic!("the lock was free")
-            })
-            .unwrap()
-            .unwrap();
-        let mut frames = Vec::new();
-        let req = json!({"session":"s-1","op":"done","replyBudget":true});
-        // The holder never releases: this done must answer anyway.
-        let reply = adlc_models::stub::without_provider_env(|| {
-            engine.handle_with_budget(&req, &mut |budget| {
-                frames.push(matches!(budget, ReplyBudget::Waiting(..)))
-            })
-        });
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(frames, [true]);
-    }
-
-    #[test]
-    fn a_heavy_done_waits_for_the_machine_lock_outside_the_step_budget() {
-        let repo = temp_repo("machine-lock-wait");
-        let locks = repo.join(".git/machine-lock");
-        std::fs::create_dir_all(&locks).unwrap();
-        let engine = Engine::new(
-            repo.to_path_buf(),
-            StepTable::new(vec![Step {
-                id: "build",
-                instruction: "Call done.",
-                may_write: &[],
-                why: "Test hooks",
-                check: runs_a_command,
-                dispatch: None,
-            }])
-            .unwrap(),
-        )
-        .with_machine_lock_dir(locks.clone());
-        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
-        assert_eq!(started["step"], "build", "{started}");
-        let holder = crate::machine_lock::acquire(
-            &locks,
-            "T-other at mutation",
-            Duration::ZERO,
-            &mut |_| panic!("the lock was free"),
-        )
-        .unwrap()
-        .unwrap();
-        let (frames, waiting) = std::sync::mpsc::channel();
-        let reply = std::thread::scope(|scope| {
-            let done = scope.spawn(|| {
-                let req = json!({"session":"s-1","op":"done","replyBudget":true});
-                adlc_models::stub::without_provider_env(|| {
-                    engine.handle_with_budget(&req, &mut |budget| {
-                        frames
-                            .send(match budget {
-                                ReplyBudget::Waiting(limit, text) => (limit, Some(text)),
-                                ReplyBudget::Work(limit) => (limit, None),
-                                _ => panic!("unexpected frame"),
-                            })
-                            .unwrap()
-                    })
-                })
-            });
-            // The start marker: done found the lock busy and sent its one frame.
-            let (limit, text) = waiting.recv().unwrap();
-            assert_eq!(
-                limit,
-                adlc_packs::steps::STEP_BUDGET + DONE_REPLY_MARGIN + crate::machine_lock::WAIT_CAP
-            );
-            let text = text.expect("the frame says what the run waits for");
-            assert!(text.contains("Run T-other at mutation holds it"), "{text}");
-            // The dashboard reads the wait from a note in the run folder.
-            let run_dir = state::run_dir(
-                &crate::git::discover(&repo).unwrap().common_dir,
-                started["run"].as_str().unwrap(),
-            );
-            let note = (0..200)
-                .find_map(|_| {
-                    crate::machine_lock::waiting(&run_dir, now_millis()).or_else(|| {
-                        std::thread::sleep(Duration::from_millis(25));
-                        None
-                    })
-                })
-                .expect("the waiting run left a note");
-            assert!(note.1.contains("Run T-other at mutation"), "{note:?}");
-            // The release marker: the other run's step ends.
-            drop(holder);
-            let reply = done.join().unwrap();
-            assert!(
-                crate::machine_lock::waiting(&run_dir, now_millis()).is_none(),
-                "the note outlived the wait"
-            );
-            reply
-        });
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert!(waiting.try_recv().is_err(), "a second work frame followed");
-        // The wait is its own phase and the check phase does not count it.
-        let status = ask(&engine, "status", json!({}));
-        let log = std::fs::read_to_string(
-            state::run_dir(
-                &crate::git::discover(&repo).unwrap().common_dir,
-                started["run"].as_str().unwrap(),
-            )
-            .join("log.jsonl"),
-        )
-        .unwrap();
-        let done_line: Value = log
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|entry| entry["request"]["op"] == "done")
-            .unwrap();
-        let wait = done_line["phases"]["machine-wait"].as_u64().unwrap();
-        assert!(wait > 0, "{done_line}");
-        assert!(
-            done_line["phases"]["check"].as_u64().unwrap_or(0) + wait
-                <= done_line["ms"].as_u64().unwrap(),
-            "{done_line}"
-        );
-        assert_eq!(status["timing"]["build"]["machineWaitMs"], wait, "{status}");
-        assert!(
-            status["timing"]["build"]["coreMs"].as_u64().unwrap()
-                <= done_line["ms"].as_u64().unwrap() - wait + 1_000,
-            "{status}"
-        );
-        // The lock is free again after the step.
-        drop(
-            crate::machine_lock::acquire(&locks, "T-next at build", Duration::ZERO, &mut |_| {
-                panic!("the step kept the lock")
-            })
-            .unwrap()
-            .unwrap(),
-        );
     }
 
     #[test]

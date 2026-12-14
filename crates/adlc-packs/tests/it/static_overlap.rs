@@ -3,7 +3,7 @@
 //! build's tests"). A synthetic `tsc` counts its runs in a file outside the checkout.
 use crate::support;
 use adlc_packs::{
-    command, static_overlap,
+    static_overlap,
     steps::{self, Ctx, Verdict},
     trace,
 };
@@ -212,23 +212,6 @@ fn a_rebuild_inside_static_checks_runs_no_static_check_beside_it() {
     assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
     assert_eq!(runs(&runs_file), 2);
     assert!(static_overlap::reused(&s.state).unwrap().is_none());
-}
-
-#[test]
-fn closed_command_starts_run_no_static_check_beside_build() {
-    let Some((s, runs_file, _)) = scenario("overlap-closed", json!({})) else {
-        return;
-    };
-    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    let (verdict, tripped) = command::with_commands_closed(|| steps::build(&s.ctx()));
-    assert!(tripped);
-    assert_ne!(verdict, Verdict::Pass);
-    assert_eq!(
-        runs(&runs_file),
-        0,
-        "no command starts on the second thread"
-    );
-    assert!(!s.state.join(TYPECHECK_LOG).exists());
 }
 
 #[test]

@@ -1212,15 +1212,3 @@ fn a_test_that_timed_out_in_run_b_is_not_proof() {
     );
     assert!(error.next.contains("fail fast"), "{error}");
 }
-
-#[cfg(unix)]
-#[test]
-fn test_commands_say_that_the_core_holds_the_machine_lock() {
-    let s = scripted(&format!(
-        "test \"${}\" = {} || exit 9\nif test -f tests/new.rs; then exit 1; fi",
-        adlc_packs::command::MACHINE_LOCK_ENV,
-        adlc_packs::command::MACHINE_LOCK_HELD
-    ));
-    s.change();
-    assert_eq!(s.proof().evidence()["runA"], 0);
-}

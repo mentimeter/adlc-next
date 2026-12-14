@@ -12,8 +12,6 @@ use std::{cell::RefCell, collections::BTreeMap, time::Instant};
 struct Timing {
     started: Instant,
     phases: BTreeMap<&'static str, u64>,
-    /// Milliseconds spent waiting for the machine-wide lock so far.
-    waited: u64,
     step: Option<String>,
 }
 
@@ -32,7 +30,6 @@ pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
         active.replace(Some(Timing {
             started: Instant::now(),
             phases: BTreeMap::new(),
-            waited: 0,
             step: None,
         }))
     }));
@@ -47,35 +44,16 @@ pub(crate) fn step(step: Option<&str>) {
     });
 }
 
-/// The phase that holds the wait for the machine-wide lock.
+/// The phase that older cores wrote while a run waited for their machine-wide lock.
+/// Old logs still hold it, and it is not core time.
 pub(crate) const MACHINE_WAIT: &str = "machine-wait";
 
-fn waited() -> u64 {
-    ACTIVE.with(|active| active.borrow().as_ref().map_or(0, |timing| timing.waited))
-}
-
-/// Runs `f` as the `machine-wait` phase. An enclosing phase does not count this time.
-pub(crate) fn machine_wait<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let result = f();
     ACTIVE.with(|active| {
         if let Some(timing) = active.borrow_mut().as_mut() {
             let elapsed = millis(start);
-            timing.waited = timing.waited.saturating_add(elapsed);
-            let total = timing.phases.entry(MACHINE_WAIT).or_default();
-            *total = total.saturating_add(elapsed);
-        }
-    });
-    result
-}
-
-pub(crate) fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
-    let start = Instant::now();
-    let waited_before = waited();
-    let result = f();
-    ACTIVE.with(|active| {
-        if let Some(timing) = active.borrow_mut().as_mut() {
-            let elapsed = millis(start).saturating_sub(timing.waited.saturating_sub(waited_before));
             let total = timing.phases.entry(name).or_default();
             *total = total.saturating_add(elapsed);
         }
@@ -472,22 +450,6 @@ mod tests {
             json!({"ts":20,"request":{"op":"done"},"reply":{"ok":true,"step":"build"},"ms":9}),
         ];
         assert!(summary(&old, 30)["build"]["machineWaitMs"].is_null());
-    }
-
-    #[test]
-    fn a_wait_inside_a_phase_is_not_counted_in_that_phase() {
-        scope(|| {
-            phase("check", || {
-                machine_wait(|| std::thread::sleep(std::time::Duration::from_millis(60)))
-            });
-            let fields = log_fields(&json!({"op":"done"}), &json!({"ok":true}));
-            let wait = fields["phases"][MACHINE_WAIT].as_u64().unwrap();
-            assert!(wait >= 60, "{fields:?}");
-            assert!(
-                fields["phases"]["check"].as_u64().unwrap() < wait,
-                "{fields:?}"
-            );
-        });
     }
 
     #[test]

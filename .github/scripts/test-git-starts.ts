@@ -37,11 +37,6 @@ export const PROGRAM_ALLOWED: readonly { path: string; program: string; reason: 
     program: "&gh",
     reason: "a fake gh program that the test writes",
   },
-  {
-    path: "crates/adlc-core/src/machine_lock.rs",
-    program: 'ifcfg!(windows){"cmd"}else{"true"}',
-    reason: "a program that exits at once; the cmd branch runs no script",
-  },
   { path: "crates/adlc-core/tests/it/cli.rs", program: "&self.installed", reason: "the installed adlc-next binary" },
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "binary", reason: "the adlc-next binary" },
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "path", reason: "node, found on PATH" },

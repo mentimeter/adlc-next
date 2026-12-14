@@ -47,7 +47,6 @@ pub mod launch_env;
 pub mod learn;
 mod links;
 pub mod lookup;
-mod machine_lock;
 mod models;
 pub mod move_page;
 mod mutant_leftover;

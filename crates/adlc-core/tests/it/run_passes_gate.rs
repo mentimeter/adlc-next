@@ -2057,17 +2057,7 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
     assert!(!chain.is_empty());
     let expected = fixture::chain_objects(&run.repo.0, &chain);
     let trace = run.repo.0.join(".git/build-done.jsonl");
-    // The machine-wide lock lives in TMPDIR. A parallel test that holds it makes
-    // the check wait and start again, which is one more read phase. A private
-    // TMPDIR keeps this count free of other tests.
-    let temp = adlc_conformance::fixture::Scratch::temp("statement-reads-lock");
-    let reply = run.call_with_envs(
-        &["done"],
-        &[
-            ("GIT_TRACE2_EVENT", trace.as_os_str()),
-            ("TMPDIR", temp.as_os_str()),
-        ],
-    );
+    let reply = run.call_with_envs(&["done"], &[("GIT_TRACE2_EVENT", trace.as_os_str())]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "static-checks", "{reply}");
     // State checks, step setup and recording are separated by command boundaries.

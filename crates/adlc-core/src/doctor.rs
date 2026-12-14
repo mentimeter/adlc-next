@@ -1782,10 +1782,6 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             writeln!(out, "{line}")?;
         }
     }
-    // scratch: allow: doctor reads the real temporary folder and makes no folder
-    if let Some(line) = crate::machine_lock::probe(&std::env::temp_dir()) {
-        writeln!(out, "{line}")?;
-    }
     if let Some(line) = crate::serve_orphans::doctor_line() {
         writeln!(out, "{line}")?;
     }
