@@ -139,7 +139,11 @@ pub(crate) fn answer(repo: &Repo, st: &mut RunState, text: &str) -> Result<(), R
                 "Fix the Git error, restore only .adlc/config.json to HEAD (index and working tree), then answer again.",
             )
         };
-        let output = command.output().map_err(|e| failed(&e.to_string()))?;
+        let output = {
+            let _refs = adlc_evidence::git_runs(command);
+            command.output()
+        }
+        .map_err(|e| failed(&e.to_string()))?;
         if !output.status.success() {
             return Err(failed(String::from_utf8_lossy(&output.stderr).trim()));
         }
