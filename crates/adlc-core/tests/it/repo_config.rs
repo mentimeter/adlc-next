@@ -240,9 +240,11 @@ fn repository_config_is_accepted_by_every_reader() {
 const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "crates/adlc-conformance/**",
     "crates/adlc-core/**",
+    "adapters/**",
     "conformance/vectors/*.jsonl",
     "conformance/vectors/adapter/**",
-    "conformance/vectors/planning/**",
+    "conformance/vectors/feedback/**",
+    "conformance/vectors/learn/**",
     "docs/**",
 ];
 const CORE_AND_CONFORMANCE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-core";
@@ -274,6 +276,11 @@ fn repository_core_or_conformance_alone_runs_both_crates_tests() {
         &["crates/adlc-core/src/main.rs"][..],
         &["crates/adlc-conformance/src/vectors.rs"],
         &["docs/contract.md"],
+        &["adapters/opencode/undo.mjs"],
+        &[
+            "adapters/claude-code/commands/adlc-next.md",
+            "crates/adlc-core/src/worktree.rs",
+        ],
     ] {
         assert_selected_test_command(
             files,
@@ -285,14 +292,15 @@ fn repository_core_or_conformance_alone_runs_both_crates_tests() {
 
 #[test]
 fn repository_contract_conformance_data_and_core_use_core_and_conformance_tests() {
-    // Only adlc-core and adlc-conformance read the adapter and planning vectors (#350).
+    // Only adlc-core and adlc-conformance read the adapter, feedback and learn vectors.
     assert_selected_test_command(
         &[
             "crates/adlc-core/src/main.rs",
             "crates/adlc-conformance/src/schema.rs",
             "docs/contract.md",
-            "conformance/vectors/planning/run-folder.jsonl",
             "conformance/vectors/adapter/dispatch.jsonl",
+            "conformance/vectors/feedback/items.jsonl",
+            "conformance/vectors/learn/retire.jsonl",
         ],
         CORE_AND_CONFORMANCE_COMMAND,
         Some(CORE_AND_CONFORMANCE_PATHS),
@@ -325,6 +333,7 @@ fn repository_conformance_data_read_by_other_crates_uses_full_tests() {
         "conformance/vectors/existing-work/base-proof.jsonl",
         "conformance/vectors/mutator/substitute.jsonl",
         "conformance/vectors/path-rules/glob.jsonl",
+        "conformance/vectors/planning/decision-links.jsonl",
         "conformance/packs/rust/test-repo/src/lib.rs",
         "conformance/README.md",
     ] {
