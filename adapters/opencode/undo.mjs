@@ -40,12 +40,23 @@ function missed(op) {
     : `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
 }
 
+// The forward nonces and the per-prompt snapshots of each location. OpenCode loads the plugin again when its
+// config changes, even while a prompt is open. The new copy finds them here, so it still forwards the nonces
+// that the old copy held. They stay in memory of this process: an agent with a shell cannot read them.
+const HELD = Symbol.for("adlc-next.opencode.nonces");
+function heldNonces(directory) {
+  const all = globalThis[HELD] ??= new Map();
+  if (!all.has(directory)) all.set(directory, { nonces: [], asked: new Map() });
+  return all.get(directory);
+}
+
 // `url` is the module URL of index.ts: binary.json lies beside it.
 export function plugin(ctx, url) {
   const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
   const bin = () => coreBinary(url);
   const abort = new AbortController();
-  const wakes = new Map(), notices = new Set(), nonces = [], requests = new Map();
+  const wakes = new Map(), notices = new Set(), requests = new Map();
+  const { nonces, asked } = heldNonces(cwd);
   const core = coreConnection(bin, opts, wakes, notices, abort.signal);
   const look = sessionID => new Promise((ok, no) => {
     AbortSignal.timeout(5000).onabort = () => no(new Error(LOST));
@@ -59,7 +70,6 @@ export function plugin(ctx, url) {
   const guarded = guard(ctx, { core, look, calls, undo, notices });
   // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
   // nonce of a later reply, so an old prompt cannot pass for a newer one with the same text.
-  const asked = new Map();
   const before = e => {
     if (e.tool === "question") {
       asked.set(e.id, [...nonces]);

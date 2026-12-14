@@ -6895,7 +6895,8 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 
 **Nonces.** Serve adds a fresh `forward` nonce to each approval prompt reply, confirmation prompt reply and page reply.
 
-- The adapter keeps the last 64 nonces in memory.
+- The adapter keeps the last 64 nonces in memory of the host process, for each location. They survive a plugin reload,
+  because the new copy of the plugin reads them from the process, not from storage that a shell can read.
 - It removes `forward` before the agent sees the reply.
 - It keeps the nonce of a reply that arrives after its limit too, such as a late `start` reply.
 - For a `question` call, it forwards only the nonces that it held when the call started. A prompt that opened before a
