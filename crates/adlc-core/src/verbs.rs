@@ -142,11 +142,14 @@ pub const VERBS: &[Verb] = &[
         flags: &[
             valued("--step", Values::Steps),
             valued("--test-report", Values::Free),
+            valued("--description", Values::Free),
         ],
         args: &[],
-        help: "  done [--step ID] [--test-report REPORT]
+        help: "  done [--step ID] [--test-report REPORT] [--description TEXT]
                           report the open step finished; at build, --test-report
-                          reports a failing test outside the change and asks the owner",
+                          reports a failing test outside the change and asks the owner;
+                          at pull-request, --description checks the description and
+                          saves it as the body file",
     },
     Verb {
         name: "answer",

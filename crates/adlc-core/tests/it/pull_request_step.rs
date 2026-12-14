@@ -23,8 +23,27 @@ fn scenario(edit: impl FnOnce(&Repo, &mut PullRequest)) -> (Repo, Outcome) {
     scenario_many(|repo, pulls| edit(repo, &mut pulls[0]))
 }
 fn scenario_many(edit: impl FnOnce(&Repo, &mut Vec<PullRequest>)) -> (Repo, Outcome) {
+    scenario_files(&[], edit)
+}
+/// Commit `text` at `path`, with its folders.
+fn commit_file(repo: &Repo, path: &str, text: &str) {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(repo.0.join(parent)).unwrap();
+    }
+    repo.commit(path, text);
+}
+/// The run's id in these scenarios.
+const RUN: &str = "T-0000000000000000000000000A";
+/// A scenario whose run base and certified commit hold `files`.
+fn scenario_files(
+    files: &[(&str, &str)],
+    edit: impl FnOnce(&Repo, &mut Vec<PullRequest>),
+) -> (Repo, Outcome) {
     let repo = Repo::new();
-    let run = "T-0000000000000000000000000A";
+    for (path, text) in files {
+        commit_file(&repo, path, text);
+    }
+    let run = RUN;
     let dir = repo.0.join(".git/run");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
@@ -119,22 +138,33 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
             .unwrap()
             .to_owned()
     };
+    let dir = state::run_dir(&repo.common_dir, run);
+    let files = format!(
+        "\nPull request guide (run folder): `{}`. Body file: `{}`.",
+        dir.join("pull-request-guide.md").display(),
+        dir.join("pull-request-body.md").display()
+    );
     for settings in [
         r#"{"pullRequest":{"draft":false}}"#,
         r#"{"pullRequest":{"titleRule":""}}"#,
     ] {
         std::fs::write(&path, settings).unwrap();
-        assert_eq!(packet(&st), ordinary);
+        assert_eq!(packet(&st), format!("{ordinary}{files}"));
     }
-    let preferences = r#"{"pullRequest":{"draft":true,"titleRule":"Start with a verb"}}"#;
+    let guide = std::fs::read_to_string(dir.join("pull-request-guide.md")).unwrap();
+    assert!(guide.contains("no pull request template"), "{guide}");
+    assert!(!guide.contains("The owner's description rule"), "{guide}");
+    let preferences = r#"{"pullRequest":{"draft":true,"titleRule":"Start with a verb","descriptionRule":"Lead with the user"}}"#;
     std::fs::write(&path, preferences).unwrap();
     assert_eq!(
         packet(&st),
         format!(
-            "{}\nTitle rule: Start with a verb",
+            "{}{files}\nTitle rule: Start with a verb",
             ordinary.replace("gh pr create ", "gh pr create --draft ")
         )
     );
+    let guide = std::fs::read_to_string(dir.join("pull-request-guide.md")).unwrap();
+    assert!(guide.contains("\n> Lead with the user\n"), "{guide}");
     let nudge = engine.handle(&json!({"session":"publication","op":"turn-ended"}));
     let nudge = nudge["nudge"].as_str().unwrap();
     assert!(nudge.contains("gh pr create --draft"), "{nudge}");
@@ -163,15 +193,17 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
     assert!(before.contains("gh pr ready 7"), "{before}");
     std::fs::write(&path, r#"{"pullRequest":{"draft":false}}"#).unwrap();
     assert_eq!(packet(&st), before);
+    // The title rule shapes the pull request title only, never a commit subject.
     st.open = 1;
     let before = packet(&st);
+    assert!(
+        before.contains(adlc_core::pull_request_step::COMMIT_SUBJECT_LINE),
+        "{before}"
+    );
     std::fs::write(&path, r#"{"pullRequest":{"titleRule":""}}"#).unwrap();
     assert_eq!(packet(&st), before);
     std::fs::write(&path, preferences).unwrap();
-    assert_eq!(
-        packet(&st),
-        format!("{before}\nTitle rule: Start with a verb")
-    );
+    assert_eq!(packet(&st), before);
     st.open = 0;
     st.eval = true;
     assert_eq!(packet(&st), ordinary);
@@ -183,7 +215,7 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
 fn no_pr_names_gh_pr_create() {
     next(
         scenario(|_, p| p.head_ref = "other".into()).1,
-        "gh pr create --head main --title \"…\" --body \"<description>\"",
+        "gh pr create --head main --title \"…\" --body-file ",
     );
 }
 #[test]
@@ -204,7 +236,7 @@ fn head_moved_after_certificate() {
 fn empty_body_not_ready() {
     next(
         scenario(|_, p| p.body = " \n".into()).1,
-        "gh pr edit 7 --body \"<description>\"",
+        "gh pr edit 7 --body-file ",
     );
 }
 #[test]
@@ -833,7 +865,7 @@ fn repeated_check_logs_one_pull_request_event() {
 }
 
 #[test]
-fn only_create_and_edit_replies_name_the_inline_description() {
+fn only_create_and_edit_replies_name_the_body_file() {
     for outcome in [
         scenario(|_, p| p.head_sha = "0".repeat(40)).1,
         scenario(|r, _| {
@@ -843,12 +875,15 @@ fn only_create_and_edit_replies_name_the_inline_description() {
         scenario(|repo, _| corrupt_certificate(repo, |st| st["subject"] = serde_json::json!([]))).1,
     ] {
         assert!(
-            matches!(outcome, Outcome::NotReady { ref next, .. } if !next.contains("inline")),
+            matches!(outcome, Outcome::NotReady { ref next, .. } if !next.contains("--body-file")),
             "{outcome:?}"
         );
     }
-    next(scenario(|_, p| p.head_ref = "other".into()).1, "inline");
-    next(scenario(|_, p| p.body = " \n".into()).1, "inline");
+    next(
+        scenario(|_, p| p.head_ref = "other".into()).1,
+        "Call done with `text`",
+    );
+    next(scenario(|_, p| p.body = " \n".into()).1, "--body-file");
 }
 
 #[test]
@@ -938,13 +973,139 @@ fn invalid_certificate_commit_refuses_before_lookup() {
 }
 
 #[test]
-fn instruction_uses_inline_title_and_description() {
+fn instruction_names_the_guide_the_check_and_the_body_file() {
     let step = adlc_core::pull_request_step::step();
     assert!(
         step.instruction
-            .contains("--title \"…\" --body \"<description>\"")
+            .contains("--title \"…\" --body-file <body file>")
     );
-    assert!(step.instruction.contains("inline"));
+    assert!(step.instruction.contains("Call done with `text`"));
+    assert!(step.instruction.contains("pull request guide"));
     assert!(step.instruction.contains("ask the owner before changing"));
     assert!(adlc_core::steps::word_count(step.instruction) <= 300);
+}
+
+#[test]
+fn the_description_follows_the_template_and_the_spec_of_the_run() {
+    let spec = format!(".adlc/changes/{RUN}/spec.md");
+    let template =
+        "## 🧩 Summary\n\n<!-- One or two lines. -->\n\n## 🧪 Testing\n\n## ❓ Unknowns\n";
+    let files = [
+        (".github/PULL_REQUEST_TEMPLATE.md", template),
+        (spec.as_str(), "# Spec\n"),
+    ];
+    let body = |repo: &Repo, headings: [&str; 3], commit: Option<&str>| {
+        let commit = commit.map_or_else(|| git(&repo.0, &["rev-parse", "HEAD"]), str::to_owned);
+        format!(
+            "## {}\n\nSynthetic change for a reader.\n\n- See [spec](https://github.com/example/project/blob/{commit}/{spec}).\n\n## {}\n\n- CI proved it.\n\n## {}\n\n- None known.\n",
+            headings[0], headings[1], headings[2]
+        )
+    };
+    type Edit = fn(&Repo) -> ([&'static str; 3], Option<&'static str>);
+    let cases: [(&str, Edit, Option<&str>); 5] = [
+        (
+            "every heading and the spec line",
+            |_| (["🧩 Summary", "🧪 Testing", "❓ Unknowns"], None),
+            None,
+        ),
+        (
+            "headings without emoji or case",
+            |_| (["summary", "TESTING", "unknowns"], None),
+            None,
+        ),
+        (
+            "a missing heading",
+            |_| (["Summary", "Evidence", "Unknowns"], None),
+            Some("\"🧪 Testing\""),
+        ),
+        (
+            "headings out of order",
+            |_| (["Summary", "Unknowns", "Testing"], None),
+            Some("`template-headings`"),
+        ),
+        (
+            "a spec link at a branch",
+            |_| (["Summary", "Testing", "Unknowns"], Some("main")),
+            Some("`spec-link`"),
+        ),
+    ];
+    for (name, edit, refused) in cases {
+        let (_, outcome) = scenario_files(&files, |repo, pulls| {
+            let (headings, commit) = edit(repo);
+            pulls[0].body = body(repo, headings, commit);
+        });
+        match refused {
+            None => assert_eq!(outcome, Outcome::Pass, "{name}"),
+            Some(text) => {
+                let Outcome::NotReady { message, next } = &outcome else {
+                    panic!("{name}: {outcome:?}");
+                };
+                assert!(message.contains(text), "{name}: {message}");
+                assert!(next.contains("gh pr edit 7 --body-file"), "{name}: {next}");
+            }
+        }
+    }
+    // Without the spec in the certified commit, the spec rules do not apply.
+    let (_, outcome) = scenario_files(&files[..1], |_, pulls| {
+        pulls[0].body = "## Summary\n\nSynthetic change.\n\n## Testing\n\n## Unknowns\n".into();
+    });
+    assert_eq!(outcome, Outcome::Pass);
+}
+
+#[test]
+fn done_with_text_checks_the_description_and_saves_the_body_file() {
+    use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
+    use serde_json::json;
+    let repo = Repo::new();
+    commit_file(
+        &repo,
+        ".github/pull_request_template.md",
+        "## Why\n\n## Unknowns\n",
+    );
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap(),
+    );
+    let start =
+        engine.handle(&json!({"session":"body-file","op":"start","request":"Synthetic change"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let run = start["run"].as_str().unwrap();
+    let dir = state::run_dir(&discover(&repo.0).unwrap().common_dir, run);
+    let body = dir.join("pull-request-body.md");
+    let done = |text: &str| engine.handle(&json!({"session":"body-file","op":"done","text":text}));
+    let refused = done("## Why\n\n- A list first.\n");
+    assert_eq!(
+        refused["refusal"]["code"], "pull-request-description",
+        "{refused}"
+    );
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`lead`") && message.contains("\"Unknowns\""),
+        "{message}"
+    );
+    assert!(!body.exists());
+    let long = format!(
+        "## Why\n\nSynthetic change for a reader.\n\n{}\n\n## Unknowns\n\n- None known.\n",
+        (0..30)
+            .map(|item| format!("- Item {item} has ten words in it for the length check."))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let saved = done(&long);
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(saved["step"], "pull-request", "{saved}");
+    let notice = saved["notice"].as_str().unwrap();
+    assert!(notice.contains("`body-length`"), "{notice}");
+    assert!(notice.contains("--body-file"), "{notice}");
+    assert_eq!(std::fs::read_to_string(&body).unwrap(), long);
+    // A check of the description adds no try.
+    let status = engine.handle(&json!({"session":"body-file","op":"status"}));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(
+        state::load(&discover(&repo.0).unwrap().common_dir, run)
+            .unwrap()
+            .flail
+            .get("pull-request"),
+        None
+    );
 }

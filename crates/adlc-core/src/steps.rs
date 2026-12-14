@@ -20,13 +20,12 @@ pub struct Dispatch {
     pub input: Option<DispatchInput>,
 }
 
-/// The brief's template, a context line before it, the owner's title rule and
-/// the team rules line after it.
+/// The brief's template, a context line before it, and the lines after it: the commit
+/// subject line and the team rules line.
 #[derive(Clone, Copy)]
 pub(crate) struct BriefText<'a> {
     pub template: &'a str,
     pub context: &'a str,
-    pub title_rule: &'a str,
     /// Never cut: the request makes room for it.
     pub rules: &'a str,
 }
@@ -47,7 +46,6 @@ impl Dispatch {
         let text = BriefText {
             template: self.brief,
             context: "",
-            title_rule: "",
             rules: "",
         };
         self.brief_with_context(run, request, request_file, ticket_shape, text)
@@ -64,7 +62,6 @@ impl Dispatch {
         let BriefText {
             template,
             context,
-            title_rule,
             rules,
         } = text;
         let (label, request, request_file) = self
@@ -95,32 +92,13 @@ impl Dispatch {
         };
         let full = render(request);
         let limit = MAX_BRIEF_WORDS;
-        let full_suffix = title_rule_suffix(title_rule, limit);
-        if word_count(&full) + word_count(&full_suffix) <= limit {
-            return full + &full_suffix;
+        if word_count(&full) <= limit || !template.contains("{request}") {
+            return full;
         }
-
-        if !template.contains("{request}") {
-            let suffix = title_rule_suffix(title_rule, limit.saturating_sub(word_count(&full)));
-            return full + &suffix;
-        }
-        let marker = |count| {
-            if title_rule.is_empty() {
-                format!("({label} cut at {count} words; full text in `{path}`)")
-            } else {
-                format!("(Full {label}: `{path}`)")
-            }
-        };
+        let marker = |count| format!("({label} cut at {count} words; full text in `{path}`)");
         let reserved = word_count(&render("")) + word_count(&marker(0));
-        if reserved > limit && word_count(&full) <= limit {
-            // A cut cannot make room here, so keep the text and shorten the title rule.
-            let suffix = title_rule_suffix(title_rule, limit - word_count(&full));
-            return full + &suffix;
-        }
-        let suffix = title_rule_suffix(title_rule, limit.saturating_sub(reserved));
-        let budget = limit.saturating_sub(reserved + word_count(&suffix));
-        let (request, count) = word_prefix(request, budget);
-        render(&format!("{request}\n{}", marker(count))) + &suffix
+        let (request, count) = word_prefix(request, limit.saturating_sub(reserved));
+        render(&format!("{request}\n{}", marker(count)))
     }
 }
 
@@ -701,7 +679,7 @@ pub fn signals_fixture() -> StepTable {
 pub(crate) fn minimal_step() -> Step {
     Step {
         id: "minimal",
-        instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
+        instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. Write each commit subject as `type(scope): summary`. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
         may_write: &["**"],
         why: "A change with no signal takes the minimal path.",
         check: crate::signals::minimal,
@@ -799,25 +777,6 @@ fn word_prefix(text: &str, budget: usize) -> (&str, usize) {
         })
         .unwrap_or(text.len());
     (&text[..end], count)
-}
-
-fn title_rule_suffix(rule: &str, words: usize) -> String {
-    if rule.is_empty() || words < 3 {
-        return String::new();
-    }
-    let (prefix, _) = word_prefix(rule, words - 2);
-    if prefix.len() < rule.len() {
-        format!("\nTitle rule: {}…", prefix.trim_end())
-    } else {
-        format!("\nTitle rule: {rule}")
-    }
-}
-
-pub(crate) fn add_title_rule(instruction: &mut String, rule: &str) {
-    if !rule.is_empty() {
-        let words = MAX_INSTRUCTION_WORDS.saturating_sub(word_count(instruction));
-        instruction.push_str(&title_rule_suffix(rule, words));
-    }
 }
 
 #[cfg(test)]
@@ -993,40 +952,6 @@ mod tests {
         );
         std::fs::write(&file, "done\n").unwrap();
         assert_eq!((first.check)(&ctx), Outcome::Pass);
-    }
-
-    #[test]
-    fn a_title_rule_never_pushes_a_fitting_brief_over_the_limit() {
-        let dispatch = Dispatch {
-            role: "planner".into(),
-            model: None,
-            effort: None,
-            brief: "x",
-            input: Some(DispatchInput {
-                label: "existing work",
-                text: "Read the committed diff b..h.".into(),
-                // Spaces make the cut marker longer than the core data.
-                file: PathBuf::from("/run one two three/intent.txt"),
-            }),
-        };
-        let rule = "Use a short imperative title ".repeat(6);
-        // Each brief fits without the rule: filler plus five words of core data.
-        for filler in 270..=MAX_BRIEF_WORDS - 5 {
-            let template = format!("{}{{request}}", "word ".repeat(filler));
-            let brief = dispatch.brief_with_context(
-                "T-0",
-                "",
-                Path::new("request.txt"),
-                "",
-                BriefText {
-                    template: &template,
-                    context: "",
-                    title_rule: &rule,
-                    rules: "",
-                },
-            );
-            assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{filler}: {brief}");
-        }
     }
 
     #[test]

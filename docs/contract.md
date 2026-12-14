@@ -1584,7 +1584,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
 | `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
-| `pull-request` | Writes the description and opens the pull request | An open pull request at the certified commit has a description; the tool never merges | Unless personal `pullRequest.hold` is true |
+| `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
 `visual-check`, `split-offer` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
@@ -1798,7 +1798,7 @@ The owner can confirm `skip-team-review` in chat or use `--without-team-review` 
 failure in the review state.
 
 When the core opened a draft pull request, the `pull-request` step names that pull request. The agent updates its
-description with `gh pr edit` and marks it ready with `gh pr ready`, instead of `gh pr create`. In that step the guard
+description with `gh pr edit --body-file` and marks it ready with `gh pr ready`, instead of `gh pr create`. In that step the guard
 allows both commands only with no target or with that pull request's number.
 
 The covered plan becomes visible on the host before the code. A repository that must not show the plan keeps the
@@ -4599,21 +4599,16 @@ branch (§9.3). So `gh pr create --head <branch>` needs no push by hand.
 `pull-request` runs last, after `certificate`, when it is available. It does not run when personal `pullRequest.hold`
 is true. Eval runs use the `pullRequest` policy instead (§7.5). The core silently omits an unavailable tail step.
 
-The agent passes the title and description inline. The step may write no file. The step's read-only check requires an
+The agent reads the guide file, writes the title and the description, checks the description with `done`, and opens
+the pull request with the body file. The step writes no file in the worktree. The step's read-only check requires an
 open pull request that meets all of these. A draft counts.
 
 - Its head repository matches the selected repository, ignoring case.
 - Its head branch is the run's branch.
 - Its head commit is the certified commit.
 - Its description is not blank.
-- The first paragraph of its description is at most 600 characters. The first paragraph is the text before the first
-  blank line.
-
-The instruction asks for this shape of description:
-
-1. 2 or 3 plain sentences in one short paragraph: what changes for the user, and why.
-2. A link to `spec.md` and the follow-ups.
-3. Check details, run history and other blocks, such as "Decided without you", folded in `<details>`.
+- Its description passes the structure rules of "`pull-request`: the description check".
+- Its title matches the repository's `pullRequest.titlePattern` (§12), when the run base sets one.
 
 HEAD and the run branch must also still name the certified commit.
 
@@ -4621,7 +4616,115 @@ HEAD and the run branch must also still name the certified commit.
 - When there is no open match but a merged match exists, the core asks the owner to stop.
 - When there is no match at all, the core names `gh pr create`.
 - The lookup skips a pull request with no head repository, such as one from a deleted fork.
-- Only the replies that name `gh pr create` or `gh pr edit` ask for an inline description.
+- Only the replies that name `gh pr create` or `gh pr edit` name the body file.
+- A refusal of the description names each broken rule. It tells the agent to ask the owner first when the owner wrote
+  the description.
+
+#### `pull-request`: the guide file
+
+At the `pull-request` step, each packet and each nudge writes `pull-request-guide.md` in the run folder. The instruction
+ends with lines that name the guide file and the body file, then the owner's `pullRequest.titleRule`. These lines are
+never cut. Eval runs get neither the lines nor the file.
+
+The guide holds these parts, in this order:
+
+1. The body guide that ships with the core, [guide.md](../crates/adlc-core/src/pull_request_step/guide.md): the shape,
+   the title, plain words, artifacts, what leaves the body and the rules of the check.
+2. The facts to cite: the body file, the certified commit, the spec's blob URL at that commit, and the repository's
+   `pullRequest.titlePattern`.
+3. The caveats that the run recorded, one plain line each. The guide asks for each one under Unknowns or Evidence,
+   outside a folded block.
+4. The repository's pull request template.
+5. The owner's `pullRequest.descriptionRule` (§12), as quoted data. It never removes a template heading.
+
+| Caveat | Source |
+|---|---|
+| A step passed on the exit code of the test command | A statement with `unproven-tests` evidence (§11.1) |
+| A step did not run, with its reason | A `not-run` statement |
+| A missing capability, as a plain line; an unknown value by its name, with secrets redacted | Each `missingCapabilities` value of the chain |
+| The mutation step ran no mutants | `mutation/totals.json` with no mutant run or carried over |
+| The advisory check checked no package | A passing `advisories.json` with no checked package |
+| The review follow-ups, the explained mutants and the decisions without the owner | The run's records of each |
+
+The core reads the template from the run base only, never from the working tree:
+
+1. The first readable file of `.github/pull_request_template.md`, `.github/PULL_REQUEST_TEMPLATE.md`,
+   `docs/pull_request_template.md` and `pull_request_template.md`.
+2. Else the only Markdown file directly in `.github/PULL_REQUEST_TEMPLATE/`. With several, the guide lists them and the
+   agent chooses one. The check then checks no template heading.
+
+- A symlink, a file over 64 KB or text that is not UTF-8 is skipped with a notice, as team rules are (§11.2).
+- The core redacts secrets in the template text.
+- Without a template, the guide asks for the four parts as headings: Why, What changes, Evidence, Unknowns.
+
+A fact that the core cannot read becomes a notice in the guide. Only a failed write of the guide refuses, with
+`state-io`.
+
+#### `pull-request`: the body file
+
+The agent calls `done` with `text` set to the whole description, at most 65536 bytes. On the command line,
+`done --description <text>` sends it. The core then:
+
+1. checks the text with the rules of "`pull-request`: the description check";
+2. refuses `pull-request-description` when a structure rule fails, names each one, and saves nothing;
+3. else writes the text to `pull-request-body.md` in the run folder, and replies with the step's packet and a `notice`.
+   The notice names the path, the length notices and the command to run next.
+
+This `done` adds no try and does not read the host. The agent then runs
+`gh pr create --head <branch> --title "…" --body-file <path>`, or `gh pr edit N --body-file <path>` for an open pull
+request, and calls `done` without `text`.
+
+The run folder is inside `.git`, so the guard denies an agent write there (§8, "The `.git` folder"). So the core writes
+the body file, after the check passes. `gh` only reads it, and passes in every step (§8, "`gh`"). An inline `--body`
+passes too. Vectors `tool-before.pr-create-body-file-allowed` and `tool-before.pr-body-file-write-denied` pin this.
+
+#### `pull-request`: the description check
+
+The same rules run on the `text` of `done` and on the open pull request
+([body.rs](../crates/adlc-core/src/pull_request_step/body.rs)). A structure rule refuses. A length rule is a notice
+in the reply of `done` with `text`; the check of the open pull request does not report it.
+
+- Visible text is text outside a closed `<details>` block, a fence and an HTML comment. Word counts also skip code and
+  link targets.
+- Headings match without emoji, punctuation or case.
+- Each rule reports once, with its line when it has one, and the fix.
+
+| Structure rule | It refuses when |
+|---|---|
+| `template-headings` | The run base has one template, and a visible heading of it is missing from the description, or the headings are out of order. |
+| `spec-link` | The certified commit holds `.adlc/changes/<run>/spec.md`, and no link is an `https:` blob URL of that path at a commit of 7 to 64 lowercase hexadecimal digits. |
+| `spec-line` | No `- See [spec](url).` list item with that link is in the first section. The first section ends at the second heading of the highest level. |
+| `lead` | The first visible line that is not a heading is not prose: a list item, a table, a quote, a fence or HTML. |
+| `relative-link` | A visible link target does not start with `https:`, `http:`, `mailto:` or `#`. |
+| `unclosed-details` | A `<details>` block never closes. |
+| `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
+| `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. |
+
+| Length notice | It reports |
+|---|---|
+| `sentence-length` | A sentence of more than 25 words. |
+| `paragraph-length` | A prose paragraph of more than 40 words. |
+| `bullet-length` | A list item of more than 30 words. |
+| `section-length` | Implementation or What changes over 80 words, Testing or Evidence over 50, Unknowns over 60. |
+| `body-length` | A description of more than 250 visible words. |
+| `hard-wrap` | Two prose lines next to each other, or a list item that goes on in an indented line. |
+
+The first 50 table words of a section or of the description do not count against its budget. The CI-skip markers have
+their own check.
+
+#### `pull-request`: the title and commit subjects
+
+The instruction says how to write the title, and the guide repeats it:
+
+1. Follow the repository's title format, from its contributing docs or its recent merged titles.
+2. Without one, use `type(scope): summary`, in lowercase and the imperative mood, with no final period.
+3. Then apply the owner's `pullRequest.titleRule`. It wins over every rule except the repository's format. The agent
+   tries once and does not ask.
+
+The repository's `pullRequest.titlePattern` is the only title rule that the check enforces.
+
+Commit subjects keep the conventional commit form. The builder's brief and the `build` and `minimal` instructions say
+"Write each commit subject as `type(scope): summary`." The owner's title rule never reaches a planner or builder brief.
 
 #### `pull-request`: CI-skip markers
 
@@ -6523,7 +6626,8 @@ ends with ` (deleted)`. Linux reports that path after the running binary was rep
 the working tree's `.adlc/config.json` and its policy file. Without a section, the table shows level `strict` with
 source `default`, and `person` for every human gate. An invalid section refuses `config` and names the key to fix.
 
-**Text settings.** `pullRequest.titleRule`, `branch.nameRule` and `session.titleRule` have no options.
+**Text settings.** `pullRequest.titleRule`, `pullRequest.descriptionRule`, `branch.nameRule` and `session.titleRule`
+have no options.
 
 - Their question allows a typed answer only.
 - Their `apply.args` end with the placeholder `<text>`.
@@ -7564,7 +7668,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). On the command line, `done --description <text>` sends it. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
@@ -14428,6 +14532,8 @@ The signing check accepts these limits. The limit vectors live in
   merge when its text holds `gh`, `pr` and `merge`. The owner merges.
 - An unknown form follows "Unlisted programs" in a step that is not broad, and the broad-step scan in a broad step.
 - Redirects still get the normal path checks.
+- `--body-file` only reads its file. The `pull-request` step names the run's body file, which the core writes inside the
+  run folder (§6, "`pull-request`: the body file"). An agent write to that file is a write inside `.git`, and is denied.
 
 #### Broad steps
 
@@ -19545,7 +19651,18 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - each token on one line, without control characters.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
-working tree. Other keys under `pullRequest` refuse `config` with the key and its fix.
+working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds` and `titlePattern` refuse `config` with
+the key and its fix.
+
+#### Repository `pullRequest.titlePattern`
+
+`.adlc/config.json` may hold `{"pullRequest":{"titlePattern":"<regular expression>"}}`:
+
+- one line of 1 to 200 characters, in the syntax of the Rust `regex` crate;
+- the core reads it from the config of the run base only;
+- when it is set, the `pull-request` check refuses a title that it does not match (§6, "`pull-request`: the title and
+  commit subjects"), and the guide file names it;
+- a value that is not text, too long, on more than one line or not a valid expression refuses `config` with its fix.
 
 #### Repository `pullRequest.feedbackRounds`
 
@@ -20046,6 +20163,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 |---|---|---|
 | `pullRequest.draft` | boolean | `false` |
 | `pullRequest.titleRule` | text | empty |
+| `pullRequest.descriptionRule` | text | empty |
 | `branch.nameRule` | text | empty |
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
@@ -20054,8 +20172,11 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
   opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
-- `pullRequest.titleRule`: the planner and builder briefs end with `Title rule: <text>`. So do the `minimal` and
-  `pull-request` instructions. The rule applies to commit subjects and the pull request title.
+- `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
+  cut. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
+  instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").
+- `pullRequest.descriptionRule`: the guide file of the `pull-request` step quotes it under "The owner's description
+  rule", as data about the description. It never removes a heading of the repository's template.
 - `branch.nameRule`: the core reads and validates it. Not built yet: how a run names a branch that it creates.
 - `session.titleRule`: fills the label inside each root session title (§8). An explicit empty string turns title
   updates off.

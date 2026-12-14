@@ -366,7 +366,7 @@ impl Run {
                 "https://github.com/example/project.git",
             ],
         );
-        self.host.open(&head);
+        self.host.open(&head, &self.id);
         // The closing certificate has already pinned the head checked here.
         let reply = self.call(&["next"]);
         assert_eq!(reply["step"], "pull-request", "{reply}");

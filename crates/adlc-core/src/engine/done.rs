@@ -38,6 +38,25 @@ fn test_report(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     }
 }
 
+/// The description on `done` at `pull-request`, from the `text` field.
+fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
+    use crate::pull_request_step::guide::MAX_DESCRIPTION_BYTES;
+    match obj.get("text") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text))
+            if !text.trim().is_empty() && text.len() <= MAX_DESCRIPTION_BYTES =>
+        {
+            Ok(Some(text))
+        }
+        Some(_) => Err(bad_request(
+            &format!(
+                "At pull-request, `text` on done must be the whole description, at most {MAX_DESCRIPTION_BYTES} bytes."
+            ),
+            "Pass the description in `text`, or leave `text` out to check the open pull request.",
+        )),
+    }
+}
+
 impl Engine {
     /// Records the process group of each check command in the run folder. A
     /// group that a killed core left behind ends before the check (§13).
@@ -182,6 +201,22 @@ impl Engine {
                 }
                 Some(_) => {}
             }
+        }
+        // At pull-request, `text` is the description: the core checks it and saves the body
+        // file, and adds no try (contract §6, "`pull-request`: the body file").
+        if open.id == "pull-request"
+            && obj.get("question").is_none_or(Value::is_null)
+            && let Some(text) = description(obj)?
+        {
+            let open_pull = crate::team_review::stored(&dir)
+                .and_then(|review| review.draft)
+                .map(|pull| pull.number);
+            let notice = crate::pull_request_step::guide::save_description(
+                &repo.top, &dir, &st.run, text, open_pull,
+            )?;
+            let mut packet = self.packet(st, repo)?;
+            packet["notice"] = json!(notice);
+            return Ok(packet);
         }
         // Only at build, and only without an answer's `question`, is `text` a report.
         // Elsewhere the core ignores `text` on done, as it always has.
