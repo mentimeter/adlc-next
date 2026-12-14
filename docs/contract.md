@@ -4721,8 +4721,9 @@ The guide holds these parts, in this order:
 
 1. The body guide that ships with the core, [guide.md](../crates/adlc-core/src/pull_request_step/guide.md): the shape,
    the title, plain words, artifacts, what leaves the body and the rules of the check.
-2. The facts to cite: the body file, the certified commit, the spec's blob URL at that commit, and the repository's
-   `pullRequest.titlePattern`.
+2. The facts to cite: the body file, the certified commit, the spec's blob URL at that commit, the repository's
+   `pullRequest.titlePattern`, and the comment that starts the repository's screenshot tool, when the run posts one
+   (see "`pull-request`: screenshots").
 3. The caveats that the run recorded, one plain line each. The guide asks for each one under Unknowns or Evidence,
    outside a folded block.
 4. The repository's pull request template.
@@ -4736,6 +4737,7 @@ The guide holds these parts, in this order:
 | The mutation step ran no mutants | `mutation/totals.json` with no mutant run or carried over |
 | The advisory check checked no package | A passing `advisories.json` with no checked package |
 | The review follow-ups, the explained mutants and the decisions without the owner | The run's records of each |
+| A screenshot is asked for, and no tool takes it | "`pull-request`: screenshots" |
 
 The core reads the template from the run base only, never from the working tree:
 
@@ -4835,6 +4837,40 @@ merge.
 The refusal never repeats the marker. It names only the field that holds one. It asks the agent to describe the marker
 in words, for example "the skip-CI marker", and names `gh pr edit`. When the owner wrote that text, the agent asks the
 owner first. The step's instruction says the same.
+
+#### `pull-request`: screenshots
+
+The core and the agent never take a screenshot. The repository's own screenshot tool takes it. A repository declares
+the comment that starts its tool in `screenshots.comment` (§12, "Repository `screenshots`").
+
+A run asks for a screenshot when the request, or a Done-when outcome of the spec at the certified commit, names one:
+
+- The words are `screenshot`, `screen shot`, `screen recording`, `screen capture`, `screencast` and `GIF`, in any case
+  and in the plural.
+- A word does not count when a file extension follows it, as in `screenshots.ts`, or a word that names a feature,
+  as in "the screenshot tool". The [screenshot tests](../crates/adlc-core/src/pull_request_step/screenshots.rs) list
+  these words.
+- Embedded images, link targets, code spans and fences do not count.
+
+| The run | The guide file | The check |
+|---|---|---|
+| Asks for no screenshot | Says nothing | Posts nothing |
+| Asks, and the run base declares no tool | A caveat: a reviewer attaches the screenshot | Posts nothing |
+| Asks, and the run base declares a comment | A fact: the core posts the comment after done passes | Posts the comment once |
+
+The check posts the comment after the description rules pass, before it records the pull request:
+
+- It reads the comment from the config of the run base only. So a branch cannot choose the text that the owner's
+  token posts.
+- It reads at most three pages of 100 comments on the pull request. When a comment with the same text after
+  trimming exists, it posts nothing.
+- After a post, it appends a `screenshots-comment` log line.
+- It does not wait for the tool.
+- When the read or the post fails, the check is not ready. The core writes the comment to `screenshots-comment.md` in
+  the run folder. The reply names `gh pr comment <n> --body-file <path>`. On the next `done`, the check finds the
+  comment and posts nothing.
+
+The step's instruction says: never take a screenshot, and never build a page, a server or a browser script for one.
 
 #### `pull-request`: finishing the run
 
@@ -19879,6 +19915,16 @@ the key and its fix.
 - when it is set, the `pull-request` check refuses a title that it does not match (§6, "`pull-request`: the title and
   commit subjects"), and the guide file names it;
 - a value that is not text, too long, on more than one line or not a valid expression refuses `config` with its fix.
+
+#### Repository `screenshots`
+
+`.adlc/config.json` may hold `{"screenshots":{"comment":"<comment>"}}`. It names the pull request comment that starts
+the repository's own screenshot tool (§6, "`pull-request`: screenshots").
+
+- `<comment>` is one line of 1 to 200 characters after trimming spaces, without a backtick or a control character.
+- The core reads it from the config of the run base only, and only when the run asks for a screenshot.
+- Absent, or without `comment`, means that the repository declares no tool.
+- Any other value, or a key under `screenshots` other than `comment`, refuses `config` with the key and its fix.
 
 #### Repository `pullRequest.feedbackRounds`
 

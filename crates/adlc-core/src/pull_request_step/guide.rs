@@ -32,6 +32,8 @@ pub(crate) struct Facts {
     pub spec: Option<String>,
     pub spec_url: Option<String>,
     pub title_pattern: Option<String>,
+    /// What the run does about a screenshot that the request or the spec asks for.
+    pub screenshot: Option<super::screenshots::Screenshot>,
     pub notices: Vec<String>,
 }
 
@@ -55,6 +57,10 @@ impl Facts {
         }
         match base_config(top, dir).and_then(|config| title_pattern(config.as_ref())) {
             Ok(pattern) => facts.title_pattern = pattern,
+            Err(error) => facts.notices.push(error.message),
+        }
+        match screenshot(top, dir, run) {
+            Ok(screenshot) => facts.screenshot = Some(screenshot),
             Err(error) => facts.notices.push(error.message),
         }
         facts.certified = super::certified_commit(top, run);
@@ -93,6 +99,15 @@ fn saved_state(dir: &Path) -> Value {
 /// The config of the run base, or `None` without a recorded base.
 fn base_config(top: &Path, dir: &Path) -> Result<Option<Value>, Refusal> {
     super::run_base_config(top, dir, &saved_state(dir))
+}
+
+/// What the run does about a screenshot, from the config of the run base.
+fn screenshot(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+) -> Result<super::screenshots::Screenshot, Refusal> {
+    super::screenshots::Screenshot::read(top, dir, run, base_config(top, dir)?.as_ref())
 }
 
 /// The repository's `pullRequest.titlePattern`, checked to compile.
@@ -199,6 +214,12 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     ) {
         lines.push(explained);
     }
+    if let Some(caveat) = screenshot(top, dir, run)
+        .ok()
+        .and_then(|screenshot| screenshot.caveat())
+    {
+        lines.push(caveat);
+    }
     if let Some(items) = without_you {
         lines.push(format!(
             "Decided without the owner, by the human gate policy or an away answer: {items}."
@@ -249,6 +270,9 @@ pub(crate) fn write(
         out.push_str(&format!(
             "- Title pattern: the repository's `pullRequest.titlePattern` is `{pattern}`. Done refuses a title that does not match it.\n"
         ));
+    }
+    if let Some(fact) = facts.screenshot.as_ref().and_then(|s| s.fact()) {
+        out.push_str(&fact);
     }
     out.push_str("\n## Caveats this run recorded\n\n");
     if caveats.is_empty() {
@@ -384,11 +408,14 @@ mod tests {
             r#"{"schema":"adlc.advisories/1","result":"pass","checked":[],"blocking":[],"advice":[],"accepted":[]}"#,
         )
         .unwrap();
+        // A screenshot request without a recorded base: no tool takes it.
+        std::fs::write(dir.join("request.txt"), "Attach a screenshot.").unwrap();
         let caveats = caveats(&repo, &dir, "T-1", Some("D1: CSV, by the policy"));
         for wanted in [
             "ran no mutants",
             "checked no package",
             "Decided without the owner, by the human gate policy or an away answer: D1: CSV, by the policy.",
+            "declares no screenshot tool, so the run took none. A reviewer attaches it.",
         ] {
             assert!(
                 caveats.iter().any(|line| line.contains(wanted)),
@@ -416,6 +443,9 @@ mod tests {
             spec: Some(spec_path("T-1")),
             spec_url: Some("https://github.com/example/project/blob/aaa/x".into()),
             title_pattern: Some("^fix".into()),
+            screenshot: Some(super::super::screenshots::Screenshot::Comment(
+                "[take shots]".into(),
+            )),
             ..Facts::default()
         };
         let path = write(&dir, &facts, &caveats, "Lead with the user").unwrap();
@@ -426,6 +456,7 @@ mod tests {
             "- The mutation step ran no mutants",
             "````markdown\n## Why\n\n```md\nfenced\n```\n````\n",
             "\n> Lead with the user\n",
+            "the core comments `[take shots]` on the pull request",
         ] {
             assert!(guide.contains(wanted), "{wanted}: {guide}");
         }
