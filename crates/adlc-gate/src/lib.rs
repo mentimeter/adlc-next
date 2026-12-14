@@ -2,6 +2,7 @@
 use adlc_evidence::{HostVerifier, Secret};
 mod base_move;
 pub mod bots;
+mod capabilities;
 mod checks;
 pub mod cli;
 pub mod comment;
@@ -174,6 +175,7 @@ fn verify_scoped(
         changed_checks,
         flaky,
         unproven,
+        reviews,
         checks_not_frozen,
         waived,
         violations,
@@ -332,7 +334,7 @@ fn verify_scoped(
     if changed_checks {
         text.push_str("The Appendix checks in spec.md differ from the checks the owner approved. Build ran the current checks.\n");
     }
-    for line in flaky.iter().chain(&unproven) {
+    for line in flaky.iter().chain(&unproven).chain(&reviews) {
         text.push_str(line);
         text.push('\n');
     }
