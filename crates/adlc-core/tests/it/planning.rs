@@ -1956,11 +1956,15 @@ fn a_recommended_answer_that_the_spec_states_needs_no_planner() {
             }
         } else {
             assert_eq!(reply["dispatch"]["role"], "planner", "{label}: {reply}");
-            assert!(decisions[0]["specSection"].is_null(), "{label}");
-            assert_eq!(decisions[1]["confirms"], true, "{label}");
-            // The planner writes the chosen option into the spec and links it.
+            // The core links no answer of the round, so the planner links each one.
+            for decision in decisions.as_array().unwrap() {
+                assert!(decision["specSection"].is_null(), "{label}");
+            }
+            // The planner writes the chosen option into the spec and links both answers.
             let mut value = ticket(&model, &run);
-            value["decisions"][0]["specSection"] = json!("Behavior choices");
+            for decision in value["decisions"].as_array_mut().unwrap() {
+                decision["specSection"] = json!("Behavior choices");
+            }
             save_ticket(&mut model, &run, &value);
             write(
                 &mut model,
