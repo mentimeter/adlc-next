@@ -1680,6 +1680,61 @@ fn several_scoped_test_commands_are_named_in_test_first_and_build_statements() {
 }
 
 #[test]
+fn build_records_that_ci_runs_the_broad_tests() {
+    if fixture::isolated("run_passes_gate::build_records_that_ci_runs_the_broad_tests") {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline","broadTests":"ci","ciChecks":["tests (ubuntu-latest)"]}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let red = run.call(&["done"]);
+    assert_eq!(red["step"], "build", "{red}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    assert!(
+        built["notice"].as_str().unwrap().contains(
+            "Step `build` left the broad tests to CI. The gate requires `tests (ubuntu-latest)` to pass on the pull request head."
+        ),
+        "{built}"
+    );
+    let chain = run.chain();
+    for (step, recorded) in [("test-first", false), ("build", true)] {
+        let statement = &chain
+            .iter()
+            .find(|(_, st)| st.predicate.step == step)
+            .unwrap()
+            .1;
+        let entry = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|entry| entry.name == adlc_evidence::BROAD_TESTS_EVIDENCE);
+        assert_eq!(entry.is_some(), recorded, "{step}");
+        if let Some(entry) = entry {
+            let record: Value = serde_json::from_slice(
+                &adlc_evidence::read_evidence(&run.repo.0, &run.id, entry)
+                    .unwrap()
+                    .expect("the evidence ref holds the record"),
+            )
+            .unwrap();
+            assert_eq!(
+                record,
+                json!({"schema":"adlc.broad-tests/1","verifiedBy":"ci","ciChecks":["tests (ubuntu-latest)"]})
+            );
+        }
+    }
+}
+
+#[test]
 fn static_checks_record_the_scope_selected_after_the_build_tree_changes() {
     if fixture::isolated(
         "run_passes_gate::static_checks_record_the_scope_selected_after_the_build_tree_changes",

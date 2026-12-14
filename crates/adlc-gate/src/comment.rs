@@ -2,6 +2,14 @@ use crate::git::error;
 use adlc_evidence::{Error, GitHub};
 use serde_json::json;
 pub const MARKER: &str = "<!-- adlc-next:verify -->";
+/// The latest check run of one name on one commit, as the host reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckRun {
+    /// `queued`, `in_progress` or `completed`, for example.
+    pub status: String,
+    /// `success` or `failure`, for example. `None` until the check run completes.
+    pub conclusion: Option<String>,
+}
 pub struct Comment {
     pub id: u64,
     pub author: String,
@@ -32,6 +40,30 @@ pub trait Comments {
             crate::bots::HOST_NEXT,
         ))
     }
+    /// The check run named `name` with the highest id on commit `sha`, or `None` when
+    /// the host has none. A host that cannot report check runs fails each CI check that
+    /// the gate requires (contract §10, "Broad tests in CI").
+    fn check_run(&self, _sha: &str, _name: &str) -> Result<Option<CheckRun>, Error> {
+        Err(error(
+            "The host did not report the CI check runs.",
+            CHECKS_NEXT,
+        ))
+    }
+}
+const CHECKS_NEXT: &str = "Give the job token checks: read, then rerun the job.";
+
+/// `text` as one URL query value: every byte other than an ASCII letter, digit, `-`, `_`
+/// or `.` becomes `%XX`.
+fn query_value(text: &str) -> String {
+    text.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect()
 }
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
@@ -196,6 +228,52 @@ impl Comments for GitHubComments {
                     crate::bots::HOST_NEXT,
                 )
             })
+    }
+    fn check_run(&self, sha: &str, name: &str) -> Result<Option<CheckRun>, Error> {
+        if !adlc_evidence::object_id(sha) {
+            return Err(error(
+                "The pull request head is not a commit id.",
+                CHECKS_NEXT,
+            ));
+        }
+        let value = self
+            .0
+            .api_call(
+                "GET",
+                &format!(
+                    "/repos/{}/commits/{sha}/check-runs?check_name={}&filter=latest&per_page=100",
+                    self.0.repository(),
+                    query_value(name)
+                ),
+                None,
+            )
+            .map_err(|e| {
+                if e.message.starts_with(adlc_evidence::RATE_LIMIT_MESSAGE) {
+                    error(e.message, RATE_LIMIT_NEXT)
+                } else {
+                    error(e.message, CHECKS_NEXT)
+                }
+            })?;
+        let invalid = || {
+            error(
+                "GitHub returned unreadable check runs.",
+                INVALID_COMMENT_NEXT,
+            )
+        };
+        let runs = value["check_runs"].as_array().ok_or_else(invalid)?;
+        let mut latest: Option<(u64, CheckRun)> = None;
+        for run in runs {
+            if run["name"].as_str() != Some(name) {
+                continue;
+            }
+            let id = run["id"].as_u64().ok_or_else(invalid)?;
+            let status = run["status"].as_str().ok_or_else(invalid)?.to_string();
+            let conclusion = run["conclusion"].as_str().map(str::to_string);
+            if latest.as_ref().is_none_or(|(known, _)| id > *known) {
+                latest = Some((id, CheckRun { status, conclusion }));
+            }
+        }
+        Ok(latest.map(|(_, run)| run))
     }
 }
 

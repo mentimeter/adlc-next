@@ -541,16 +541,27 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         .as_object()
         .ok_or_else(|| error("test must be an object.".into()))?;
     for key in test.keys() {
-        if !["command", "scopes", "results", "dataFiles", "budgetSeconds"].contains(&key.as_str()) {
+        if ![
+            "command",
+            "scopes",
+            "results",
+            "dataFiles",
+            "budgetSeconds",
+            "broadTests",
+            "ciChecks",
+        ]
+        .contains(&key.as_str())
+        {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles and budgetSeconds, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests and ciChecks, then call done."
                 ),
             ));
         }
     }
     step_budget_of(test.get("budgetSeconds"))?;
+    ci_checks_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
         None | Some(Value::Null) => {
@@ -850,6 +861,95 @@ pub fn step_budget(top: &Path, base: Option<&str>) -> Result<std::time::Duration
     text.map_or(Ok(crate::steps::STEP_BUDGET), |text| {
         step_budget_from(&text)
     })
+}
+
+/// The CI checks that verify the broad tests, when `test.broadTests` is `ci` (contract
+/// §11, "Broad tests in CI"). `None` when the broad tests run locally, the default.
+pub fn ci_checks_from(text: &str) -> Result<Option<Vec<String>>, PackError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| ci_checks_error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    match value.get("test").and_then(Value::as_object) {
+        Some(test) => ci_checks_of(test),
+        None => Ok(None),
+    }
+}
+
+/// [`ci_checks_from`] for the config at `at`. A missing file runs the broad tests locally.
+pub fn ci_checks(top: &Path, at: At<'_>) -> Result<Option<Vec<String>>, PackError> {
+    match config_text(top, at) {
+        Ok(Some(text)) => ci_checks_from(&text),
+        Ok(None) => Ok(None),
+        Err(e) => Err(ci_checks_error(format!(
+            ".adlc/config.json: Cannot read the file: {e}."
+        ))),
+    }
+}
+
+/// Longest CI check name. GitHub limits a check run name to 255 bytes.
+const CI_CHECK_NAME_BYTES: usize = 255;
+/// Most CI checks that `test.ciChecks` can name.
+const CI_CHECKS: usize = 16;
+
+fn ci_checks_of(test: &serde_json::Map<String, Value>) -> Result<Option<Vec<String>>, PackError> {
+    let ci = match test.get("broadTests") {
+        None => false,
+        Some(Value::String(mode)) if mode == "local" => false,
+        Some(Value::String(mode)) if mode == "ci" => true,
+        Some(value) => {
+            return Err(ci_checks_error(format!(
+                ".adlc/config.json: test.broadTests is {value}."
+            )));
+        }
+    };
+    let Some(list) = test.get("ciChecks") else {
+        return if ci {
+            Err(ci_checks_error(
+                ".adlc/config.json: test.broadTests is \"ci\", and test.ciChecks is missing."
+                    .into(),
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    if !ci {
+        return Err(ci_checks_error(
+            ".adlc/config.json: test.ciChecks needs test.broadTests set to \"ci\".".into(),
+        ));
+    }
+    let invalid = || {
+        ci_checks_error(format!(
+            ".adlc/config.json: test.ciChecks must be a list of 1 to {CI_CHECKS} different CI check names."
+        ))
+    };
+    let list = list
+        .as_array()
+        .filter(|list| (1..=CI_CHECKS).contains(&list.len()))
+        .ok_or_else(invalid)?;
+    let mut names: Vec<String> = Vec::new();
+    for name in list {
+        let name = name
+            .as_str()
+            .filter(|name| {
+                !name.trim().is_empty()
+                    && name.len() <= CI_CHECK_NAME_BYTES
+                    && !name.chars().any(char::is_control)
+            })
+            .ok_or_else(invalid)?;
+        if names.iter().any(|known| known == name) {
+            return Err(invalid());
+        }
+        names.push(name.to_owned());
+    }
+    Ok(Some(names))
+}
+
+fn ci_checks_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        format!(
+            "Set test.broadTests to \"ci\" and test.ciChecks to a list of 1 to {CI_CHECKS} CI check names, such as [\"tests (ubuntu-latest)\"], or remove both to run the broad tests locally, then call done."
+        ),
+    )
 }
 
 fn step_budget_of(value: Option<&Value>) -> Result<std::time::Duration, PackError> {

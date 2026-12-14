@@ -67,6 +67,11 @@ Commit the file before you start a run.
   such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
+- `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
+  done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
+  the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The gate then requires each of them to pass on
+  the pull request head. The default, `"local"`, runs the test commands as configured.
+  [The contract](contract.md#broad-tests-in-ci) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 

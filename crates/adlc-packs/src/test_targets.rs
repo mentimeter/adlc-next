@@ -10,7 +10,8 @@ use std::path::Path;
 
 /// `selected` with each Cargo test command limited to the test targets of the
 /// changed test files it covers. A command it cannot limit stays as it is.
-pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
+/// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
+pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
     let runs = selected.runs();
     let narrowed = |command: &str| -> String {
         let paths = runs
@@ -1035,7 +1036,7 @@ mod tests {
             }],
             uncovered: vec![],
         };
-        let narrowed = for_test_first(
+        let narrowed = for_changed_tests(
             &top,
             &selected,
             &[
@@ -1058,7 +1059,7 @@ mod tests {
             more: vec![],
             uncovered: vec![],
         };
-        let kept = for_test_first(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
+        let kept = for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
         assert_eq!(kept.command, full.command);
     }
 

@@ -28,6 +28,9 @@ pub struct BasePolicy {
     /// The `test.dataFiles` of the base config: data that freezes with the tests
     /// (contract §6, "Test data files").
     pub test_data: adlc_packs::test_data::TestData,
+    /// The `test.ciChecks` of the base config when its `test.broadTests` is `ci`
+    /// (contract §10, "Broad tests in CI").
+    pub ci_checks: Option<Vec<String>>,
 }
 fn human_gates(value: &Value, file: &str) -> Result<Option<HumanGates>, Error> {
     HumanGates::from_config(value).map_err(|e| {
@@ -146,6 +149,15 @@ impl BasePolicy {
                 HISTORY_NEXT,
             )
         })?;
+        let ci_checks = adlc_packs::config::ci_checks_from(text).map_err(|e| {
+            error(
+                format!(
+                    "Fix test.ciChecks in the trusted base config: {}",
+                    e.message
+                ),
+                HISTORY_NEXT,
+            )
+        })?;
         let mut rules = RepoRules::from_config_json(Some(text)).map_err(|e| {
             error(
                 format!("Fix signal rules in the trusted base config: {e}"),
@@ -220,6 +232,7 @@ impl BasePolicy {
             }),
             rules,
             test_data,
+            ci_checks,
         })
     }
 }
