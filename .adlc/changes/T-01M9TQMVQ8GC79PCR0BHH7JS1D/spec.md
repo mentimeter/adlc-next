@@ -61,6 +61,8 @@ The wrapper test config and TypeScript fail-fast move to follow-up issues.
 - The pause reuses the handover that a timed-out `build` opens, so the owner sees the same `retry` and `stop` choices.
 - The pause fires only on a fresh cache key. The saved result keeps the baseline, so retry resumes without a second baseline or a second pause. No new run state is needed.
 - The limit is configurable, so integration tests set 0 instead of needing a slow suite.
+- The default limit reads the configured step budget through `crate::steps::step_budget`, never the call's deadline. So the short test budgets that `set_budget_from_first_test_command` sets do not trip the pause.
+- The pause reuses the question id `handover-mutation`. The handover after the try limit keeps its text and options.
 
 ### Test plan
 - Test: `crates/adlc-packs/tests/support/mutation_step_packs.rs`, new `mutation_with_no_mutants_runs_no_test_command`. Table rows: the plain pack without a switch form, and the Rust pack with a change that holds no mutant. Each uses a test command that fails if it runs, and expects `Verdict::Pass` with `baselineMs` null and `noMutants` kept.
@@ -69,7 +71,15 @@ The wrapper test config and TypeScript fail-fast move to follow-up issues.
 - Test: `crates/adlc-core/tests/it/mutation_step.rs`, new `a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try`. Base config sets `mutation.runawayMinutes` to 0. Expect `handover-mutation` with `retry` and `stop`, waiting for owner, no try; after `retry`, done decides mutants.
 - Unchanged: `crates/adlc-core/tests/it/mutation_step.rs`: `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` pins the kept no-mutants question.
 - Unchanged: `crates/adlc-packs/src/mutation/switched_tests.rs`: `switched_decides_all` keeps its rules.
-- Unchanged: `crates/adlc-conformance/tests/it/mutation_switched_contract.rs`: the TypeScript pack keeps no `stopAt`.
+- Unchanged: `crates/adlc-conformance/tests/it/mutation_switched_contract.rs`, `crates/adlc-conformance/tests/it/main.rs`: the TypeScript pack keeps no `stopAt`, and the switched contract does not change.
+- Unchanged: `crates/adlc-conformance/tests/it/mutation_related_contract.rs`, `crates/adlc-packs/tests/it/manifest.rs`: `stopAt` and its manifest rules do not change.
+- Unchanged: `crates/adlc-core/src/claude_code/tests.rs`, `crates/adlc-core/tests/it/planning.rs`: their `stop_at` words name other limits, not the mutation failed-test line.
+- Unchanged: `crates/adlc-core/tests/it/commit_plan_files.rs`, `crates/adlc-core/tests/it/dashboard.rs`, `crates/adlc-core/tests/it/lifecycle.rs`, `crates/adlc-core/tests/it/run_passes_gate.rs`: they read run timing; the plan only adds a cause to a comment in `timing.rs`.
+- Unchanged: `crates/adlc-core/tests/it/dispatch_wait.rs`: `child_wait` keeps its rules; only the runaway cause at `mutation` skips it.
+- Unchanged: `crates/adlc-core/tests/it/test_first_out_of_scope.rs`: the `handover-mutation` question after the try limit keeps its text, its options and its try count.
+- Unchanged: `crates/adlc-mutator/tests/it/run_loop.rs`: the mutant loop and its `baselineMs` limits do not change.
+- Unchanged: `crates/adlc-packs/tests/it/mutation_related.rs`, `crates/adlc-packs/tests/support/mutation_related_unit.rs`, `crates/adlc-packs/tests/support/mutation_switched_steps.rs`: each change holds mutants, so the classic baseline rules hold; their baselines are far under the default limit, so no pause.
+- Unchanged: `crates/adlc-packs/tests/it/mutation_saved_baselines.rs`: the one-off reply keeps its baseline rules.
 
 ### Checks
 Check 1: `cargo test --offline -p adlc-packs mutation_with_no_mutants_runs_no_test_command`
