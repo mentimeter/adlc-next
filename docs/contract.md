@@ -2396,7 +2396,7 @@ file before it starts.
 
 | Rerun | Result |
 |---|---|
-| Not allowed | The first failure refuses `not-ready` and counts as a try. |
+| Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
 
@@ -2423,6 +2423,39 @@ The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_
 `a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name` and
 `a_fail_fast_flake_needs_the_whole_command_to_pass_once_more` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### `build`: a test command stopped at its time limit
+
+The time limit of a test command is the rest of the step limit (§7, "Time limits for `start` and `done`"). A stop
+at that limit is not a fault in the change, so the builder cannot fix it. The core gives such a stop to the owner at
+once.
+
+The rule applies at `build` when both of these hold:
+
+- A selected test command ended at its time limit, and its whole output names no failed test before the stop.
+- No other command failed. A command that did not start because no time was left does not count as a failure.
+
+Then the refusal has the cause `test-command-timed-out`, not `test-failed`, and:
+
+- It adds no try. The run opens `handover-build` with `retry` and `stop` at once, and `done` refuses with
+  `waiting-for-owner` until the owner answers. So the same command cannot run again on the same tree without the owner.
+- Its next action does not tell the builder to fix a failed check.
+- Its message names, for each stopped command, the command and how long it ran. For a Cargo command it says how far
+  the command got: the last test target that started, how many started targets finished, and that no failed test was
+  seen.
+- It names the result of each done-when check: passed, failed, or not run because no time was left.
+- When the step ran `test.command` because a changed file has no covering `test.scopes` entry ("Scoped test
+  commands", rule 7), it names each such file.
+- It says that the likely cause is load on the machine or a suite that needs more time than the step limit.
+
+`static-checks` notes the same cause for the build checks that it runs on a moved tree. There, the refusal counts as a
+try as usual. A test command that fails with an exit code, or whose output names a failed test before the stop, refuses
+as "`build`: a failed test command" says.
+
+The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owner` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
+`a_build_test_command_at_its_time_limit_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the failure text
 
@@ -10204,6 +10237,9 @@ action.
 The pinning tests are `plan_refusals_with_only_new_problems_add_no_try` and
 `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/it/planning.rs),
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
+
+A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
+"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries.
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 

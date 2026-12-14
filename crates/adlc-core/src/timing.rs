@@ -1,6 +1,7 @@
 //! Additive run measurements, never evidence or a reason to accept a request.
 // Stable causes: run-fields-updated, plan-rules, command-refused,
 // program-unavailable, test-passed, no-test-file, format-failed, static-failed, test-failed,
+// test-command-timed-out,
 // check-failed, spec-invalid, static-check-failed, lint-failed, code-changed,
 // tests-changed, ticket-changed, budget-exhausted, baseline-failed, mutants-pending,
 // mutants-survived, unclassified. Other refusal codes are their own causes.

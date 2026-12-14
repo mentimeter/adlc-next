@@ -589,7 +589,9 @@ impl Engine {
                 Err(Self::setup_refusal(st, open.id, message, next))
             }
             Outcome::Refused(refusal) => {
-                if let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &refusal.next) {
+                if !(open.id == "build" && Self::test_command_timed_out())
+                    && let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &refusal.next)
+                {
                     return Err(Refusal::new(refusal.code, refusal.message, next));
                 }
                 Err(self.flail(

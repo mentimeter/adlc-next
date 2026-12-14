@@ -40,6 +40,7 @@ pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> 
                 paths: scope.paths.clone(),
             })
             .collect(),
+        uncovered: selected.uncovered.clone(),
     }
 }
 
@@ -860,6 +861,7 @@ mod tests {
                 command: "cargo test --offline -p demo-gate".into(),
                 paths: vec!["crates/gate/**".into()],
             }],
+            uncovered: vec![],
         };
         let narrowed = for_test_first(
             &top,
@@ -882,6 +884,7 @@ mod tests {
             command: "cargo test --workspace --offline".into(),
             paths: None,
             more: vec![],
+            uncovered: vec![],
         };
         let kept = for_test_first(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
         assert_eq!(kept.command, full.command);
@@ -1323,6 +1326,22 @@ impl CargoProgress {
             progress.line(line);
         }
         progress
+    }
+
+    /// How far a stopped command got, as sentences for the owner.
+    pub fn text(&self) -> String {
+        let Some(last) = &self.last_started else {
+            return "The output named no Cargo test target that started, so the core cannot say how far the tests got.".into();
+        };
+        let failed = if self.failed {
+            "a test failed before the stop"
+        } else {
+            "no failed test was seen before the stop"
+        };
+        format!(
+            "The last test target that started was `{last}`. {} of {} started test targets finished, and {failed}.",
+            self.finished, self.started
+        )
     }
 }
 
