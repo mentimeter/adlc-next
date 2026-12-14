@@ -21,9 +21,9 @@ Only the OpenCode plugin changes. The core's `serve` verb stays as it is.
 ## Behavior choices
 
 - Each timeout message keeps its current opening words. The details follow as a new last sentence, so existing readers and tests still match.
-- The plugin starts a second `serve` process only when it needs one. That is when the first process runs a request that announced a long limit, and a tool check or status call arrives.
+- The plugin starts a second serve process only while the first one runs a request that announced a long limit. It starts it when a tool check or status call arrives at that time.
 - Tool checks, status calls and the guard's quick undo check go to the second process at that time. All other requests stay on the first process, in order.
-- Usage reports and turn ends stay on the first process. The core makes them wait for a running `done` anyway, so moving them would block tool checks instead.
+- Usage reports and turn ends stay on the first serve process, in the order the plugin sends them. The core makes them wait for a running `done` anyway, so moving them would block tool checks instead.
 - Once started, the second process stays until the plugin closes. It fails, restarts and warns by the same rules as the first.
 - The plugin README describes the second process and the new message details.
 
@@ -32,7 +32,7 @@ Only the OpenCode plugin changes. The core's `serve` verb stays as it is.
 - Any change to the core, including the `serve` verb and its `waitsFor` line.
 - Showing what a waiting `done` waits for in the session title or a notice.
 - The false turn-end reminder after a core restart, and the cancelled subagent result from the issue's evidence.
-- Changes to `docs/contract.md`.
+- Changes outside `adapters/opencode/`, including `docs/contract.md`. The change stays inside adapters/opencode/ and updates only the plugin README among the docs.
 
 ## Changed tests
 
