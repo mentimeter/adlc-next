@@ -173,41 +173,74 @@ fn a_repository_identity_wins_over_the_fixture_identity() {
     assert_eq!(author, "Local <local@example.invalid>");
 }
 
+/// The git processes that started, as the `GIT_TRACE2_EVENT` file at `trace` shows.
+fn git_starts(trace: &Path) -> usize {
+    std::fs::read_to_string(trace)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["event"] == "start")
+        .count()
+}
+
 #[test]
 fn init_repo_makes_a_repository_that_commits_with_its_own_settings() {
-    let repo = target_scratch!("test-env-init-repo");
-    init_repo(&repo);
-    assert_eq!(
-        text(run(&repo, &["symbolic-ref", "--short", "HEAD"])).trim(),
-        "master"
+    let scratch = target_scratch!("test-env-init-repo");
+    let trace = scratch.path.join("trace.jsonl");
+    if in_child(
+        "test_env_git::init_repo_makes_a_repository_that_commits_with_its_own_settings",
+        &[("GIT_TRACE2_EVENT", trace.as_os_str())],
+    ) {
+        return;
+    }
+    let trace = std::path::PathBuf::from(
+        std::env::var_os("GIT_TRACE2_EVENT").expect("the parent sets a trace file"),
     );
-    for (key, value) in [
-        ("user.name", "Fixture"),
-        ("user.email", "fixture@example.test"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
+    // (row, a repository is already there, the git starts of init_repo when it is known)
+    for (row, existing, starts) in [
+        ("a new folder", false, Some(1)),
+        ("an existing repository", true, None),
     ] {
+        let repo = target_scratch!("test-env-init-repo-row");
+        if existing {
+            // A clone or an earlier init_repo: init_repo replaces a value that is already there.
+            run(&repo, &["init", "--quiet", "--initial-branch=master"]);
+            run(&repo, &["config", "user.name", "Earlier"]);
+        }
+        std::fs::write(&trace, "").unwrap();
+        init_repo(&repo);
+        if let Some(starts) = starts {
+            assert_eq!(git_starts(&trace), starts, "{row}: git starts of init_repo");
+        }
         assert_eq!(
-            text(run(&repo, &["config", "--local", "--get", key])).trim(),
-            value,
-            "{key}"
+            text(run(&repo, &["symbolic-ref", "--short", "HEAD"])),
+            "master",
+            "{row}"
+        );
+        for (key, value) in [
+            ("user.name", "Fixture"),
+            ("user.email", "fixture@example.test"),
+            ("commit.gpgsign", "false"),
+            ("core.autocrlf", "false"),
+        ] {
+            assert_eq!(
+                text(run(&repo, &["config", "--local", "--get-all", key])),
+                value,
+                "{row}: {key} has exactly this one value"
+            );
+        }
+        let head = git()
+            .current_dir(&repo)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+            .output()
+            .unwrap();
+        assert!(!head.status.success(), "{row}: the repository has a commit");
+        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "Base"]);
+        assert_eq!(
+            text(run(&repo, &["log", "-1", "--format=%an <%ae>"])),
+            "Fixture <fixture@example.test>",
+            "{row}"
         );
     }
-    let head = git()
-        .current_dir(&repo)
-        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
-        .output()
-        .unwrap();
-    assert!(!head.status.success(), "the new repository has a commit");
-    assert!(
-        run(&repo, &["commit", "--quiet", "--allow-empty", "-m", "Base"])
-            .status
-            .success()
-    );
-    assert_eq!(
-        text(run(&repo, &["log", "-1", "--format=%an <%ae>"])).trim(),
-        "Fixture <fixture@example.test>"
-    );
 }
 
 #[test]

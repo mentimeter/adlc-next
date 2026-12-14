@@ -214,25 +214,59 @@ fn run_git(dir: &std::path::Path, args: &[&str], input: Option<&str>) -> Result<
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// The settings that [`init_repo`] writes into the repository config, as `(section, key, value)`.
+const REPO_SETTINGS: [(&str, &str, &str); 4] = [
+    ("user", "name", "Fixture"),
+    ("user", "email", "fixture@example.test"),
+    ("commit", "gpgsign", "false"),
+    ("core", "autocrlf", "false"),
+];
+
 /// Makes `dir`, an existing folder, a git repository with no commit in it.
 ///
 /// The branch is `master`. The repository config holds a fixture identity, and turns commit signing
 /// and line-ending conversion off, so a commit in it does not depend on the computer.
+///
+/// For a folder with no `.git` entry, it starts one git process. For a folder that already holds a
+/// repository, such as a clone, it also runs one `git config` for each setting, which replaces a
+/// value that is already there.
 pub fn init_repo(dir: &std::path::Path) {
+    let git_dir = dir.join(".git");
+    let new = git_dir
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound);
     let status = git()
         .args(["init", "--quiet", "--initial-branch=master"])
         .current_dir(dir)
         .status()
         .expect("git is needed for these tests");
     assert!(status.success(), "git init failed in {}", dir.display());
-    for (key, value) in [
-        ("user.name", "Fixture"),
-        ("user.email", "fixture@example.test"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
-    ] {
+    if new {
+        // Git wrote this config just now and it holds none of the settings, so adding them gives
+        // the same file as one `git config` for each. Each process start is slow on Windows and
+        // on a computer whose security agent inspects every new process.
+        let config = git_dir.join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_else(|error| {
+            panic!(
+                "Cannot read {} after git init: {error}. Check that the folder is readable.",
+                config.display()
+            )
+        });
+        for (section, key, value) in REPO_SETTINGS {
+            text.push_str(&format!("[{section}]\n\t{key} = {value}\n"));
+        }
+        std::fs::write(&config, text).unwrap_or_else(|error| {
+            panic!(
+                "Cannot write {}: {error}. Check that the folder is writable.",
+                config.display()
+            )
+        });
+        return;
+    }
+    for (section, key, value) in REPO_SETTINGS {
+        let key = format!("{section}.{key}");
         let status = git()
-            .args(["config", "--local", key, value])
+            .args(["config", "--local", &key, value])
             .current_dir(dir)
             .status()
             .unwrap();
