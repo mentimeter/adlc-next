@@ -80,6 +80,8 @@ The wrapper test config and TypeScript fail-fast move to follow-up issues.
 - Unchanged: `crates/adlc-mutator/tests/it/run_loop.rs`: the mutant loop and its `baselineMs` limits do not change.
 - Unchanged: `crates/adlc-packs/tests/it/mutation_related.rs`, `crates/adlc-packs/tests/support/mutation_related_unit.rs`, `crates/adlc-packs/tests/support/mutation_switched_steps.rs`: each change holds mutants, so the classic baseline rules hold; their baselines are far under the default limit, so no pause.
 - Unchanged: `crates/adlc-packs/tests/it/mutation_saved_baselines.rs`: the one-off reply keeps its baseline rules.
+- Unchanged: `crates/adlc-packs/tests/it/config.rs`, `crates/adlc-packs/tests/it/steps.rs`: the plan only reads the step budget; its default, its limits and how commands share it do not change.
+- Unchanged: `crates/adlc-conformance/tests/it/model_fallback.rs`: its `step_budget` names the model-call review budget, which the plan does not touch.
 
 ### Checks
 Check 1: `cargo test --offline -p adlc-packs mutation_with_no_mutants_runs_no_test_command`
