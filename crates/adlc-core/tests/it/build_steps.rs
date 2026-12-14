@@ -408,67 +408,157 @@ fn build_runs_checks_for_an_unreadable_plan_commit_contract() {
 }
 
 #[cfg(unix)]
-#[test]
-fn test_first_takes_no_machine_lock() {
-    use adlc_conformance::core::Serve;
-    use std::{path::Path, time::Duration};
-
-    let s = Scenario::new("test-first-no-machine-lock", true, "");
-    let temp = adlc_conformance::fixture::Scratch::temp("test-first-no-machine-lock");
-    let lock = std::fs::File::create(temp.join("adlc-next-heavy-step.lock")).unwrap();
-    lock.lock().unwrap();
-    let mut serve = Serve::start_with_env(
-        Path::new(support::BIN),
+fn serve_with_temp(s: &Scenario, temp: &std::path::Path) -> adlc_conformance::core::Serve {
+    adlc_conformance::core::Serve::start_with_env(
+        std::path::Path::new(support::BIN),
         &s.top,
         &[
             ("ADLC_NEXT_STEP_TABLE", "build-steps"),
             ("TMPDIR", temp.to_str().unwrap()),
+            (
+                "CARGO_TARGET_DIR",
+                s.top.join(".git/check-target").to_str().unwrap(),
+            ),
+            // An older core can run this test with its lock already marked as held.
+            ("ADLC_NEXT_MACHINE_LOCK", ""),
         ],
     )
-    .unwrap();
-    // No changed test: this refuses without running a build, even while locked.
-    let reply = serve.ask(
-        &json!({"op":"done","session":"builder-scenario","id":"held-lock"}).to_string(),
-        Duration::from_secs(2),
+    .unwrap()
+}
+
+#[cfg(unix)]
+fn finish_check(
+    serve: &mut adlc_conformance::core::Serve,
+    limit: std::time::Duration,
+) -> Result<Value, String> {
+    serve.ask(
+        r#"{"op":"done","session":"builder-scenario","id":"check"}"#,
+        limit,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn two_runs_run_their_build_checks_at_the_same_time() {
+    use adlc_paths::quote::shell_quote;
+    use std::time::Duration;
+
+    let temp = adlc_conformance::fixture::Scratch::temp("parallel-build");
+    let script = temp.join("meet");
+    support::write_executable(
+        &script,
+        r#"#!/bin/sh
+: > "$1" || exit 1
+remaining=60
+while [ "$remaining" -gt 0 ]; do
+    [ ! -f "$2" ] || exit 0
+    sleep 1
+    remaining=$((remaining - 1))
+done
+echo 'The other build never entered its check.' >&2
+exit 1
+"#,
+        0o755,
     );
-    drop(lock);
-    drop(serve);
-    let reply = reply.expect("test-first must answer while the machine lock is held");
-    assert_refusal(&reply, "not-ready");
-    assert_eq!(
-        reply["refusal"]["message"],
-        "No test file changed since the run started."
-    );
+    let prepare = |name, peer| {
+        let mut s = Scenario::new(name, false, "Synthetic check-only change");
+        s.spec(
+            &format!(
+                "{} {} {}",
+                shell_quote(script.to_str().unwrap()),
+                shell_quote(temp.join(name).to_str().unwrap()),
+                shell_quote(temp.join(peer).to_str().unwrap()),
+            ),
+            "git --version",
+        );
+        assert_eq!(s.done()["step"], "build");
+        s
+    };
+    let first = prepare("parallel-first", "parallel-second");
+    let second = prepare("parallel-second", "parallel-first");
+    let mut first_serve = serve_with_temp(&first, &temp);
+    let mut second_serve = serve_with_temp(&second, &temp);
+    let replies = std::thread::scope(|scope| {
+        let limit = Duration::from_secs(90);
+        let first = scope.spawn(move || finish_check(&mut first_serve, limit));
+        let second = finish_check(&mut second_serve, limit);
+        [first.join().unwrap(), second]
+    });
+    for reply in replies {
+        let reply = reply.unwrap();
+        assert_eq!(reply["step"], "static-checks", "{reply}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_old_lock_file_does_not_delay_a_heavy_step() {
+    use std::time::Duration;
+
+    let temp = adlc_conformance::fixture::Scratch::temp("held-old-lock");
+    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success(), "{uid:?}");
+    let uid = String::from_utf8(uid.stdout).unwrap();
+    let lock =
+        std::fs::File::create(temp.join(format!("adlc-next-heavy-step-{}.lock", uid.trim())))
+            .unwrap();
+    lock.lock().unwrap();
+
+    for (step, required, reason) in [
+        ("test-first", true, ""),
+        ("build", false, "Synthetic check-only change"),
+    ] {
+        let mut s = Scenario::new(step, required, reason);
+        if !required {
+            s.spec("git --version", "git --version");
+            assert_eq!(s.done()["step"], "build");
+        }
+        let reply = finish_check(&mut serve_with_temp(&s, &temp), Duration::from_secs(10))
+            .unwrap_or_else(|error| {
+                panic!("{step} must answer while the old lock is held: {error}")
+            });
+        if required {
+            assert_refusal(&reply, "not-ready");
+            assert_eq!(
+                reply["refusal"]["message"],
+                "No test file changed since the run started."
+            );
+        } else {
+            assert_eq!(reply["step"], "static-checks", "{reply}");
+        }
+    }
 }
 
 /// A check of `done build` that drives a nested `serve`, as a serve-driven test does.
-/// The outer core holds the machine-wide lock for the whole check, so a nested core
-/// that waited for it would never answer.
 #[cfg(unix)]
 #[test]
-fn a_serve_driven_check_does_not_deadlock_on_the_machine_lock() {
+fn a_serve_driven_check_gets_its_nested_answer() {
+    use adlc_paths::quote::shell_quote;
+    use std::time::{Duration, Instant};
+
     let mut nested = Scenario::new("nested-serve", false, "Synthetic check-only change");
     nested.spec("git --version", "git --version");
     assert_eq!(nested.done()["step"], "build");
     let tools = support::tool_dir("nested-serve-tools");
     let replies = tools.join("nested-replies");
     let script = tools.join("drive-nested-serve");
-    // Without a fix the nested wait lasts 30 minutes; `timeout` keeps the test bounded.
     support::write_executable(
         &script,
         &format!(
-            "#!/bin/sh\ncd '{}' || exit 9\nlimit=''\ncommand -v timeout >/dev/null 2>&1 && limit='timeout 60'\nprintf '%s\\n' '{{\"op\":\"done\",\"session\":\"builder-scenario\",\"id\":\"nested\"}}' | $limit '{}' serve > '{}'\n",
-            nested.top.display(),
-            support::BIN,
-            replies.display()
+            "#!/bin/sh\ncd {} || exit 9\nexport CARGO_TARGET_DIR=\"$PWD/.git/check-target\"\nlimit=''\ncommand -v timeout >/dev/null 2>&1 && limit='timeout 60'\nprintf '%s\\n' '{{\"op\":\"done\",\"session\":\"builder-scenario\",\"id\":\"nested\",\"replyBudget\":true}}' | $limit {} serve > {}\n",
+            shell_quote(nested.top.to_str().unwrap()),
+            shell_quote(support::BIN),
+            shell_quote(replies.to_str().unwrap()),
         ),
         0o755,
     );
     let mut s = Scenario::new("serve-in-build", false, "Synthetic check-only change");
-    s.spec(script.to_str().unwrap(), "git --version");
+    s.spec(&shell_quote(script.to_str().unwrap()), "git --version");
     assert_eq!(s.done()["step"], "build");
-    let started = std::time::Instant::now();
-    let outer = s.done();
+    let temp = adlc_conformance::fixture::Scratch::temp("nested-serve-build");
+    let mut serve = serve_with_temp(&s, &temp);
+    let started = Instant::now();
+    let outer = finish_check(&mut serve, Duration::from_secs(60)).unwrap();
     let text = std::fs::read_to_string(&replies)
         .unwrap_or_else(|e| panic!("the check did not run the nested serve ({e}): {outer}"));
     let lines: Vec<Value> = text
@@ -484,58 +574,9 @@ fn a_serve_driven_check_does_not_deadlock_on_the_machine_lock() {
         .find(|line| line.get("ok").is_some())
         .unwrap_or_else(|| panic!("the nested serve did not answer: {text}\n{outer}"));
     assert_eq!(reply["id"], "nested", "{reply}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(60),
-        "{outer}"
-    );
-}
-
-/// A core that a check's command started runs under the outer core's lock: it
-/// answers at once even while the lock file in its TMPDIR is held.
-#[cfg(unix)]
-#[test]
-fn a_core_started_by_a_check_takes_no_machine_lock() {
-    use adlc_conformance::core::Serve;
-    use std::{path::Path, time::Duration};
-
-    let mut s = Scenario::new(
-        "inherited-machine-lock",
-        false,
-        "Synthetic check-only change",
-    );
-    s.spec("git --version", "git --version");
-    assert_eq!(s.done()["step"], "build");
-    let temp = adlc_conformance::fixture::Scratch::temp("inherited-machine-lock");
-    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
-    let name = format!(
-        "adlc-next-heavy-step-{}.lock",
-        String::from_utf8(uid.stdout).unwrap().trim()
-    );
-    let lock = std::fs::File::create(temp.join(name)).unwrap();
-    lock.lock().unwrap();
-    let mut serve = Serve::start_with_env(
-        Path::new(support::BIN),
-        &s.top,
-        &[
-            ("ADLC_NEXT_STEP_TABLE", "build-steps"),
-            ("TMPDIR", temp.to_str().unwrap()),
-            (
-                adlc_packs::command::MACHINE_LOCK_ENV,
-                adlc_packs::command::MACHINE_LOCK_HELD,
-            ),
-        ],
-    )
-    .unwrap();
-    let reply = serve.ask(
-        &json!({"op":"done","session":"builder-scenario","id":"inherited"}).to_string(),
-        Duration::from_secs(60),
-    );
-    drop(lock);
-    drop(serve);
-    let reply = reply.expect("a nested core must answer while the outer core holds the lock");
-    assert!(reply.get("waitsFor").is_none(), "{reply}");
-    assert_eq!(reply["id"], "inherited", "{reply}");
-    assert!(reply.get("ok").is_some(), "{reply}");
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(outer["step"], "static-checks", "{outer}");
+    assert!(started.elapsed() < Duration::from_secs(60), "{outer}");
 }
 
 #[test]

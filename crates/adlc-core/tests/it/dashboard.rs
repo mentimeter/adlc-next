@@ -71,7 +71,7 @@ fn timing_fields_do_not_change_the_snapshot() {
 }
 
 #[test]
-fn a_run_that_waits_for_the_machine_shows_the_wait_and_the_holder() {
+fn a_leftover_machine_wait_note_adds_nothing_to_the_row() {
     let (path, common, st) = fixture("dashboard-machine-wait");
     let dir = state::run_dir(&common, &st.run);
     std::fs::write(
@@ -82,20 +82,7 @@ fn a_run_that_waits_for_the_machine_shows_the_wait_and_the_holder() {
     let value = serde_json::to_value(snapshot(&path, false)).unwrap();
     let row = &value["runs"][0];
     assert_eq!(row["state"], "working", "{row}");
-    assert_eq!(row["machineWait"]["since"], NOW - 7_000, "{row}");
-    assert_eq!(
-        row["machineWait"]["holder"], "Run T-other at build holds it.",
-        "{row}"
-    );
-    assert!(row.get("mutantLeftover").is_none(), "{row}");
-    // A note that outlived the longest wait comes from a run that died.
-    std::fs::write(
-        dir.join("machine-wait.json"),
-        json!({"since": NOW - 3_600_000, "holder": "Run T-other at build holds it."}).to_string(),
-    )
-    .unwrap();
-    let value = serde_json::to_value(snapshot(&path, false)).unwrap();
-    assert!(value["runs"][0].get("machineWait").is_none(), "{value}");
+    assert!(row.get("machineWait").is_none(), "{row}");
 }
 
 #[test]
