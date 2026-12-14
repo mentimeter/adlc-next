@@ -419,7 +419,7 @@ fn serve_with_temp(s: &Scenario, temp: &std::path::Path) -> adlc_conformance::co
                 "CARGO_TARGET_DIR",
                 s.top.join(".git/check-target").to_str().unwrap(),
             ),
-            // An older core can run this test with its lock already marked as held.
+            // Exercise the private lock path even when the test runner holds the host lock.
             ("ADLC_NEXT_MACHINE_LOCK", ""),
         ],
     )
@@ -449,7 +449,7 @@ fn two_runs_run_their_build_checks_at_the_same_time() {
         &script,
         r#"#!/bin/sh
 : > "$1" || exit 1
-remaining=60
+remaining=10
 while [ "$remaining" -gt 0 ]; do
     [ ! -f "$2" ] || exit 0
     sleep 1
@@ -461,7 +461,7 @@ exit 1
         0o755,
     );
     let prepare = |name, peer| {
-        let mut s = Scenario::new(name, false, "Synthetic check-only change");
+        let s = Scenario::new(name, false, "Synthetic check-only change");
         s.spec(
             &format!(
                 "{} {} {}",
@@ -471,15 +471,18 @@ exit 1
             ),
             "git --version",
         );
-        assert_eq!(s.done()["step"], "build");
         s
     };
     let first = prepare("parallel-first", "parallel-second");
     let second = prepare("parallel-second", "parallel-first");
     let mut first_serve = serve_with_temp(&first, &temp);
     let mut second_serve = serve_with_temp(&second, &temp);
+    for serve in [&mut first_serve, &mut second_serve] {
+        let reply = finish_check(serve, Duration::from_secs(15)).unwrap();
+        assert_eq!(reply["step"], "build", "{reply}");
+    }
     let replies = std::thread::scope(|scope| {
-        let limit = Duration::from_secs(90);
+        let limit = Duration::from_secs(45);
         let first = scope.spawn(move || finish_check(&mut first_serve, limit));
         let second = finish_check(&mut second_serve, limit);
         [first.join().unwrap(), second]
