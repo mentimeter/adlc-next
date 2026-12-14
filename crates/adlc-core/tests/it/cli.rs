@@ -1302,7 +1302,7 @@ esac
         };
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(
-            text.contains("Install adlc-next from branch main at 01234567 (2026-11-22 19:33 UTC)? This builds code that may not be reviewed. [y/N]"),
+            text.contains("Install adlc-next from branch main at 01234567 (2026-11-22 19:33 UTC)?\r\nThis builds code that may not be reviewed. [y/N]"),
             "{text}"
         );
         assert!(text.contains("Answer y or n."), "{text}");

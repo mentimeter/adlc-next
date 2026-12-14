@@ -366,14 +366,19 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             ));
         }
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
-        return Ok(crate::doctor::run(
-            &mut io::stdout().lock(),
-            crate::doctor::Runs {
-                static_checks: run_static_checks,
-                base_tests: run_base_tests,
-                base_test_scope: scope,
-            },
-        ));
+        let runs = crate::doctor::Runs {
+            static_checks: run_static_checks,
+            base_tests: run_base_tests,
+            base_test_scope: scope,
+        };
+        // Agents and scripts read the plain lines; a person at a terminal gets the sectioned view.
+        if io::stdout().is_terminal() {
+            let style = crate::dashboard::render::Style::from_env(true, false);
+            let cols = crate::dashboard::render::terminal_columns(true);
+            let mut view = crate::doctor_view::View::new(io::stdout().lock(), style, cols);
+            return Ok(crate::doctor::run(&mut view, runs));
+        }
+        return Ok(crate::doctor::run(&mut io::stdout().lock(), runs));
     }
     if verb == "hook" {
         let [event] = rest.as_slice() else {
