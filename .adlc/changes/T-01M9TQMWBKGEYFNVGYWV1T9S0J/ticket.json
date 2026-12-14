@@ -1,5 +1,27 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Start a second serve process only while the first one runs a request that announced a long limit, and send tool checks, status calls and the guard's undo check there",
+      "by": "owner",
+      "id": "D2",
+      "question": "How should the OpenCode plugin keep quick tool checks and status calls from waiting behind a long done?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Keep usage reports and turn ends on the first serve process, in the order the plugin sends them",
+      "by": "owner",
+      "id": "D3",
+      "question": "The core makes usage reports and turn ends wait for the run lock that a running done holds, so they stall in any serve process. Where should the plugin send them?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Keep the change inside adapters/opencode/ and update only the plugin README",
+      "by": "owner",
+      "id": "D4",
+      "question": "Section 7.3 of docs/contract.md describes one serve process per plugin. Should this change update it?",
+      "specSection": "Out of scope"
+    }
+  ],
   "id": "T-01M9TQMWBKGEYFNVGYWV1T9S0J",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/1732",
