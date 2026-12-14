@@ -277,9 +277,8 @@ pub fn write_grant(
         crate::git::run(repo, &["update-ref", STANDING_GRANT_REF, &commit], &[])?;
     }
     let publisher = crate::program::Publisher::new(repo)?;
-    if publisher
-        .text(&["remote"])?
-        .lines()
+    if crate::reuse_remotes(repo, || publisher.text(&["remote"]))?
+        .iter()
         .any(|remote| remote == "origin")
     {
         crate::evidence::push_grant(&publisher, &reference)?;

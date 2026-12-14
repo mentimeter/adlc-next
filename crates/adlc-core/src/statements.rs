@@ -1130,9 +1130,7 @@ pub(crate) fn record(
             ),
         ));
     }
-    let origin = git(&repo.top, &["remote"])?
-        .lines()
-        .any(|remote| remote == "origin");
+    let origin = crate::publication::has_origin(repo)?;
     let base = match adlc_evidence::default_base(&repo.top).map_err(failure)? {
         adlc_evidence::DefaultBase::Found(reference) => Some(git(
             &repo.top,

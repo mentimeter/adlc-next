@@ -781,6 +781,10 @@ impl GitReader {
     }
 
     fn open_config(repo: &Path, checkout: bool) -> Result<(Self, CheckoutSettings), Error> {
+        crate::memo::reader_scan(repo, checkout, || Self::scan_config(repo, checkout))
+    }
+
+    fn scan_config(repo: &Path, checkout: bool) -> Result<(Self, CheckoutSettings), Error> {
         let trusted = trusted_program("git", repo)?;
         let mut command = base_read_command(repo, &trusted);
         if checkout {

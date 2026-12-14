@@ -5,7 +5,7 @@ use super::{
     WAIT_FOR_DISPATCH, WAIT_LIMIT, adapter, announce_publication, bad_request, clean_before_check,
     done_reply_budget, now_millis, state_io,
 };
-use crate::git::{self, Repo};
+use crate::git::Repo;
 use crate::refusal::Refusal;
 use crate::state::{self, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome};
@@ -953,9 +953,7 @@ impl Engine {
                     if (self.table.signal_driven() && report.event == "certificate-failed")
                         || (report.commit.is_some()
                             && !report.pushed
-                            && git::git(&repo.top, &["remote"])?
-                                .lines()
-                                .any(|remote| remote == "origin"))
+                            && crate::publication::has_origin(repo)?)
                     {
                         return Err(Refusal::new("evidence", report.message, report.next));
                     }

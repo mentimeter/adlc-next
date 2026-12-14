@@ -11116,6 +11116,13 @@ The readers apply these rules:
 
 - For each filter driver, `clean`, `smudge` and `process` become empty, and `required` becomes false.
 - Each working-tree reader scans the driver names once and reuses its commands.
+- Inside a request, the scan is a snapshot for one read phase. A read phase ends at each check boundary, where the
+  core runs the person's check command, because that command can change config. In one read phase, each repository
+  gets at most one scan of each form: the plain scan, and the scan with the checkout settings. Outside a request, each
+  reader scans again.
+- The list of remote names (`git remote`) follows the same rule. In one read phase, each repository gets at most one
+  list, which every check for a remote named `origin` reuses. The helper is `reuse_remotes` in
+  [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
 - The scan uses trusted git and runs no clone program.
 - Working-tree readers also disable config-defined hooks (`hook.<name>`), hook files and `core.fsmonitor`.
 - The clean check and the review snapshot pin the stat settings. They take `core.autocrlf` from the person's system or
