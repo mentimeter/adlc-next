@@ -4,7 +4,7 @@
 import factory from "../data/factory.json";
 import { MAKERS, type Maker } from "./makers";
 
-type Model = { maker: Maker; name: string };
+type Model = { maker?: Maker; name: string };
 type Node = { id: string; title: string; text: string; x: number; y: number; person?: boolean; code?: boolean; model?: Model; steps: string[] };
 
 const W = 124;
@@ -13,19 +13,27 @@ const X = [0, 144, 288, 432, 576];
 const TOP = 34;
 const BOTTOM = 170;
 const nodes: Node[] = [
-  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, code: true, model: { maker: "anthropic", name: "Claude Sonnet" }, steps: [] },
-  { id: "plan", title: "Plan", text: "writes the spec", x: X[1], y: TOP, model: { maker: "anthropic", name: "Claude Opus" }, steps: ["plan", "questions", "premortem"] },
+  { id: "ask", title: "/adlc", text: "you ask", x: X[0], y: TOP, code: true, model: { maker: "anthropic", name: "Claude Opus 5.5" }, steps: [] },
+  { id: "plan", title: "Plan", text: "writes the spec", x: X[1], y: TOP, model: { maker: "anthropic", name: "Claude Opus 5.5" }, steps: ["plan", "questions", "premortem"] },
   { id: "approve", title: "🙋 Approve", text: "you sign the plan", x: X[2], y: TOP, person: true, steps: ["plan-approval"] },
-  { id: "tests", title: "Tests first", text: "before any code", x: X[3], y: TOP, model: { maker: "google", name: "Gemini Argon" }, steps: ["test-first", "base-proof"] },
-  { id: "build", title: "Build", text: "until checks pass", x: X[4], y: TOP, model: { maker: "openai", name: "GPT Sol" }, steps: ["minimal", "build", "static-checks"] },
-  { id: "attack", title: "🥊 Attack", text: "agents hunt bugs", x: X[4], y: BOTTOM, model: { maker: "deepseek", name: "DeepSeek Flash" }, steps: ["review", "mutation", "removal-check", "advisory-check"] },
-  { id: "rival", title: "Rival review", text: "a second model", x: X[3], y: BOTTOM, model: { maker: "google", name: "Gemini Argon" }, steps: ["second-opinion"] },
+  { id: "tests", title: "Tests first", text: "before any code", x: X[3], y: TOP, model: { maker: "anthropic", name: "Claude Opus 5.5" }, steps: ["test-first", "base-proof"] },
+  { id: "build", title: "Build", text: "until checks pass", x: X[4], y: TOP, model: { maker: "anthropic", name: "Claude Sonnet 5.5" }, steps: ["minimal", "build", "static-checks"] },
+  { id: "attack", title: "🥊 Attack", text: "agents hunt bugs", x: X[4], y: BOTTOM, model: { name: "Up to 6 review agents ↓" }, steps: ["review", "mutation", "removal-check", "advisory-check"] },
+  { id: "rival", title: "Rival review", text: "a second model", x: X[3], y: BOTTOM, model: { maker: "google", name: "Gemini 4 Argon" }, steps: ["second-opinion"] },
   { id: "pr", title: "Pull request", text: "CI checks it", x: X[2], y: BOTTOM, steps: ["pull-request"] },
   { id: "merge", title: "🙋 Merge", text: "you decide", x: X[1], y: BOTTOM, person: true, steps: [] },
-  { id: "learn", title: "Learn", text: "new rules", x: X[0], y: BOTTOM, model: { maker: "anthropic", name: "Claude Opus" }, steps: [] },
+  { id: "learn", title: "Learn", text: "new rules", x: X[0], y: BOTTOM, model: { maker: "anthropic", name: "Claude Opus 5.5" }, steps: [] },
 ];
 // Every run starts with a request, ends with a person's merge, and teaches the next run.
 const ALWAYS = ["ask", "merge", "learn"];
+const reviewers: Array<{ role: string; model: string; maker?: Maker }> = [
+  { role: "Correctness", model: "GPT-6.1 Terra", maker: "openai" },
+  { role: "Security", model: "Claude Sonnet 5.5", maker: "anthropic" },
+  { role: "Contract", model: "GPT-6.1 Terra", maker: "openai" },
+  { role: "Spec-diff", model: "Claude Opus 5.5", maker: "anthropic" },
+  { role: "Accessibility", model: "GPT-6.2 Sol", maker: "openai" },
+  { role: "Tests", model: "Gemini 4 Argon", maker: "google" },
+];
 
 // The nodes that an example lights, in the order of the loop.
 const examples = factory.examples.map((example) => ({
@@ -132,10 +140,10 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
             <text x={node.x + 12} y={node.y + 38} class:list={["text", { swap: node.model }]}>{node.text}</text>
             {node.model && (
               <g class="model">
-                <svg x={node.x + 12} y={node.y + 29} width="11" height="11" viewBox="0 0 24 24">
+                {node.model.maker && <svg x={node.x + 12} y={node.y + 29} width="11" height="11" viewBox="0 0 24 24">
                   {MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}
-                </svg>
-                <text x={node.x + 27} y={node.y + 38} class="text">{node.model.name}</text>
+                </svg>}
+                <text x={node.x + (node.model.maker ? 27 : 12)} y={node.y + 38} class="text">{node.model.name}</text>
               </g>
             )}
           </g>
@@ -147,8 +155,24 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       </g>
     </svg>
     <ol class="list" aria-label="The steps of this change">
-      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person }}><b class:list={{ code: node.code }}>{node.title}</b><span class:list={["desc", { swap: node.model }]}>{node.text}</span>{node.model && <span class="desc model"><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>{node.model.name}</span>}<i class="skip">, skipped</i></li>)}
+      {nodes.map((node) => <li data-node={node.id} class:list={{ person: node.person }}><b class:list={{ code: node.code }}>{node.title}</b><span class:list={["desc", { swap: node.model }]}>{node.text}</span>{node.model && <span class="desc model">{node.model.maker && <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS[node.model.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>}{node.model.name}</span>}<i class="skip">, skipped</i></li>)}
     </ol>
+    <div class="review-models" aria-label="Review agents">
+      <div class="review-flow">
+        <div class="review-box">🥊 Attack</div>
+        <div class="review-lenses">
+          {reviewers.map((reviewer) => <div class="review-row">
+            <strong>{reviewer.role}</strong>
+            <span>{reviewer.maker && <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS[reviewer.maker].paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>}{reviewer.model}</span>
+          </div>)}
+        </div>
+        <span class="review-arrow" aria-hidden="true">→</span>
+        <div class="review-box review-verifier">
+          <strong>Verifier</strong>
+          <span><svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14">{MAKERS.openai.paths.map((path) => <path d={path.d} fill={path.fill ?? "currentColor"} fill-rule="evenodd" />)}</svg>GPT-6.2 Sol</span>
+        </div>
+      </div>
+    </div>
     <div class="progress" aria-hidden="true"><i></i></div>
   </div>
 </section>
@@ -463,6 +487,73 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
     font-size: 9.5px;
     fill: var(--adlc-color-ink-muted);
   }
+  /* The review panel keeps its space in every example, so the stage does not change height. */
+  .review-models {
+    margin-top: 0.5rem;
+    font-size: var(--adlc-text-sm);
+    color: var(--adlc-color-ink-muted);
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 250ms var(--adlc-ease-snap), visibility 0s 250ms;
+  }
+  .models .review-models {
+    visibility: visible;
+    opacity: 1;
+    transition: opacity 250ms var(--adlc-ease-snap);
+  }
+  .review-flow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+  }
+  .review-box {
+    flex: none;
+    padding: 0.6rem 0.85rem;
+    border: 1.5px solid var(--adlc-color-line);
+    border-radius: var(--adlc-radius-lg);
+    background: var(--adlc-color-paper);
+    color: var(--adlc-color-ink);
+    font-weight: 600;
+  }
+  .review-lenses {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 34rem;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+    gap: 0.4rem 1.5rem;
+    border-left: 2px solid var(--adlc-color-accent);
+    padding-left: 0.85rem;
+  }
+  .review-row {
+    display: grid;
+    gap: 0.05rem;
+  }
+  .review-row strong {
+    color: var(--adlc-color-ink);
+    font-weight: 600;
+  }
+  .review-row span,
+  .review-verifier span {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    white-space: nowrap;
+  }
+  .review-arrow {
+    color: var(--adlc-color-accent);
+    font-size: 1.25rem;
+  }
+  .review-verifier {
+    background: var(--adlc-color-accent-soft);
+    border-color: var(--adlc-color-accent);
+  }
+  .review-verifier span {
+    margin-top: 0.2rem;
+    color: var(--adlc-color-ink-muted);
+    font-weight: 400;
+  }
   .stamp {
     opacity: 0;
   }
@@ -609,12 +700,42 @@ const paths = Object.fromEntries(examples.map((example) => [example.id, { nodes:
       white-space: nowrap;
     }
   }
+  /* Below this width the diagram's Attack box already points down, so the panel drops its own. */
+  @media (max-width: 64rem) {
+    .review-flow > .review-box:first-child {
+      display: none;
+    }
+  }
   @media (max-width: 40rem) {
     .map {
       display: none;
     }
     .list {
       display: block;
+    }
+    .review-models {
+      display: none;
+    }
+    .models .review-models {
+      display: block;
+    }
+    .review-flow {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.5rem;
+    }
+    .review-flow > .review-box:first-child {
+      display: block;
+    }
+    .review-lenses {
+      flex: none;
+      width: 100%;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      margin-left: 0.75rem;
+    }
+    .review-arrow {
+      margin-left: 1rem;
+      transform: rotate(90deg);
     }
   }
   @media (prefers-reduced-motion: reduce) {
