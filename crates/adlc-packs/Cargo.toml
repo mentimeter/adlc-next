@@ -27,7 +27,7 @@ tree-sitter = { version = "=0.27.2", features = ["wasm"] }
 
 # Job Objects tell whether a process still holds a command's output (Windows only).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
 
 [dev-dependencies]
 adlc-conformance = { path = "../adlc-conformance" }

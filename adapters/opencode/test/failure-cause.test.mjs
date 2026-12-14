@@ -27,7 +27,8 @@ async function exercise(t, mode, args) {
   const closed = [];
   let answered = false;
   const mock = t.mock.method(childProcess, "spawn", (bin, argv, opts) => {
-    const child = spawn(process.execPath, [fixture, mode, ...argv], opts);
+    // The first reply takes longer than the shortened limit, as on a loaded runner.
+    const child = spawn(process.execPath, [fixture, mode, "0", "150", "[]", ...argv], opts);
     // This listener runs before the shim reads the line, so the next request limit sees the flag.
     child.stdout.once("data", () => { answered = true; });
     closed.push(new Promise(resolve => child.once("close", resolve)));
@@ -37,7 +38,7 @@ async function exercise(t, mode, args) {
   // runner can take longer than a short limit to start the fake core, and the first limit would then fire
   // before the core exits or replies. The 60 s first-answer wait is shortened only for a silent core, which
   // never answers. Other timers keep their length.
-  const nativeSetTimeout = globalThis.setTimeout, silent = mode.startsWith("silent");
+  const nativeSetTimeout = globalThis.setTimeout, silent = mode === "silent";
   t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) =>
     nativeSetTimeout(fn, (ms === 10000 && answered) || (ms === 60000 && (answered || silent)) ? 50 : ms, ...rest));
   syncBuiltinESMExports();
