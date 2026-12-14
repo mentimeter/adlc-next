@@ -2412,6 +2412,7 @@ pub(crate) fn after_judgment(
         added.push(adlc_signals::config_unavailable());
     }
     let mut diff = adlc_signals::read_diff(&repo.top, base).map_err(diff_failure)?;
+    crate::ignore_baseline::drop_exempt(&repo.top, &dir, &mut diff)?;
     if let Some(base) = base {
         adlc_signals::mark_generated(&repo.top, base, &mut diff);
     }
@@ -2655,7 +2656,13 @@ pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, R
             .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
         rules.union(current.unwrap_or_default())
     });
-    let diff = adlc_signals::read_diff(&repo.top, base).ok();
+    let diff = adlc_signals::read_diff(&repo.top, base)
+        .ok()
+        .and_then(|mut diff| {
+            crate::ignore_baseline::drop_exempt(&repo.top, &dir, &mut diff)
+                .ok()
+                .map(|()| diff)
+        });
     let lines: Vec<String> = late
         .iter()
         .map(|id| {
@@ -3301,13 +3308,15 @@ pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
     }))
 }
 pub fn minimal(ctx: &CheckCtx) -> Outcome {
-    let result = (|| {
+    let result = (|| -> Result<adlc_signals::Diff, Refusal> {
         let bytes = std::fs::read(ctx.state_dir.join("state.json")).map_err(failure)?;
         let st: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
         let run = verified(ctx.top, ctx.state_dir, &st, &[])?;
         let base = checked_base(ctx.state_dir, &st, &run)?;
         let start = base.start_head.as_deref().or(base.base.as_deref());
-        adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)
+        let mut diff = adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)?;
+        crate::ignore_baseline::drop_exempt(ctx.top, ctx.state_dir, &mut diff)?;
+        Ok(diff)
     })();
     match result {
         Ok(diff)
