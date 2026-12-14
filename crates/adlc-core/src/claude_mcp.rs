@@ -299,7 +299,7 @@ fn running_reply(action: &str, started: Instant) -> Value {
         "ok": true,
         "running": {"action": action, "seconds": seconds(started)},
         "text": format!(
-            "The core is still running {action} for this session, after {} s. It goes on in the background, and this server keeps its reply. Call adlc_next with action {action} and the same fields to wait for that reply; that call does not run {action} again. Call adlc_next with action status to see that it still runs. Do not run the verb in the shell meanwhile.",
+            "The core is still running {action} for this session, after {} s. It goes on in the background, and this server keeps its reply. Call adlc_next with action {action} and the same fields to wait for that reply; that call does not run {action} again. Call adlc_next with action status to see that it still runs, which command its check runs, for how long and the time left until its limit. Do not run the verb in the shell meanwhile.",
             seconds(started)
         ),
     })
@@ -328,7 +328,7 @@ fn call_running(running: &Running) -> Refusal {
             seconds(running.started)
         ),
         format!(
-            "Call adlc_next with action {action} and the same fields as before to wait for its reply, then make this call. Call adlc_next with action status to see that it still runs."
+            "Call adlc_next with action {action} and the same fields as before to wait for its reply, then make this call. Call adlc_next with action status to see that it still runs, which command its check runs, for how long and the time left until its limit."
         ),
     )
 }
