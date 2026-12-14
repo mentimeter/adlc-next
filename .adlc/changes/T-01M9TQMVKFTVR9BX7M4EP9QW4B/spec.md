@@ -4,7 +4,7 @@
 
 Runs in different sessions and repositories run their builds, test suites and mutation at the same time, with no wait for each other ([#1731](https://github.com/mentimeter/adlc-next/issues/1731)).
 
-- One run's slow mutation held the lock for 44 minutes. Another run's two 23-second checks waited 41 minutes behind it.
+- One run's 44-minute mutation made another run's two 23-second checks wait 41 minutes.
 - The lock did not protect the computer. The holding run still used every core.
 - adlc-next cannot see other work on the computer. The operating system and the harness manage machine load.
 - A build time limit now goes to the owner instead of costing a try, so the lock's first reason is gone.
