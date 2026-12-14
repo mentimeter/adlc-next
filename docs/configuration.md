@@ -63,6 +63,10 @@ Commit the file before you start a run.
   or trust roots. A schema or a protected file that a test needs is not test data: the builder adds it at `build`.
   The run reads the list from the base branch only.
   [The contract](contract.md#test-data-files) has the exact rule.
+- `test.budgetSeconds` is optional. It is the time limit, in seconds, that the commands of one step check share,
+  such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
+  The run reads it from the base branch only, so a change cannot raise its own limit.
+  [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 

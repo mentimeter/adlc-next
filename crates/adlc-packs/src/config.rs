@@ -527,15 +527,16 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         .as_object()
         .ok_or_else(|| error("test must be an object.".into()))?;
     for key in test.keys() {
-        if !["command", "scopes", "results", "dataFiles"].contains(&key.as_str()) {
+        if !["command", "scopes", "results", "dataFiles", "budgetSeconds"].contains(&key.as_str()) {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results and dataFiles, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles and budgetSeconds, then call done."
                 ),
             ));
         }
     }
+    step_budget_of(test.get("budgetSeconds"))?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
         None | Some(Value::Null) => {
@@ -764,4 +765,65 @@ pub fn cores() -> usize {
 /// tests start.
 pub fn auto_workers(cores: usize) -> usize {
     (cores / 2).clamp(1, MUTATION_WORKERS_MAX as usize)
+}
+
+/// The least and the most seconds that `test.budgetSeconds` may set.
+pub const STEP_BUDGET_SECONDS: std::ops::RangeInclusive<u64> = 300..=3600;
+
+/// `test.budgetSeconds` in the text of a `.adlc/config.json`: the step budget that the
+/// commands of one step check share. Absent means [`crate::steps::STEP_BUDGET`].
+pub fn step_budget_from(text: &str) -> Result<std::time::Duration, PackError> {
+    let config: Value = serde_json::from_str(text)
+        .map_err(|e| step_budget_error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    step_budget_of(
+        config
+            .get("test")
+            .and_then(|test| test.get("budgetSeconds")),
+    )
+}
+
+/// The step budget of the config at the commit `base`, or of the file in the working tree
+/// when `base` is `None`. A missing config means the default.
+pub fn step_budget(top: &Path, base: Option<&str>) -> Result<std::time::Duration, PackError> {
+    let text = match base {
+        Some(base) => {
+            crate::team_rules::base_text(top, base, ".adlc/config.json").map_err(|message| {
+                PackError::new(
+                    message,
+                    "Check that the run base commit is in the repository, then call done again.",
+                )
+            })?
+        }
+        None => config_text(top, At::Worktree).map_err(|e| {
+            step_budget_error(format!(".adlc/config.json: Cannot read the file: {e}."))
+        })?,
+    };
+    text.map_or(Ok(crate::steps::STEP_BUDGET), |text| {
+        step_budget_from(&text)
+    })
+}
+
+fn step_budget_of(value: Option<&Value>) -> Result<std::time::Duration, PackError> {
+    match value {
+        None => Ok(crate::steps::STEP_BUDGET),
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| STEP_BUDGET_SECONDS.contains(seconds))
+            .map(std::time::Duration::from_secs)
+            .ok_or_else(|| {
+                step_budget_error(format!(".adlc/config.json: test.budgetSeconds is {value}."))
+            }),
+    }
+}
+
+fn step_budget_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        format!(
+            "Set test.budgetSeconds to a whole number of seconds from {} to {}, or remove it for the default of {} s, then call done.",
+            STEP_BUDGET_SECONDS.start(),
+            STEP_BUDGET_SECONDS.end(),
+            crate::steps::STEP_BUDGET.as_secs()
+        ),
+    )
 }

@@ -377,13 +377,14 @@ pub(crate) fn doctor(
     // A core that runs inside another core's heavy check takes no machine lock (§13).
     // scratch: allow: the machine lock lives in the system temporary folder; no test folder.
     let locks = (!crate::machine_lock::inherited()).then(std::env::temp_dir);
-    doctor_with_limit(
-        repo,
-        scope,
-        adlc_packs::steps::STEP_BUDGET,
-        locks.as_deref(),
-        out,
-    )
+    doctor_with_limit(repo, scope, limit(repo), locks.as_deref(), out)
+}
+
+/// The step limit of `build` for a run that starts from this checkout: `test.budgetSeconds`
+/// of its config. Doctor runs only on a clean checkout, so the file is the one at HEAD. A
+/// config that the reader refuses gives the default; the command selection reports it.
+fn limit(repo: &Repo) -> Duration {
+    adlc_packs::config::step_budget(&repo.top, None).unwrap_or(adlc_packs::steps::STEP_BUDGET)
 }
 
 /// The commands to run, in order, and the scope paths when a `test.scopes` command was
@@ -950,6 +951,24 @@ mod tests {
         commit_all(&top, "Add the project");
         let repo = crate::git::discover(&top).unwrap();
         (top, repo)
+    }
+
+    #[test]
+    fn doctor_takes_the_build_step_limit_from_the_config() {
+        for (test, seconds) in [
+            (json!({ "command": "./cargo test" }), 1500),
+            (
+                json!({ "command": "./cargo test", "budgetSeconds": 300 }),
+                300,
+            ),
+            (
+                json!({ "command": "./cargo test", "budgetSeconds": 3600 }),
+                3600,
+            ),
+        ] {
+            let (_top, repo) = repo_with_test("base-tests-limit", test, "#!/bin/sh\n");
+            assert_eq!(limit(&repo), Duration::from_secs(seconds));
+        }
     }
 
     fn doctor_lines(repo: &Repo, limit: Duration) -> Vec<String> {

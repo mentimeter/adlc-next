@@ -14,10 +14,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Hard limit shared by every command in a step check, including mutation.
-// The core sends the adapter a reply limit of this budget plus a margin for
-// output draining, state checks and the refusal (contract §7.3).
+// Hard limit shared by every command in a step check, including mutation, when the
+// repository config sets no `test.budgetSeconds`. The core sends the adapter a reply
+// limit of the run's budget plus a margin for output draining, state checks and the
+// refusal (contract §7.3).
 pub const STEP_BUDGET: Duration = Duration::from_secs(1500);
+/// The step budget of the run in `run_dir`: `test.budgetSeconds` of the config at the run
+/// base, so a change cannot raise its own limit. Without a readable run base, or with a
+/// base config that the reader refuses, it is [`STEP_BUDGET`].
+pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
+    changes::base(run_dir)
+        .and_then(|base| config::step_budget(top, Some(&base)))
+        .unwrap_or(STEP_BUDGET)
+}
 pub struct ExistingWork {
     pub head: String,
     pub intent_source: String,
