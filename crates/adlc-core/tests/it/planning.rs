@@ -677,7 +677,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
         "keep steps/size/tests; append-only signals add steps (unsure:",
         "paths only where asked; others/code/commands below",
         "Under ## Changed tests after Out of scope, list each expected existing test edit",
-        "Decisions: sections changed above ---, else noChange:true, specSection:null.",
+        "Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.",
     ] {
         assert!(brief.contains(instruction), "{instruction}: {brief}");
     }
