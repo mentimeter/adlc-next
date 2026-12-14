@@ -1,0 +1,1 @@
+{"schema":"adlc.unproven-tests/1","step":"build","tree":"99d6932e8f5336e4f99ad37dbb500a8d3b8b67b1","files":["adapters/opencode/test/failure-cause.test.mjs","adapters/opencode/test/phased-budget.test.mjs"],"commands":["cargo test --offline -p adlc-conformance -p adlc-core"]}
