@@ -14,10 +14,18 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. Request already picks an option and code/tests/docs agree? Follow it under ## Behavior choices; don't ask. State each recommended option verbatim above ---, without other options' words."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer."
     };
 }
 pub(crate) use standard_questions;
+
+/// The first planner brief follows a choice that the request already makes instead of asking
+/// about it (contract §4, "Concerns about the request").
+macro_rules! settled_choice {
+    () => {
+        " Request-settled options: don't ask."
+    };
+}
 
 macro_rules! predict_test_edits {
     () => {
@@ -55,6 +63,11 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
         }
         QuestionsLevel::EveryChoice => "Ask about each choice the spec makes.",
     };
+    // The owner asked about every choice, including one that the request settles.
+    let brief = match level {
+        QuestionsLevel::EveryChoice => brief.replacen(settled_choice!(), "", 1),
+        _ => brief.to_string(),
+    };
     // The usual instruction to ask for every concern would compete with the
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
@@ -67,7 +80,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
 pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String {
     // Make room in the signal-specific brief without changing the default one.
     let threshold = match level {
-        QuestionsLevel::Default => "Ask about each concern the request leaves open.",
+        QuestionsLevel::Default => "Ask about each concern.",
         QuestionsLevel::CloseCalls => "Ask only on close calls; record others.",
         QuestionsLevel::EveryChoice => "Ask about each choice.",
     };
@@ -83,8 +96,9 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             "Plain words above ---,",
             1,
         )
-        // The outside-states line takes the words of the long build route.
-        .replacen(build_route!(), SHORT_BUILD_ROUTE, 1);
+        // The outside-states line takes the words of the long build route and the settled choice.
+        .replacen(build_route!(), SHORT_BUILD_ROUTE, 1)
+        .replacen(settled_choice!(), "", 1);
     format!(
         "{brief}\nOutside dependency? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
     )
@@ -98,6 +112,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
 {ticketShape}
 "#,
     request_check_plan!(),
+    settled_choice!(),
     build_route!(),
     r#"
 Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
@@ -243,7 +258,7 @@ pub(crate) fn brief_with_issue_context(
     // Shorten the checks only if the context and the request cut do not fit.
     let template = template.replacen(
         request_check_plan!(),
-        concat!("Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. Request already picks an option and code/tests/docs agree? Follow it under ## Behavior choices; don't ask. State each recommended option verbatim above ---, without other options' words.", predict_test_edits!()),
+        concat!("Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()),
         1,
     );
     let shorter = render(&template);

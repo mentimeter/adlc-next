@@ -808,9 +808,9 @@ existing behavior, follow the request as written, or make a smaller change.
 The planner recommends existing behavior unless the request explicitly changes it. It never recommends following an
 unsafe request as written. Eval mode takes the recommended option as usual.
 
-The planner asks no question about a choice that the request already makes, when the code, tests and docs do not
-contradict it. It follows that choice and records it under `## Behavior choices`, which the owner reviews at
-`plan-approval`. For each question it asks, it states the recommended option word for word above the `---` line.
+When the request already picks an option and the code agrees, the planner follows that option and asks no question
+about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule, except
+with the personal setting that asks about every choice or with the outside-states line.
 
 #### The spec of a run for existing work
 
