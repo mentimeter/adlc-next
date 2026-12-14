@@ -4,10 +4,10 @@
 
 Make OpenCode plugin timeouts say which request stalled, and stop a long `done` from holding up quick tool checks and status calls ([issue #1732](https://github.com/mentimeter/adlc-next/issues/1732)).
 
-- Today a timeout says only that adlc-next did not answer. Nobody can tell which request stalled or how long it waited.
+- Today a timeout does not say which request stalled or how long it waited.
 - All requests share one `serve` process, which answers one request at a time.
-- A subagent's `done` can run a test suite for minutes. Tool checks and status calls from the main session then wait behind it.
-- When they wait too long, the plugin stops the core, and tools run without the guard until it restarts.
+- A subagent's `done` can run tests for minutes. Tool checks from the main session wait behind it.
+- When they wait too long, the plugin stops the core, and tools run unguarded until it restarts.
 
 Only the OpenCode plugin changes. The core's `serve` verb stays as it is.
 
