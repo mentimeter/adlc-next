@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "docs/contract.md, Mutation: runaway pause, states that a limit of 0 pauses every fresh run with pending mutants even if its estimate is zero."
+    }
+  ]
+}

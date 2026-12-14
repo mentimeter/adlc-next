@@ -951,17 +951,10 @@ impl Engine {
         } else {
             next
         };
-        if step == "build" && Self::test_command_timed_out() {
-            // A time limit is no fault of the change: the owner decides at once, and the
-            // refusal adds no try (contract §6, "`build`: a test command stopped at its
-            // time limit").
+        if let Some((intro, retry)) = Self::immediate_handover(step) {
+            // The owner decides at once, and the refusal adds no try.
             st.nudges.remove(step);
-            let text = handover::owner_text(
-                "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
-                &message,
-                &next,
-                "the agent calls done again, and the core runs the build checks again.",
-            );
+            let text = handover::owner_text(intro, &message, &next, retry);
             let (id, text) = Self::open_handover(st, step, text);
             return Refusal::new(code, message, handover::agent_next(&id, &text));
         }
@@ -984,10 +977,19 @@ impl Engine {
         Refusal::new(code, message, next)
     }
 
-    /// True when the current `done` refused only because a test command stopped at its
-    /// time limit before any test failed.
-    pub(crate) fn test_command_timed_out() -> bool {
-        adlc_packs::trace::noted(adlc_packs::steps::TIMED_OUT_CAUSE)
+    /// The owner question for a refusal that needs an immediate decision.
+    fn immediate_handover(step: &str) -> Option<(&'static str, &'static str)> {
+        match step {
+            "build" if adlc_packs::trace::noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some((
+                "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
+                "the agent calls done again, and the core runs the build checks again.",
+            )),
+            "mutation" if adlc_packs::trace::noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some((
+                "Mutation stopped before its first mutant so you can decide how to proceed.",
+                "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged.",
+            )),
+            _ => None,
+        }
     }
 
     /// A plan-rules refusal adds no try when none of its problems was seen at

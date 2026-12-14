@@ -592,7 +592,7 @@ impl Engine {
                 Err(Self::setup_refusal(st, open.id, message, next))
             }
             Outcome::Refused(refusal) => {
-                if !(open.id == "build" && Self::test_command_timed_out())
+                if Self::immediate_handover(open.id).is_none()
                     && let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &refusal.next)
                 {
                     return Err(Refusal::new(refusal.code, refusal.message, next));
@@ -700,7 +700,9 @@ impl Engine {
                         refusal.next,
                     ));
                 }
-                if let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &next) {
+                if Self::immediate_handover(open.id).is_none()
+                    && let Some(next) = Self::child_wait(st, &dir, open.id, &waits, &next)
+                {
                     return Err(Refusal::new("not-ready", message, next));
                 }
                 Err(self.flail(st, repo, open.id, "not-ready", message, next))
