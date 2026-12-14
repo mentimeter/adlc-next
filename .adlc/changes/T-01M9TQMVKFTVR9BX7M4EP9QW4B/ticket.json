@@ -1,5 +1,4 @@
 {
-  "schema": "adlc.ticket/1",
   "decisions": [],
   "id": "T-01M9TQMVKFTVR9BX7M4EP9QW4B",
   "links": {
@@ -15,6 +14,7 @@
     },
     "text": "https://github.com/mentimeter/adlc-next/issues/1731"
   },
+  "schema": "adlc.ticket/1",
   "scope": [
     "crates/adlc-core/src/machine_lock.rs",
     "crates/adlc-core/src/lib.rs",
@@ -48,14 +48,16 @@
       "reason": "judge: The packet provides only an issue URL and no details about the requested change, so it is not possible to determine whether behavior would change."
     },
     {
-      "id": "unclear-request",
       "from": "request",
-      "reason": "The issue leaves one owner decision open: delete the machine lock outright, or keep it as an opt-in setting that is off by default."
+      "id": "unclear-request",
+      "reason": "planner: The issue leaves one owner decision open: delete the machine lock outright, or keep it as an opt-in setting that is off by default."
     }
   ],
   "size": "standard",
   "steps": [
     "plan",
+    "questions",
+    "plan-approval",
     "premortem",
     "test-first",
     "build",
