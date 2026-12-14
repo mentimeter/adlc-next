@@ -65,6 +65,11 @@ pub use evidence::{
     usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
+/// The evidence name of a statement whose broad tests CI runs (contract §9, "Broad tests
+/// evidence"). The gate then requires the CI checks of the trusted base (contract §10).
+pub const BROAD_TESTS_EVIDENCE: &str = "broad-tests";
+/// The schema of the `broad-tests` evidence.
+pub const BROAD_TESTS_SCHEMA: &str = "adlc.broad-tests/1";
 pub use flagged::crlf_checkout;
 pub use flaky::{
     FLAKY_EVIDENCE, FLAKY_LOG_BYTES, FLAKY_SCHEMA, FlakyEvidence, FlakyRerun, flaky_log,

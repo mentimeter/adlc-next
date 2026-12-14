@@ -337,6 +337,8 @@ struct FakeComments {
     reads: RefCell<usize>,
     /// The gate's clock. `None` reads the real clock.
     now: Option<String>,
+    /// The latest check run of each name on the pull request head.
+    check_runs: Vec<(String, CheckRun)>,
 }
 /// The creation time of the fixture's pull request, before every fixture statement.
 const OPENED: &str = "2026-11-01T00:00:00Z";
@@ -374,6 +376,13 @@ fn with_host_times<T>(created: Option<Created>, now: Option<&str>, run: impl FnO
     result
 }
 impl Comments for FakeComments {
+    fn check_run(&self, _: &str, name: &str) -> Result<Option<CheckRun>, Error> {
+        Ok(self
+            .check_runs
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, run)| run.clone()))
+    }
     fn created(&self, _: u64) -> Result<String, Error> {
         match HOST_TIMES.with_borrow(|times| times.created.clone()) {
             Some(Created::Hidden) => Err(Error {
@@ -4492,6 +4501,87 @@ fn a_paths_cap_names_the_changed_path_and_the_gate() {
             "- The human gate policy decided `questions` for `D1`, but humanGates.paths caps it at person for the changed path `src.rs`; a person must decide in a new run.\n",
         ] {
             assert!(report.text.contains(line), "{line}: {}", report.text);
+        }
+    }
+}
+
+/// A full passing chain whose `build` statement leaves the broad tests to CI, judged with
+/// the base config `config` and the host's check runs `runs`.
+fn broad_tests_chain(config: &str, runs: &[(&str, &str, Option<&str>)]) -> Report {
+    let mut f = Fixture::new(config);
+    f.comments.check_runs = runs
+        .iter()
+        .map(|(name, status, conclusion)| {
+            (
+                (*name).to_string(),
+                CheckRun {
+                    status: (*status).into(),
+                    conclusion: conclusion.map(str::to_string),
+                },
+            )
+        })
+        .collect();
+    let record = json!({"schema": BROAD_TESTS_SCHEMA, "verifiedBy": "ci", "ciChecks": ["tests"]});
+    let mut evidence = put_evidence(
+        &f.repo.0,
+        ID,
+        EvidenceKind::TestOutput,
+        record.to_string().as_bytes(),
+    )
+    .unwrap();
+    evidence.name = BROAD_TESTS_EVIDENCE.into();
+    f.chain_steps(STEPS, true, |_, st| {
+        if st.predicate.step == "build" {
+            st.predicate.evidence.push(evidence.clone());
+        }
+    });
+    f.report(Mode::Enforce)
+}
+
+#[test]
+fn broad_tests_left_to_ci_need_each_ci_check_of_the_base_to_pass_on_the_head() {
+    let ci = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"command":"cargo test","broadTests":"ci","ciChecks":["tests","lint"]}}"#;
+    let local =
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"command":"cargo test"}}"#;
+    let passed = ("tests", "completed", Some("success"));
+    let lint = ("lint", "completed", Some("success"));
+    for (config, runs, expected) in [
+        (ci, vec![passed, lint], None),
+        (
+            ci,
+            vec![passed],
+            Some("the CI check `lint` has not run on the pull request head"),
+        ),
+        (
+            ci,
+            vec![passed, ("lint", "in_progress", None)],
+            Some("the CI check `lint` is `in_progress` on the pull request head"),
+        ),
+        (
+            ci,
+            vec![passed, ("lint", "completed", Some("failure"))],
+            Some("the CI check `lint` ended with `failure` on the pull request head"),
+        ),
+        (
+            ci,
+            vec![passed, ("lint", "completed", Some("neutral"))],
+            Some("the CI check `lint` ended with `neutral`"),
+        ),
+        (
+            local,
+            vec![passed, lint],
+            Some(
+                "the trusted base config does not set test.broadTests to \"ci\" with test.ciChecks",
+            ),
+        ),
+    ] {
+        let r = broad_tests_chain(config, &runs);
+        match expected {
+            None => assert_eq!(r.verdict, Verdict::Pass, "{}", r.text),
+            Some(finding) => {
+                assert_eq!(r.verdict, Verdict::Fail, "{finding}: {}", r.text);
+                assert!(r.text.contains(finding), "{finding}: {}", r.text);
+            }
         }
     }
 }

@@ -20,7 +20,31 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         (json!({"scopes":[entry.clone()]}), "test.command"),
         (json!({"command":5}), "test.command"),
         (json!({"command":"  "}), "test.command"),
+        (
+            json!({"command":"git --version","broadTests":"remote"}),
+            "test.broadTests",
+        ),
+        (
+            json!({"command":"git --version","broadTests":"ci"}),
+            "test.ciChecks",
+        ),
+        (
+            json!({"command":"git --version","ciChecks":["tests"]}),
+            "test.ciChecks",
+        ),
     ];
+    for checks in [
+        json!([]),
+        json!([""]),
+        json!(["tests", "tests"]),
+        json!("tests"),
+        json!(["line\nbreak"]),
+    ] {
+        cases.push((
+            json!({"command":"git --version","broadTests":"ci","ciChecks":checks}),
+            "test.ciChecks",
+        ));
+    }
     for bad in [
         json!({"path":["src/**"],"command":"git --version"}),
         json!({"paths":[],"command":"git --version"}),
@@ -58,9 +82,34 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles and budgetSeconds, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests and ciChecks, then call done."
             );
         }
+    }
+}
+
+#[test]
+fn ci_checks_name_the_checks_only_when_broad_tests_run_in_ci() {
+    use adlc_packs::config::ci_checks_from;
+    use serde_json::json;
+    for (config, expected) in [
+        (json!({}), None),
+        (json!({"test":{"command":"git --version"}}), None),
+        (
+            json!({"test":{"command":"git --version","broadTests":"local"}}),
+            None,
+        ),
+        (
+            json!({"test":{"command":"git --version","broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]}}),
+            Some(vec!["tests (ubuntu-latest)", "tests (windows-latest)"]),
+        ),
+    ] {
+        let expected = expected.map(|names| names.into_iter().map(String::from).collect());
+        assert_eq!(
+            ci_checks_from(&config.to_string()).unwrap(),
+            expected,
+            "{config}"
+        );
     }
 }
 

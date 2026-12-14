@@ -919,6 +919,43 @@ fn record_test_scope(
     Ok(())
 }
 
+/// Record that CI runs the broad tests of this run, so the narrow local run is never
+/// silent (contract §9, "Broad tests evidence"). The core rebuilds it from the run's config.
+fn record_broad_tests(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(record) = adlc_packs::steps::statement_broad_tests(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+    )
+    .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_evidence::BROAD_TESTS_EVIDENCE,
+        record.to_string().as_bytes(),
+    )?);
+    let checks: Vec<String> = record["ciChecks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str())
+        .map(|name| format!("`{name}`"))
+        .collect();
+    notices.push(format!(
+        "Step `{step}` left the broad tests to CI. The gate requires {} to pass on the pull request head.",
+        checks.join(", ")
+    ));
+    Ok(())
+}
+
 /// Record a flaky pass of this step's tests with both logs, so it is never a plain
 /// pass (contract §6). The pack saved it for the tree that the statement certifies.
 fn record_flaky(
@@ -1355,6 +1392,9 @@ pub(crate) fn record(
     }
     if step == "base-proof" {
         evidence.extend(existing_work_evidence(repo, st)?);
+    }
+    if matches!(step, "build" | "static-checks" | "certificate") {
+        record_broad_tests(repo, st, step, &mut evidence, &mut notices)?;
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);

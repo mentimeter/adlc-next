@@ -15819,6 +15819,22 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
   tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
 - Post-review full builds and their static checks have no `test-scope` entry.
 
+#### Broad tests evidence
+
+A `build`, `static-checks` or `certificate` statement of a run whose broad tests CI runs (§11.1, "Broad tests in CI")
+has one `broad-tests` evidence entry.
+
+- Its digest pins raw JSON with the fields `schema` (`adlc.broad-tests/1`), `verifiedBy` (`ci`) and `ciChecks`, the
+  list of `test.ciChecks` in config order.
+- The core rebuilds it from the run's config (§6, "The run's config"), not from a saved choice.
+- The core gives a notice that names the step and each CI check.
+- A run whose broad tests run locally has no entry and no notice. Its statements stay unchanged.
+- The gate requires the CI checks of the trusted base when a passing statement has this entry (§10, "CI checks for
+  broad tests").
+
+The check is `build_records_that_ci_runs_the_broad_tests` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
 #### Replaced check evidence
 
 A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
@@ -16804,6 +16820,8 @@ steps:
      below).
    - Each `unproven-tests` evidence entry matches its passing `build` or `static-checks` statement (see "Tests of
      test-first not proven" below).
+   - Each CI check of the trusted base passed on the pull request head, when a passing statement leaves the broad
+     tests to CI (see "CI checks for broad tests" below).
    - The latest plan approval records the Appendix checks (see "Approved checks" below).
    - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
@@ -16874,6 +16892,25 @@ The gate reads the `unproven-tests` evidence of each passing `build` and `static
 present in the evidence ref, match its digest, have a valid shape, and name the statement's step and tree. Otherwise
 the gate reports a finding. The checks are `gate_comment_names_tests_of_test_first_not_proven_at_build` and
 `unproven_tests_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
+
+#### CI checks for broad tests
+
+A run can leave the broad tests to CI (§11.1, "Broad tests in CI"). Then a passing `build`, `static-checks` or
+`certificate` statement has `broad-tests` evidence (§9). For such a chain, the gate requires each CI check of the trusted
+base to pass on the pull request head.
+
+- The gate reads the names from `test.ciChecks` of the trusted base config, never from the run or its evidence.
+- For each name, it reads the check runs of the head commit with that name and takes the one with the highest id.
+- The check passes only when that check run completed with `success`. A missing, queued, running or other
+  conclusion is a finding. So is a host that cannot report check runs.
+- When the trusted base config does not set `test.broadTests` to `ci`, the deferral itself is a finding.
+- Each finding names the CI check, its state and the next action. Under `warn` it is a warning in the comment; under
+  `enforce` the check fails.
+- The job token needs `checks: read`. Run `verify` after the named checks finish, or run it again when they finish.
+
+A chain without `broad-tests` evidence needs no CI check. The check is
+`broad_tests_left_to_ci_need_each_ci_check_of_the_base_to_pass_on_the_head` in
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Reviews and missing capabilities
 
@@ -18527,6 +18564,30 @@ The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
 
+#### Broad tests in CI
+
+Repository `test.broadTests` sets where the broad tests run. The value is `local`, the default, or `ci`.
+
+- `local`: `build` runs the selected test commands as configured ("Scoped test commands").
+- `ci`: `build` limits each selected Cargo command to the test targets of the changed tests, by the rule of "Cargo test
+  targets at `test-first`". The changed tests are the changed test and test data files and the tests of test-first.
+- A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a change to
+  an inline test module or a test data file.
+- `build` still runs every done-when check. `test-first` is the same in both modes.
+- The limit holds for each `build` run: the first one, the full build after review, and the build checks that
+  `static-checks` runs on a moved tree. The base proof and mutation run their commands as before.
+
+`ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
+nonempty, has at most 255 bytes and has no control characters. `test.ciChecks` without `ci` refuses. So does a
+missing list with `ci`.
+
+The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
+statements then record `broad-tests` evidence (§9). The gate requires each named CI check to pass on the pull request
+head (§10, "CI checks for broad tests").
+
+The check is `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
 #### Optional Cargo test wrapper
 
 `ADLC_NEXT_CARGO_TEST_WRAPPER` is an optional process setting. It must be an absolute UTF-8 path to one executable.
@@ -19894,7 +19955,8 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles` and `budgetSeconds`. Each scope needs two keys:
+Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `broadTests` and
+`ciChecks`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -19916,6 +19978,9 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 `test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
 
 `test.budgetSeconds` is the fifth key of `test`. It sets the step budget. See "Time limits for `start` and `done`".
+
+`test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
+"Broad tests in CI" in §11.1.
 
 Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.

@@ -273,6 +273,51 @@ fn test_first_limits_cargo_to_the_changed_test_module() {
     }
 }
 
+/// With `test.broadTests` set to `ci`, `build` limits a Cargo test command to the targets
+/// of the changed tests, as `test-first` does. CI runs the broad tests (contract §11,
+/// "Broad tests in CI"). Without the setting, `build` runs the command as configured.
+/// Each row: name, the extra `test` settings, and the arguments that Cargo gets at build.
+#[cfg(unix)]
+#[test]
+fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
+    for (name, extra, expected) in [
+        ("broad tests run locally", json!({}), "test"),
+        (
+            "broad tests run in CI",
+            json!({"broadTests":"ci","ciChecks":["tests"]}),
+            "test --test new",
+        ),
+    ] {
+        let s = Scenario::new(
+            &format!("broad-tests-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        let mut test = json!({"command":"./cargo test"});
+        for (key, value) in extra.as_object().unwrap() {
+            test[key] = value.clone();
+        }
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({ "test": test }).to_string(),
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/cargo-exit"), "101").unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > .git/cargo-args\nexit_code=$(cat .git/cargo-exit)\nif [ \"$exit_code\" = 0 ]; then echo 'test missing ... ok'; else echo 'test missing ... FAILED'; fi\nexit \"$exit_code\"\n",
+            0o755,
+        );
+        s.red();
+        std::fs::write(s.top.join(".git/cargo-exit"), "0").unwrap();
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        assert_eq!(args.trim_end(), expected, "{name}");
+    }
+}
+
 #[test]
 fn build_falls_back_when_the_change_leaves_every_scope() {
     let s = scoped_scenario();
