@@ -58,6 +58,7 @@ fn tree_command(top: &Path) -> Result<impl Fn() -> Command> {
     })
 }
 pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
+    let _refs = adlc_evidence::git_runs(command);
     let output = command
         .output()
         .map_err(|e| format!("Cannot run git for review: {e}. Fix the cause, then retry done."))?;

@@ -1634,6 +1634,7 @@ impl Publisher {
         let output = if matches!(args.first(), Some(&"remote" | &"symbolic-ref")) {
             crate::git_output(&mut command, &[])
         } else {
+            let _refs = crate::git_runs(&command);
             command.output()
         }
         .map_err(|e| {

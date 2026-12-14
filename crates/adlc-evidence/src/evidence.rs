@@ -934,7 +934,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
         .ok()
         .as_deref()
         != Some(&reference)
-        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+        || git::resolve_live(repo, "HEAD")?.as_deref() != Some(head)
     {
         return Err(refused(
             "HEAD is detached, moved, or is not on the run branch.",
@@ -985,7 +985,7 @@ pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Er
         .as_deref()
         .map(str::trim)
         != Some(reference.as_str())
-        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+        || git::resolve_live(repo, "HEAD")?.as_deref() != Some(head)
     {
         return Err(Error::new(
             "HEAD is detached, moved, or is not on the run branch, so the core did not push it.",

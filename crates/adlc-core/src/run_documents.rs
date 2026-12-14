@@ -458,6 +458,7 @@ pub(crate) fn repair_for_start(
         if !unchanged {
             return Err(failure(verb, ".gitignore changed during the repair"));
         }
+        let _refs = adlc_evidence::git_runs(command);
         let output = command
             .output()
             .map_err(|e| failure(verb, &e.to_string()))?;
