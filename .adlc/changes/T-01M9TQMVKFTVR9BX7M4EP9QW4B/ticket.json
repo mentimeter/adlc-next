@@ -1,5 +1,13 @@
 {
-  "decisions": [],
+  "decisions": [
+    {
+      "answer": "Delete the lock outright: runs never wait for each other",
+      "by": "owner",
+      "id": "D1",
+      "question": "Today every adlc-next run on this computer waits in one line for builds, test suites and mutation, even across repositories. The issue asks to stop that. Should the shared lock go away completely, or stay as a setting that is off unless someone turns it on?",
+      "specSection": "Behavior choices"
+    }
+  ],
   "id": "T-01M9TQMVKFTVR9BX7M4EP9QW4B",
   "links": {
     "issue": "https://github.com/mentimeter/adlc-next/issues/1731",
