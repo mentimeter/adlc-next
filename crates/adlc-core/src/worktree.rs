@@ -634,6 +634,7 @@ fn fetch(top: &Path, branch: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let start = Instant::now();
+    let _refs = adlc_evidence::git_runs(&command);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     loop {
         match child.try_wait() {
@@ -684,11 +685,13 @@ fn output(command: &mut Command) -> Option<String> {
 fn run_git(dir: &Path, args: &[&str]) -> Result<(), String> {
     let mut command = Command::new("git");
     without_global_attributes(&mut command);
-    let out = command
+    command
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    let _refs = adlc_evidence::git_runs(&command);
+    let out = command
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if out.status.success() {

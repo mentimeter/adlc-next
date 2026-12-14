@@ -233,7 +233,15 @@ pub fn default_base(repo: &Path) -> Result<DefaultBase, Error> {
     Ok(found.map_or(DefaultBase::Missing, DefaultBase::Found))
 }
 
+/// Resolves `reference`, or `None` when it names nothing. Inside a request, the answer is
+/// kept for the rest of the read phase ([`crate::reuse_ref`]).
 pub(crate) fn resolve(repo: &Path, reference: &str) -> Result<Option<String>, Error> {
+    crate::refs::reuse_ref(repo, reference, || resolve_live(repo, reference))
+}
+
+/// Resolves `reference` with git on every call. Use it where a decision must see a ref
+/// that another process may move during the request.
+pub(crate) fn resolve_live(repo: &Path, reference: &str) -> Result<Option<String>, Error> {
     let out = output(
         repo,
         &[
@@ -380,23 +388,23 @@ fn untracked_paths(bytes: &[u8], ignored: bool) -> Result<Vec<String>, Error> {
         .collect()
 }
 
-/// Resolves a reference to a commit id. Refs resolve live every time. Inside a
-/// read scope, a full id that git already resolved to itself is not resolved
-/// again: a commit object never changes.
+/// Resolves a reference to a commit id. Inside a read scope, a full id that git
+/// already resolved to itself is not resolved again: a commit object never changes.
+/// A ref's answer is kept for the rest of the read phase, as [`resolve`] keeps it.
 pub(crate) fn commit_id(repo: &Path, reference: &str) -> Result<String, Error> {
     if crate::memo::known_commit(repo, reference) {
         return Ok(reference.into());
     }
+    let peeled = format!("{reference}^{{commit}}");
+    if let Some(Some(commit)) = crate::refs::kept(repo, &peeled) {
+        return Ok(commit);
+    }
     let commit = text(
         repo,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{reference}^{{commit}}"),
-        ],
+        &["rev-parse", "--verify", "--end-of-options", &peeled],
         &[],
     )?;
+    crate::refs::keep(repo, &peeled, Some(commit.clone()));
     crate::memo::insert_commit(repo, &commit);
     Ok(commit)
 }
@@ -563,11 +571,20 @@ mod tests {
         let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
         let absent = "0".repeat(head.len());
         crate::reuse_object_reads(|| {
-            for reference in ["HEAD", &head[..12], &absent, "HEAD", &head[..12], &absent] {
+            // A ref or an abbreviation resolves once per read phase. A failure resolves again.
+            for (reference, again) in [
+                ("HEAD", true),
+                (&head[..12], true),
+                (&absent, true),
+                ("HEAD", false),
+                (&head[..12], false),
+                (&absent, true),
+            ] {
                 let started = subcommands(|| {
                     let _ = commit_id(&repo.0, reference);
                 });
-                assert_eq!(started, ["rev-parse"], "{reference} must resolve live");
+                let expected: &[&str] = if again { &["rev-parse"] } else { &[] };
+                assert_eq!(started, expected, "{reference}");
             }
             assert!(commit_id(&repo.0, &absent).is_err());
             let started = subcommands(|| {
@@ -713,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn subject_refs_are_live_and_never_memoized() {
+    fn subject_refs_resolve_once_per_read_phase() {
         let repo = fixtures::Repo::new();
         let base = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
         let head = repo.commit("change.txt", "Synthetic change\n");
@@ -721,25 +738,33 @@ mod tests {
         crate::reuse_object_reads(|| {
             for (head, base) in [("HEAD", base.as_str()), (head.as_str(), "refs/heads/base")] {
                 let first = subject(&repo.0, head, Some(base)).unwrap();
-                let before = SPAWNS.get();
                 assert_eq!(subject(&repo.0, head, Some(base)).unwrap(), first);
-                assert!(
-                    SPAWNS.get() > before,
-                    "refs must not qualify for subject reuse"
-                );
             }
+            for reference in ["HEAD", "refs/heads/base"] {
+                let started = subcommands(|| {
+                    commit_id(&repo.0, reference).unwrap();
+                });
+                assert!(started.is_empty(), "{reference} resolves once per phase");
+            }
+            // Another process moves HEAD. This read phase keeps its answer; the next one
+            // reads the ref again.
             let old = subject(&repo.0, "HEAD", Some(&base)).unwrap();
             let new = repo.commit("later.txt", "Later change\n");
+            assert_eq!(subject(&repo.0, "HEAD", Some(&base)).unwrap(), old);
+            crate::reset_request_reads();
             let current = subject(&repo.0, "HEAD", Some(&base)).unwrap();
             assert_ne!(current.git_commit, old.git_commit);
             assert_eq!(current.git_commit, new);
-            fixtures::git(&repo.0, &["update-ref", "refs/heads/base", &new]);
+            // A ref that this process writes is read again after the write.
+            assert_eq!(commit_id(&repo.0, "refs/heads/base").unwrap(), base);
+            update(&repo.0, "refs/heads/base", &new, Some(&base)).unwrap();
             assert!(
                 subject(&repo.0, &new, Some("refs/heads/base"))
                     .unwrap()
                     .patch_id
                     .is_none()
             );
+            assert_eq!(resolve(&repo.0, "refs/heads/base").unwrap(), Some(new));
         });
     }
 
@@ -830,7 +855,7 @@ mod tests {
                 });
                 assert_eq!(SPAWNS.get(), index + 1);
             }
-            for _ in 0..2 {
+            for round in 0..2 {
                 let before = SPAWNS.get();
                 run(&repo.0, &["cat-file", "commit", "HEAD"], &[]).unwrap();
                 assert!(SPAWNS.get() > before);
@@ -839,7 +864,7 @@ mod tests {
                     resolve(&repo.0, "refs/heads/main").unwrap(),
                     Some(oid.clone())
                 );
-                assert!(SPAWNS.get() > before);
+                assert_eq!(SPAWNS.get(), before + 1 - round, "a ref resolves once");
             }
         });
         let before = SPAWNS.get();

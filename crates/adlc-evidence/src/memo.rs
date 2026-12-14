@@ -77,6 +77,7 @@ impl Drop for Scope {
                 memo.done.clear();
                 memo.readers.clear();
                 memo.remotes.clear();
+                crate::refs::clear();
                 if memo.write_depth == 0 {
                     memo.writers.clear();
                 }
@@ -107,6 +108,7 @@ pub fn reset_request_reads() {
         memo.done.clear();
         memo.readers.clear();
         memo.remotes.clear();
+        crate::refs::clear();
         // Successful raw bytes keyed by full object id remain immutable. Keep
         // those request-local bytes, not a process or configuration snapshot.
     });

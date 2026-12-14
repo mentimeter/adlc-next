@@ -402,7 +402,7 @@ pub fn fetch_origin_chain(repo: &Path, run: &str) -> Result<Vec<(String, Vec<u8>
     }
     args.extend(["origin", &spec]);
     publisher.bounded_text(&args, LIMIT)?.ok_or_else(late)?;
-    if crate::git::resolve(repo, &local)?.as_deref() != Some(oid) {
+    if crate::git::resolve_live(repo, &local)?.as_deref() != Some(oid) {
         return Err(Error::new(
             format!("origin's {name} moved while it was read."),
             "Retry.",

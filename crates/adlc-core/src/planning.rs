@@ -301,9 +301,10 @@ pub(crate) fn commit_run_fields(repo: &crate::git::Repo, step: &str, run: &str) 
         "--",
         &ticket,
     ]);
-    [add, commit]
-        .iter_mut()
-        .all(|command| command.output().is_ok_and(|output| output.status.success()))
+    [add, commit].iter_mut().all(|command| {
+        let _refs = adlc_evidence::git_runs(command);
+        command.output().is_ok_and(|output| output.status.success())
+    })
 }
 
 pub(crate) fn commit_next(run: &str) -> String {
