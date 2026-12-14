@@ -618,6 +618,7 @@ impl FetchingGit {
                 }
             };
         let mut cmd = fetch_from(view, &url, &source, &reference, self.token.as_deref())?;
+        let _refs = adlc_evidence::git_runs(&cmd);
         let out = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())

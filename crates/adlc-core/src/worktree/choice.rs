@@ -214,6 +214,14 @@ pub fn take(
     Ok((answer, pending.request))
 }
 
+/// Inside a request, a found commit is kept for the rest of the read phase
+/// ([`adlc_evidence::reuse_ref`]). No answer is read again.
 fn head(top: &Path) -> Option<String> {
-    super::read(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    adlc_evidence::reuse_ref(top, "HEAD^{commit}", || {
+        super::read(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .map(Some)
+            .ok_or(())
+    })
+    .ok()
+    .flatten()
 }

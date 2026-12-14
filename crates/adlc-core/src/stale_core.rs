@@ -55,10 +55,18 @@ pub(crate) fn compare_current(top: &Path) -> Order {
 /// - A build commit that is a strict ancestor of `HEAD`: older.
 /// - Otherwise, when the checkout is the adlc-next source tree: its workspace version decides.
 pub(crate) fn compare(top: &Path, version: &str, commit: Option<&str>) -> Order {
-    let head = crate::git::git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .ok()
-        .map(|out| out.trim().to_ascii_lowercase())
-        .filter(|head| !head.is_empty());
+    // Inside a request, a found commit is kept for the rest of the read phase. No answer is
+    // read again.
+    let head = adlc_evidence::reuse_ref(top, "HEAD^{commit}", || {
+        crate::git::git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .ok()
+            .map(|out| out.trim().to_ascii_lowercase())
+            .filter(|head| !head.is_empty())
+            .map(Some)
+            .ok_or(())
+    })
+    .ok()
+    .flatten();
     if let (Some(commit), Some(head)) = (commit, head.as_deref()) {
         if commit.eq_ignore_ascii_case(head) {
             return Order::NotOlder;
