@@ -963,6 +963,12 @@ Records:
 The tool guard denies every write to `adlc-next/judge/` and to its parent folder, also when no run is open. No agent
 writes a packet or a reply file. The reply reaches the core only through `start` or `done`.
 
+- A shell command that writes a folder above them, such as `chmod -R 700 .`, counts as such a write.
+- A path argument of another tool that names a folder above them does not count. An example is an `openchamber` call
+  whose `directory` is the repository root. The guard for the session-start records reads calls the same way (§8).
+- A path that the core cannot place, such as a Windows short name that it cannot spell, is denied with its own reason.
+  The reason says that the call may write the folder, and the next action says to name each path in full.
+
 Other rules:
 
 - An answer that resumes `start` from an existing-work question cannot carry replies. It adds the signals.
@@ -11682,11 +11688,14 @@ for the root session. `why` never carries a title.
 
 The adapter writes titles by these rules:
 
-- It remembers the last title in memory and, when available, in plugin storage.
+- It remembers the last title in plugin storage, and in memory when storage has no record. Two copies of the plugin
+  can handle the same session, for example after the session moves into a worktree. So each write reads the stored
+  record first.
 - On its first write, it replaces any existing title. After that, it skips unchanged titles.
 - In the first 30 seconds, it repairs at most one difference, to account for the harness auto-title. This includes
   a one-time check at the end of that window.
-- Any later difference means that someone renamed the session. The adapter then stops writing to it.
+- Any later difference means that someone renamed the session. The adapter then stops writing to it. A live title
+  that equals the title being written is no difference: another copy of the plugin wrote it.
 - Title updates run in the background. Their failures do not delay or change replies.
 - On undo, the adapter restores the title from before its first write when its latest title still belongs to that run.
   It keeps a manual rename. If an older title record has no saved previous title, it uses `New session`.
@@ -11703,6 +11712,8 @@ lists an idle event but never emits it.
   forwards the top-level ID of its `session.execution.succeeded` event.
 - The core saves handled identities with the run state. A repeated identity for the holder returns `duplicate: true`
   and `nudge: null`. It does not count the turn again, even after another turn or a core restart.
+- The same holds for the title owner while another session holds the run, such as a builder subagent. Only the first
+  report of its turn gets `sessionTitle`. So when two copies of a plugin report the same turn, only one sets the title.
 - If the core saves a nudge for an open run but cannot append its log entry, a repeat finishes the log and returns the saved nudge
   once, if the step and nudge state still match. It logs the recovery request and reply without counting the turn
   again. Otherwise the core logs and drops the stale nudge. An incomplete or invalid log refuses recovery and asks the
@@ -11724,6 +11735,8 @@ lists an idle event but never emits it.
 - If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
+- A builder subagent that holds the run gets no nudge while its packet says to return to the main agent. The step's
+  instruction is for the main agent, which takes the run back with `next`.
 - While the run waits for the owner, `turn-ended` is silent, with one exception: an open question that the
   `nativeQuestion` answer prompt asks gets a nudge that asks again (§8, "Native owner questions"). A request with
   `attended: false` gets no such nudge: the harness says that no person answers its prompt.
@@ -13352,7 +13365,7 @@ Code. The MCP server applies the same checks to each call.
 With or without an open run, the guard also denies these calls:
 
 - A write to the session-start record folder, by any tool. The denial says "Agents must not write the core's
-  session-start records."
+  session-start records." A folder above it counts as for the judge packet folder (§5).
 - A file write that names `ADLC_NEXT_GRANT`, `ADLC_NEXT_EVAL`, `ADLC_NEXT_SESSION`, `ADLC_NEXT_HARNESS`,
   `ADLC_NEXT_PROJECT`, `ADLC_NEXT_REPOS`, `ADLC_NEXT_SETTINGS` or `ADLC_NEXT_GH`, or a route variable, in its
   arguments, when its target is one of the files below.
@@ -13752,6 +13765,11 @@ reads. A proven line is a read in every step. The proof accepts only these forms
   `wc`, `echo`, `printf`, `pwd`, `true`, `test`, `[`, `diff` and `cut`;
 - a read form of `date`, `sed`, `awk`, `jq`, `rg`, `find`, `tree`, `python3 -I` or `node` ("Read forms"), with literal
   arguments. `rg` may also take expansions after a literal `--`, such as `rg -n foo -- $f`;
+- `git` with a read-only command, such as `diff`, `log`, `show`, `status` or `rev-parse`, with no option before the
+  command and no output file. Each argument is literal, or a whole word that is only a revision substitution, such as
+  `git diff --stat $(git rev-parse HEAD) HEAD`. A revision substitution holds one command: `git rev-parse` with
+  `--short`, `--verify`, `--quiet` or `--abbrev-ref`, and literal revisions that do not start with `-` and hold no
+  blank. Its output never holds an option. The `tool-before.read-only-git-*` vectors pin this form;
 - a command made only of assignments, such as `f=$(ls)`;
 - a process substitution `<(LIST)` as a word, such as `diff <(ls src) <(ls tests)`. No text may join the `)`. The
   `tool-before.*-process-substitution-*` vectors pin this form;
@@ -14997,6 +15015,17 @@ tracked file inside an ignored folder is one such file.
 The protected, git folder and Cargo config rules still apply to each operand, and a folder that holds a protected file
 stays protected ("Folders that hold protected paths"). Only the write list does not apply. The planning steps never run
 `rm`. The tests in [relaxed_reads.rs](../crates/adlc-paths/tests/it/relaxed_reads.rs) pin this rule.
+
+#### A folder that `mkdir` makes
+
+A write list `a/**` covers the folder `a` itself when a plain `mkdir` makes it. So `mkdir -p .adlc/changes/<run>` passes
+at `plan`, where `mayWrite` is `.adlc/changes/<run>/**`.
+
+- Only `mkdir` gets this rule. A file write to `a`, such as `touch a`, stays outside `a/**`.
+- A folder above the list's root stays outside it, such as `mkdir -p .adlc/changes`.
+- The protected and `.git` checks apply as for any other write.
+
+The `tool-before.plan-mkdir-*` and `tool-before.plan-touch-*` vectors pin this rule.
 
 #### Path spelling and Windows
 

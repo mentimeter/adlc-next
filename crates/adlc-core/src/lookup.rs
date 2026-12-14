@@ -512,6 +512,12 @@ mod tests {
             ("bash", json!({"command": format!("echo x > {packet}")})),
             ("bash", json!({"command": "rm -rf .git/adlc-next/judge"})),
             ("bash", json!({"command": "rm -rf .git/adlc-next"})),
+            // A shell command that writes a folder above the packets writes them too.
+            ("bash", json!({"command": "chmod -R 700 ."})),
+            (
+                "openchamber",
+                json!({"action":"session.create","parameters":{"directory": top.join(".git/adlc-next/judge")}}),
+            ),
         ] {
             let reply = engine
                 .handle(&json!({"session":"s", "op":"tool-before", "tool":tool, "args":args}));
@@ -522,6 +528,21 @@ mod tests {
         for path in ["notes.txt", ".git/info/exclude"] {
             let reply = engine.handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":{"filePath": top.join(path), "content":"x"}}));
             assert_eq!(reply["decision"], "allow", "{path}: {reply}");
+        }
+        // A tool's working folder above the packets is no write in them.
+        for (tool, args) in [
+            (
+                "openchamber",
+                json!({"action":"session.create","parameters":{"directory": top.to_path_buf(),"worktree":"fix-a","startRef":"origin/main","title":"Fix A"}}),
+            ),
+            (
+                "openchamber",
+                json!({"action":"session.list","parameters":{"directory": top.to_path_buf(),"query":"fix"}}),
+            ),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":tool, "args":args}));
+            assert_eq!(reply["decision"], "allow", "{tool} {args}: {reply}");
         }
     }
 

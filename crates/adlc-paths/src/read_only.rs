@@ -121,6 +121,7 @@ fn parse(command: &str, build: bool) -> Option<Parser> {
         build,
         and_only: true,
         and_separator: false,
+        substitution: None,
     };
     parser.list(Stop::End).ok().map(|()| parser)
 }
@@ -142,6 +143,9 @@ struct Word {
     tilde: bool,
     /// The text before an unquoted `=` is a plain name.
     assignment: Option<String>,
+    /// The word is only `$(…)`, and the substitution is one `git rev-parse` that prints
+    /// object or branch names ([`crate::shell::git_names_revision`]).
+    revision: bool,
 }
 
 impl Word {
@@ -152,6 +156,18 @@ impl Word {
     fn keyword(&self, name: &str) -> bool {
         self.plain && self.literal() && self.text == name
     }
+
+    /// A substitution that prints only revisions, as one word.
+    fn revision_only(&self) -> bool {
+        self.revision && self.text == "$(…)" && !self.glob && !self.tilde
+    }
+}
+
+/// The commands of the innermost `$(…)` that the parser reads.
+#[derive(Debug, Clone, Copy, Default)]
+struct Substitution {
+    commands: usize,
+    revision: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +223,8 @@ struct Parser {
     and_only: bool,
     /// The last [`Token::Next`] was `&&`.
     and_separator: bool,
+    /// The innermost `$(…)` being read, if any.
+    substitution: Option<Substitution>,
 }
 
 impl Parser {
@@ -422,6 +440,13 @@ impl Parser {
             .is_some_and(|(program, args)| test_reads_a_name(program, args, self.assigned))
         {
             return Err(());
+        }
+        // A substitution prints only revisions when its one command does.
+        if let (Some(substitution), Some((program, args))) =
+            (&mut self.substitution, rest.split_first())
+        {
+            substitution.commands += 1;
+            substitution.revision = revision_command(program, args);
         }
         match rest.split_first() {
             // A bare redirect or an empty command proves nothing.
@@ -710,9 +735,13 @@ impl Parser {
                 }
                 self.nest()?;
                 let pending = self.pending.take();
-                self.list(Stop::Close)?;
+                let outer = self.substitution.replace(Substitution::default());
+                let listed = self.list(Stop::Close);
+                let inner = std::mem::replace(&mut self.substitution, outer);
+                listed?;
                 self.pending = pending;
                 self.depth -= 1;
+                word.revision = inner.is_some_and(|inner| inner.commands == 1 && inner.revision);
                 word.text.push_str("(…)");
                 Ok(())
             }
@@ -881,7 +910,47 @@ fn duration(text: &str) -> bool {
         && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// `git rev-parse` with literal words that prints only revisions.
+fn revision_command(program: &Word, args: &[Word]) -> bool {
+    program.keyword("git")
+        && literal_texts(args).is_some_and(|texts| crate::shell::git_names_revision(&texts))
+}
+
+/// The texts of `words`, when each one is literal.
+fn literal_texts(words: &[Word]) -> Option<Vec<&str>> {
+    words
+        .iter()
+        .map(|word| word.literal().then_some(word.text.as_str()))
+        .collect()
+}
+
+/// `git` with a read-only command ([`crate::shell::git_reads`]). Each word is literal, or a
+/// substitution that prints only revisions, such as `$(git rev-parse HEAD)`. Such output never
+/// holds an option, so the command still only reads.
+fn git_read(args: &[Word]) -> Proof<()> {
+    let texts: Option<Vec<&str>> = args
+        .iter()
+        .map(|word| {
+            if word.literal() {
+                Some(word.text.as_str())
+            } else {
+                word.revision_only().then_some("HEAD")
+            }
+        })
+        .collect();
+    if args.first().is_some_and(Word::literal)
+        && texts.is_some_and(|texts| crate::shell::git_reads(&texts))
+    {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
 fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
+    if program.keyword("git") {
+        return git_read(args);
+    }
     let literal = program.plain && !program.dollar && !program.tilde;
     let glob_free = !program.glob || program.text == "[";
     let name = program.text.as_str();

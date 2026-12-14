@@ -631,6 +631,79 @@ pub(super) const GIT_READ_ONLY: &[&str] = &[
     "describe",
 ];
 
+/// Why a git command from [`GIT_READ_ONLY`] may write or run a program with these arguments,
+/// or `None` when it only reads. `rest` holds the words after the git command.
+pub(super) fn git_read_writes<'a>(
+    sub: &str,
+    rest: impl Iterator<Item = &'a str> + Clone,
+) -> Option<String> {
+    // `--output=<file>` writes a file, and a git that reads short forms reads `--out` the
+    // same way. A longer name, such as `--output-indicator-new`, is a display option.
+    if rest.clone().any(|a| {
+        a.strip_prefix("--").is_some_and(|long| {
+            spells_long_option(
+                long.split_once('=').map_or(long, |(key, _)| key),
+                &["output"],
+            )
+        })
+    }) {
+        return Some(format!("git {sub} with an output file"));
+    }
+    // `git grep -O<program>` runs the program. Git reads the long name by any unique prefix.
+    if sub == "grep"
+        && rest.take_while(|a| *a != "--").any(|a| {
+            // The option may sit in a cluster of short options, such as `-nO`.
+            (a.starts_with('-') && !a.starts_with("--") && a.contains('O'))
+                || a.strip_prefix("--").is_some_and(|long| {
+                    spells_long_option(
+                        long.split_once('=').map_or(long, |(key, _)| key),
+                        &["open-files-in-pager"],
+                    )
+                })
+        })
+    {
+        return Some("git grep with a program to open files".into());
+    }
+    None
+}
+
+/// Whether `git` with these literal arguments runs a command from [`GIT_READ_ONLY`] that
+/// only reads. An option before the command is refused, such as `-C` or `-c`.
+pub(crate) fn git_reads(args: &[&str]) -> bool {
+    args.split_first().is_some_and(|(sub, rest)| {
+        GIT_READ_ONLY.contains(sub) && git_read_writes(sub, rest.iter().copied()).is_none()
+    })
+}
+
+/// Whether `git` with these literal arguments prints only object names or branch names:
+/// `git rev-parse` with `--short`, `--verify`, `--quiet` or `--abbrev-ref`, and revisions that
+/// do not start with `-` and hold no blank. So its output, split into words, never holds an
+/// option.
+pub(crate) fn git_names_revision(args: &[&str]) -> bool {
+    let Some(("rev-parse", rest)) = args.split_first().map(|(sub, rest)| (*sub, rest)) else {
+        return false;
+    };
+    let mut revisions = 0;
+    for arg in rest {
+        match *arg {
+            "--short" | "--verify" | "-q" | "--quiet" | "--abbrev-ref" => {}
+            short
+                if short
+                    .strip_prefix("--short=")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => {}
+            revision
+                if !revision.is_empty()
+                    && !revision.starts_with('-')
+                    && !revision.chars().any(char::is_whitespace) =>
+            {
+                revisions += 1;
+            }
+            _ => return false,
+        }
+    }
+    revisions > 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

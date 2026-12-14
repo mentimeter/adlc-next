@@ -98,6 +98,9 @@ pub struct CommandWrites {
     /// A plain `rm` or `rm -r` with literal operands and no redirect. The guard may allow
     /// it when git proves every operand is ignored build output.
     pub(crate) plain_removal: bool,
+    /// Folders that `mkdir` makes. Each one is in `targets` too. A write list `a/**` covers
+    /// making the folder `a` itself.
+    pub(crate) made_folders: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
@@ -3045,6 +3048,7 @@ fn read_checked_inner(
         let mut file_transfer = None;
         let mut restored = Vec::new();
         let mut removal = Removal::default();
+        let mut made = Vec::new();
         let mut git_writer = false;
         for (kind, file) in &cmd.redirects {
             let text = match file.literal() {
@@ -3231,6 +3235,9 @@ fn read_checked_inner(
                 }
                 removal = recursive_removal(words)?;
                 found.plain_removal = cmd.redirects.is_empty() && plain_rm(words);
+                if name == "mkdir" {
+                    made.clone_from(&paths);
+                }
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
                     && let Some(restore) = match sub.text.as_str() {
@@ -3334,6 +3341,9 @@ fn read_checked_inner(
                     cwd: cwd.clone(),
                 });
             }
+            found
+                .made_folders
+                .extend(made.iter().map(|raw| target(raw, cwd)));
             if let Some(transfer) = &file_transfer {
                 for path in transfer.write_destinations(
                     root,

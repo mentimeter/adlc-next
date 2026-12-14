@@ -341,34 +341,8 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     if GIT_READ_ONLY.contains(&sub) {
-        // `--output=<file>` writes a file, and a git that reads short forms reads
-        // `--out` the same way. A longer name, such as `--output-indicator-new`, is
-        // a display option.
-        if rest.iter().any(|a| {
-            a.text.strip_prefix("--").is_some_and(|long| {
-                spells_long_option(
-                    long.split_once('=').map_or(long, |(key, _)| key),
-                    &["output"],
-                )
-            })
-        }) {
-            return Err(format!("git {sub} with an output file"));
-        }
-        // `git grep -O<program>` runs the program. Git reads the long name by any
-        // unique prefix.
-        if sub == "grep"
-            && rest.iter().take_while(|a| a.text != "--").any(|a| {
-                // The option may sit in a cluster of short options, such as `-nO`.
-                (a.text.starts_with('-') && !a.text.starts_with("--") && a.text.contains('O'))
-                    || a.text.strip_prefix("--").is_some_and(|long| {
-                        spells_long_option(
-                            long.split_once('=').map_or(long, |(key, _)| key),
-                            &["open-files-in-pager"],
-                        )
-                    })
-            })
-        {
-            return Err("git grep with a program to open files".into());
+        if let Some(why) = git_read_writes(sub, rest.iter().map(|a| a.text.as_str())) {
+            return Err(why);
         }
         Ok(Vec::new())
     } else if git_listing(sub, rest)
