@@ -650,7 +650,7 @@ fn apply(
             {
                 return refused(
                     Refused::Signer,
-                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval with adlc-next approve --remote after the agent calls next.".into(),
+                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval after the agent calls next: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.".into(),
                 );
             }
             let record = record(id, bytes, signature)?;
@@ -1100,7 +1100,7 @@ fn public_key(key: &Path) -> Option<String> {
 }
 
 /// What the owner does when the base lists no key that can sign a remote approval.
-pub(crate) const NO_GRANT_KEY_FIX: &str = "Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch, so the owner can sign with adlc-next approve --remote from their own clone. A run cannot move to a newer base once it has commits, so stop this run and start a new one after the key is on the default branch.";
+pub(crate) const NO_GRANT_KEY_FIX: &str = "Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch, so the owner can sign remote decisions from their own clone: on the core's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote. A run cannot move to a newer base once it has commits, so stop this run and start a new one after the key is on the default branch.";
 
 /// What the base at `commit` says about remote approvals.
 struct RemoteRoute {
@@ -1145,11 +1145,11 @@ fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
 fn only_remote(required: bool, chat: bool, prompt: bool, cloud: bool) -> Option<&'static str> {
     if required {
         Some(
-            "The run base sets humanGates.remoteApproval to required, so only adlc-next approve --remote approves a plan.",
+            "The run base sets humanGates.remoteApproval to required, so only a signed remote approval approves a plan: on the core's remote-decision page in an OpenCode chat on the owner's own clone, or with adlc-next approve --remote.",
         )
     } else if cloud && !chat && !prompt {
         Some(
-            "This is a cloud session: the owner has no terminal here to type adlc-next approve, and neither the chat nor Claude's question prompt can approve the plan, so only adlc-next approve --remote approves it.",
+            "This is a cloud session: the owner has no terminal here to type adlc-next approve, and neither the chat nor Claude's question prompt can approve the plan, so only a signed remote approval approves it: on the core's remote-decision page in an OpenCode chat on the owner's own clone, or with adlc-next approve --remote.",
         )
     } else {
         None
@@ -1484,7 +1484,7 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
                     format!(
                         "origin's {default} sets signing.delegatedSigners to off, so no run signer can be delegated."
                     ),
-                    "Set signing.delegatedSigners to allowed on the default branch, or approve the plan of a new run in a terminal of the allowed domain.",
+                    "Set signing.delegatedSigners to allowed on the default branch, or approve the plan of a new run in the chat or on the approval page, on a machine of the allowed domain.",
                 ));
             }
             let key = adlc_evidence::fetch_origin_signer(top, run)

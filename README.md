@@ -80,12 +80,13 @@ does the work that each step asks for.
 | `adlc-next next` | Shows the open step again. |
 | `adlc-next done` | Reports the open step finished. The core checks it. |
 | `adlc-next answer <qid> [--reply WORDS] <text…>` | Submits the owner's answer to a question. `--reply` takes the owner's exact words only. |
-| `adlc-next approve` | Approves the plan. A person runs it in a terminal. |
+| `adlc-next approve` | Approves the plan in a person's terminal. In a chat, the person approves in their own words or in the prompt instead. |
 | `adlc-next status` | Shows where the run is and who is waiting. |
 | `adlc-next runs` | Lists every open run in this repository, as JSON. |
 
-Plan approval needs a person. `adlc-next approve` refuses when its input or output is not a terminal, so a script or
-an agent cannot approve. Without an adapter, a person must run it in a terminal.
+Plan approval needs a person. In a chat, the person approves in the prompt or in their own words, which the agent
+relays. `adlc-next approve` refuses when its input or output is not a terminal, so a script or an agent cannot run it.
+Without an adapter, a person runs it in a terminal.
 
 Without an AI key, the core cannot ask its judge whether a request is clear. It then adds the `unclear-request` signal,
 which adds a questions step and plan approval. A request with an explicit Done-when list skips this:

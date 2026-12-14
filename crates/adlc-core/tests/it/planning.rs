@@ -3327,7 +3327,6 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
             && approve.contains("(code "),
         "{approve}"
     );
-    // The adlc_next tool has no approve action under Claude Code.
 
     // Without the PreToolUse record, nothing signs.
     let _context = hook_context(&model.hook(

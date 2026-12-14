@@ -305,7 +305,7 @@ fn again(source: Source<'_>) -> &'static str {
             "show the current approval request and relay the owner's approval with the approve action"
         }
         ApprovalSource::Remote => {
-            "ask the owner to sign a new approval with adlc-next approve --remote"
+            "ask the owner to sign a new approval on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote"
         }
         ApprovalSource::Prompt => "show the packet's nativeQuestion approval prompt again",
     }
@@ -577,7 +577,7 @@ fn approve_person(
             return Err(Refusal::new(
                 "remote-checks",
                 "The Appendix checks changed after the owner signed the remote approval, so nothing was signed.",
-                "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+                "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         // The owner signed the gated signals too: the approval covers no other.
@@ -594,7 +594,7 @@ fn approve_person(
                     "The approval would cover the gated signals {}, which the owner's remote approval does not list, so nothing was signed.",
                     missing.join(", ")
                 ),
-                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval with adlc-next approve --remote.",
+                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         statement
@@ -770,7 +770,7 @@ fn check_remote_plan(source: Source<'_>, current: &Covered) -> Result<(), Refusa
         Source::Remote { plan, .. } if current.hash() != plan => Err(Refusal::new(
             "remote-plan",
             "The plan changed after the owner signed the remote approval, so nothing was signed.",
-            "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+            "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
         )),
         _ => Ok(()),
     }
@@ -994,7 +994,7 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
                 .any(|q| q["header"] == "Owner confirmation")
         })
     {
-        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page, or ask the owner to use a terminal."});
+        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page unchanged, or relay the owner's chat go-ahead where the kind accepts it. The owner's terminal is the last route."});
     }
     if request["input"]["action"] == "render.page"
         || request["tool"]
@@ -1238,7 +1238,7 @@ pub(crate) fn eval_refusal() -> Refusal {
 }
 
 /// Next action for a stop that an eval run cannot take from the chat or a pipe.
-pub(crate) const EVAL_STOP_NEXT: &str = "Ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
+pub(crate) const EVAL_STOP_NEXT: &str = "An eval run stops only from a terminal, which has no chat route: ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
 
 /// `confirm` with kind `stop` in an eval run. The owner stops an eval run in a terminal (contract 7.5).
 pub(crate) fn eval_stop_refusal() -> Refusal {

@@ -270,9 +270,72 @@ fn stop_requires_a_terminal_and_keeps_state() {
         assert_eq!(reply["refusal"]["code"], "person-stop-required");
         assert_eq!(
             reply["refusal"]["next"],
-            "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal."
+            "When the owner asks in chat to stop the run, call confirm with kind stop and the run id, then relay their go-ahead verbatim in reply, or show the page that it returns. Otherwise the owner runs adlc-next stop in a terminal."
         );
         assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
+    }
+}
+
+#[test]
+fn owner_commands_without_a_terminal_name_the_routes_of_the_harness() {
+    let repo = scratch_repo("cli-owner-routes");
+    let (_, started) = run(&repo, &["start", "Add a note"]);
+    let id = started["run"].as_str().unwrap().to_owned();
+    // (command, refusal, text that the next action holds under Claude Code, and under OpenCode).
+    let rows: [(Vec<&str>, &str, &str, &str); 4] = [
+        (
+            vec!["stop", "--run", &id],
+            "person-stop-required",
+            "action chat-stop",
+            "call confirm with kind stop",
+        ),
+        (
+            vec!["move", "--run", &id],
+            "person-move-required",
+            "in an OpenCode chat",
+            "in an OpenCode chat",
+        ),
+        (
+            vec!["grant", "--scope", "all", "--expires", "8h"],
+            "person-grant-required",
+            "in an OpenCode chat",
+            "in an OpenCode chat",
+        ),
+        (
+            vec![
+                "repin",
+                "--run",
+                &id,
+                "--address",
+                "HTTPS_PROXY=http://127.0.0.1:10",
+            ],
+            "person-repin-required",
+            "in an OpenCode chat",
+            "in an OpenCode chat",
+        ),
+    ];
+    for (args, code, claude, opencode) in rows {
+        for (harness, needle) in [(true, claude), (false, opencode)] {
+            let mut command = support::command();
+            command
+                .env("ADLC_NEXT_STEP_TABLE", "stubs")
+                .args(&args)
+                .current_dir(&repo);
+            if harness {
+                command.env("CLAUDECODE", "1");
+            }
+            let out = command.output().unwrap();
+            let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+            assert_eq!(reply["refusal"]["code"], code, "{args:?}: {reply}");
+            let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+            assert!(next.contains(needle), "{args:?} claude={harness}: {next}");
+            // The terminal comes last, and Claude Code is never sent to a confirm action.
+            let terminal = next.find("terminal").unwrap_or(usize::MAX);
+            assert!(next.find(needle).unwrap() < terminal, "{args:?}: {next}");
+            if harness {
+                assert!(!next.contains("call confirm"), "{args:?}: {next}");
+            }
+        }
     }
 }
 

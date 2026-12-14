@@ -31,7 +31,9 @@ Doctor warns when OpenCode reads a different config folder, for example because 
 | `/adlc-next bug-report` | Loads the report skill, without starting a run. |
 
 The agent talks to the core through the `adlc_next` tool. The tool forwards `start`, `next`, `done`, `answer`,
-`confirm`, `status` and `why`.
+`approve`, `confirm`, `status`, `why` and `rebase`. `approve` relays the owner's own chat words for a plan approval, a
+re-pin or a feedback round. `confirm` asks for the core's page for every other owner decision, such as a grant, a move
+or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-decisions).
 
 ## What the plugin does
 

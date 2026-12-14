@@ -131,7 +131,7 @@ const ROUTE: &str = " When the owner approves in chat in any words, call adlc_ne
 pub const FALLBACK: &str = "Remote fallback, apart from the chat route:";
 
 /// The routes without a prompt, after the chat route, in a session that no prompt can reach.
-pub const NOT_ATTENDED_FALLBACK: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. Other routes, apart from the chat route: the approval page, `adlc-next approve` in a terminal in this repository, or the `approve --remote` command from the owner's own machine.";
+pub const NOT_ATTENDED_FALLBACK: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. Other routes, apart from the chat route: the approval page, the core's remote-decision page in an OpenCode chat on the owner's own clone, the `approve --remote` command from that clone, or `adlc-next approve` in a terminal in this repository.";
 
 /// The chat route that leads the `plan-approval` instruction. `attended` is whether a prompt
 /// can reach the owner in this session.
@@ -144,8 +144,8 @@ pub fn lead(attended: bool) -> String {
 pub fn off() -> Refusal {
     Refusal::new(
         OFF,
-        "The run's trusted base turns a relayed chat approval off for this run (humanGates.chatApproval), so nothing was signed. It is on by default, but never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
-        "Ask the owner to approve the current plan in the approval prompt when the packet's nativeQuestion offers it, or on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs the approveElsewhere command from their own clone, or adlc-next approve in their terminal. To allow chat approvals, a maintainer removes humanGates.chatApproval off from .adlc/config.json on the base branch, and the owner starts a new run.",
+        "The run's trusted base does not allow a relayed chat approval for this run, so nothing was signed: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. Chat approval is on by default otherwise.",
+        "Ask the owner to approve the current plan in the approval prompt when the packet's nativeQuestion offers it, or on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs the approveElsewhere command from their own clone, or adlc-next approve in their terminal. Where the base sets humanGates.chatApproval to off and requires nothing stricter, a maintainer can remove that setting from .adlc/config.json on the base branch, and the owner starts a new run.",
     )
 }
 
@@ -160,8 +160,8 @@ const STOP_ROUTE: &str = " If the owner says in their own chat message that they
 pub fn stop_off() -> Refusal {
     Refusal::new(
         OFF,
-        "The run's trusted base turns a relayed chat approval or chat stop off for this run (humanGates.chatApproval), so the run was not stopped. It is on by default, but never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
-        "Ask the owner to stop the run on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next stop --remote --run ID from their own clone, or adlc-next stop in their terminal. To allow chat stops, a maintainer removes humanGates.chatApproval off from .adlc/config.json on the base branch, and the owner starts a new run.",
+        "The run's trusted base does not allow a relayed chat approval or chat stop for this run, so the run was not stopped: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. Chat approval is on by default otherwise.",
+        "Ask the owner to stop the run on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next stop --remote --run ID from their own clone, or adlc-next stop in their terminal. Where the base sets humanGates.chatApproval to off and requires nothing stricter, a maintainer can remove that setting from .adlc/config.json on the base branch, and the owner starts a new run.",
     )
 }
 
@@ -190,7 +190,7 @@ fn stale_stop(st: &RunState, question: &str) -> Refusal {
     Refusal::new(
         "stale-stop",
         message,
-        "Show the owner the current owner question. When the owner says stop while a question is open, relay their words with that question's id. Without an open question, ask the owner to stop the run with adlc-next stop in their terminal, or with adlc-next stop --remote --run ID from their own clone.",
+        "Show the owner the current owner question. When the owner says stop while a question is open, relay their words with that question's id. Without an open question, the owner stops the run on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next stop --remote --run ID from that clone, or adlc-next stop in their terminal.",
     )
 }
 

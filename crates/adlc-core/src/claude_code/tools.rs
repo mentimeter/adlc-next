@@ -234,7 +234,7 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
                 "The adlc_next tool has no action `{action}`. Owner actions, such as confirm, stop, grant and update, are reserved for the person."
             ),
             format!(
-                "Use one of the actions {}. Relay an owner action to the owner, who runs it in a terminal.",
+                "Use one of the actions {}. For an owner decision, relay the owner's chat words with approve or chat-stop. Otherwise the owner decides on the core's page from an OpenCode chat, or in their terminal.",
                 mcp_actions().join(", ")
             ),
         ));

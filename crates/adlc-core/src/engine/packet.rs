@@ -914,7 +914,9 @@ impl Engine {
                     1,
                 );
                 packet["instruction"] = json!(format!("{text} {}", instruction.trim()));
-            } else if approval_slot && crate::native_question::approval_notice(st).is_some() {
+            } else if approval_slot
+                && crate::native_question::approval_notice(st, chat_route).is_some()
+            {
                 // The approval prompt or notice would show here. Name the routes that work
                 // without a prompt (contract §8, "Plan approval through the prompt").
                 let instruction = packet["instruction"].as_str().unwrap_or_default();
@@ -946,7 +948,9 @@ impl Engine {
                 crate::prompt_approval::instruction(&prompt)
             ));
             packet["nativeQuestion"] = prompt;
-        } else if approval_slot && let Some(notice) = crate::native_question::approval_notice(st) {
+        } else if approval_slot
+            && let Some(notice) = crate::native_question::approval_notice(st, chat_route)
+        {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!(
                 "{instruction} {}",

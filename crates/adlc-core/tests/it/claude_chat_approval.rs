@@ -173,7 +173,7 @@ fn a_relayed_chat_approval_is_on_unless_the_base_turns_it_off() {
         // The packet keeps the agent from relaying, as before.
         let instruction = at.packet["instruction"].as_str().unwrap();
         assert!(
-            instruction.contains("The adlc_next tool has no approve action"),
+            instruction.contains("the agent cannot relay an approval"),
             "{instruction}"
         );
         assert!(
@@ -198,7 +198,7 @@ fn the_trusted_base_allows_a_relayed_chat_approval_and_it_signs_as_chat() {
         "{instruction}"
     );
     assert!(
-        !instruction.contains("The adlc_next tool has no approve action"),
+        !instruction.contains("the agent cannot relay an approval"),
         "{instruction}"
     );
     let reply = approve(&mcp(&at.repo), &at.question, WORDS);
@@ -370,7 +370,7 @@ fn the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow() {
         "{instruction}"
     );
     assert!(
-        !instruction.contains("The adlc_next tool has no approve action"),
+        !instruction.contains("the agent cannot relay an approval"),
         "{instruction}"
     );
     // The approval still signs as chat.

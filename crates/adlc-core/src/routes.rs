@@ -440,7 +440,7 @@ impl Repin {
             .map(|address| format!(" --address {address}"))
             .collect();
         format!(
-            "Or the owner accepts the new proxy address {shown} for this run as an owner decision, re-pin `{question}`: `adlc-next repin --run {run}{args}` in their own terminal in this repository, `adlc-next repin --remote --run {run} --routes {digest}{args}` from their own clone, or, only where the run base allows chat approval (humanGates.chatApproval), their own words in this chat, which the agent relays with action approve, question `{question}` and the words verbatim as reply. The agent never re-pins, and a proxy or another session never decides it.",
+            "Or the owner accepts the new proxy address {shown} for this run as an owner decision, re-pin `{question}`: their own words in this chat, which the agent relays with action approve, question `{question}` and the words verbatim as reply, where the run base allows a relayed chat approval (humanGates.chatApproval is on by default); the core's page (confirm kind repin with this run and the new addresses); `adlc-next repin --remote --run {run} --routes {digest}{args}` from their own clone; or `adlc-next repin --run {run}{args}` in their own terminal in this repository. The agent never re-pins, and a proxy or another session never decides it.",
             shown = addresses.join(", "),
             question = self.question,
             digest = self.digest,

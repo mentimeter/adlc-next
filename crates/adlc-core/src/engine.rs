@@ -55,12 +55,13 @@ pub const OPS: [&str; 10] = [
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 /// The relayed-approval sentence of the `plan-approval` instruction.
 pub(crate) const RELAY_APPROVAL: &str = "If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again.";
-/// What the agent does when the owner approves in chat and its tool has no `approve`
-/// action, as under Claude Code (contract §8, "The Claude Code adapter").
-pub(crate) const NO_APPROVE_ACTION: &str = "The adlc_next tool has no approve action, and the agent cannot approve a plan. When the owner approves in chat, ask them to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. Then call next.";
+/// What the agent does when the owner approves in chat under an adapter without its own relayed
+/// approval, such as Claude Code, and the run base does not allow a relayed chat approval
+/// (contract §8, "Plan approval in the chat under Claude Code").
+pub(crate) const NO_APPROVE_ACTION: &str = "The run base does not allow a relayed chat approval here: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. So the agent cannot relay an approval, and it never approves a plan itself. The owner approves in the approval prompt when the packet's nativeQuestion offers it, on the core's remote-decision page in an OpenCode chat on their own clone, with the approveElsewhere command from that clone, or, where the base requires no remote approval, with adlc-next approve in their terminal. Then call next.";
 
-/// Whether the run's harness has no relayed `approve` action: an adapter that reports
-/// `nativeQuestion` (Claude Code) has none.
+/// Whether the run's harness has no relayed `approve` action of its own: an adapter that reports
+/// `nativeQuestion` (Claude Code) relays approvals only where the run base allows chat approval.
 pub(crate) fn no_approve_action(st: &RunState) -> bool {
     st.capabilities.get(crate::native_question::CAPABILITY) == Some(&true)
 }
@@ -74,7 +75,7 @@ pub(crate) fn serve_native_refusal(op: &str) -> Refusal {
         format!(
             "`{op}` through adlc-next serve is refused for this run: its adapter asks the owner through the harness prompt, and no harness plugin serves it."
         ),
-        "Ask the owner to approve or confirm in their own terminal, or in the harness prompt when the packet's nativeQuestion offers it. Then call next.",
+        "Ask the owner to approve in their own words in the chat that holds the run, which its agent relays, or in the harness prompt when the packet's nativeQuestion offers it. The owner's own terminal is the last route. Then call next.",
     )
 }
 
