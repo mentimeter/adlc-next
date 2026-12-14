@@ -17,7 +17,7 @@
         "paths": [
           "crates/adlc-conformance/**",
           "crates/adlc-core/**",
-          "adapters/**",
+          "adapters/claude-code/**",
           "conformance/vectors/*.jsonl",
           "conformance/vectors/adapter/**",
           "conformance/vectors/feedback/**",
@@ -25,6 +25,10 @@
           "docs/**"
         ],
         "command": "cargo test --offline -p adlc-conformance -p adlc-core"
+      },
+      {
+        "paths": ["adapters/opencode/**"],
+        "command": "cargo test --offline -p adlc-conformance -p adlc-core --test it -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration first_answer_contract:: adapter_binary_missing adapter_opencode_"
       },
       {
         "paths": ["crates/adlc-evidence/**", "docs/decisions/**"],

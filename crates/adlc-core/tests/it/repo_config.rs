@@ -52,8 +52,20 @@ fn repository_config_is_accepted_by_every_reader() {
             "{command} has a character the command runner refuses"
         );
     }
-    // Core and conformance share one scope; every other scope belongs to exactly one crate.
-    assert_eq!(scopes.len(), crates.len());
+    // Core and conformance share one scope; every other scope belongs to exactly one crate. The
+    // scripts scope and the OpenCode adapter scope belong to no crate, and the shared scope covers
+    // two. So the count is one more than the crate count.
+    assert_eq!(scopes.len(), crates.len() + 1);
+    let opencode: Vec<_> = scopes
+        .iter()
+        .filter(|scope| scope["paths"] == serde_json::json!(OPENCODE_PATHS))
+        .collect();
+    assert_eq!(
+        opencode.len(),
+        1,
+        "expected exactly one scope for adapters/opencode"
+    );
+    assert_eq!(opencode[0]["command"], OPENCODE_COMMAND);
     let core_and_conformance = serde_json::json!(CORE_AND_CONFORMANCE_PATHS);
     let shared: Vec<_> = scopes
         .iter()
@@ -177,6 +189,62 @@ fn repository_config_is_accepted_by_every_reader() {
             "cargo test --offline -p adlc-gate"
         );
     }
+    // The OpenCode adapter has its own narrow scope, so no other entry covers its files. With a
+    // file that only another entry covers, both commands run, in config order.
+    for (case, files, commands) in [
+        (
+            "opencode file alone",
+            vec!["adapters/opencode/undo.mjs"],
+            vec![OPENCODE_COMMAND],
+        ),
+        (
+            "opencode plugin, readme and tests",
+            vec![
+                "adapters/opencode/undo.mjs",
+                "adapters/opencode/README.md",
+                "adapters/opencode/test/failure-cause.test.mjs",
+                "adapters/opencode/test/phased-budget.test.mjs",
+            ],
+            vec![OPENCODE_COMMAND],
+        ),
+        (
+            "opencode file and a core file",
+            vec![
+                "adapters/opencode/undo.mjs",
+                "crates/adlc-core/src/worktree.rs",
+            ],
+            vec![CORE_AND_CONFORMANCE_COMMAND, OPENCODE_COMMAND],
+        ),
+        (
+            "opencode file and a contract change",
+            vec!["adapters/opencode/index.ts", "docs/contract.md"],
+            vec![CORE_AND_CONFORMANCE_COMMAND, OPENCODE_COMMAND],
+        ),
+        (
+            "claude code adapter file alone",
+            vec!["adapters/claude-code/commands/adlc-next.md"],
+            vec![CORE_AND_CONFORMANCE_COMMAND],
+        ),
+        (
+            "opencode file and a claude code file",
+            vec![
+                "adapters/opencode/undo.mjs",
+                "adapters/claude-code/commands/adlc-next.md",
+            ],
+            vec![CORE_AND_CONFORMANCE_COMMAND, OPENCODE_COMMAND],
+        ),
+        (
+            "an adapter folder without a scope",
+            vec!["adapters/other/hook.mjs"],
+            vec![full_command],
+        ),
+    ] {
+        let files: Vec<String> = files.into_iter().map(String::from).collect();
+        let selected = select_test_command(&root, adlc_packs::config::At::Worktree, &files)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.commands(), commands, "{case}");
+    }
     assert!(
         static_checks(
             &root,
@@ -240,7 +308,7 @@ fn repository_config_is_accepted_by_every_reader() {
 const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "crates/adlc-conformance/**",
     "crates/adlc-core/**",
-    "adapters/**",
+    "adapters/claude-code/**",
     "conformance/vectors/*.jsonl",
     "conformance/vectors/adapter/**",
     "conformance/vectors/feedback/**",
@@ -248,6 +316,11 @@ const CORE_AND_CONFORMANCE_PATHS: &[&str] = &[
     "docs/**",
 ];
 const CORE_AND_CONFORMANCE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-core";
+const OPENCODE_PATHS: &[&str] = &["adapters/opencode/**"];
+// The name filters select every test that reads a file under adapters/opencode/: the Node tests
+// that `opencode_adapter` runs, the tests that start the plugin through its driver, and the tests
+// that compare an installed plugin or skill with the adapter's files.
+const OPENCODE_COMMAND: &str = "cargo test --offline -p adlc-conformance -p adlc-core --test it -- opencode_adapter:: opencode_lifecycle:: doctor_installs_then_reports_ok doctor_updates_a_stale_plugin report_skill adapter_driver_disables_repository_registration first_answer_contract:: adapter_binary_missing adapter_opencode_";
 
 #[test]
 fn repository_core_and_contract_changes_use_core_and_conformance_tests() {
@@ -276,7 +349,7 @@ fn repository_core_or_conformance_alone_runs_both_crates_tests() {
         &["crates/adlc-core/src/main.rs"][..],
         &["crates/adlc-conformance/src/vectors.rs"],
         &["docs/contract.md"],
-        &["adapters/opencode/undo.mjs"],
+        &["adapters/claude-code/commands/adlc-next.md"],
         &[
             "adapters/claude-code/commands/adlc-next.md",
             "crates/adlc-core/src/worktree.rs",
