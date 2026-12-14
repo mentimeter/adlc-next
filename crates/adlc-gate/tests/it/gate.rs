@@ -4666,6 +4666,198 @@ fn unproven_tests_evidence_must_match_its_statement() {
     }
 }
 
+/// The comment lines of the known `missingCapabilities` values.
+const CAPABILITY_LINES: [&str; 5] = [
+    "A reviewer used the builder's model family, or its model is unknown.\n",
+    "Reviewer independence rests on a virtual model alias that the core cannot see behind.\n",
+    "The second opinion used a reviewer's model family (`acme`), so it is not independent of the reviewers.\n",
+    "Second-opinion independence rests on a virtual model alias.\n",
+    "A reviewer answer came through the harness route. The core cannot prove which model wrote it.\n",
+];
+
+const NO_MUTANTS_LINE: &str =
+    "Mutation passed with 0 mutants, so it checked no test against a changed line.\n";
+
+/// A full passing chain with a `second-opinion` statement. `review` and `second` are the
+/// `missingCapabilities` of the two review statements. `listed` keeps the reviewers of the
+/// `review` statement. `selected` adds `mutation` evidence with that many mutants.
+fn reviews_chain(
+    review: &[String],
+    second: &[String],
+    listed: bool,
+    selected: Option<u64>,
+    secret: &Secret,
+) -> Report {
+    let f = Fixture::standard();
+    let mutation = selected.map(|selected| {
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            json!({"selected":selected,"run":selected,"carriedOver":0,"ms":1,"skipped":{}})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        evidence.name = "mutation".into();
+        evidence
+    });
+    let reviewer = |id: &str, model: &str, counts: [u32; 4]| Reviewer {
+        id: id.into(),
+        model: model.into(),
+        confirmed: counts[0],
+        dismissed: counts[1],
+        needs_person: counts[2],
+        follow_ups: counts[3],
+    };
+    let mut steps = STEPS.to_vec();
+    steps.insert(steps.len() - 1, "second-opinion");
+    f.chain_steps(&steps, true, |_, st| match st.predicate.step.as_str() {
+        "review" => {
+            if listed {
+                st.predicate.reviewers = vec![
+                    reviewer("correctness", "acme/medium", [1, 2, 0, 1]),
+                    // Untrusted text: a code span and a mention.
+                    reviewer("tests", "acme/`large` @team", [0, 0, 1, 0]),
+                ];
+            }
+            st.predicate.missing_capabilities = review.to_vec();
+        }
+        "second-opinion" => {
+            st.predicate.reviewers = vec![reviewer("second-opinion", "acme/huge", [0, 0, 2, 0])];
+            st.predicate.missing_capabilities = second.to_vec();
+        }
+        "mutation" => st.predicate.evidence.extend(mutation.clone()),
+        _ => {}
+    });
+    f.run(Mode::Enforce, &Host("author@example.org"), secret)
+}
+
+/// Contract §10, "Reviews and missing capabilities": the comment lists each review
+/// statement's reviewers and names each missing capability. No line changes the verdict.
+#[test]
+fn gate_comment_names_reviews_and_missing_capabilities_contract() {
+    let token = ["gh", "p_", &"x".repeat(36)].concat();
+    let values = |list: &[&str]| list.iter().map(|value| (*value).to_string()).collect();
+    let none = Vec::<String>::new();
+    for (name, review, second, listed, selected, expected) in [
+        ("no value", none.clone(), none.clone(), true, None, vec![]),
+        (
+            "reviewer-other-family",
+            values(&["reviewer-other-family"]),
+            none.clone(),
+            true,
+            None,
+            vec![CAPABILITY_LINES[0].to_string()],
+        ),
+        (
+            "reviewer-family-proof",
+            values(&["reviewer-family-proof"]),
+            none.clone(),
+            true,
+            None,
+            vec![CAPABILITY_LINES[1].to_string()],
+        ),
+        (
+            "second-opinion-third-family",
+            none.clone(),
+            values(&["second-opinion-third-family"]),
+            true,
+            None,
+            vec![CAPABILITY_LINES[2].to_string()],
+        ),
+        (
+            "second-opinion-family-proof",
+            none.clone(),
+            values(&["second-opinion-family-proof"]),
+            true,
+            None,
+            vec![CAPABILITY_LINES[3].to_string()],
+        ),
+        (
+            "reviewer-model-proof after a family value",
+            values(&["reviewer-other-family", "reviewer-model-proof"]),
+            none.clone(),
+            true,
+            None,
+            vec![
+                CAPABILITY_LINES[0].to_string(),
+                CAPABILITY_LINES[4].to_string(),
+            ],
+        ),
+        (
+            "a value on both statements shows once",
+            values(&["reviewer-model-proof"]),
+            values(&["reviewer-model-proof"]),
+            true,
+            None,
+            vec![CAPABILITY_LINES[4].to_string()],
+        ),
+        (
+            "unknown value",
+            values(&["future-capability"]),
+            none.clone(),
+            true,
+            None,
+            vec!["Missing capability `future-capability`: this gate does not know it. A newer core may have recorded it.\n".to_string()],
+        ),
+        (
+            "unknown value with a secret",
+            vec![format!("leak-{token}")],
+            none.clone(),
+            true,
+            None,
+            vec!["Missing capability `leak-***`: this gate does not know it.".to_string()],
+        ),
+        (
+            "a review statement with no reviewer",
+            none.clone(),
+            none.clone(),
+            false,
+            None,
+            vec!["At review: no reviewer listed.\n".to_string()],
+        ),
+        (
+            "mutation with 0 mutants",
+            none.clone(),
+            none.clone(),
+            true,
+            Some(0),
+            vec![NO_MUTANTS_LINE.to_string()],
+        ),
+        (
+            "mutation with mutants",
+            none.clone(),
+            none.clone(),
+            true,
+            Some(1),
+            vec![],
+        ),
+    ] {
+        let r = reviews_chain(&review, &second, listed, selected, &Secret::new(token.clone()));
+        assert_eq!(r.verdict, Verdict::Pass, "{name}: {}", r.text);
+        assert!(!r.text.contains(&token), "{name}: {}", r.text);
+        let second_opinion = "At second-opinion: `second-opinion` on `acme/huge` (0 confirmed, 0 dismissed, 2 need a person).\n";
+        let reviews = if listed {
+            format!("Reviews:\nAt review: `correctness` on `acme/medium` (1 confirmed, 2 dismissed, 0 need a person, 1 follow-up), `tests` on `acme/'large' ＠team` (0 confirmed, 0 dismissed, 1 needs a person).\n{second_opinion}")
+        } else {
+            format!("Reviews:\nAt review: no reviewer listed.\n{second_opinion}")
+        };
+        assert!(r.text.contains(&reviews), "{name}: {}", r.text);
+        for line in &expected {
+            assert_eq!(r.text.matches(line.as_str()).count(), 1, "{name}: {line}: {}", r.text);
+        }
+        for line in CAPABILITY_LINES.iter().chain([&NO_MUTANTS_LINE]) {
+            if !expected.iter().any(|expected| expected == line) {
+                assert!(!r.text.contains(line), "{name}: {line}: {}", r.text);
+            }
+        }
+        if !name.starts_with("unknown") {
+            assert!(!r.text.contains("Missing capability"), "{name}: {}", r.text);
+        }
+    }
+}
+
 /// A host that checks for the synthetic repository `acme/app`.
 struct RepoHost;
 impl HostVerifier for RepoHost {

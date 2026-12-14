@@ -16468,6 +16468,42 @@ present in the evidence ref, match its digest, have a valid shape, and name the 
 the gate reports a finding. The checks are `gate_comment_names_tests_of_test_first_not_proven_at_build` and
 `unproven_tests_evidence_must_match_its_statement` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
+#### Reviews and missing capabilities
+
+The status comment shows how the change was reviewed. These lines are notices. They never change the verdict.
+
+The "Reviews" section starts with the line `Reviews:`. Then it has one line for each passing `review` and
+`second-opinion` statement, in chain order:
+
+- The line names the step, then each reviewer of the statement: its id, its model, and its `confirmed`, `dismissed`
+  and `needsPerson` counts. It adds `followUps` when that count is more than zero.
+- A statement with no reviewer gives the line "At `<step>`: no reviewer listed."
+- A chain with no passing `review` or `second-opinion` statement has no section.
+
+Then the comment has one line for each `missingCapabilities` value of a passing statement (§9.2). The same line shows
+once, even when several statements record the value.
+
+| Value | Comment line |
+|---|---|
+| `reviewer-other-family` | A reviewer used the builder's model family, or its model is unknown. |
+| `reviewer-family-proof` | Reviewer independence rests on a virtual model alias that the core cannot see behind. |
+| `second-opinion-third-family` | The second opinion used a reviewer's model family (`<family>`), so it is not independent of the reviewers. |
+| `second-opinion-family-proof` | Second-opinion independence rests on a virtual model alias. |
+| `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it. |
+| Any other value | Missing capability `<value>`: this gate does not know it. A newer core may have recorded it. |
+
+- `<family>` is the text before the first `/` of each model in the statement's reviewer list. The gate does not know
+  the owner's `models.virtualFamilies`.
+- Reviewer ids, models and values are untrusted text. The gate removes secrets from them and shows each one as a code
+  span.
+
+When the latest `mutation` statement passes and its `mutation` evidence records `selected` 0, the comment adds:
+"Mutation passed with 0 mutants, so it checked no test against a changed line." Evidence that is missing or not
+readable adds no line. A passing `advisory-check` writes no statement, so the gate cannot tell that it checked nothing.
+
+The check is `gate_comment_names_reviews_and_missing_capabilities_contract` in
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
+
 #### Eval chains
 
 Both `verify --chain` and the gate refuse an eval chain in `warn` and `enforce` modes. They exit 1 and name

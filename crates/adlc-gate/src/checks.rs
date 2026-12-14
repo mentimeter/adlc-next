@@ -61,6 +61,9 @@ pub(crate) struct Checked {
     /// One comment line per statement that records frozen tests that the core did not
     /// prove to run, in chain order.
     pub unproven: Vec<String>,
+    /// The "Reviews" section, the missing capabilities and the vacuous mutation line
+    /// (contract §10, "Reviews and missing capabilities"). Notices; they never fail.
+    pub reviews: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
     /// compare the Appendix checks with the approved ones.
     pub checks_not_frozen: bool,
@@ -832,6 +835,7 @@ pub(crate) fn check(
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
+    let reviews = crate::capabilities::check(reader, top, id, &statements, secret);
     let summary = if existing {
         crate::existing_work::check(view, id, ticket, &mut findings, secret)?
     } else {
@@ -925,6 +929,7 @@ pub(crate) fn check(
         changed_checks,
         flaky,
         unproven,
+        reviews,
         checks_not_frozen,
         waived,
         delegated,

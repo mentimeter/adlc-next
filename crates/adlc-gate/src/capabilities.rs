@@ -1,0 +1,150 @@
+//! What the review steps recorded, and the capabilities that the run lacked (contract
+//! §9.2, §10). The gate comment lists each passing `review` and `second-opinion`
+//! statement with its reviewers, and names each `missingCapabilities` value of a passing
+//! statement in a plain line. A passing `mutation` statement whose evidence records no
+//! mutant gets a line too. None of these lines fails the gate.
+use crate::{checks, git, report};
+use adlc_evidence::{Reviewer, Secret, Statement, StepResult};
+use std::path::Path;
+
+/// The comment lines: the "Reviews" section, then one line for each distinct missing
+/// capability, then the vacuous mutation line. Empty when the chain has none of them.
+pub(crate) fn check(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    secret: &Secret,
+) -> Vec<String> {
+    let passing = || {
+        statements
+            .iter()
+            .filter(|statement| statement.predicate.result == StepResult::Pass)
+    };
+    let mut lines = Vec::new();
+    let reviews: Vec<String> = passing()
+        .filter(|statement| {
+            matches!(
+                statement.predicate.step.as_str(),
+                "review" | "second-opinion"
+            )
+        })
+        .map(|statement| review(statement, secret))
+        .collect();
+    if !reviews.is_empty() {
+        lines.push("Reviews:".into());
+        lines.extend(reviews);
+    }
+    for statement in passing() {
+        for value in &statement.predicate.missing_capabilities {
+            let line = capability(value, statement, secret);
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    lines.extend(no_mutants(reader, top, run, statements));
+    lines
+}
+
+/// One line for a review statement: its step and each reviewer with its model and counts.
+/// Reviewer ids and models are untrusted text.
+fn review(statement: &Statement, secret: &Secret) -> String {
+    let reviewers = &statement.predicate.reviewers;
+    if reviewers.is_empty() {
+        return format!("At {}: no reviewer listed.", statement.predicate.step);
+    }
+    let described: Vec<String> = reviewers
+        .iter()
+        .map(|reviewer| reviewer_text(reviewer, secret))
+        .collect();
+    format!("At {}: {}.", statement.predicate.step, described.join(", "))
+}
+
+fn reviewer_text(reviewer: &Reviewer, secret: &Secret) -> String {
+    let follow_ups = match reviewer.follow_ups {
+        0 => String::new(),
+        1 => ", 1 follow-up".into(),
+        count => format!(", {count} follow-ups"),
+    };
+    let needs = if reviewer.needs_person == 1 {
+        "needs"
+    } else {
+        "need"
+    };
+    format!(
+        "{} on {} ({} confirmed, {} dismissed, {} {needs} a person{follow_ups})",
+        report::name(&secret.scrub(&reviewer.id)),
+        report::name(&secret.scrub(&reviewer.model)),
+        reviewer.confirmed,
+        reviewer.dismissed,
+        reviewer.needs_person,
+    )
+}
+
+/// The plain line for one `missingCapabilities` value. A value that this gate does not
+/// know shows by its name, so a newer core's value is not lost.
+fn capability(value: &str, statement: &Statement, secret: &Secret) -> String {
+    match value {
+        "reviewer-other-family" => {
+            "A reviewer used the builder's model family, or its model is unknown.".into()
+        }
+        "reviewer-family-proof" => "Reviewer independence rests on a virtual model alias that the core cannot see behind.".into(),
+        "second-opinion-third-family" => {
+            let families = families(statement, secret);
+            let named = if families.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", families.join(", "))
+            };
+            format!(
+                "The second opinion used a reviewer's model family{named}, so it is not independent of the reviewers."
+            )
+        }
+        "second-opinion-family-proof" => {
+            "Second-opinion independence rests on a virtual model alias.".into()
+        }
+        "reviewer-model-proof" => "A reviewer answer came through the harness route. The core cannot prove which model wrote it.".into(),
+        other => format!(
+            "Missing capability {}: this gate does not know it. A newer core may have recorded it.",
+            report::name(&secret.scrub(other))
+        ),
+    }
+}
+
+/// The model families of a statement's reviewers, quoted, without repeats. A family is
+/// the text of the model id before its first `/`.
+fn families(statement: &Statement, secret: &Secret) -> Vec<String> {
+    let mut families = Vec::new();
+    for reviewer in &statement.predicate.reviewers {
+        let model = reviewer.model.as_str();
+        let family = model.split_once('/').map_or(model, |(family, _)| family);
+        let quoted = report::name(&secret.scrub(family));
+        if !family.is_empty() && !families.contains(&quoted) {
+            families.push(quoted);
+        }
+    }
+    families
+}
+
+/// A line when the latest `mutation` statement passes and its pinned `mutation` evidence
+/// records 0 selected mutants: the step checked no test against a mutant. Evidence that
+/// is missing or not readable gives no line; it proves nothing either way.
+fn no_mutants(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+) -> Option<String> {
+    let mutation = statements
+        .iter()
+        .rfind(|statement| statement.predicate.step == "mutation")?;
+    if mutation.predicate.result != StepResult::Pass {
+        return None;
+    }
+    let bytes = checks::evidence_blob(reader, top, run, mutation, "mutation")?;
+    let totals: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    (totals["selected"].as_u64() == Some(0)).then(|| {
+        "Mutation passed with 0 mutants, so it checked no test against a changed line.".into()
+    })
+}
