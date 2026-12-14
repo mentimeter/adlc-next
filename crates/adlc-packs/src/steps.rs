@@ -1501,14 +1501,30 @@ fn run_checks_with(
     ctx: &Ctx,
     step: &str,
     checks: Vec<CheckCommand>,
-    mut reruns: Option<&mut Reruns>,
+    reruns: Option<&mut Reruns>,
 ) -> Result<(), PackError> {
+    run_checks_before_tests(ctx, step, checks, reruns, &mut || Ok(()))
+}
+
+/// [`run_checks_with`], with `before_tests` called once, just before the first test command
+/// starts. An error from it ends the checks: the test commands do not start.
+fn run_checks_before_tests(
+    ctx: &Ctx,
+    step: &str,
+    checks: Vec<CheckCommand>,
+    mut reruns: Option<&mut Reruns>,
+    before_tests: &mut dyn FnMut() -> Result<(), PackError>,
+) -> Result<(), PackError> {
+    let mut tests_started = false;
     let mut failures = Vec::new();
     let mut setup_error: Option<PackError> = None;
     // Whether a test outside the run's change failed.
     let mut outside = false;
     // The failed test targets and the command that reruns only them, per test command.
     let mut targeted = Vec::new();
+    // Whether a done-when check failed. The test commands after it then do not start.
+    let mut check_failed = false;
+    let mut skipped = Vec::new();
     // Test commands that the core stopped at their time limit before any test failed.
     let mut timed_out = Vec::new();
     // Whether a command failed in a way that the change can cause and the builder can fix.
@@ -1518,7 +1534,34 @@ fn run_checks_with(
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
         let appendix = matches!(check.source, CheckSource::Appendix);
-        match check.run(ctx, step) {
+        if !tests_started && matches!(check.source, CheckSource::Test { .. }) {
+            tests_started = true;
+            // After a failure the step refuses anyway, and the tree is read after the commands.
+            if failures.is_empty() && setup_error.is_none() {
+                before_tests()?;
+            }
+        }
+        if check_failed && matches!(check.source, CheckSource::Test { .. }) {
+            // The trace shows the command as not run.
+            if let Ok(limits) = limits(ctx, step, &check.id) {
+                crate::trace::command(&limits, Duration::ZERO, None);
+            }
+            skipped.push(format!("`{command}`"));
+            continue;
+        }
+        let result = check.run(ctx, step);
+        // A missing program is a setup error: every command still runs.
+        if appendix
+            && match &result {
+                Ok(ran) => !ran.passed(),
+                Err(e) => {
+                    e.kind != crate::ErrorKind::Setup && e.cause != Some("program-unavailable")
+                }
+            }
+        {
+            check_failed = true;
+        }
+        match result {
             Ok(ran) if ran.passed() => {
                 if appendix {
                     check_results.push(format!("{label} (`{command}`) passed."));
@@ -1650,6 +1693,13 @@ fn run_checks_with(
                 failures.push(format!("{label} (`{command}`): {e}"));
             }
         }
+    }
+    if !skipped.is_empty() {
+        failures.push(format!(
+            "The core did not run the test {} {}, because a done-when check failed. The test commands run once every check passes.",
+            if skipped.len() == 1 { "command" } else { "commands" },
+            skipped.join(", ")
+        ));
     }
     if !timed_out.is_empty() && !failures.is_empty() {
         if real_failure {
@@ -2179,7 +2229,7 @@ fn build_checked<'a>(
     } else {
         Some(crate::test_results::Folder::create()?)
     };
-    let mut checks: Vec<_> = selected
+    let checks: Vec<_> = selected
         .runs()
         .into_iter()
         .enumerate()
@@ -2231,12 +2281,21 @@ fn build_checked<'a>(
     if !issues.is_empty() {
         crate::trace::cause("spec-invalid");
     }
-    checks.extend(spec.checks().into_iter().map(|c| CheckCommand {
-        id: format!("check-{}", c.number),
-        label: format!("Check {}", c.number),
-        command: c.command,
-        source: CheckSource::Appendix,
-    }));
+    // The done-when checks run first: they are narrow and fast, and a slow test command
+    // must not leave them without a result (contract §6, "`build`: the order of the
+    // checks"). A failed check stops the test commands from starting.
+    let tests = checks;
+    let mut checks: Vec<CheckCommand> = spec
+        .checks()
+        .into_iter()
+        .map(|c| CheckCommand {
+            id: format!("check-{}", c.number),
+            label: format!("Check {}", c.number),
+            command: c.command,
+            source: CheckSource::Appendix,
+        })
+        .collect();
+    checks.extend(tests);
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changed.snapshot()?;
@@ -2250,7 +2309,25 @@ fn build_checked<'a>(
     let (result, passed) = std::thread::scope(|scope| {
         let side = (!overlap.is_empty())
             .then(|| scope.spawn(move || crate::trace::recording(|| run_overlap(ctx, overlap))));
-        let result = run_checks_with(ctx, "build", checks, Some(&mut reruns));
+        // A done-when check that edits the code would change what the test commands test.
+        let mut checks_left_the_code = || {
+            let now =
+                changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?.snapshot()?;
+            let moved = changes::differ(&before, &now);
+            let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, moved)?;
+            if paths.is_empty() {
+                Ok(())
+            } else {
+                Err(code_changed("A done-when check", &paths))
+            }
+        };
+        let result = run_checks_before_tests(
+            ctx,
+            "build",
+            checks,
+            Some(&mut reruns),
+            &mut checks_left_the_code,
+        );
         // Wait for the static commands too, so none outlives this check.
         let passed = side.map_or_else(Vec::new, |side| match side.join() {
             Ok((passed, trace)) => {

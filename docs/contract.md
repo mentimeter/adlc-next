@@ -572,6 +572,7 @@ How the tool treats an approval with a schema 2 digest:
   The owner, away answers, express approval and eval approval all record it.
 - `build` runs the Appendix checks of the current `spec.md`. A check that changed, was added or was removed after the
   approval never refuses `build`.
+- `build` runs the Appendix checks before the selected test commands (§6, "`build`: the order of the checks").
 - [`checks_changed_after_approval`](../crates/adlc-packs/src/steps.rs) lists each such check. It reads `spec.md` at
   the last `planCommit` and compares its Appendix checks with the current checks.
 - The list also names each repository file that an approved check runs and that changed after the approval (see
@@ -2365,6 +2366,25 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
 `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+#### `build`: the order of the checks
+
+`build` runs its commands in this order:
+
+1. The done-when checks of the Appendix, in their number order.
+2. The selected test commands, in config order ("Scoped test commands").
+
+The same order holds for the build checks that `static-checks` runs on a moved tree. The static commands that overlap
+with `build` run beside this list and are not part of it.
+
+- Every limit stays the same. A check keeps its own cap. A test command gets the rest of the step limit (§7, "Time
+  limits for `start` and `done`").
+- When a done-when check fails, the core does not start the test commands. The trace records them with exit
+  `not-run`, and the refusal says that they did not run and why.
+- A missing program is a setup error, not a failed check. Then every command still runs.
+- The per-test proof, the flaky rerun and the changed-tree check read the same commands in any order.
+
+The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### `build`: a failed test command
 
@@ -20932,8 +20952,8 @@ These tests pin the timing rules:
 - [`command.rs`](../crates/adlc-packs/tests/it/command.rs): `recording_lists_each_command_with_kind_id_ms_and_exit`,
   `refused_command_is_recorded_as_not_run_with_cause` and `commands_outside_a_recording_are_not_kept` pin command
   recording.
-- [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs): `build_records_the_test_and_each_check` and
-  `failed_check_and_failed_test_note_both_causes` pin command kinds and causes.
+- [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs): `build_records_the_test_and_each_check` pins command kinds,
+  their order and causes.
 - [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs):
   `mutation_records_baseline_mutant_and_syntax_kinds` pins command kinds and causes.
 - [`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs):

@@ -831,7 +831,12 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
         message.contains("Check 2") && message.contains("exit code 1"),
         "{message}"
     );
-    assert!(s.state().join("output/build/test.log").exists());
+    // A failed done-when check stops the test command from starting.
+    assert!(
+        message.contains("did not run the test command"),
+        "{message}"
+    );
+    assert!(!s.state().join("output/build/test.log").exists());
     assert!(s.state().join("output/build/check-1.log").exists());
     assert!(s.state().join("output/build/check-2.log").exists());
     std::fs::write(s.top.join("NOTES.md"), "Synthetic notes.\n").unwrap();
