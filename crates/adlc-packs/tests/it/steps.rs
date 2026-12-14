@@ -22,44 +22,108 @@ use std::{
 
 const RUN: &str = "T-00000000000000000000000000";
 
+/// `build` runs the done-when checks first, then the test command. A failed check stops the
+/// test command from starting (contract §6, "`build`: the order of the checks"). Each row:
+/// name, test command, first check, the body of `./check` for a slow test command, the
+/// step budget, the exit of each command in run order, and the trace causes.
 #[test]
 fn build_records_the_test_and_each_check() {
-    let s = Scenario::new("trace-build", false, &support::file_check("Cargo.toml"));
-    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
-    assert_eq!(verdict, Verdict::Pass);
-    let records: Vec<_> = trace
-        .commands
-        .iter()
-        .map(|command| (&command["kind"], &command["id"]))
-        .collect();
-    assert_eq!(
-        records,
-        [
-            (&json!("test"), &json!("test")),
-            (&json!("check"), &json!("check-1")),
-            (&json!("check"), &json!("check-2")),
-        ]
+    let pass = support::file_check("Cargo.toml");
+    type Row<'a> = (
+        &'a str,
+        String,
+        String,
+        Option<&'a str>,
+        Duration,
+        [Value; 3],
+        &'a [&'a str],
     );
-    assert!(trace.causes.is_empty());
-}
-
-#[test]
-fn failed_check_and_failed_test_note_both_causes() {
-    let s = Scenario::new(
-        "trace-build-failures",
-        false,
-        &support::file_check("missing-test"),
-    );
-    s.spec(
-        &support::file_check("missing-check"),
-        &support::file_check("Cargo.toml"),
-    );
-    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
-    let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
-    assert!(matches!(verdict, Verdict::NotReady { .. }));
-    assert_eq!(trace.causes, ["test-failed", "check-failed"]);
-    assert_eq!(trace.commands.len(), 3);
+    let rows: [Row; 3] = [
+        (
+            "every command passes",
+            pass.clone(),
+            pass.clone(),
+            None,
+            steps::STEP_BUDGET,
+            [json!(0), json!(0), json!(0)],
+            &[],
+        ),
+        (
+            "a slow test command",
+            "./check".into(),
+            pass.clone(),
+            Some("exec sleep 30"),
+            Duration::from_secs(3),
+            [json!(0), json!(0), json!("timeout")],
+            &["test-failed"],
+        ),
+        (
+            "a failed check",
+            support::file_check("missing-test"),
+            support::file_check("missing-check"),
+            None,
+            steps::STEP_BUDGET,
+            [json!(1), json!(0), json!("not-run")],
+            &["check-failed"],
+        ),
+    ];
+    for (name, test, check, slow, budget, exits, causes) in rows {
+        if slow.is_some() && !cfg!(unix) {
+            continue;
+        }
+        let s = Scenario::new(
+            &format!("trace-build-{}", name.replace(' ', "-")),
+            false,
+            &test,
+        );
+        s.spec(&check, &support::file_check("Cargo.lock"));
+        #[cfg(unix)]
+        if slow.is_some() {
+            s.script("exit 0");
+        }
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{name}");
+        #[cfg(unix)]
+        if let Some(body) = slow {
+            s.script(body);
+        }
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.budget(budget)));
+        let records: Vec<_> = trace
+            .commands
+            .iter()
+            .map(|command| {
+                (
+                    command["kind"].clone(),
+                    command["id"].clone(),
+                    command["exit"].clone(),
+                )
+            })
+            .collect();
+        let [one, two, three] = exits;
+        assert_eq!(
+            records,
+            [
+                (json!("check"), json!("check-1"), one),
+                (json!("check"), json!("check-2"), two),
+                (json!("test"), json!("test"), three),
+            ],
+            "{name}"
+        );
+        assert_eq!(trace.causes, causes, "{name}");
+        if causes.is_empty() {
+            assert_eq!(verdict, Verdict::Pass, "{name}");
+        } else {
+            let Verdict::NotReady { message, .. } = verdict else {
+                panic!("{name}: expected a refusal, got {verdict:?}");
+            };
+            if name == "a failed check" {
+                assert!(message.contains("Check 1 (`"), "{message}");
+                assert!(
+                    message.contains("The core did not run the test command `"),
+                    "{message}"
+                );
+            }
+        }
+    }
 }
 
 struct Scenario {

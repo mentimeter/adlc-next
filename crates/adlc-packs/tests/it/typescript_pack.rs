@@ -174,13 +174,14 @@ fn build_counts_an_ordinary_failure_alongside_setup() {
     if !support::needs_node("build_counts_an_ordinary_failure_alongside_setup", false) {
         return;
     }
-    let s = Scenario::new("mixed-build-failures", false, "node missing.cjs", json!({}));
+    // The done-when checks run before the test command, so the missing tool is in a check.
+    let s = Scenario::new("mixed-build-failures", false, "node --version", json!({}));
     std::fs::write(
         s.top.join("missing.cjs"),
         "console.error(\"Cannot find module 'node_modules/typescript/bin/tsc'\"); process.exit(1);",
     )
     .unwrap();
-    s.spec("node --version", "node --test test/failing.test.ts");
+    s.spec("node missing.cjs", "node --test test/failing.test.ts");
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
     let verdict = steps::build(&s.ctx());
     let Verdict::NotReady { message, next } = verdict else {

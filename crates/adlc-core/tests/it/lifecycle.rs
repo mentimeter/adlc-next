@@ -884,9 +884,9 @@ fn done_line_has_phases_and_commands() {
     let commands = line["commands"].as_array().unwrap();
     assert_eq!(commands.len(), 3);
     for (command, kind, id) in [
-        (&commands[0], "test", "test"),
-        (&commands[1], "check", "check-1"),
-        (&commands[2], "check", "check-2"),
+        (&commands[0], "check", "check-1"),
+        (&commands[1], "check", "check-2"),
+        (&commands[2], "test", "test"),
     ] {
         assert_eq!(command["step"], "build");
         assert_eq!(command["kind"], kind);
