@@ -80,15 +80,7 @@ fn an_unreadable_link_reaches_the_owner_contract() {
         json!({"question": question_id, "text": "continue"}),
     );
     assert_eq!(answered["ok"], true, "{answered}");
-    // The core updates the run fields in ticket.json; the agent commits them and calls done again.
-    let dirty = ask(&mut serve, &mut id, "done", json!({}));
-    assert_eq!(dirty["refusal"]["code"], "uncommitted-changes", "{dirty}");
-    let change = format!(".adlc/changes/{run}");
-    fixture::git(&repo.0, &["add", "--", &change]);
-    fixture::git(
-        &repo.0,
-        &["commit", "--quiet", "--no-gpg-sign", "-m", "Plan files"],
-    );
+    // The core commits the run fields itself, so one `done` call passes the step.
     let passed = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(passed["step"], "questions", "{passed}");
     assert!(passed["questions"].is_null(), "{passed}");

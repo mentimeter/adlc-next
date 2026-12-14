@@ -138,10 +138,7 @@ fn test_plan_paths_contract() {
     )
     .unwrap();
     commit_plan();
-    // The core then updates the run fields in ticket.json for the planner to commit.
-    let fields = ask(&mut serve, "done", json!({}));
-    assert_eq!(fields["refusal"]["code"], "uncommitted-changes", "{fields}");
-    commit_plan();
+    // The core commits the run fields itself, so one `done` call passes the plan.
     let planned = ask(&mut serve, "done", json!({}));
     assert_eq!(planned["step"], "premortem", "{planned}");
     let planned = ask(&mut serve, "done", json!({}));
