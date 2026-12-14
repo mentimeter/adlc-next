@@ -572,11 +572,13 @@ pub fn in_branch_mirror(branch: &str) -> bool {
     branch == "adlc" || branch.starts_with("adlc/")
 }
 
-/// Reads the run's existing publication refs and their local object ids.
+/// Reads the run's existing publication refs and their local object ids, live. Callers
+/// compare two snapshots to find refs that another process created, so a kept ref answer
+/// ([`crate::reuse_ref`]) must not stand in.
 pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
     let mut local = Vec::new();
     for reference in refs(ticket)? {
-        if let Some(oid) = git::resolve(repo, &reference)? {
+        if let Some(oid) = git::resolve_live(repo, &reference)? {
             local.push((reference, oid));
         }
     }
