@@ -598,7 +598,7 @@ fn new_plan_problems_add_no_try_contract() {
     assert_eq!(count, 0, "{reply}");
 }
 
-/// Contract 7.2: a counted turn does not make the next dirty refusal free.
+/// Contract 7.2: a turn end adds no try, and does not make the next dirty refusal free.
 #[test]
 fn planning_dirty_turn_handover_contract() {
     let Some(bin) = core::bin_or_skip("planning_dirty_turn_handover_contract") else {
@@ -650,13 +650,19 @@ fn planning_dirty_turn_handover_contract() {
     assert_eq!(turn["ok"], true, "{turn}");
     assert_eq!(
         ask(&mut serve, &mut id, "status", json!({}))["flail"]["count"],
-        2
+        1
     );
-    let repeat = ask(&mut serve, &mut id, "done", json!({}));
-    assert_eq!(
-        repeat["refusal"]["message"], first["refusal"]["message"],
-        "{repeat}"
-    );
+    for count in [2, 3] {
+        let repeat = ask(&mut serve, &mut id, "done", json!({}));
+        assert_eq!(
+            repeat["refusal"]["message"], first["refusal"]["message"],
+            "{repeat}"
+        );
+        assert_eq!(
+            ask(&mut serve, &mut id, "status", json!({}))["flail"]["count"],
+            count
+        );
+    }
     let status = ask(&mut serve, &mut id, "status", json!({}));
     assert_eq!(status["flail"]["count"], 3, "{status}");
     assert_eq!(status["waitingFor"], "owner", "{status}");
