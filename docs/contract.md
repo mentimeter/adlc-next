@@ -2329,7 +2329,8 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
-  no scope applies. The time limit is the 1500 s step budget of `build`.
+  no scope applies. The time limit is the step budget of `build` (§7.3, "Time limits for `start` and `done`"), from
+  `test.budgetSeconds` in the checkout's config.
 - `adlc-next doctor --run-base-tests --scope <path>` runs the test command that `build` selects for a change to the
   given paths instead, by the same scope rules (§11, "Scoped test commands"). `--scope` can repeat. When the rules
   select several commands, they run in config order, and the first that does not pass ends the run. The record then
@@ -2572,7 +2573,7 @@ replaced lint check uses only the common rules, in process.
 
 A deadline cut returns one of two results:
 
-- **Counted refusal.** Lint began with at least half of the 1500 s step budget left, and the call recorded no clean file.
+- **Counted refusal.** Lint began with at least half of the run's step budget left, and the call recorded no clean file.
   The core returns a counted `not-ready` refusal that names the test. It asks the builder to split or simplify the test.
 - **Progress.** In every other case, the cut returns progress and asks the builder to call done again.
 
@@ -2666,7 +2667,7 @@ The conformance checks are `mutation_added_test_does_not_reopen_build_contract`,
 
 #### Mutation: deadline
 
-The mutation step's intended hard deadline is the start of the check plus the 1500 s step budget. The new-test lint
+The mutation step's intended hard deadline is the start of the check plus the run's step budget. The new-test lint
 is bounded by the worker kill. The other unbounded operations above can still pass the deadline.
 
 - The baseline and every `syntaxCheck` share that deadline. This includes resumed calls.
@@ -7932,9 +7933,19 @@ the file. The warning tells the agent not to edit, restore, stash or commit the 
 
 #### Time limits for `start` and `done`
 
-The commands of each step check share a hard 1500 s step budget. The core allows 1560 s for a command-only `done`.
-This leaves 60 s for output draining, state checks and the reply. A test command may use the whole remaining
-budget. Other commands keep their own 600 s cap.
+The commands of each step check share a hard step budget. The budget is 1500 s by default.
+
+- `test.budgetSeconds` in `.adlc/config.json` sets the budget. The value is a whole number from 300 to 3600.
+- The run reads the key from the config at the run base only. A config that the run changes does not count. A base
+  config that the reader refuses gives the default.
+- The config reader refuses a value outside the bounds, or one that is not a whole number. The next action names the
+  allowed range.
+- The step deadline, the reply limit of `done`, the mutation estimate and `doctor --run-base-tests` all use this
+  budget. The gate does not read the key.
+
+The core allows the budget plus 60 s for a command-only `done`: 1560 s by default. The 60 s are for output draining,
+state checks and the reply. A test command may use the whole remaining budget. Other commands keep their own 600 s
+cap.
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in [`engine.rs`](../crates/adlc-core/src/engine.rs) pins
 this margin.
 
@@ -19658,7 +19669,7 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command`, `scopes`, `results` and `dataFiles`. Each scope needs two keys:
+Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles` and `budgetSeconds`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -19678,6 +19689,8 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 `test.results` is the third key of `test`. See "Per-test results at `build`".
 
 `test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
+
+`test.budgetSeconds` is the fifth key of `test`. It sets the step budget. See "Time limits for `start` and `done`".
 
 Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.

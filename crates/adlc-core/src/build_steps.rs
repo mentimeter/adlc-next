@@ -701,7 +701,7 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         top: ctx.top,
         run: ctx.run,
         run_dir: ctx.state_dir,
-        deadline: std::time::Instant::now() + steps::STEP_BUDGET,
+        deadline: std::time::Instant::now() + steps::step_budget(ctx.top, ctx.state_dir),
         tests_required: false,
         config_only_no_test: false,
         frozen_at: None,
@@ -1094,6 +1094,53 @@ mod tests {
             assert!(crate::steps::word_count(text) <= 293, "{text}");
         }
         assert!(!EXISTING_BUILD_BRIEF.contains(note));
+    }
+
+    #[test]
+    fn the_step_deadline_follows_the_budget_of_the_config_at_the_run_base() {
+        // Base config, the config that the run then commits, and the expected budget.
+        for (base, later, seconds) in [
+            (None, Some(3600), 1500),
+            (Some(300), Some(3600), 300),
+            (Some(3600), None, 3600),
+        ] {
+            let top = crate::testutil::temp_repo("step-budget");
+            let state = top.join(".git/run");
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::create_dir_all(&state).unwrap();
+            let commit = |budget: Option<u64>| {
+                let test = budget.map_or_else(
+                    || serde_json::json!({}),
+                    |budget| serde_json::json!({"budgetSeconds": budget}),
+                );
+                std::fs::write(
+                    top.join(".adlc/config.json"),
+                    serde_json::json!({ "test": test }).to_string(),
+                )
+                .unwrap();
+                crate::testutil::git(&top, &["add", "-A"]).unwrap();
+                crate::testutil::git(&top, &["commit", "-qm", "Config"]).unwrap();
+            };
+            commit(base);
+            adlc_packs::changes::record_base(&top, &state).unwrap();
+            commit(later);
+            let ctx = CheckCtx {
+                top: &top,
+                run: "T-00000000000000000000000000",
+                state_dir: &state,
+                answers: &[],
+                on_done: true,
+                eval: None,
+            };
+            let before = std::time::Instant::now();
+            let deadline = pack_context(&ctx).deadline;
+            let after = std::time::Instant::now();
+            let budget = std::time::Duration::from_secs(seconds);
+            assert!(
+                deadline >= before + budget && deadline <= after + budget,
+                "{base:?} then {later:?}: the deadline must be {seconds} s away"
+            );
+        }
     }
 
     #[test]

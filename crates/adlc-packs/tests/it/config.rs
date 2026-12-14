@@ -58,7 +58,7 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results and dataFiles, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles and budgetSeconds, then call done."
             );
         }
     }
@@ -491,6 +491,47 @@ fn mutation_workers_default_to_one_and_refuse_values_outside_one_to_eight() {
             mutation_workers_from(&json!({"mutation":{"workers":value}}).to_string()).unwrap_err();
         assert!(error.message.contains("mutation.workers"), "{error}");
         assert!(error.next.contains("from 1 to 8"), "{error}");
+    }
+}
+
+#[test]
+fn step_budget_defaults_to_1500_s_and_refuses_values_outside_300_to_3600() {
+    use adlc_packs::config::{At, step_budget_from};
+    use serde_json::json;
+    use std::time::Duration;
+    for (config, seconds) in [
+        (json!({}), 1500),
+        (json!({"test":{"command":"git --version"}}), 1500),
+        (json!({"test":{"budgetSeconds":300}}), 300),
+        (
+            json!({"test":{"command":"git --version","budgetSeconds":3600}}),
+            3600,
+        ),
+    ] {
+        assert_eq!(
+            step_budget_from(&config.to_string()).unwrap(),
+            Duration::from_secs(seconds)
+        );
+    }
+    let top = support::scratch("bad-step-budget");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    for value in [
+        json!(299),
+        json!(3601),
+        json!(0),
+        json!(-1),
+        json!(600.5),
+        json!("600"),
+        json!(null),
+    ] {
+        let config = json!({"test":{"command":"git --version","budgetSeconds":value}});
+        let error = step_budget_from(&config.to_string()).unwrap_err();
+        assert!(error.message.contains("test.budgetSeconds"), "{error}");
+        assert!(error.next.contains("from 300 to 3600"), "{error}");
+        // The reader of the test settings refuses the same value.
+        std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        let error = test_command(&top, At::Worktree).unwrap_err();
+        assert!(error.next.contains("from 300 to 3600"), "{error}");
     }
 }
 

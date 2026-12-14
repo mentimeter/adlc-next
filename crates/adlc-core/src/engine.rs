@@ -251,8 +251,10 @@ fn announce_publication(repo: &Repo, announce: &mut dyn FnMut(ReplyBudget)) -> b
     true
 }
 
+/// `commands` is the run's step budget ([`adlc_packs::steps::step_budget`]).
 fn done_reply_budget(
     step: &str,
+    commands: Duration,
     judge: Duration,
     review_available: bool,
     owner: Duration,
@@ -264,9 +266,7 @@ fn done_reply_budget(
     let check = match step {
         "review" | "second-opinion" if review_available => adlc_models::call::review_step_budget(),
         "premortem" if review_available => crate::premortem_step::call_budget(),
-        "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => {
-            adlc_packs::steps::STEP_BUDGET
-        }
+        "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => commands,
         "advisory-check" => crate::advisory_step::BUDGET,
         _ => Duration::ZERO,
     };
@@ -2439,28 +2439,35 @@ mod tests {
 
     #[test]
     fn step_budget_leaves_a_margin_under_the_adapter_done_limit() {
-        let commands = adlc_packs::steps::STEP_BUDGET;
         let review = adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Frontier);
         let judge = Duration::from_secs(145);
         let margin = Duration::from_secs(60);
-        assert_eq!(
-            done_reply_budget(
-                "static-checks",
-                Duration::ZERO,
-                false,
-                Duration::ZERO,
-                false
-            ),
-            Some(commands + margin)
-        );
-        assert_eq!(
-            done_reply_budget("build", judge, true, Duration::ZERO, false),
-            Some(commands + judge + margin)
-        );
-        assert_eq!(
-            done_reply_budget("review", judge, true, Duration::ZERO, true),
-            Some(review + judge + margin)
-        );
+        // The default budget, and the bounds of `test.budgetSeconds`.
+        for commands in [
+            adlc_packs::steps::STEP_BUDGET,
+            Duration::from_secs(300),
+            Duration::from_secs(3600),
+        ] {
+            assert_eq!(
+                done_reply_budget(
+                    "static-checks",
+                    commands,
+                    Duration::ZERO,
+                    false,
+                    Duration::ZERO,
+                    false
+                ),
+                Some(commands + margin)
+            );
+            assert_eq!(
+                done_reply_budget("build", commands, judge, true, Duration::ZERO, false),
+                Some(commands + judge + margin)
+            );
+            assert_eq!(
+                done_reply_budget("review", commands, judge, true, Duration::ZERO, true),
+                Some(review + judge + margin)
+            );
+        }
     }
 
     fn engine(repo: &Path) -> Engine {
