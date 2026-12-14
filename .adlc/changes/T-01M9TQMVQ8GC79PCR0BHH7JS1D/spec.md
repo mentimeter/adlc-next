@@ -81,6 +81,8 @@ Scope: the zero-mutant skip and the pause before long runs; open follow-up issue
 - Unchanged: `crates/adlc-packs/tests/it/mutation_related.rs`, `crates/adlc-packs/tests/support/mutation_related_unit.rs`, `crates/adlc-packs/tests/support/mutation_switched_steps.rs`: each change holds mutants, so the classic baseline rules hold; their baselines are far under the default limit, so no pause.
 - Unchanged: `crates/adlc-packs/tests/it/mutation_saved_baselines.rs`: the one-off reply keeps its baseline rules.
 - Unchanged: `crates/adlc-packs/tests/it/config.rs`, `crates/adlc-packs/tests/it/steps.rs`: the plan only reads the step budget; its default, its limits and how commands share it do not change.
+- Unchanged: `crates/adlc-packs/tests/it/mutation_coverage.rs`, `crates/adlc-packs/tests/it/mutation_pack.rs`, `crates/adlc-packs/tests/it/mutation_switched.rs`, `crates/adlc-packs/tests/it/mutation_switched_typescript.rs`, `crates/adlc-packs/tests/it/typescript_mutation.rs`: they pass `testCommand` to the one-off mutation reply, whose baseline rules do not change; the plan adds no `mutation.testCommand` config.
+- Unchanged: `crates/adlc-conformance/tests/it/rust_test_repo.rs`: its vector `testCommand` runs a fixture repository's tests, outside the mutation step.
 - Unchanged: `crates/adlc-conformance/tests/it/model_fallback.rs`: its `step_budget` names the model-call review budget, which the plan does not touch.
 
 ### Checks
