@@ -6667,7 +6667,11 @@ reply has no `request`, so the adapter clears the session's saved text. It holds
 |---|---|---|
 | `text` | Move the session to `path` with the harness's session move tool. When the agent cannot move a session, it gives the owner `command`, word for word. For this branch, it also says that ignored files, such as `.env` files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached HEAD. | Call OpenChamber's `session.moveToWorktree` with the values of `move`. When the move fails, run `undo` for this branch, tell the owner why in one line, and call `start` here. For this branch, it also says that ignored files are not carried. |
 | `path`, `command` | The worktree folder and the command below. | Null. |
-| `move` | Null. | `tool` (`session.moveToWorktree`), `startRef` (the default ref or checked commit for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
+| `move` | Null. | `tool` (`session.moveToWorktree`), `worktree` (the worktree name, below), `startRef` (the default ref or checked commit for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
+
+`worktree` is the issue number of the request, then at most four words of its first line, in lower case and joined
+by `-`, such as `242-export-all-rows`. Links and `#N` references give no words, and the name has at most 40
+characters. It is null when nothing is left. The text names it as the move's `worktree`.
 
 `command` opens OpenCode in the folder, with the request if there is one, for example
 `cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a PowerShell
@@ -6720,8 +6724,8 @@ ends with ` (deleted)`. Linux reports that path after the running binary was rep
 the working tree's `.adlc/config.json` and its policy file. Without a section, the table shows level `strict` with
 source `default`, and `person` for every human gate. An invalid section refuses `config` and names the key to fix.
 
-**Text settings.** `pullRequest.titleRule`, `pullRequest.descriptionRule`, `branch.nameRule` and `session.titleRule`
-have no options.
+**Text settings.** `pullRequest.titleRule`, `pullRequest.descriptionRule`, `branch.nameRule`, `session.titleRule` and
+`task.nameRule` have no options.
 
 - Their question allows a typed answer only.
 - Their `apply.args` end with the placeholder `<text>`.
@@ -9882,7 +9886,7 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
   "mayWrite": ["**/*.test.ts"],
   "dispatch": {
     "role": "builder",
-    "title": "test-first · builder",
+    "title": "P3 Test · Write failing tests",
     "gatewayModel": "acme/builder",
     "model": "bridge/acme/builder#high",
     "agent": "general",
@@ -9918,7 +9922,12 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
   not show the model.
 - If the harness refuses that model, the agent calls `next` and relays the refusal.
 - The agent passes `dispatch.title` as the subagent tool's `description`.
-- The title is `<step> · <role>`. For reviewers it uses the reviewer ID, such as `review · correctness`.
+- The title is `P<n> <Phase> · <action>`, from the step's phase and a plain action for the step and role, such as
+  `P3 Test · Write failing tests`. See [phases in titles](#phases-in-titles).
+- A reviewer's action is its reviewer ID as words, such as `P5 Review · Correctness`.
+- ` (try N)` follows from the second counted try of the step. ` (round N)` follows in a feedback round, where the first
+  pass counts as round 1. Both read ` (round 2, try 2)`.
+- A step or role without an action keeps `<step> · <role>`, with the reviewer ID as the role.
 - A missing description does not refuse the call.
 
 The core maps names from the adapter's `harness` report (§8). The agent never guesses a provider prefix or an agent
@@ -9995,8 +10004,9 @@ The agent shows each recommendation and reason. It submits answers with `answer`
 relays with `approve` (§7.1).
 
 When the agent relays a single question through a child session, it passes that question's `dispatch.title` as the
-description. The title is `question: ` and about six scrubbed words of the question, without options or code. The
-signed plan approval prompt is not a child dispatch.
+description. The title is the open step's phase, `· Ask: ` and about six scrubbed words of the question, without
+options or code, such as `P1 Plan · Ask: which test runner?`. At a step without a phase, the title starts with
+`question: `. The signed plan approval prompt is not a child dispatch.
 
 #### Packet field: `questionPrompt`
 
@@ -11932,8 +11942,8 @@ guessing.
 
 #### Session titles
 
-Replies to `start`, `next`, `done`, `answer`, `status` and `turn-ended` can carry `sessionTitle`. They carry it only
-for the root session. `why` never carries a title.
+Replies to `start`, `next`, `done`, `answer`, `status` and `turn-ended` can carry `sessionTitle` and `taskName`. They
+carry them only for the root session. `why` never carries either.
 
 - `start` sets the root session.
 - `next` can resume the run from a different session. When that session's recorded parent chain reaches no run
@@ -11957,7 +11967,18 @@ The adapter writes titles by these rules:
   It keeps a manual rename. If an older title record has no saved previous title, it uses `New session`.
 - A failed undo title update is retried on a later tool call. A later run's title is not released by an earlier undo.
 - The adapter does not rename child sessions.
-- Worktree task names are not covered. The plugin API has no way to set them.
+
+**Worktree task names.** In OpenChamber, a reply can carry `taskName`, the name of the session's worktree task (§12,
+"Task names").
+
+- The core sends it only when `OPENCHAMBER_RUNTIME` is set, the session's checkout is a linked worktree and the run is
+  not an eval.
+- The OpenCode adapter sends each new name to OpenChamber's agent tool with the action `work.name`. It posts to
+  `OPENCHAMBER_AGENT_TOOL_URL` with `OPENCHAMBER_AGENT_TOOL_TOKEN` as a bearer token. Without both variables it sends
+  nothing.
+- It skips a name that it already sent for the session. A refused or failed call is tried again with a later reply.
+- Naming runs in the background, in order. Its failures do not delay or change replies. OpenChamber keeps a name that
+  the person gave.
 
 #### Turn ended and nudges
 
@@ -20336,6 +20357,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.descriptionRule` | text | empty |
 | `branch.nameRule` | text | empty |
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
+| `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` |
 | `notify.waiting` | boolean | `false` |
 | `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` |
@@ -20350,6 +20372,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 - `branch.nameRule`: the core reads and validates it. Not built yet: how a run names a branch that it creates.
 - `session.titleRule`: fills the label inside each root session title (§8). An explicit empty string turns title
   updates off.
+- `task.nameRule`: fills the OpenChamber worktree task name (§8). An explicit empty string turns task names off.
 - `questions.level`: the planner brief at `plan` and `questions` adds one sentence. Core-owned questions and the steps
   that signals schedule do not change.
   - `close-calls`: the planner asks only questions without a clear recommended answer. It records the other choices
@@ -20367,22 +20390,70 @@ value clears the rule.
 - `adlc-next settings set session.titleRule ""` writes the explicit opt-out.
 - Other placeholders, including `{step}`, refuse `setting-value`.
 - `{request}` is the scrubbed first line of the request, without backticks.
-- `{label}` uses the first `#N` or GitHub issue URL in the request, shown as `#N`. It adds the ticket title when
-  known. Otherwise, `{label}` uses about six scrubbed words from the request.
+- `{label}` uses the first `#N` or GitHub issue URL in the request, shown as `#N`, then the ticket title when known.
+  Without an issue, it is the ticket title. Before the plan writes the ticket, or when the ticket cannot be read in
+  time, it is about six scrubbed words from the request.
+
+A title is `[⏳ ][#N · ]<state> · <label>`. When the label starts with `#N`, the issue goes first and the rest of
+the label goes last. While the run is open, the state is the phase of the open step (below), its wait and its round.
 
 | State | Title |
 |---|---|
-| Running | `#123 · build · Scoped review reruns` |
-| Waiting for the owner | Starts with `⏳`, for example `⏳ #123 · plan approval · Scoped review reruns` |
-| Pull request completed | `#123 · PR #470 · certified`, or ends with `· not certified` |
-| Hold recorded | `#123 · certified` or `#123 · not certified`, without a pull request |
-| No pull request record otherwise | `finished` |
-| Stopped | `#123 · stopped` |
+| Running | `#123 · P4 Build · Scoped review reruns` |
+| Waiting for the owner's answer | `⏳ #123 · P1 Plan · Waiting for your answer · Scoped review reruns` |
+| Waiting for plan approval | `⏳ #123 · P1 Plan · Waiting for your approval · Scoped review reruns` |
+| Waiting for team review | `⏳ #123 · P1 Plan · Waiting for team review · Scoped review reruns` |
+| Waiting for an engineer | `⏳ #123 · P1 Plan · Waiting for an engineer · Scoped review reruns` |
+| Opening the pull request | `#123 · P5 Review · Opening the PR · Scoped review reruns` |
+| A feedback round | `#123 · P4 Build · Round 2 · Scoped review reruns`. The first pass counts as round 1. |
+| A step without a phase | The step ID as the state, such as `#123 · stub-one · Scoped review reruns` |
+| Pull request completed | `#123 · ✓ PR #470 · Scoped review reruns`, or `#123 · ⚠ PR #470 not certified · …` |
+| Hold recorded | `#123 · ✓ Ready, PR held · …` or `#123 · ⚠ Not certified · …`, without a pull request |
+| No pull request record otherwise | `#123 · Finished · …` |
+| Stopped | `#123 · Stopped · Scoped review reruns` |
 
 The title reports the close result of the core for the current commit. The gate's verdict on the pull request is
 the authority.
 
 Titles fit 80 characters. The core shortens the label with `…`, never the state.
+
+#### Phases in titles
+
+Titles name the [ADLC](glossary.md) phase of a step, as `P<n> <Phase>`. A phase is a display label only: it changes
+no step, check or decision. P0 (triage) and P2 (routing) have no step, because the core does both itself.
+
+| Phase | Steps |
+|---|---|
+| `P1 Plan` | `plan`, `questions`, `plan-approval`, `premortem` |
+| `P3 Test` | `test-first`, `base-proof` |
+| `P4 Build` | `minimal`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation` |
+| `P5 Review` | `review`, `second-opinion`, `pull-request` |
+
+The actions of child session titles (§7.2, "Packet field: `dispatch`"):
+
+| Step | Role | Action |
+|---|---|---|
+| `plan` | `planner` | `Write the plan` |
+| `premortem` | `premortem` | `List risks` |
+| `test-first` | `builder` | `Write failing tests` |
+| `base-proof` | `builder` | `Repair tests for existing work` |
+| `build` | `builder` | `Write the code` |
+| `mutation` | `builder`, `fixer` | `Strengthen tests` |
+| `review` | `verifier` | `Check findings` |
+| `review` | `fixer` | `Fix findings` |
+| `review` | a reviewer | The reviewer ID as words, such as `Correctness` |
+| `second-opinion` | `verifier` | `Check second-opinion findings` |
+| `second-opinion` | `fixer` | `Fix second-opinion findings` |
+| Any step | `judge` | `Decide which checks apply`. The judge at `start` takes the phase of `plan`. |
+
+#### Task names
+
+- A missing `task.nameRule` uses `{label}`. Its placeholders are those of `session.titleRule`.
+- `adlc-next settings set task.nameRule ""` turns task names off.
+- The name is the filled rule, then ` · PR #N` once the run's pull request is recorded, such as
+  `#242 · Export rows · PR #470`.
+- The name changes only when the label or the pull request changes, not at each step.
+- Names fit 80 characters. The core shortens the label with `…`, never the pull request.
 
 #### Notifications
 

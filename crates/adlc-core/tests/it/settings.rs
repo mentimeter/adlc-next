@@ -32,7 +32,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 13);
+    assert_eq!(settings.len(), 14);
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
@@ -105,6 +105,13 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             "{step}",
         ),
         (
+            "task.nameRule",
+            json!("{label}"),
+            "{repo}: {label}",
+            json!("{repo}: {label}"),
+            "{phase}",
+        ),
+        (
             "questions.level",
             json!("default"),
             "every-choice",
@@ -131,6 +138,7 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
                 | "pullRequest.descriptionRule"
                 | "branch.nameRule"
                 | "session.titleRule"
+                | "task.nameRule"
         );
         if text {
             assert_eq!(entry["options"], json!([]));

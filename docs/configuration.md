@@ -262,7 +262,8 @@ each change.
 | `pullRequest.draft` | `true`, `false` | `false` | Opens the pull request as a draft. |
 | `pullRequest.titleRule` | text | empty | A rule for pull request titles, for example "Start the summary with a verb". Commit subjects keep the form `type(scope): summary`. |
 | `pullRequest.descriptionRule` | text | empty | A rule for pull request descriptions, for example "Lead with the user". It never removes a heading of the repository's template. |
-| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The session title. An empty value turns title updates off. |
+| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The label in the session title. The title also shows the phase, such as `#242 · P4 Build · Export rows`. An empty value turns title updates off. See [session titles](contract.md#session-titles-1). |
+| `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The OpenChamber worktree task name, such as `#242 · Export rows · PR #470`. An empty value turns task names off. See [task names](contract.md#task-names). |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` | How many choices the planner asks you about. |
 | `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |

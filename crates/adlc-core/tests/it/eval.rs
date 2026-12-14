@@ -107,7 +107,10 @@ fn eval_start_ignores_personal_titles_and_planning_preferences() {
         json!({"request":"Export rows"}),
     ));
     assert_eq!(started["ok"], true, "{started}");
-    assert_eq!(started["sessionTitle"], "Export rows · plan", "{started}");
+    assert_eq!(
+        started["sessionTitle"], "P1 Plan · Export rows",
+        "{started}"
+    );
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
         !brief.contains("Title rule:") && !brief.contains("each choice the spec makes"),
@@ -191,7 +194,7 @@ fn finished_eval_session_title_rejects_even_a_recorded_pass() {
     }
     assert!(last["step"].is_null(), "{last}");
     assert_eq!(
-        last["sessionTitle"], "Export rows · PR #470 · not certified",
+        last["sessionTitle"], "⚠ PR #470 not certified · Export rows",
         "{last}"
     );
     let state = dir.join("state.json");
@@ -203,7 +206,7 @@ fn finished_eval_session_title_rejects_even_a_recorded_pass() {
     let status = model.one(Call::send("status"));
     assert_eq!(status["ok"], true, "{status}");
     assert_eq!(
-        status["sessionTitle"], "Export rows · PR #470 · not certified",
+        status["sessionTitle"], "⚠ PR #470 not certified · Export rows",
         "{status}"
     );
 }
@@ -1443,7 +1446,7 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             assert_eq!(reply["waitingFor"], "owner", "{reply}");
             let mut expected = question.clone();
             expected["dispatch"] =
-                json!({"title":"question: In src/rows.rs, empty input returns None,"});
+                json!({"title":"P1 Plan · Ask: In src/rows.rs, empty input returns None,"});
             assert_eq!(reply["questions"], json!([expected]), "{reply}");
         }
     }

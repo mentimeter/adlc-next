@@ -325,6 +325,16 @@ pub(crate) fn round_at(dir: &Path, open: usize) -> Option<Value> {
         .then_some(round)
 }
 
+/// The number of the feedback round that the step at `open` belongs to, if any: the last
+/// round that queued its build at or before `open`.
+pub(crate) fn round_number(dir: &Path, open: usize) -> Option<u64> {
+    let bytes = std::fs::read(dir.join(ROUND_FILE)).ok()?;
+    let round: Value = serde_json::from_slice(&bytes).ok()?;
+    (round["schema"] == ROUND_SCHEMA && round["build"].as_u64()? <= open as u64)
+        .then(|| round["round"].as_u64())
+        .flatten()
+}
+
 /// Whether the `pull-request` step at `open` ends a feedback round.
 pub(crate) fn round_tail(dir: &Path, open: usize) -> bool {
     std::fs::read(dir.join(ROUND_FILE))

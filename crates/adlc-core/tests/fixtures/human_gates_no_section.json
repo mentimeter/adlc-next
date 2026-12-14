@@ -13,7 +13,7 @@
       ],
       "questions": null,
       "run": "<run>",
-      "sessionTitle": "Edit policy/org.json · minimal",
+      "sessionTitle": "P4 Build · Edit policy/org.json",
       "step": "minimal",
       "waitingFor": "agent"
     },
@@ -31,7 +31,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "question: test-first is not built in this"
+            "title": "P1 Plan · Ask: test-first is not built in this"
           },
           "id": "not-run-test-first",
           "options": [
@@ -42,7 +42,7 @@
         },
         {
           "dispatch": {
-            "title": "question: build is not built in this"
+            "title": "P1 Plan · Ask: build is not built in this"
           },
           "id": "not-run-build",
           "options": [
@@ -53,7 +53,7 @@
         },
         {
           "dispatch": {
-            "title": "question: mutation is not built in this"
+            "title": "P1 Plan · Ask: mutation is not built in this"
           },
           "id": "not-run-mutation",
           "options": [
@@ -64,7 +64,7 @@
         },
         {
           "dispatch": {
-            "title": "question: review is not built in this"
+            "title": "P1 Plan · Ask: review is not built in this"
           },
           "id": "not-run-review",
           "options": [
@@ -75,7 +75,7 @@
         }
       ],
       "run": "<run>",
-      "sessionTitle": "⏳ Edit policy/org.json · plan",
+      "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Edit policy/org.json",
       "step": "plan",
       "waitingFor": "owner"
     },
@@ -93,7 +93,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "question: build is not built in this"
+            "title": "P1 Plan · Ask: build is not built in this"
           },
           "id": "not-run-build",
           "options": [
@@ -104,7 +104,7 @@
         },
         {
           "dispatch": {
-            "title": "question: mutation is not built in this"
+            "title": "P1 Plan · Ask: mutation is not built in this"
           },
           "id": "not-run-mutation",
           "options": [
@@ -115,7 +115,7 @@
         },
         {
           "dispatch": {
-            "title": "question: review is not built in this"
+            "title": "P1 Plan · Ask: review is not built in this"
           },
           "id": "not-run-review",
           "options": [
@@ -126,7 +126,7 @@
         }
       ],
       "run": "<run>",
-      "sessionTitle": "⏳ Edit policy/org.json · plan",
+      "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Export rows",
       "step": "plan",
       "waitingFor": "owner"
     },
@@ -144,7 +144,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "question: mutation is not built in this"
+            "title": "P1 Plan · Ask: mutation is not built in this"
           },
           "id": "not-run-mutation",
           "options": [
@@ -155,7 +155,7 @@
         },
         {
           "dispatch": {
-            "title": "question: review is not built in this"
+            "title": "P1 Plan · Ask: review is not built in this"
           },
           "id": "not-run-review",
           "options": [
@@ -166,7 +166,7 @@
         }
       ],
       "run": "<run>",
-      "sessionTitle": "⏳ Edit policy/org.json · plan",
+      "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Export rows",
       "step": "plan",
       "waitingFor": "owner"
     },
@@ -184,7 +184,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "question: review is not built in this"
+            "title": "P1 Plan · Ask: review is not built in this"
           },
           "id": "not-run-review",
           "options": [
@@ -195,7 +195,7 @@
         }
       ],
       "run": "<run>",
-      "sessionTitle": "⏳ Edit policy/org.json · plan",
+      "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Export rows",
       "step": "plan",
       "waitingFor": "owner"
     },
@@ -208,7 +208,7 @@
         "model": null,
         "role": "planner",
         "selfDispatch": "No harness agents: act as the planner yourself, or start a subagent with this brief.",
-        "title": "plan · planner",
+        "title": "P1 Plan · Write the plan",
         "unmapped": [
           {
             "field": "model",
@@ -233,7 +233,7 @@
       ],
       "questions": null,
       "run": "<run>",
-      "sessionTitle": "Edit policy/org.json · plan",
+      "sessionTitle": "P1 Plan · Export rows",
       "step": "plan",
       "waitingFor": "agent"
     },
@@ -248,7 +248,7 @@
       ],
       "questions": null,
       "run": "<run>",
-      "sessionTitle": "Edit policy/org.json · finished",
+      "sessionTitle": "Finished · Export rows",
       "step": null,
       "waitingFor": "owner"
     }

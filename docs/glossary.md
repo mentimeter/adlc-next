@@ -36,6 +36,7 @@ Each term has one meaning in these docs.
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
 | **Owner** | The person who asks for a change. The owner answers questions, approves plans and merges. |
 | **Pack** | A folder of data that teaches the core a language or a set of rules. It holds no program code. |
+| **Phase** | A display label for a step in session titles, such as `P3 Test` for `test-first`. It uses the numbers of the ADLC phases and changes no step or check. See [the contract](contract.md#phases-in-titles). |
 | **Planner** | An AI subagent that writes the ticket and the spec. |
 | **Policy** | The organisation's settings. A policy can set a value and lock it. |
 | **Proxy answer** | An answer that a relayed proxy, such as an advisor session, gives to a planner question in place of the owner. Only a dogfood repository that allows it takes one, and it never counts as a person's answer. See [the contract](contract.md#proxy-answers). |

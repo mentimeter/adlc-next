@@ -11,6 +11,7 @@ use std::{
 };
 
 const DEFAULT_SESSION_TITLE_RULE: &str = "{label}";
+const DEFAULT_TASK_NAME_RULE: &str = "{label}";
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -43,6 +44,7 @@ pub struct Settings {
     pub pull_request_description_rule: String,
     pub branch_name_rule: String,
     pub session_title_rule: String,
+    pub task_name_rule: String,
     pub questions_level: QuestionsLevel,
     pub notify_waiting: bool,
     /// The personal human gate level. Only a standing grant carries it into a run
@@ -62,6 +64,7 @@ impl Default for Settings {
             pull_request_description_rule: String::new(),
             branch_name_rule: String::new(),
             session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
+            task_name_rule: DEFAULT_TASK_NAME_RULE.into(),
             questions_level: QuestionsLevel::default(),
             notify_waiting: false,
             human_gates_level: None,
@@ -243,6 +246,14 @@ fn definitions() -> Vec<Definition> {
             )
         },
         Definition {
+            default: json!(DEFAULT_TASK_NAME_RULE),
+            ..text(
+                "task.nameRule",
+                "Worktree task name rule",
+                "Type a label template for the OpenChamber worktree task using {label}, {request}, {repo} or {run}. An empty answer turns off automatic task names.",
+            )
+        },
+        Definition {
             key: "questions.level",
             title: "Planning questions",
             meaning: "Choose which choices the planner asks about.",
@@ -340,7 +351,37 @@ fn valid_text(key: &str, text: &str) -> bool {
     {
         return false;
     }
-    key != "session.titleRule" || fill_session_rule(text, "", "", "", "").is_some()
+    !matches!(key, "session.titleRule" | "task.nameRule")
+        || fill_session_rule(text, "", "", "", "").is_some()
+}
+
+/// Fills a title rule. An empty rule turns the title off.
+fn fill_label_rule(
+    rule: &str,
+    request: &str,
+    repo: &Path,
+    run: &str,
+    ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
+) -> Option<String> {
+    if rule.is_empty() {
+        return None;
+    }
+    let repo = repo
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let label = if rule.contains("{label}") {
+        crate::session_title::request_label(request, ticket_title)
+    } else {
+        String::new()
+    };
+    let request = if rule.contains("{request}") {
+        scrub_title(first_title_line(request))
+    } else {
+        String::new()
+    };
+    let title = fill_session_rule(rule, &label, &request, &repo, run)?;
+    Some(short_title(&title))
 }
 
 fn fill_session_rule(
@@ -389,6 +430,7 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
             "approval",
             "branch",
             "session",
+            "task",
             "questions",
             "notify",
         ],
@@ -597,25 +639,18 @@ impl Settings {
         run: &str,
         ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
     ) -> Option<String> {
-        if self.session_title_rule.is_empty() {
-            return None;
-        }
-        let repo = repo
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
-        let label = if self.session_title_rule.contains("{label}") {
-            crate::session_title::request_label(request, ticket_title)
-        } else {
-            String::new()
-        };
-        let request = if self.session_title_rule.contains("{request}") {
-            scrub_title(first_title_line(request))
-        } else {
-            String::new()
-        };
-        let title = fill_session_rule(&self.session_title_rule, &label, &request, &repo, run)?;
-        Some(short_title(&title))
+        fill_label_rule(&self.session_title_rule, request, repo, run, ticket_title)
+    }
+
+    /// The label of the OpenChamber worktree task, by `task.nameRule`. `None` turns naming off.
+    pub(crate) fn task_name(
+        &self,
+        request: &str,
+        repo: &Path,
+        run: &str,
+        ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
+    ) -> Option<String> {
+        fill_label_rule(&self.task_name_rule, request, repo, run, ticket_title)
     }
     fn read_for_run(path: &Path, legacy_only: bool) -> Result<Self, Refusal> {
         let value = if legacy_only {
@@ -651,6 +686,7 @@ impl Settings {
                     pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     branch_name_rule: text("branch.nameRule")?,
                     session_title_rule: text("session.titleRule")?,
+                    task_name_rule: text("task.nameRule")?,
                     questions_level: serde_json::from_value(get("questions.level")?)
                         .expect("validated questions level"),
                     notify_waiting: boolean("notify.waiting")?,
@@ -1110,7 +1146,7 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
         })?;
     let value = match_answer(&definition, answer).ok_or_else(|| {
         if definition.is_text() {
-            let placeholders = if key == "session.titleRule" {
+            let placeholders = if matches!(key, "session.titleRule" | "task.nameRule") {
                 " Use only {label}, {request}, {repo} and {run} as placeholders."
             } else {
                 ""

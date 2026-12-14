@@ -333,7 +333,7 @@ fn undo_preserves_other_runs_guard_and_ordinary_stopped_titles() {
     assert!(
         title["sessionTitle"]
             .as_str()
-            .is_some_and(|title| title.contains("stopped")),
+            .is_some_and(|title| title.contains("Stopped")),
         "{title}"
     );
 }

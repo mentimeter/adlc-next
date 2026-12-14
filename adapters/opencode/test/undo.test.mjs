@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
-import { sessionTitles, undoReports } from "../undo.mjs";
+import { sessionTitles, taskNames, undoReports } from "../undo.mjs";
 import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
 
@@ -310,4 +310,51 @@ test("warns once when the core cannot prove the revert", async () => {
   await f.undo.event(event);
   assert.equal(f.notes.length, 1);
   assert.equal(f.notes[0].resume, false);
+});
+
+const AGENT_TOOL = "http://127.0.0.1:9/agent-tool";
+
+// A fake agent tool: it records each call and answers with the given status, or throws.
+function agentTool(answer = () => ({ ok: true })) {
+  const calls = [];
+  const post = async (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    const reply = answer(calls.length);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  return { calls, post };
+}
+
+test("task names go to the agent tool once per name, and only with its address", async () => {
+  for (const { env, names, answer, sent } of [
+    // One work.name call per new name; a repeat sends nothing.
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL, OPENCHAMBER_AGENT_TOOL_TOKEN: "t" },
+      names: ["#242 · Export rows", "#242 · Export rows", "#242 · Export rows · PR #470"],
+      sent: ["#242 · Export rows", "#242 · Export rows · PR #470"] },
+    // Outside OpenChamber the agent tool has no address, so nothing is sent.
+    { env: {}, names: ["#242 · Export rows"], sent: [] },
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL }, names: ["#242 · Export rows"], sent: [] },
+    // No name, or an empty one, sends nothing.
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL, OPENCHAMBER_AGENT_TOOL_TOKEN: "t" },
+      names: [undefined, " ", null], sent: [] },
+    // A refused or failed call is tried again with the next reply.
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL, OPENCHAMBER_AGENT_TOOL_TOKEN: "t" },
+      names: ["Export rows", "Export rows", "Export rows", "Export rows"],
+      answer: n => (n === 1 ? { ok: false } : n === 2 ? new Error("offline") : { ok: true }),
+      sent: ["Export rows", "Export rows", "Export rows"] },
+  ]) {
+    const tool = agentTool(answer);
+    const tasks = taskNames(env, tool.post);
+    for (const name of names) await tasks.apply("s-1", name);
+    assert.deepEqual(tool.calls.map(call => call.body.input.title), sent, JSON.stringify({ env, names }));
+    for (const call of tool.calls) {
+      assert.equal(call.url, AGENT_TOOL);
+      assert.equal(call.init.method, "POST");
+      assert.equal(call.init.headers.authorization, "Bearer t");
+      assert.equal(call.body.tool, "openchamber");
+      assert.equal(call.body.sessionID, "s-1");
+      assert.equal(call.body.input.action, "work.name");
+    }
+  }
 });

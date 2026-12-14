@@ -1083,7 +1083,7 @@ fn off_keeps_the_approval_packet() {
     }
   ],
   "run": "<run>",
-  "sessionTitle": "⏳ Export rows · plan approval",
+  "sessionTitle": "⏳ P1 Plan · Waiting for your approval · Export rows",
   "step": "plan-approval",
   "waitingFor": "owner"
 }"####;

@@ -175,7 +175,10 @@ impl Engine {
                         let mut value = json!(question);
                         if can_relay(&question) {
                             value["dispatch"] = json!({
-                                "title": crate::session_title::question_title(&question.text)
+                                "title": crate::session_title::question_title(
+                                    step.as_str().unwrap_or_default(),
+                                    &question.text
+                                )
                             });
                         }
                         value
@@ -696,11 +699,12 @@ impl Engine {
             .transpose()?;
         if let Some(dispatch) = dispatch.as_mut() {
             let role = dispatch["role"].as_str().expect("dispatch role");
-            let role = role.strip_prefix("reviewer.").unwrap_or(role);
-            dispatch["title"] = json!(crate::session_title::dispatch_title(
-                step.as_str().expect("dispatch step"),
-                role
-            ));
+            let step = step.as_str().expect("dispatch step");
+            let marks = crate::session_title::Marks {
+                try_number: st.flail.get(step).copied().unwrap_or(0) + 1,
+                round: crate::reopen::round_number(&state_dir, st.open),
+            };
+            dispatch["title"] = json!(crate::session_title::dispatch_title(step, role, marks));
         }
         if let Some(dispatch) = &dispatch
             && let Some(id) = dispatch["role"]
