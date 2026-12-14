@@ -11153,7 +11153,9 @@ Rules for kept answers:
 - A ref write keeps its compare-and-swap old value. A ref that another process moved still fails the write.
 - These reads stay live, because their decision must see a ref that another process may move during the request:
   - the check that `HEAD` is still the run's branch commit, before a push;
-  - the check that a fetched ref still names the object that `ls-remote` listed.
+  - the check that a fetched ref still names the object that `ls-remote` listed;
+  - the snapshots of a run's evidence refs that a failed `start` or `done` compares, to find and remove the refs that
+    it created.
 
 Limits:
 
