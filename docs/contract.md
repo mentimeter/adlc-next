@@ -100,6 +100,10 @@ published JSON Schema.
 
   - A confirmed link records an answer that the spec already stated, for example when the planner wrote the
     recommended option before the owner chose it. It counts as acted on, apart from a changed link.
+  - The core records a confirmed link itself when it records an owner answer that is the question's `recommended`
+    text, byte for byte. It names the first section above the `---` line that reflects the answer and is unchanged
+    since the answer. Another answer, or an answer with added conditions, gets no link from the core.
+  - When each answer has a link that the core accepts, the `questions` packet dispatches no planner.
   - A section reflects an answer when both rules hold after the core normalizes the texts. To normalize, the core
     lowercases the text, removes each `` ` `` and `*`, and makes each run of whitespace one space.
     - The section contains the answer, without one final period, as whole words.
@@ -801,6 +805,10 @@ existing behavior, follow the request as written, or make a smaller change.
 
 The planner recommends existing behavior unless the request explicitly changes it. It never recommends following an
 unsafe request as written. Eval mode takes the recommended option as usual.
+
+The planner asks no question about a choice that the request already makes, when the code, tests and docs do not
+contradict it. It follows that choice and records it under `## Behavior choices`, which the owner reviews at
+`plan-approval`. For each question it asks, it states the recommended option word for word above the `---` line.
 
 #### The spec of a run for existing work
 
