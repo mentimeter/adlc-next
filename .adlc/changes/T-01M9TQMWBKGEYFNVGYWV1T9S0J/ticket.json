@@ -1,0 +1,51 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01M9TQMWBKGEYFNVGYWV1T9S0J",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/1732",
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#1732"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/1732 (running in parallel with #1731 which removes machine_lock outright, so keep changes in adapters/opencode/ without editing serve.rs or adding waitsFor UI)"
+  },
+  "scope": [
+    "adapters/opencode/undo.mjs",
+    "adapters/opencode/README.md",
+    "adapters/opencode/test/failure-cause.test.mjs",
+    "adapters/opencode/test/phased-budget.test.mjs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge:\u0020The\u0020issue\u0020URL\u0020provides\u0020no\u0020details\u0020about\u0020the\u0020requested\u0020change,\u0020so\u0020its\u0020behavioral\u0020effect\u0020cannot\u0020be\u0020determined\u0020from\u0020the\u0020packet."
+    },
+    {
+      "id": "unclear-request",
+      "from": "request",
+      "reason": "The issue's two-process design would block tool checks behind the run lock for usage and turn ends, and its scope touches the contract; the owner picks the lane design, the lane of usage and turn ends, and whether the contract changes."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Name the stalled request in OpenCode timeouts and keep quick checks off a long done"
+}
