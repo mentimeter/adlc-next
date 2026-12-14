@@ -2383,6 +2383,8 @@ with `build` run beside this list and are not part of it.
 - When a done-when check fails, the core does not start the test commands. The trace records them with exit
   `not-run`, and the refusal says that they did not run and why.
 - A missing program is a setup error, not a failed check. Then every command still runs.
+- A check that edits the code can make a test fail. So when a command fails, the core reads the tree again. If a
+  command changed the code, the refusal adds the changed paths.
 - The per-test proof, the flaky rerun and the changed-tree check read the same commands in any order.
 
 The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
@@ -8022,7 +8024,8 @@ How the core keeps the record:
 - A marker beside a free lock is stale. `status` then takes the lock as before and has no `runningCheck`.
 - The Dashboard row has the same `runningCheck` field while the run is open and its lock is busy.
 
-The packet of a heavy step (§13) says that `status` answers what runs and how long it takes.
+While a `done` runs, the MCP server's still-running reply and the Claude Code turn-end nudge (§8) say that `status`
+answers what runs and how long it takes.
 
 #### Time limits for `start` and `done`
 

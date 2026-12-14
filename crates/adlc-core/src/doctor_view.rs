@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn a_long_name_or_a_narrow_terminal_puts_the_text_below_and_wraps_it() {
         let text = view(
-            "static-check typescript/security-lint: adlc-lint lint.json (pack default)\n",
+            "static-check demo-stack/security-lint: adlc-lint lint.json (pack default)\n",
             Style {
                 emoji: false,
                 ..PLAIN
@@ -374,7 +374,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Repository\n  - static-check typescript/security-lint\n       adlc-lint lint.json (pack\n       default)\n"
+            "Repository\n  - static-check demo-stack/security-lint\n       adlc-lint lint.json (pack\n       default)\n"
         );
     }
 
