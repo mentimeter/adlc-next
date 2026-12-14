@@ -70,6 +70,16 @@ struct World {
 impl World {
     /// `None` without ssh-keygen or script outside CI.
     fn new(label: &str) -> Option<Self> {
+        Self::create(label, true)
+    }
+
+    /// Like [`World::new`], for tests whose owner signs on the core's page, not in a terminal:
+    /// they need no `script`.
+    fn for_pages(label: &str) -> Option<Self> {
+        Self::create(label, false)
+    }
+
+    fn create(label: &str, terminal: bool) -> Option<Self> {
         let dir = adlc_conformance::target_scratch!(&format!("{label}-world"));
         let key = |name: &str| -> Option<(PathBuf, String)> {
             let key = dir.path.join(name);
@@ -83,7 +93,8 @@ impl World {
             let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
             Some((key, public.trim().to_string()))
         };
-        if adlc_conformance::test_env::skip_without_script("the remote decision tests") {
+        if terminal && adlc_conformance::test_env::skip_without_script("the remote decision tests")
+        {
             return None;
         }
         let (owner_key, owner_public) = key("owner")?;
@@ -297,6 +308,104 @@ impl World {
         serde_json::from_str(&text[start..=end]).unwrap_or_else(|e| panic!("{e}: {text}"))
     }
 
+    /// The environment of the core in the owner's clone, where git signs with `key`.
+    fn page_env(&self, clone: &Path, key: &Path) -> Vec<(&'static str, String)> {
+        run_git(clone, &[], &["config", "gpg.format", "ssh"]);
+        run_git(
+            clone,
+            &[],
+            &["config", "user.signingkey", key.to_str().unwrap()],
+        );
+        vec![
+            ("GIT_SSH_COMMAND", self.ssh.clone()),
+            ("GIT_CONFIG_GLOBAL", "/dev/null".into()),
+            ("GIT_CONFIG_NOSYSTEM", "1".into()),
+            ("GIT_CONFIG_COUNT", "0".into()),
+            ("ADLC_NEXT_STEP_TABLE", "stubs".into()),
+            // No SSH agent of the test machine takes part.
+            (
+                "SSH_AUTH_SOCK",
+                clone.join(".git/no-agent").to_str().unwrap().into(),
+            ),
+            (
+                "ADLC_NEXT_SETTINGS",
+                clone
+                    .join(".git/personal-settings.json")
+                    .to_str()
+                    .unwrap()
+                    .into(),
+            ),
+        ]
+    }
+
+    /// Sends `request` from the top-level chat `owner` of the owner's clone, where git signs with
+    /// `key`. Returns the reply.
+    fn owner_request(&self, clone: &Path, key: &Path, mut request: Value) -> Value {
+        let env = self.page_env(clone, key);
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let mut serve =
+            adlc_conformance::core::Serve::start_with_env(Path::new(support::BIN), clone, &env)
+                .unwrap();
+        let wait = std::time::Duration::from_secs(60);
+        let root = serve
+            .ask(
+                &json!({"id":"r-1","op":"tool-before","session":"owner","parentSession":null,
+                    "tool":"read","args":{"filePath":"README.md"}})
+                .to_string(),
+                wait,
+            )
+            .unwrap();
+        assert_eq!(root["ok"], true, "{root}");
+        request["id"] = json!("r-2");
+        request["session"] = json!("owner");
+        serve.ask(&request.to_string(), wait).unwrap()
+    }
+
+    /// Asks for the core's remote-decision page in the owner's clone.
+    fn owner_page(&self, clone: &Path, key: &Path, params: &Value) -> Value {
+        self.owner_request(
+            clone,
+            key,
+            json!({"op":"confirm","kind":"remote-decision","params":params,
+                "reason":"The owner approves from their own clone."}),
+        )
+    }
+
+    /// Gives the answered page to `adlc-next approve --chat` in the owner's clone.
+    fn owner_click(&self, clone: &Path, key: &Path, prompt: &Value, button: &str) -> Value {
+        self.owner_click_as(clone, key, "owner", prompt, button)
+    }
+
+    /// [`World::owner_click`] from the chat `session`.
+    fn owner_click_as(
+        &self,
+        clone: &Path,
+        key: &Path,
+        session: &str,
+        prompt: &Value,
+        button: &str,
+    ) -> Value {
+        use std::io::Write;
+        let env = self.page_env(clone, key);
+        let mut child = isolated(&mut adlc_conformance::core::isolated_command(support::BIN))
+            .current_dir(clone)
+            .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+            .args(["approve", "--chat"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request = json!({"session":session,"tool":"openchamber_render","input":prompt["confirmPage"],
+            "data":{"button":button},"nonces":[prompt["forward"]]});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+    }
+
     /// A decision signed with `key` and pushed straight to origin, as an agent with push
     /// rights could do. Returns the decision id.
     fn push_signed(&self, run: &str, key: &Path, decision: &Value, name_time: &str) -> String {
@@ -381,6 +490,16 @@ fn answer_command(packet: &Value, answer: &str) -> (String, Vec<String>) {
     assert_eq!(questions.len(), 1, "{packet}");
     assert_eq!(questions[0]["question"], "handover-plan", "{packet}");
     let generation = questions[0]["generation"].as_str().unwrap().to_owned();
+    // The page that signs the same answer, in a chat on the owner's clone.
+    let page = &questions[0]["confirm"][answer];
+    assert_eq!(page["kind"], "remote-decision", "{packet}");
+    assert_eq!(page["params"]["action"], "answer", "{packet}");
+    assert_eq!(
+        page["params"]["generation"],
+        generation.as_str(),
+        "{packet}"
+    );
+    assert_eq!(page["params"]["answer"], answer, "{packet}");
     let command = questions[0]["commands"][answer].as_str().unwrap();
     let words: Vec<String> = command.split_whitespace().map(str::to_owned).collect();
     assert_eq!(words[0], "adlc-next", "{command}");
@@ -546,6 +665,229 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
             .any(|event| event["event"] == "plan-approved"
                 && event["decision"] == signed["decision"])
     );
+}
+
+#[test]
+fn the_owner_signs_a_remote_approval_on_the_core_page_in_a_chat_on_their_own_clone() {
+    let Some(world) = World::for_pages("remote-page") else {
+        return;
+    };
+    let (mut model, run) = world.run_at_approval("remote-page");
+    let packet = model.one(Call::send("next"));
+    let page = &packet["approveElsewhere"]["confirm"]["approve"];
+    assert_eq!(page["kind"], "remote-decision", "{packet}");
+    assert_eq!(
+        page["params"],
+        json!({"action":"approve","run":run,"branch":"feature"}),
+        "{packet}"
+    );
+    let instruction = packet["instruction"].as_str().unwrap();
+    let at_page = instruction
+        .find("kind remote-decision")
+        .unwrap_or_else(|| panic!("{instruction}"));
+    let at_command = instruction.find("adlc-next approve --remote").unwrap();
+    assert!(
+        at_page < at_command,
+        "the page comes before the command: {instruction}"
+    );
+    let clone = world.owner_clone("page");
+
+    // A key that the run base does not list shows no page.
+    let refused = world.owner_page(&clone, &world.agent_key, &page["params"]);
+    assert_eq!(refused["refusal"]["code"], "remote-key", "{refused}");
+    assert!(refused.get("confirmPage").is_none(), "{refused}");
+
+    // With the owner's key, the page shows what the terminal command shows.
+    let prompt = world.owner_page(&clone, &world.owner_key, &page["params"]);
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    for shown in [
+        "Sign this approve decision with your SSH key",
+        &format!("Run: {run}"),
+        "Branch: feature at ",
+        "Gated signals that this approval covers: sensitive-code",
+        "Agent&#39;s reason (unverified): The owner approves from their own clone.",
+    ] {
+        assert!(html.contains(shown), "{shown}: {html}");
+    }
+    // Asking signs nothing.
+    let reply = model.one(Call::send("next"));
+    assert!(reply.get("remoteDecisions").is_none(), "{reply}");
+    // Another chat cannot click, and relayed words do not confirm this kind.
+    let other = world.owner_click_as(
+        &clone,
+        &world.owner_key,
+        "someone-else",
+        &prompt,
+        "Yes, sign this decision",
+    );
+    assert_eq!(other["refusal"]["code"], "confirmation-session", "{other}");
+    let relayed = world.owner_request(
+        &clone,
+        &world.owner_key,
+        json!({"op":"confirm","kind":"remote-decision","params":page["params"],"reply":"yes, sign it"}),
+    );
+    assert_eq!(relayed["refusal"]["code"], "confirmation-kind", "{relayed}");
+    // A key that changed after the page was shown signs nothing.
+    let swapped = world.owner_click(&clone, &world.agent_key, &prompt, "Yes, sign this decision");
+    assert_eq!(
+        swapped["refusal"]["code"], "confirmation-stale",
+        "{swapped}"
+    );
+    // A key with a passphrase that no SSH agent holds shows no page.
+    let locked = world.dir.path.join("locked");
+    let made = std::process::Command::new("ssh-keygen")
+        .args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "synthetic-phrase",
+            "-C",
+            "synthetic",
+            "-f",
+        ])
+        .arg(&locked)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // The owner lists the key on origin's default branch, so only its passphrase stops it.
+    let public = std::fs::read_to_string(locked.with_extension("pub")).unwrap();
+    let config_path = clone.join(".adlc/config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&config_path).unwrap()).unwrap();
+    config["humanGates"]["grantKeys"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(public.trim()));
+    std::fs::write(&config_path, config.to_string()).unwrap();
+    run_git(
+        &clone,
+        &[],
+        &["commit", "-q", "--no-gpg-sign", "-am", "List a key"],
+    );
+    run_git(
+        &clone,
+        &world.env(),
+        &["push", "-q", "origin", "HEAD:master"],
+    );
+    let refused = world.owner_page(&clone, &locked, &page["params"]);
+    assert_eq!(refused["refusal"]["code"], "remote-key", "{refused}");
+    assert!(
+        refused["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("passphrase"),
+        "{refused}"
+    );
+    let prompt = world.owner_page(&clone, &world.owner_key, &page["params"]);
+    let cancelled = world.owner_click(&clone, &world.owner_key, &prompt, "Do not sign");
+    assert_eq!(
+        cancelled["refusal"]["code"], "confirmation-cancelled",
+        "{cancelled}"
+    );
+    let prompt = world.owner_page(&clone, &world.owner_key, &page["params"]);
+    let signed = world.owner_click(&clone, &world.owner_key, &prompt, "Yes, sign this decision");
+    assert_eq!(signed["ok"], true, "{signed}");
+    assert_eq!(signed["action"], "approve", "{signed}");
+    assert_eq!(signed["kind"], "remote-decision", "{signed}");
+    let replay = world.owner_click(&clone, &world.owner_key, &prompt, "Yes, sign this decision");
+    assert_ne!(replay["ok"], true, "{replay}");
+
+    // The agent's core reads the decision from origin and signs the remote approval.
+    let reply = model.one(Call::send("next"));
+    assert_eq!(outcomes(&reply), ["applied"], "{reply}");
+    assert_ne!(reply["step"], "plan-approval", "{reply}");
+    let (commit, _) = approval(&model.repo, &run).unwrap();
+    assert_eq!(
+        adlc_evidence::approval_source(&model.repo, &commit).unwrap(),
+        Some(adlc_evidence::ApprovalSource::Remote)
+    );
+}
+
+#[test]
+fn the_owner_signs_a_grant_on_the_core_page_and_a_run_starts_with_it() {
+    let Some(world) = World::for_pages("grant-page") else {
+        return;
+    };
+    // The run's chat holds an open run, so it cannot ask for a grant.
+    let (mut model, _) = world.started("grant-page", json!({}));
+    let held = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"grant","params":{"scope":"all","expires":"8h"},"reason":"For later runs."}),
+    ));
+    assert_eq!(held["refusal"]["code"], "confirmation-session", "{held}");
+
+    // A top-level chat of the owner's clone without a run asks; the page shows the grant.
+    let clone = world.owner_clone("grant");
+    let env = world.page_env(&clone, &world.owner_key);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut serve =
+        adlc_conformance::core::Serve::start_with_env(Path::new(support::BIN), &clone, &env)
+            .unwrap();
+    let wait = std::time::Duration::from_secs(60);
+    let mut ask = |id: &str, request: Value| {
+        let mut request = request;
+        request["id"] = json!(id);
+        request["session"] = json!("owner");
+        serve.ask(&request.to_string(), wait).unwrap()
+    };
+    let root = ask(
+        "r-1",
+        json!({"op":"tool-before","parentSession":null,"tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(root["ok"], true, "{root}");
+    let bad = ask(
+        "r-2",
+        json!({"op":"confirm","kind":"grant","params":{"scope":"all","expires":"90d"},"reason":"Too long."}),
+    );
+    assert_eq!(bad["refusal"]["code"], "bad-request", "{bad}");
+    let prompt = ask(
+        "r-3",
+        json!({"op":"confirm","kind":"grant","params":{"scope":"planApproval.sensitive-code","expires":"8h"},
+            "reason":"The owner trusts the rules for sensitive plans today."}),
+    );
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    for shown in [
+        "Sign a run grant for acme/app.",
+        "Gates: planApproval.sensitive-code",
+        "Lasts: 8h from the click",
+        "One run at a time",
+        "with the source chat",
+    ] {
+        assert!(html.contains(shown), "{shown}: {html}");
+    }
+    let signed = world.owner_click(&clone, &world.owner_key, &prompt, "Yes, sign this grant");
+    assert_eq!(signed["ok"], true, "{signed}");
+    let id = signed["grant"].as_str().unwrap();
+    let message = run_git(
+        &clone,
+        &[],
+        &[
+            "log",
+            "-1",
+            "--format=%B",
+            &format!("refs/adlc/grants/{id}"),
+        ],
+    );
+    assert!(message.contains("Adlc-Actor: person"), "{message}");
+    assert!(message.contains("Adlc-Approval-Source: chat"), "{message}");
+    let replay = world.owner_click(&clone, &world.owner_key, &prompt, "Yes, sign this grant");
+    assert_ne!(replay["ok"], true, "{replay}");
+
+    // A run in the owner's clone starts with the grant.
+    run_git(&clone, &[], &["checkout", "-q", "-b", "granted"]);
+    let started = ask(
+        "r-4",
+        json!({"op":"start","request":"Export rows as text","grant":id}),
+    );
+    assert_eq!(started["ok"], true, "{started}");
+    let status = ask("r-5", json!({"op":"status"}));
+    assert_eq!(status["grant"]["id"], id, "{status}");
 }
 
 #[test]

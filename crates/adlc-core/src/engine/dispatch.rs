@@ -405,6 +405,22 @@ impl Engine {
                 if opt_in && !crate::chat_approval::allowed_by_base(&repo, &st) {
                     return Err(crate::chat_approval::off());
                 }
+                // The owner's chat words that reopen a finished run for a feedback round
+                // (contract §6, "`pull-request`: a feedback round").
+                if let Some(question) = obj
+                    .get("question")
+                    .and_then(Value::as_str)
+                    .filter(|id| id.starts_with(crate::reopen::QUESTION_PREFIX))
+                {
+                    return crate::reopen_page::relay(
+                        &repo,
+                        &st,
+                        &session,
+                        question,
+                        obj.get("items"),
+                        obj.get("reply").and_then(Value::as_str),
+                    );
+                }
                 let (Some(question), Some(reply)) = (
                     obj.get("question")
                         .and_then(Value::as_str)

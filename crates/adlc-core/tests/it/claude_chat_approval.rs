@@ -1,7 +1,7 @@
 //! Plan approval in the chat under Claude Code (contract §8, "Plan approval in the chat under
 //! Claude Code"): the agent relays the owner's words with the `adlc_next` tool's `approve`
-//! action, and the core signs a `chat` approval only where the run's trusted base sets
-//! `humanGates.chatApproval` to `allowed`.
+//! action, and the core signs a `chat` approval unless the run's trusted base sets
+//! `humanGates.chatApproval` to `off`.
 
 use crate::support;
 
@@ -116,6 +116,10 @@ fn allowed() -> Option<Value> {
     Some(json!({"chatApproval":"allowed"}))
 }
 
+fn off() -> Option<Value> {
+    Some(json!({"chatApproval":"off"}))
+}
+
 /// The engine behind Claude Code's `adlc_next` tool.
 fn mcp(repo: &Path) -> Engine {
     Engine::new(repo.to_path_buf(), steps::planning()).with_claude_mcp()
@@ -145,14 +149,24 @@ fn assert_nothing_signed(at: &AtApproval, reply: &Value, code: &str) {
 }
 
 #[test]
-fn a_relayed_chat_approval_is_off_by_default() {
-    for (label, gates) in [
-        ("chat-approval-unset", None),
-        ("chat-approval-gates-unset", Some(json!({"level":"strict"}))),
-        ("chat-approval-off", Some(json!({"chatApproval":"off"}))),
+fn a_relayed_chat_approval_is_on_unless_the_base_turns_it_off() {
+    // (bed, the base's humanGates, whether the relayed approval signs).
+    for (label, gates, signs) in [
+        ("chat-approval-unset", None, true),
+        (
+            "chat-approval-gates-unset",
+            Some(json!({"level":"strict"})),
+            true,
+        ),
+        ("chat-approval-off", off(), false),
     ] {
         let at = at_plan_approval(label, native(), gates);
         let reply = approve(&mcp(&at.repo), &at.question, WORDS);
+        if signs {
+            assert_eq!(reply["ok"], true, "{label}: {reply}");
+            assert!(signed(&at), "{label}");
+            continue;
+        }
         assert_nothing_signed(&at, &reply, "chat-approval-off");
         let next = reply["refusal"]["next"].as_str().unwrap();
         assert!(next.contains("humanGates.chatApproval"), "{reply}");
@@ -207,7 +221,7 @@ fn the_trusted_base_allows_a_relayed_chat_approval_and_it_signs_as_chat() {
 
 #[test]
 fn only_the_trusted_base_turns_chat_approval_on() {
-    let at = at_plan_approval("chat-approval-working-tree", native(), None);
+    let at = at_plan_approval("chat-approval-working-tree", native(), off());
     // The run's own branch allows it, committed and in the working tree. The base does not.
     std::fs::write(at.repo.join(".adlc/config.json"), config(allowed())).unwrap();
     git_cmd(&at.repo, &["add", "--", ".adlc/config.json"]);
@@ -281,7 +295,7 @@ fn a_relayed_chat_approval_signs_only_the_open_approval_question_of_the_current_
 #[test]
 fn a_native_question_run_needs_the_opt_in_on_every_route() {
     // Not only Claude Code's tool: any route that reaches the core's approve for such a run.
-    let at = at_plan_approval("chat-approval-native-core", native(), None);
+    let at = at_plan_approval("chat-approval-native-core", native(), off());
     let plain = Engine::new(at.repo.path.clone(), steps::planning());
     assert_nothing_signed(
         &at,
@@ -301,12 +315,16 @@ fn a_native_question_run_needs_the_opt_in_on_every_route() {
 #[test]
 fn claude_codes_tool_needs_the_opt_in_whatever_the_run_reported() {
     // A run whose adapter reported no native prompt, relayed through Claude Code's tool.
-    let at = at_plan_approval("chat-approval-mcp-plain-run", json!({}), None);
+    let at = at_plan_approval("chat-approval-mcp-plain-run", json!({}), off());
     assert_nothing_signed(
         &at,
         &approve(&mcp(&at.repo), &at.question, WORDS),
         "chat-approval-off",
     );
+    // A relayed reopen through the tool needs the same setting, before any reopen check.
+    let reopen = mcp(&at.repo).handle(&json!({"session":"owner","op":"approve",
+        "question":"reopen-0123456789ab-1","items":["review-comment-61"],"reply":WORDS}));
+    assert_nothing_signed(&at, &reopen, "chat-approval-off");
     // The same relay from an adapter with its own relayed approval, such as OpenCode, needs
     // no opt-in, as before.
     let plain = Engine::new(at.repo.path.clone(), steps::planning());
@@ -316,7 +334,8 @@ fn claude_codes_tool_needs_the_opt_in_whatever_the_run_reported() {
 
 #[test]
 fn the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow() {
-    let at = at_plan_approval_with("chat-approval-lead", native(), allowed(), true);
+    // Chat approval is on by default, so a base without humanGates leads with the chat route.
+    let at = at_plan_approval_with("chat-approval-lead", native(), None, true);
     let instruction = at.packet["instruction"].as_str().unwrap();
     // The chat route comes first, and the relay is said once.
     assert!(
@@ -361,7 +380,7 @@ fn the_chat_route_leads_the_approval_packet_and_the_remote_commands_follow() {
     // Without the opt-in, or where the base requires remote approvals, no chat route shows,
     // and the remote commands are no fallback.
     for (label, gates) in [
-        ("chat-approval-lead-off", None),
+        ("chat-approval-lead-off", off()),
         (
             "chat-approval-lead-remote",
             Some(json!({"chatApproval":"allowed","remoteApproval":"required"})),
@@ -428,7 +447,8 @@ fn assert_not_stopped(at: &AtApproval, reply: &Value, code: &str) {
 
 #[test]
 fn the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words() {
-    let at = at_plan_approval("chat-stop-allowed", native(), allowed());
+    // Chat approval is on by default, so a base without humanGates allows the chat stop.
+    let at = at_plan_approval("chat-stop-allowed", native(), None);
     // The owner wait names the chat stop next to the chat approval.
     let instruction = at.packet["instruction"].as_str().unwrap();
     let approval = instruction
@@ -468,8 +488,7 @@ fn the_owners_chat_stop_stops_the_run_with_the_chat_source_and_their_words() {
 #[test]
 fn without_the_opt_in_a_chat_stop_changes_nothing() {
     for (label, gates) in [
-        ("chat-stop-unset", None),
-        ("chat-stop-off", Some(json!({"chatApproval":"off"}))),
+        ("chat-stop-off", off()),
         (
             "chat-stop-remote-required",
             Some(json!({"chatApproval":"allowed","remoteApproval":"required"})),
@@ -489,7 +508,7 @@ fn without_the_opt_in_a_chat_stop_changes_nothing() {
         assert!(text.contains("adlc-next stop in their terminal"), "{reply}");
     }
     // The working tree never turns it on: only the trusted base does.
-    let at = at_plan_approval("chat-stop-working-tree", native(), None);
+    let at = at_plan_approval("chat-stop-working-tree", native(), off());
     std::fs::write(at.repo.join(".adlc/config.json"), config(allowed())).unwrap();
     git_cmd(&at.repo, &["add", "--", ".adlc/config.json"]);
     git_cmd(&at.repo, &["commit", "--no-gpg-sign", "-m", "allow chat"]);

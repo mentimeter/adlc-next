@@ -83,6 +83,9 @@ fn fixture_at(label: &str, install: &[&str]) -> Option<Fixture> {
     // A release v0.2.0 with a raw download and its checksum.
     let asset = fix.join("assets").join(asset_name("0.2.0"));
     testutil::write_executable(&asset, &core_script("adlc-next 0.2.0", &fix), 0o644);
+    // An older release v0.0.9 with its download too.
+    let older = fix.join("assets").join(asset_name("0.0.9"));
+    testutil::write_executable(&older, &core_script("adlc-next 0.0.9", &fix), 0o644);
     write_sums(&fix);
     for version in ["0.2.0", "0.1.0", "0.0.9"] {
         std::fs::write(
@@ -159,11 +162,15 @@ chmod 755 "$root/bin/adlc-next"
 }
 
 fn write_sums(fix: &Path) {
-    let name = asset_name("0.2.0");
-    let sum = crate::update::sha256_file(&fix.join("assets").join(&name))
-        .ok()
-        .unwrap();
-    std::fs::write(fix.join("assets/SHA256SUMS"), format!("{sum}  {name}\n")).unwrap();
+    let mut sums = String::new();
+    for version in ["0.2.0", "0.0.9"] {
+        let name = asset_name(version);
+        let path = fix.join("assets").join(&name);
+        if let Ok(sum) = crate::update::sha256_file(&path) {
+            sums.push_str(&format!("{sum}  {name}\n"));
+        }
+    }
+    std::fs::write(fix.join("assets/SHA256SUMS"), sums).unwrap();
 }
 
 fn set_main(fix: &Path, sha: &str) {
@@ -459,13 +466,29 @@ fn unsupported_targets_and_installs_refuse_before_a_page() {
             "bad-request",
         ),
         (json!({"target":"release","tag":"v0.1.0"}), "update-current"),
-        (json!({"target":"release","tag":"v0.0.9"}), "update-older"),
         (json!({"target":"release","tag":"v9.9.9"}), "update-failed"),
     ] {
         let reply = f.ask(params.clone());
         assert_eq!(reply["refusal"]["code"], code, "{params}: {reply}");
         assert!(reply.get("confirmPage").is_none(), "{reply}");
     }
+}
+
+#[test]
+fn an_older_release_installs_from_a_page_that_warns_about_it() {
+    let Some(f) = fixture("core-update-older") else {
+        return;
+    };
+    let prompt = f.ask(json!({"target":"release","tag":"v0.0.9"}));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let text = shown(&prompt);
+    assert!(
+        text.contains("Warning: this release is older than the installed core (adlc-next 0.1.0)."),
+        "{text}"
+    );
+    let done = f.click(&prompt, super::YES);
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(f.installed(), "adlc-next 0.0.9");
 }
 
 #[test]

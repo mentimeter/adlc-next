@@ -29,7 +29,7 @@ pub fn allowed_by_base(repo: &Repo, st: &RunState) -> bool {
 pub(crate) enum BaseSetting {
     /// `chatApproval` is `allowed`, and no stricter setting closes it.
     Allowed,
-    /// `chatApproval` is `off`, or the base does not set it.
+    /// `chatApproval` is `off`.
     Off,
     /// `chatApproval` is `allowed`, but these stricter settings are `required`, so the gate
     /// accepts no `chat` approval.
@@ -37,11 +37,14 @@ pub(crate) enum BaseSetting {
 }
 
 /// Reads [`BaseSetting`] from a base's effective human gate table, or `None` when the base
-/// has no `humanGates` section.
+/// has no `humanGates` section. Chat approval is on unless the base turns it off.
 pub(crate) fn base_setting(table: Option<&adlc_signals::gates::Effective>) -> BaseSetting {
-    let Some(table) = table.filter(|table| table.chat_approval_allowed) else {
-        return BaseSetting::Off;
+    let Some(table) = table else {
+        return BaseSetting::Allowed;
     };
+    if !table.chat_approval_allowed {
+        return BaseSetting::Off;
+    }
     let stricter: Vec<&'static str> = [
         (table.remote_approval_required, "humanGates.remoteApproval"),
         (
@@ -141,8 +144,8 @@ pub fn lead(attended: bool) -> String {
 pub fn off() -> Refusal {
     Refusal::new(
         OFF,
-        "The run's trusted base does not allow a relayed chat approval for this run (humanGates.chatApproval), so nothing was signed. It is off by default, and never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
-        "Ask the owner to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. To allow chat approvals, a maintainer sets humanGates.chatApproval to allowed in .adlc/config.json on the base branch, and the owner starts a new run.",
+        "The run's trusted base turns a relayed chat approval off for this run (humanGates.chatApproval), so nothing was signed. It is on by default, but never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
+        "Ask the owner to approve the current plan in the approval prompt when the packet's nativeQuestion offers it, or on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs the approveElsewhere command from their own clone, or adlc-next approve in their terminal. To allow chat approvals, a maintainer removes humanGates.chatApproval off from .adlc/config.json on the base branch, and the owner starts a new run.",
     )
 }
 
@@ -157,8 +160,8 @@ const STOP_ROUTE: &str = " If the owner says in their own chat message that they
 pub fn stop_off() -> Refusal {
     Refusal::new(
         OFF,
-        "The run's trusted base does not allow a relayed chat approval or chat stop for this run (humanGates.chatApproval), so the run was not stopped. It is off by default, and never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
-        "Ask the owner to stop the run with adlc-next stop in their terminal, or with adlc-next stop --remote --run ID from their own clone. To allow chat stops, a maintainer sets humanGates.chatApproval to allowed in .adlc/config.json on the base branch, and the owner starts a new run.",
+        "The run's trusted base turns a relayed chat approval or chat stop off for this run (humanGates.chatApproval), so the run was not stopped. It is on by default, but never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
+        "Ask the owner to stop the run on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next stop --remote --run ID from their own clone, or adlc-next stop in their terminal. To allow chat stops, a maintainer removes humanGates.chatApproval off from .adlc/config.json on the base branch, and the owner starts a new run.",
     )
 }
 

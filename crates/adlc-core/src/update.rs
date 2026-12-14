@@ -163,6 +163,13 @@ pub(crate) fn npm_next(target: &Target) -> String {
 }
 
 fn run(target: Target) -> Result<i32, Failure> {
+    // An eval measures the core that it started with, so nothing replaces it during the eval.
+    if crate::eval::process_env().is_some() {
+        return Err(Failure::new(
+            "An eval process cannot update adlc-next. Nothing changed.",
+            "Update the core outside the eval, then start the eval again.",
+        ));
+    }
     if !cfg!(unix) {
         return Err(Failure::new(
             "adlc-next update works on macOS and Linux only.",
@@ -180,22 +187,13 @@ fn run(target: Target) -> Result<i32, Failure> {
             next,
         ));
     }
-    // Only the owner updates the core. Without a person at a terminal, the core's confirmation page is the
-    // way, so this command installs nothing. A program started under another name, such as a link, could
-    // hide the command from the agent's shell guard.
+    // Without a terminal, such as in the agent's shell, the command asks nothing: the target that it names is
+    // the decision. An older release and a branch build install too, without a time limit.
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
-    if !terminal {
-        return Err(Failure::new(
-            "Updating adlc-next needs a person at a terminal. Nothing changed.",
-            owner_ways(crate::claude_code::inside_claude_code(&|name| {
-                std::env::var(name).ok()
-            })),
-        ));
-    }
     if !started_as_core() {
         return Err(Failure::new(
             "adlc-next update runs only under the name adlc-next. Nothing changed.",
-            "Run adlc-next update by its own name in your terminal.",
+            "Run adlc-next update by its own name.",
         ));
     }
     match target {
@@ -204,7 +202,7 @@ fn run(target: Target) -> Result<i32, Failure> {
             let release = release_by_tag(&tag)?;
             // The installed release asks its own question below.
             let again = installed.release && release.version == installed.version;
-            if !again && !confirm_release(&installed, &release) {
+            if terminal && !again && !confirm_release(&installed, &release) {
                 println!("Nothing changed.");
                 return Ok(0);
             }
@@ -218,6 +216,9 @@ fn run(target: Target) -> Result<i32, Failure> {
                     "Check gh auth status, then retry.",
                 ));
             };
+            if !terminal {
+                return install_release(&installed, newest, terminal);
+            }
             let interactive = std::env::var("TERM").map_or(true, |term| term != "dumb");
             if !interactive {
                 if !confirm_release(&installed, newest) {
@@ -236,19 +237,6 @@ fn run(target: Target) -> Result<i32, Failure> {
                 }
             }
         }
-    }
-}
-
-/// The owner's ways to update when this command cannot.
-const OWNER_WAYS: &str = "Ask the owner to confirm it on the core's page (confirm kind update-core), or to run adlc-next update in their terminal. Without a page, the updateElsewhere field of adlc-next status gives the owner's command to sign a release install from another machine.";
-
-/// The owner's ways to update when this command cannot. Claude Code's tool has no `confirm`
-/// action, so under Claude Code the text names only routes that exist there.
-fn owner_ways(claude_code: bool) -> &'static str {
-    if claude_code {
-        adlc_paths::decide::CORE_UPDATE_NEXT_CLAUDE_CODE
-    } else {
-        OWNER_WAYS
     }
 }
 
@@ -421,18 +409,6 @@ fn install_release(
             println!("Nothing changed.");
             return Ok(0);
         }
-    }
-    if !terminal && compare_versions(version, installed.version) == Some(Ordering::Less) {
-        return Err(Failure::new(
-            format!(
-                "{} is older than the installed adlc-next {}.",
-                release.tag, installed.version
-            ),
-            format!(
-                "Ask a person to run adlc-next update {} in a terminal to go back to an older release.",
-                release.tag
-            ),
-        ));
     }
     let lock = UpdateLock::take(&installed.path)?;
     let folder = TempFolder::new()?;
@@ -786,23 +762,23 @@ pub(crate) fn ask(
 }
 
 fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result<i32, Failure> {
-    if !terminal {
-        return Err(Failure::new(
-            "Building a branch of adlc-next needs a person at a terminal.",
-            format!("Ask the owner to run adlc-next update {branch} in their terminal."),
-        ));
-    }
     cargo_ready()?;
     let commit = branch_commit(branch)?;
     let time = build_info::local_time(commit.time, &build_info::local_zone());
-    let question = format!(
-        "Install adlc-next from branch {branch} at {} ({time})? This builds code that may not be reviewed. [y/N] ",
-        &commit.sha[..8]
-    );
-    let yes = ask_person(&question);
-    if !yes {
-        println!("Nothing changed.");
-        return Ok(0);
+    if terminal {
+        let question = format!(
+            "Install adlc-next from branch {branch} at {} ({time})? This builds code that may not be reviewed. [y/N] ",
+            &commit.sha[..8]
+        );
+        if !ask_person(&question) {
+            println!("Nothing changed.");
+            return Ok(0);
+        }
+    } else {
+        println!(
+            "Building adlc-next from branch {branch} at {} ({time}). This builds code that may not be reviewed.",
+            &commit.sha[..8]
+        );
     }
     let lock = UpdateLock::take(&installed.path)?;
     let folder = TempFolder::new()?;
@@ -916,7 +892,7 @@ pub(crate) fn build_commit(
                             limit.as_secs() / 60
                         ),
                         format!(
-                            "Ask the owner to run adlc-next update {branch} in their terminal, which has no time limit."
+                            "Run adlc-next update {branch} in the shell, which has no time limit. A long build can run in the background."
                         ),
                     ));
                 }

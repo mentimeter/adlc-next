@@ -1092,6 +1092,26 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "signing/owner-page.jsonl",
+        id_prefix: "owner-page.",
+        fields: &[
+            req("kind", Ty::NonEmptyStr),
+            req("params", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[opt("params", Ty::Obj), opt("error", Ty::NonEmptyStr)],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("params").is_some() {
+                return Err("expect needs exactly one of params and error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "feedback/reopen-page.jsonl",
         id_prefix: "feedback.reopen-page.",
         fields: &[req("params", Ty::Obj), req("expect", Ty::Obj)],
@@ -2617,6 +2637,7 @@ pub const SPECS: &[Spec] = &[
                     opt("values", Ty::Obj),
                     opt("remoteApprovalRequired", Ty::Bool),
                     opt("ownerCountersignRequired", Ty::Bool),
+                    opt("chatApprovalAllowed", Ty::Bool),
                     opt("error", Ty::OneOf(&["config-invalid"])),
                 ],
                 "expect",

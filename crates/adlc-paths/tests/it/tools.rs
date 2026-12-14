@@ -336,7 +336,7 @@ fn tool_calls_get_the_right_decision() {
             Want::Deny {
                 reason: &["Stopping a run is reserved for the person."],
                 next: &[
-                    "Ask the owner to use the `confirm` action with kind `stop` to stop the run.",
+                    "When the owner asks in chat to stop the run, call confirm with kind stop, then relay their go-ahead verbatim in reply; or show the core's page.",
                 ],
             },
         );
@@ -349,7 +349,7 @@ fn tool_calls_get_the_right_decision() {
         Want::Deny {
             reason: &["Cannot establish that this adlc-next command avoids a reserved action."],
             next: &[
-                "Write the verb and reserved arguments literally. For an owner decision, use the `confirm` action with the appropriate kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`.",
+                "Write the verb and reserved arguments literally. For an owner decision, relay the owner's chat words, or use the `confirm` action with the appropriate kind, such as `stop`, `archive`, `reopen`, `grant`, `repin`, `move` or `remote-decision`.",
             ],
         },
     );

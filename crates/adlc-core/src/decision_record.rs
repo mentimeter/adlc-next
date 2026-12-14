@@ -185,6 +185,9 @@ fn repin_entry(repin: &crate::state::RouteRepin) -> Value {
     if let Some(reply) = &repin.reply {
         entry["reply"] = json!(reply);
     }
+    if let Some(session) = &repin.session {
+        entry["session"] = json!(session);
+    }
     entry
 }
 
@@ -1023,6 +1026,7 @@ mod tests {
             route: "chat".into(),
             decision: None,
             reply: Some("\"yes, re-pin it\"".into()),
+            session: None,
             at: 30,
         }];
         let decisions = build(&st)["decisions"].clone();

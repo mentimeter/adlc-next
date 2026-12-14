@@ -5171,10 +5171,27 @@ fn a_granted_run_closed_by_the_core_passes_and_fails_closed_without_its_grant() 
 /// The `run-grant` evidence of a terminal grant: `grant` in a person's commit, written in
 /// a fresh unsigned repository. The fake host verifies any commit.
 fn terminal_run_grant(grant: &serde_json::Value, actor: &str) -> serde_json::Value {
+    run_grant_from(grant, actor, adlc_evidence::ApprovalSource::Terminal)
+}
+
+/// Like [`terminal_run_grant`], with the grant commit's approval source.
+fn run_grant_from(
+    grant: &serde_json::Value,
+    actor: &str,
+    source: adlc_evidence::ApprovalSource,
+) -> serde_json::Value {
     let folder = Repo::empty();
     let text = grant.to_string();
     let id = adlc_signals::grants::id(text.as_bytes());
-    let commit = write_grant(&folder.0, &id, text.as_bytes(), &Signer::Unsigned, false).unwrap();
+    let commit = write_grant(
+        &folder.0,
+        &id,
+        text.as_bytes(),
+        &Signer::Unsigned,
+        false,
+        source,
+    )
+    .unwrap();
     let raw = git_bytes(&folder.0, &["cat-file", "commit", &commit], b"");
     let raw = String::from_utf8(raw)
         .unwrap()
@@ -5252,6 +5269,14 @@ fn a_terminal_grant_counts_only_when_an_allowed_person_signed_it() {
         "{}",
         report.text
     );
+    // A grant that the person signed on the core's page carries the source chat, and holds alike.
+    let chat = run_grant_from(
+        &terminal_grant_file(&["planApproval.unclear-request"]),
+        "person",
+        adlc_evidence::ApprovalSource::Chat,
+    );
+    let report = terminal_report(&chat, granted_record(chat["id"].as_str()), &RepoHost);
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
     // A committer outside the allowed domain is not an allowed person.
     let report = terminal_report(
         &grant,
@@ -6026,7 +6051,15 @@ fn a_terminal_grant_signed_by_the_delegated_run_key_never_holds_contract() {
     let run_signer = Signer::RunKey {
         key: run_key.clone(),
     };
-    let commit = write_grant(&folder.0, &id, text.as_bytes(), &run_signer, false).unwrap();
+    let commit = write_grant(
+        &folder.0,
+        &id,
+        text.as_bytes(),
+        &run_signer,
+        false,
+        adlc_evidence::ApprovalSource::Terminal,
+    )
+    .unwrap();
     assert!(adlc_evidence::signed_by(&folder.0, &commit, run_public));
     let raw =
         String::from_utf8(git_bytes(&folder.0, &["cat-file", "commit", &commit], b"")).unwrap();

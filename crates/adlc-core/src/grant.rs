@@ -328,7 +328,9 @@ fn expiry(text: &str, now: u64) -> Result<String, Refusal> {
             "Give --expires as hours or days, such as 8h or 7d, at most 30d.",
         )
     };
-    let (number, unit) = text.split_at(text.len().saturating_sub(1));
+    // The unit is the last character, which may not be one byte long.
+    let cut = text.char_indices().last().map_or(0, |(at, _)| at);
+    let (number, unit) = text.split_at(cut);
     let count: u64 = number.parse().ok().filter(|n| *n > 0).ok_or_else(invalid)?;
     let seconds = match unit {
         "h" => count.checked_mul(3600),
@@ -355,27 +357,31 @@ fn scope(text: &str) -> Vec<String> {
     }
 }
 
-/// `adlc-next grant`: signs a terminal grant in a person's terminal (contract §12, "Run
-/// grants"). A standing grant also carries the personal `humanGates.level`, and later
-/// runs in this clone use it without `--grant`.
-pub fn create(
+/// A grant file that is ready to sign, with what it grants.
+pub(crate) struct Planned {
+    repo: Repo,
+    bytes: Vec<u8>,
+    pub grant: Grant,
+    pub level: Option<adlc_signals::gates::Level>,
+}
+
+/// Builds the grant file for `--scope`, `--expires` and `--standing` at the time `now`.
+/// Nothing is signed or written.
+pub(crate) fn plan(
     top: &Path,
     scope_text: &str,
     expires: &str,
     standing: bool,
-) -> Result<serde_json::Value, Refusal> {
+    now: u64,
+) -> Result<Planned, Refusal> {
     let repo = crate::git::discover(top)?;
     let repository = repository(&repo).ok_or_else(|| {
         Refusal::new(
             "grant",
             "origin does not name one GitHub repository, so a grant cannot bind to it.",
-            "Set origin to the GitHub repository, then run adlc-next grant again.",
+            "Set origin to the GitHub repository, then ask for the grant again.",
         )
     })?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
     let mut body = serde_json::json!({
         "schema": grants::GRANT_SCHEMA,
         "repository": repository,
@@ -399,9 +405,30 @@ pub fn create(
             "Name human gates in --scope, separated by commas, or use --scope all.",
         )
     })?;
+    Ok(Planned {
+        repo,
+        bytes,
+        grant,
+        level,
+    })
+}
+
+/// Signs a planned grant with the person's git signer and writes its refs. `source` is
+/// `terminal` for `adlc-next grant`, `chat` for the core's page.
+pub(crate) fn sign(
+    planned: Planned,
+    standing: bool,
+    source: adlc_evidence::ApprovalSource,
+) -> Result<serde_json::Value, Refusal> {
+    let Planned {
+        repo,
+        bytes,
+        grant,
+        level,
+    } = planned;
     let signer = crate::signing::load(&repo.top)?.signer;
     let id = grants::id(&bytes);
-    let commit = adlc_evidence::write_grant(&repo.top, &id, &bytes, &signer, standing)
+    let commit = adlc_evidence::write_grant(&repo.top, &id, &bytes, &signer, standing, source)
         .map_err(|error| Refusal::new("grant", error.message, error.next))?;
     Ok(serde_json::json!({
         "ok": true,
@@ -418,6 +445,23 @@ pub fn create(
             format!("Start a run with it: adlc-next start --grant {id} <request>.")
         },
     }))
+}
+
+/// `adlc-next grant`: signs a terminal grant in a person's terminal (contract §12, "Run
+/// grants"). A standing grant also carries the personal `humanGates.level`, and later
+/// runs in this clone use it without `--grant`.
+pub fn create(
+    top: &Path,
+    scope_text: &str,
+    expires: &str,
+    standing: bool,
+) -> Result<serde_json::Value, Refusal> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let planned = plan(top, scope_text, expires, standing, now)?;
+    sign(planned, standing, adlc_evidence::ApprovalSource::Terminal)
 }
 
 /// The run's grant record, when the run holds one.

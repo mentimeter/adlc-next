@@ -29,6 +29,12 @@ pub enum Route<'a> {
     /// The owner's own words in the chat, relayed where the run base allows chat approval.
     /// The relaying call must carry the pending values.
     Chat { reply: String, now: &'a Snapshot },
+    /// The owner's click on the core's page in a top-level chat, with the new proxy addresses
+    /// that the page showed.
+    Page {
+        addresses: &'a [String],
+        session: &'a str,
+    },
 }
 
 impl Route<'_> {
@@ -37,6 +43,7 @@ impl Route<'_> {
             Self::Terminal { .. } => "terminal",
             Self::Remote { .. } => "remote",
             Self::Chat { .. } => "chat",
+            Self::Page { .. } => "page",
         }
     }
 }
@@ -155,6 +162,19 @@ pub(crate) fn apply(
     digest: Option<&str>,
     route: Route<'_>,
 ) -> Result<RouteRepin, Refusal> {
+    apply_checked(repo, run, question, digest, route, &mut || Ok(()))
+}
+
+/// [`apply`], where `check` runs under the run lock after the offer checks and before the write.
+/// The core's page passes the check that it is still the current page.
+pub(crate) fn apply_checked(
+    repo: &Repo,
+    run: &str,
+    question: &str,
+    digest: Option<&str>,
+    route: Route<'_>,
+    check: &mut dyn FnMut() -> Result<(), Refusal>,
+) -> Result<RouteRepin, Refusal> {
     let dir = state::run_dir(&repo.common_dir, run);
     let _lock = state::lock(&dir)?;
     let mut st = state::load(&repo.common_dir, run)?;
@@ -175,7 +195,9 @@ pub(crate) fn apply(
     if pending.question != question || digest.is_some_and(|digest| digest != pending.digest) {
         return Err(stale(run, &pending.question));
     }
-    if let Route::Terminal { addresses } | Route::Remote { addresses, .. } = &route
+    if let Route::Terminal { addresses }
+    | Route::Remote { addresses, .. }
+    | Route::Page { addresses, .. } = &route
         && let Some(pinned) = st.routes.as_ref()
         && let Err(reason) = routes::check_addresses(pinned, &pending.routes, addresses)
     {
@@ -191,12 +213,14 @@ pub(crate) fn apply(
         )
         .for_owner());
     }
+    check()?;
     let routes = pending.routes.clone();
     let at = crate::engine::now_millis();
-    let (decision, reply) = match &route {
-        Route::Terminal { .. } => (None, None),
-        Route::Remote { decision, .. } => (Some((*decision).to_string()), None),
-        Route::Chat { reply, .. } => (None, Some(reply.clone())),
+    let (decision, reply, session) = match &route {
+        Route::Terminal { .. } => (None, None, None),
+        Route::Remote { decision, .. } => (Some((*decision).to_string()), None, None),
+        Route::Chat { reply, .. } => (None, Some(reply.clone()), None),
+        Route::Page { session, .. } => (None, None, Some((*session).to_string())),
     };
     let entry = RouteRepin {
         question: offer.question,
@@ -206,6 +230,7 @@ pub(crate) fn apply(
         route: route.name().to_string(),
         decision,
         reply,
+        session,
         at,
     };
     st.routes = Some(routes);
@@ -231,6 +256,7 @@ pub(crate) fn apply(
             "changed": entry.changed,
             "route": entry.route,
             "decision": entry.decision,
+            "session": entry.session,
         }),
     );
     Ok(entry)

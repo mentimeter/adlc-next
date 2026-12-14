@@ -5257,6 +5257,15 @@ const GITHUB_ORIGIN: &str = "ssh://git@github.com/example/project.git";
 impl Owner {
     /// `None` without ssh-keygen or script outside CI.
     fn new() -> Option<Self> {
+        Self::create(true)
+    }
+
+    /// Like [`Owner::new`], for a test that types nothing in a terminal: it needs no `script`.
+    fn without_terminal() -> Option<Self> {
+        Self::create(false)
+    }
+
+    fn create(terminal: bool) -> Option<Self> {
         let dir = adlc_conformance::target_scratch!("remote-reopen-owner");
         let key = |name: &str| -> Option<(std::path::PathBuf, String)> {
             let key = dir.path.join(name);
@@ -5273,7 +5282,7 @@ impl Owner {
         let script = std::process::Command::new("script")
             .arg("--version")
             .output();
-        if !script.is_ok_and(|output| output.status.success()) {
+        if terminal && !script.is_ok_and(|output| output.status.success()) {
             adlc_conformance::test_env::skip(
                 "the remote reopen test",
                 "the program `script`",
@@ -5720,6 +5729,132 @@ fn chat_reopen_host(server: &existing_steps::pull_server::Server, head: &str, re
     );
 }
 
+/// The owner asks in chat to address review items, and the agent relays their words with the
+/// `approve` action and the run's reopen question (contract §6, "`pull-request`: a feedback
+/// round"). The words are the decision: the round is a person's, with the source chat.
+#[cfg(unix)]
+#[test]
+fn chat_reopen_by_the_owners_relayed_words() {
+    if fixture::isolated("run_passes_gate::chat_reopen_by_the_owners_relayed_words") {
+        return;
+    }
+    let Some(owner) = Owner::without_terminal() else {
+        return;
+    };
+    let (run, _) = scoped_review_fixed();
+    for next in ["static-checks", "mutation"] {
+        assert_eq!(run.call(&["done"])["step"], next);
+    }
+    let finished = run.call(&["done"]);
+    assert!(finished["step"].is_null(), "{finished}");
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":certified}).to_string(),
+    )
+    .unwrap();
+    let ssh = owner.ssh(&run.remote);
+    git(&run.repo.0, &["remote", "set-url", "origin", GITHUB_ORIGIN]);
+    let server = existing_steps::pull_server::Server::new();
+    chat_reopen_host(&server, &certified, "Rename ANSWER to EXPECTED.");
+    let token = ["synthetic", "reopen", "read"].join("-");
+    let envs: Vec<(&str, &std::ffi::OsStr)> = vec![
+        ("GIT_SSH_COMMAND", ssh.as_ref()),
+        ("GIT_CONFIG_GLOBAL", "/dev/null".as_ref()),
+        ("GIT_CONFIG_NOSYSTEM", "1".as_ref()),
+        ("GIT_CONFIG_COUNT", "0".as_ref()),
+        ("GITHUB_API_URL", server.url.as_ref()),
+        ("GITHUB_REPOSITORY", "example/project".as_ref()),
+        ("GH_TOKEN", token.as_ref()),
+    ];
+    let rounds = |run: &Run| {
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+            .count()
+    };
+    let id = run.id.clone();
+    let question = format!("reopen-{}-1", &certified[..12]);
+    const WORDS: &str = "Please address the rename comment.";
+    let relay = |run: &Run, session: &str, question: &str, items: Value| {
+        run.serve_as(
+            session,
+            json!({"id":"a","op":"approve","run":id,"question":question,"items":items,"reply":WORDS}),
+            &envs,
+        )
+    };
+    for (session, parent) in [
+        ("owner-chat", Value::Null),
+        ("child-chat", json!("owner-chat")),
+    ] {
+        let root = run.serve_as(
+            session,
+            json!({"id":"t","op":"tool-before","parentSession":parent,"tool":"read","args":{"path":"README.md"}}),
+            &envs,
+        );
+        assert_eq!(root["ok"], true, "{root}");
+    }
+    // feedback names the question that a relayed reopen binds.
+    let listing = run.call_with_envs(&["feedback"], &envs);
+    assert_eq!(
+        listing["reopen"]["question"],
+        question.as_str(),
+        "{listing}"
+    );
+    // A stale question, a child chat that does not hold the run and missing items reopen nothing.
+    let stale = relay(
+        &run,
+        "owner-chat",
+        "reopen-0123456789ab",
+        json!(["review-comment-61"]),
+    );
+    assert_eq!(stale["refusal"]["code"], "stale-reopen", "{stale}");
+    assert!(
+        stale["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&question),
+        "{stale}"
+    );
+    let child = relay(&run, "child-chat", &question, json!(["review-comment-61"]));
+    assert_eq!(child["refusal"]["code"], "reopen-session", "{child}");
+    let missing = relay(&run, "owner-chat", &question, Value::Null);
+    assert_eq!(missing["refusal"]["code"], "bad-request", "{missing}");
+    assert_eq!(rounds(&run), 0);
+
+    // The owner's relayed words reopen the run once.
+    let reply = relay(&run, "owner-chat", &question, json!(["review-comment-61"]));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["round"], 1, "{reply}");
+    assert_eq!(reply["steps"][0], "build", "{reply}");
+    // The relaying chat does not hold the run, so it sends the owner back to the holder chat.
+    let text = reply["text"].as_str().unwrap();
+    assert!(text.contains("send any message in that chat"), "{text}");
+    assert!(!text.contains("Call adlc_next with action next"), "{text}");
+    assert_eq!(rounds(&run), 1);
+    let chain = run.chain();
+    let (commit, _) = chain.last().unwrap();
+    assert_eq!(adlc_evidence::actor(&run.repo.0, commit).unwrap(), "person");
+    assert_eq!(
+        adlc_evidence::approval_source(&run.repo.0, commit).unwrap(),
+        Some(adlc_evidence::ApprovalSource::Chat)
+    );
+    let log = std::fs::read_to_string(run.dir().join("log.jsonl")).unwrap();
+    let event: Value = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|entry| entry["event"] == "feedback-round")
+        .unwrap();
+    assert_eq!(event["source"], "chat", "{event}");
+    assert_eq!(event["relay"], "agent-relayed", "{event}");
+    assert_eq!(event["words"], WORDS, "{event}");
+    assert_eq!(event["session"], "owner-chat", "{event}");
+    // The question binds the round of that certificate only.
+    let again = relay(&run, "owner-chat", &question, json!(["review-comment-61"]));
+    assert_ne!(again["ok"], true, "{again}");
+    assert_eq!(rounds(&run), 1);
+}
+
 /// The owner reopens a certified run from a top-level chat, on the core's confirmation
 /// page. The agent cannot confirm it: relayed words, a question form, another chat's click
 /// and agent-supplied bindings change nothing. A page whose run, pull request head, round
@@ -6096,6 +6231,67 @@ fn on_branch(dir: &std::path::Path) -> bool {
         .unwrap()
         .status
         .success()
+}
+
+/// The owner moves an approved run onto a newer base on the core's page, in a top-level chat
+/// (contract §7.1, "Move an approved run onto a newer base"). The page shows the move's own
+/// text, and the click moves the run once.
+#[test]
+fn a_move_from_the_core_page_moves_the_run_once() {
+    if fixture::isolated("run_passes_gate::a_move_from_the_core_page_moves_the_run_once") {
+        return;
+    }
+    let run = move_at_build();
+    let head = run.repo.head();
+    let to = advance_main(
+        &run,
+        &[
+            (".github/workflows/verify.yml", MOVE_VERIFIER),
+            ("merged.md", "Merged upstream\n"),
+        ],
+    );
+    let root = run.serve_as(
+        "owner-chat",
+        json!({"id":"t","op":"tool-before","parentSession":null,"tool":"read","args":{"path":"README.md"}}),
+        &[],
+    );
+    assert_eq!(root["ok"], true, "{root}");
+    let ask = || {
+        run.serve_as(
+            "owner-chat",
+            json!({"id":"c","op":"confirm","kind":"move","params":{"run":run.id},"reason":"main moved"}),
+            &[],
+        )
+    };
+    let prompt = ask();
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    for shown in [
+        format!("Move run {} onto a newer base", run.id),
+        "Branch: change".to_string(),
+        "Before you confirm:".to_string(),
+        "Agent&#39;s reason (unverified): main moved".to_string(),
+    ] {
+        assert!(html.contains(&shown), "{shown}: {html}");
+    }
+    // Asking moves nothing, and another chat cannot click.
+    assert_eq!(run.repo.head(), head);
+    let other = run.click_as("statement-test", &prompt, "Yes, move this run", &[]);
+    assert_eq!(other["ok"], false, "{other}");
+    let moved = run.click_as("owner-chat", &prompt, "Yes, move this run", &[]);
+    assert_eq!(moved["moved"], true, "{moved}");
+    assert_eq!(moved["to"], to.as_str(), "{moved}");
+    assert_eq!(moved["kind"], "move", "{moved}");
+    let boundary = moved["boundary"].as_str().unwrap();
+    assert_eq!(
+        git(&run.repo.0, &["rev-parse", "refs/heads/change"]),
+        boundary
+    );
+    assert_eq!(run.chain().last().unwrap().1.predicate.step, "base-move");
+    let replay = run.click_as("owner-chat", &prompt, "Yes, move this run", &[]);
+    assert_eq!(replay["ok"], false, "{replay}");
 }
 
 #[test]

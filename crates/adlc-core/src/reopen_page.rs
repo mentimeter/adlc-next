@@ -371,6 +371,72 @@ pub(crate) fn confirmed(repo: &Repo, pending: &Value, answerer: &str) -> Result<
     Ok(reply)
 }
 
+/// The `approve` action with a `reopen-` question: the agent relays the owner's own chat words
+/// that ask for a feedback round on `items` (contract §6, "`pull-request`: a feedback round").
+/// The words are the decision, as for a relayed plan approval. The chat that relays them holds
+/// the run, is an ancestor of the holder, or is a top-level chat.
+pub(crate) fn relay(
+    repo: &Repo,
+    st: &RunState,
+    session: &str,
+    question: &str,
+    items: Option<&Value>,
+    reply: Option<&str>,
+) -> Result<Value, Refusal> {
+    if st.eval || crate::eval::process_env().is_some() {
+        return Err(crate::approve::eval_refusal());
+    }
+    crate::confirm::away_off()?;
+    if !top_level(repo, session)
+        && !state::is_self_or_ancestor(&repo.common_dir, &st.session, session)
+    {
+        return Err(Refusal::new(
+            "reopen-session",
+            "Only the chat that holds the run, an ancestor of it or a top-level chat can relay a reopen, so the run was not reopened. A message from another session never counts as the owner's decision.",
+            "Relay the owner's own words from a top-level chat or the chat that holds the run.",
+        ));
+    }
+    let Some(reply) = reply.filter(|reply| !reply.trim().is_empty()) else {
+        return Err(Refusal::new(
+            "bad-request",
+            "A relayed reopen needs the owner's own words in `reply`.",
+            "Pass the reopen question id as question, the item ids as items and the owner's words verbatim as reply.",
+        ));
+    };
+    let (_, ids) = parse(&json!({"run": st.run, "items": items.cloned().unwrap_or(Value::Null)}))?;
+    reopen::check_finished(st)?;
+    let worktree = target(repo, st)?;
+    let table = crate::cli::engine_for(worktree.top.clone())?.table;
+    let words = crate::approve::relay_words(reply);
+    let mut result = reopen::reopen_from(
+        &worktree,
+        st,
+        &ids,
+        &table,
+        &reopen::github_snapshot,
+        Source::Chat {
+            question,
+            session,
+            words: &words,
+        },
+    )?;
+    result["action"] = json!(KIND);
+    result["holder"] = json!(st.session);
+    // Only the holder continues the run: a `next` from any other chat would move the run there.
+    result["text"] = json!(if session == st.session {
+        format!(
+            "The owner's reopen is recorded. Run {} opens feedback round {} at build. Call adlc_next with action next.",
+            st.run, result["round"]
+        )
+    } else {
+        format!(
+            "The owner's reopen is recorded. Run {} opens feedback round {} at build. The holder chat {} continues the run: send any message in that chat. Do not call next for this run here: it would move the run to this chat.",
+            st.run, result["round"], st.session
+        )
+    });
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

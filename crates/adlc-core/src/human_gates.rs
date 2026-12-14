@@ -2114,8 +2114,15 @@ mod tests {
     fn terminal_grant(top: &std::path::Path, body: &Value, standing: bool) -> String {
         let bytes = body.to_string().into_bytes();
         let id = adlc_signals::grants::id(&bytes);
-        adlc_evidence::write_grant(top, &id, &bytes, &adlc_evidence::Signer::Unsigned, standing)
-            .unwrap();
+        adlc_evidence::write_grant(
+            top,
+            &id,
+            &bytes,
+            &adlc_evidence::Signer::Unsigned,
+            standing,
+            adlc_evidence::ApprovalSource::Terminal,
+        )
+        .unwrap();
         id
     }
 

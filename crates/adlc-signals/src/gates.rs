@@ -164,7 +164,7 @@ pub struct HumanGates {
     pub proxy_answers: Option<bool>,
     /// `chatApproval: "allowed"` or `"off"`: whether the agent may relay the owner's chat
     /// approval of a plan under an adapter without its own chat approval, such as Claude
-    /// Code (contract §8, "Plan approval in the chat under Claude Code").
+    /// Code (contract §8, "Plan approval in the chat under Claude Code"). Unset means allowed.
     pub chat_approval: Option<bool>,
 }
 
@@ -646,6 +646,10 @@ pub struct Row {
     pub source: Origin,
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// The effective policy of a repository and its organisation policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -700,12 +704,8 @@ pub struct Effective {
     )]
     pub proxy_answers_allowed: bool,
     /// Whether the agent may relay the owner's chat approval of a plan under an adapter
-    /// without its own chat approval. Like `prompt_approval_allowed`: `allowed` in one file
-    /// and `off` in neither.
-    #[serde(
-        rename = "chatApprovalAllowed",
-        skip_serializing_if = "std::ops::Not::not"
-    )]
+    /// without its own chat approval. On unless a file sets `off`.
+    #[serde(rename = "chatApprovalAllowed", skip_serializing_if = "is_true")]
     pub chat_approval_allowed: bool,
     /// The organisation policy file that the base's `.adlc/config.json` names, as
     /// written. A change to it keeps every decision after the plan with a person. Set by
@@ -840,14 +840,11 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 .into_iter()
                 .chain(organisation)
                 .any(|g| g.proxy_answers == Some(false)),
-        chat_approval_allowed: repository
+        // Chat approval is on unless a file turns it off.
+        chat_approval_allowed: !repository
             .into_iter()
             .chain(organisation)
-            .any(|g| g.chat_approval == Some(true))
-            && !repository
-                .into_iter()
-                .chain(organisation)
-                .any(|g| g.chat_approval == Some(false)),
+            .any(|g| g.chat_approval == Some(false)),
         policy_files: Vec::new(),
     }
 }
@@ -1077,8 +1074,8 @@ impl Effective {
         if self.proxy_answers_allowed {
             lines.push("human-gates proxyAnswers: allowed".into());
         }
-        if self.chat_approval_allowed {
-            lines.push("human-gates chatApproval: allowed".into());
+        if !self.chat_approval_allowed {
+            lines.push("human-gates chatApproval: off".into());
         }
         lines
     }
@@ -1103,14 +1100,16 @@ mod tests {
     }
 
     #[test]
-    fn chat_approval_holds_only_when_one_file_allows_it_and_none_turns_it_off() {
+    fn chat_approval_holds_unless_a_file_turns_it_off() {
         let allowed = parse(json!({"chatApproval": "allowed"})).unwrap().unwrap();
         let off = parse(json!({"chatApproval": "off"})).unwrap().unwrap();
         let unset = parse(json!({"level": "strict"})).unwrap().unwrap();
         // (repository, organisation) and whether a relayed chat approval holds.
         for (repository, organisation, holds) in [
-            (None, None, false),
-            (Some(&unset), None, false),
+            (None, None, true),
+            (Some(&unset), None, true),
+            (Some(&off), None, false),
+            (None, Some(&off), false),
             (Some(&allowed), None, true),
             (None, Some(&allowed), true),
             (Some(&allowed), Some(&unset), true),

@@ -1366,7 +1366,7 @@ fn start_says_the_core_is_older_for_a_base_key_it_does_not_know() {
             && notice.contains("This core may be older than the repository: adlc-next ")
             && notice.contains("does not know humanGates.futureKey, and a newer adlc-next may. If so, do not remove the key.")
             && notice.contains("Update the core.")
-            && notice.contains("adlc-next update --remote"),
+            && notice.contains("Run adlc-next update in the shell"),
         "{reply}"
     );
 
