@@ -56,7 +56,7 @@ fn test_plan_paths_contract() {
     );
     repo.commit(
         ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short","dataFiles":["vectors/*.jsonl"]}}"#,
     );
     let verdict = json!({"verdicts":[
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
@@ -131,10 +131,11 @@ fn test_plan_paths_contract() {
         "{refused}"
     );
 
-    // A child test module matches `**/tests.rs`, so the plan passes.
+    // A child test module matches `**/tests.rs`, and test-first writes test data with its
+    // test, so the plan passes.
     std::fs::write(
         change.join("spec.md"),
-        SPEC.replace("{test}", "src/tests.rs"),
+        SPEC.replace("{test}", "src/tests.rs` Test: `vectors/sum.jsonl"),
     )
     .unwrap();
     commit_plan();

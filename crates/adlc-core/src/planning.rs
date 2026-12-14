@@ -92,7 +92,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -100,7 +100,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     request_check_plan!(),
     build_route!(),
     r#"
-Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Require Intent, Done when, Out of scope, Checks; omit empty optional sections.
+Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -118,7 +118,7 @@ spec.md:
 ### Changes
 ### Implementation choices
 ### Test plan
-<Test: `<path>` each; CI-installed tools; filters reject `--`>
+<Test: `<path>` each; Unchanged: `<file>`: <reason>; CI-installed tools; filters reject `--`>
 ### Checks
 Check 1: `<command>`
 End spec."#
@@ -314,7 +314,7 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
 }
 
 /// The `questions` step instruction, which relays planner questions to the owner.
-pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already states it with confirms: true, or noChange: true. When the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. When the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
@@ -869,7 +869,23 @@ pub(crate) fn checked_plan(
     }
     if !plan.spec.test_plan_paths().is_empty() {
         let is_test = crate::signals::test_path_matcher()?;
-        let errors = plan.spec.check_test_plan_paths(is_test, &test_file_globs());
+        // Test-first writes test data with its test (contract §6, "Test data files").
+        let data = crate::git::discover(top).map_or_else(
+            |_| adlc_packs::test_data::TestData::none(),
+            |repo| {
+                adlc_packs::test_data::TestData::of_run(
+                    top,
+                    &crate::state::run_dir(&repo.common_dir, run),
+                )
+            },
+        );
+        let mut globs = test_file_globs();
+        for glob in data.globs() {
+            globs.push_str(&format!(", `{glob}`"));
+        }
+        let errors = plan
+            .spec
+            .check_test_plan_paths(|path| is_test(path) || data.covers(path), &globs);
         if !errors.is_empty() {
             return Err(problems(errors));
         }

@@ -637,6 +637,10 @@ export function undoReports(ctx, ask, titles) {
   const judged = new Map();
   const key = sessionID => `session-undo:${sessionID}`;
   const releaseKey = sessionID => `session-undo-release:${sessionID}`;
+  // The record of the manual-stop notice. Another copy of this plugin can handle the same session's events, so
+  // the copies share it through storage. Each copy claims it with its own token before it sends.
+  const noticeKey = sessionID => `session-undo-notice:${sessionID}`;
+  const copy = `${Date.now()}-${Math.random()}`;
   const store = (sessionID, job) => {
     const next = (storageJobs.get(sessionID) ?? Promise.resolve()).then(job).catch(() => {});
     storageJobs.set(sessionID, next);
@@ -697,9 +701,27 @@ export function undoReports(ctx, ask, titles) {
       for (const { boundary, at } of held.reverts) track(sessionID, report(sessionID, boundary, at, true, run));
     void titles.begin(sessionID, run).catch(() => {});
     notified.delete(sessionID);
+    store(sessionID, () => ctx.storage?.set(noticeKey(sessionID), null));
     if (!captured.startMessage) return;
     known.set(sessionID, run);
     store(sessionID, () => ctx.storage?.set(key(sessionID), run));
+  };
+  // Sends the notice once per session, across plugin copies. A copy sends only while its own claim is the stored
+  // one; a failed delivery gives the claim back, so any copy can send it on a later report.
+  const notice = async (sessionID, text) => {
+    const held = await ctx.storage?.get(noticeKey(sessionID));
+    if (held && held !== copy) return void notified.add(sessionID);
+    await ctx.storage?.set(noticeKey(sessionID), copy);
+    // A copy that handles the same event at the same time can write its claim meanwhile: the last claim wins.
+    const claimed = await ctx.storage?.get(noticeKey(sessionID));
+    if (claimed != null && claimed !== copy) return void notified.add(sessionID);
+    try {
+      await ctx.session.synthetic({ sessionID, text, resume: false });
+    } catch (error) {
+      if (await ctx.storage?.get(noticeKey(sessionID)) === copy) await ctx.storage?.set(noticeKey(sessionID), null);
+      throw error;
+    }
+    notified.add(sessionID);
   };
   const report = async (sessionID, boundary, eventAt, event = false, run) => {
     try {
@@ -719,8 +741,7 @@ export function undoReports(ctx, ask, titles) {
       } else if (reply.tracking === false) clearTracking(sessionID, generation);
       if (typeof reply.manualStop === "string" && !notified.has(sessionID) && !notifying.has(sessionID)) {
         notifying.add(sessionID);
-        void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text: reply.manualStop, resume: false }))
-          .then(() => notified.add(sessionID)).catch(() => {}).finally(() => notifying.delete(sessionID));
+        void notice(sessionID, reply.manualStop).catch(() => {}).finally(() => notifying.delete(sessionID));
       }
     } catch { /* An unavailable context or core is not proof of undo. */ }
   };
