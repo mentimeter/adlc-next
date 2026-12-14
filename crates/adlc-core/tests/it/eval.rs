@@ -231,7 +231,7 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
     let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
-    let long = format!("{}.", vec!["word"; 28].join(" "));
+    let long = format!("{}.", vec!["word"; 34].join(" "));
     let spec = support::planning::SPEC.replace("Keep exported rows readable.", &long);
     std::fs::write(&path, &spec).unwrap();
     let covered = adlc_core::planning::covered_plan(&repo, run).unwrap();
