@@ -2460,7 +2460,7 @@ fn approved_long_plan_passes_planning_but_changed_text_is_refused() {
     let (mut model, run) = start("approved-long-plan");
     valid_files(&mut model, &run);
     write(&mut model, &run, "questions.json", "[]");
-    let long = format!("{}.", vec!["word"; 28].join(" "));
+    let long = format!("{}.", vec!["word"; 34].join(" "));
     let spec = SPEC.replace("Keep exported rows readable.", &long);
     write(&mut model, &run, "spec.md", &spec);
     let refused = model.one(Call::send("done"));
