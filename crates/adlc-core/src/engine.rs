@@ -698,6 +698,25 @@ impl Engine {
                         &role,
                     );
                 }
+                // A subagent that the holder starts or resumes to fix a saved refusal is
+                // outstanding as well, so the holder's turn ends wait for it (contract §7.2,
+                // "Rules for `done`: turn end with a saved refusal").
+                if run.session == session
+                    && let Some(step) = self.open_step(run, repo)
+                    && run
+                        .counted_refusal
+                        .as_ref()
+                        .is_some_and(|refusal| refusal.step == step.id)
+                {
+                    let _ = crate::dispatch_wait::record_refusal_fix(
+                        &dir,
+                        &run.run,
+                        step.id,
+                        run.open,
+                        session,
+                        now_millis(),
+                    );
+                }
             }
         }
         Ok(reply)
@@ -1001,14 +1020,6 @@ impl Engine {
         let new = !files.is_subset(&problems.seen);
         problems.seen.extend(files);
         new
-    }
-
-    fn count_refusal(
-        st: &mut RunState,
-        failure: state::CountedRefusal,
-        fingerprint: impl FnOnce() -> Option<String>,
-    ) -> Option<(String, String)> {
-        Self::count_refusal_unless(st, failure, false, fingerprint)
     }
 
     /// With `free`, the refusal is saved and starts new nudges, but adds no try.

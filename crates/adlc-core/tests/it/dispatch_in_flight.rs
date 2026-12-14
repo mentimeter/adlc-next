@@ -66,10 +66,10 @@ impl Fixture {
     fn new(role: &str) -> (Self, Value) {
         let scratch = support::scratch_repo("in-flight");
         let path = scratch.path.clone();
-        let (step, dispatch): (_, fn(&CheckCtx) -> Option<Dispatch>) = if role == "planner" {
-            ("draft", planner)
-        } else {
-            ("build", builder)
+        let (step, dispatch): (_, Option<fn(&CheckCtx) -> Option<Dispatch>>) = match role {
+            "planner" => ("draft", Some(planner)),
+            "builder" => ("build", Some(builder)),
+            _ => ("build", None),
         };
         let table = StepTable::new(vec![
             Step {
@@ -78,7 +78,7 @@ impl Fixture {
                 may_write: &["**"],
                 why: "Test dispatch.",
                 check,
-                dispatch: Some(dispatch),
+                dispatch,
             },
             Step {
                 id: "after",
@@ -492,17 +492,24 @@ fn turn_end_while_child_runs_adds_no_try_and_no_nudge() {
 }
 
 #[test]
-fn turn_end_after_child_returns_counts_again() {
+fn turn_end_after_child_returns_nudges_again_without_a_try() {
     let (f, _) = Fixture::new("planner");
     fs::write(f.path.join("refuse"), "no work").unwrap();
     f.ask("holder", "done", json!({}));
     f.tool("holder", None, "subagent");
     f.tool("child", Some("holder"), "read");
-    f.ask("holder", "turn-ended", json!({}));
+    let waiting = f.ask("holder", "turn-ended", json!({}));
+    assert!(waiting["nudge"].is_null(), "{waiting}");
     assert_eq!(f.flail(), 1);
     f.ask("child", "turn-ended", json!({}));
-    f.ask("holder", "turn-ended", json!({}));
-    assert_eq!(f.flail(), 2);
+    let reply = f.ask("holder", "turn-ended", json!({}));
+    assert!(
+        reply["nudge"]
+            .as_str()
+            .is_some_and(|nudge| nudge.contains("The open step is `draft`")),
+        "{reply}"
+    );
+    assert_eq!(f.flail(), 1);
 }
 
 impl Fixture {
@@ -982,14 +989,6 @@ fn expired_wake_with_spent_nudges_opens_only_the_owner_handover() {
     }
 }
 
-/// What the owner reads after the usual question when the holder's own record
-/// for the step has expired.
-fn expiry_warning(role: &str) -> String {
-    format!(
-        "\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\n- If you reply `retry`, the next packet can offer to dispatch that {role} again.\n- If you reply `stop`, the run ends, but the core does not stop a {role} that is still running."
-    )
-}
-
 /// The whole question when the holder's own record has expired. Every line is
 /// short, so that a reader that wraps or truncates long lines still shows it.
 fn warned_handover(step: &str, role: &str) -> String {
@@ -1073,68 +1072,102 @@ fn owner_stop_after_the_warned_handover_stops_the_run_and_dispatches_nothing() {
 }
 
 impl Fixture {
-    /// Two counted refusals, then a dispatch whose record expires (or does not
-    /// exist). The holder's next turn end counts the saved refusal as the
-    /// third try. Returns the owner question text and its options.
-    fn refusal_handover(expired: bool, change: Option<fn(&mut Value)>) -> (String, Vec<String>) {
-        let (f, _) = Fixture::new("planner");
+    /// One counted `done` refusal at the open step.
+    fn refused_once(role: &str) -> Self {
+        let (f, _) = Fixture::new(role);
         fs::write(f.path.join("refuse"), "no work").unwrap();
-        for _ in 0..2 {
-            let refused = f.ask("holder", "done", json!({}));
-            assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-        }
-        if expired {
-            f.tool("holder", None, "subagent");
-            f.tool("child", Some("holder"), "read");
-            let live = f.ask("holder", "turn-ended", json!({}));
-            assert!(live["nudge"].is_null(), "{live}");
-            f.expire();
-            if let Some(change) = change {
-                f.edit_record(change);
-            }
+        let refused = f.ask("holder", "done", json!({}));
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert_eq!(f.state().flail.get(f.step), Some(&1));
+        f
+    }
+
+    fn state(&self) -> state::RunState {
+        let repo = git::discover(&self.path).unwrap();
+        state::load(&repo.common_dir, &self.run).unwrap()
+    }
+}
+
+/// A turn end is no `done` try. Turn ends after one counted refusal spend reminders only, and the
+/// handover after them names reminders, never tries.
+#[test]
+fn turn_ends_after_one_refusal_spend_reminders_not_tries() {
+    for role in ["none", "builder"] {
+        let f = Fixture::refused_once(role);
+        for reminder in 1..=3 {
+            let reply = f.ask("holder", "turn-ended", json!({}));
+            assert!(
+                reply["nudge"]
+                    .as_str()
+                    .is_some_and(|nudge| nudge.contains("The open step is `build`")),
+                "{role}: {reply}"
+            );
+            let st = f.state();
+            assert_eq!(st.flail.get(f.step), Some(&1), "{role}: no try");
+            assert_eq!(st.nudges.get(f.step), Some(&reminder), "{role}");
+            assert!(st.questions.is_empty(), "{role}");
         }
         let reply = f.ask("holder", "turn-ended", json!({}));
         assert_eq!(
             reply["nudge"],
-            format!(
-                "Call adlc_next with action next to see the owner question `handover-{}`.",
-                f.step
-            ),
-            "{reply}"
+            "Call adlc_next with action next to see the owner question `handover-build`.",
+            "{role}: {reply}"
         );
-        let repo = git::discover(&f.path).unwrap();
-        let st = state::load(&repo.common_dir, &f.run).unwrap();
-        assert_eq!(st.flail.get(f.step), Some(&3));
-        assert_eq!(st.questions.len(), 1);
-        (
-            st.questions[0].text.clone(),
-            st.questions[0].options.clone(),
-        )
+        let text = f.question_text();
+        assert!(
+            text.starts_with(
+                "The agent ended its turn at step `build` after 3 reminders without calling done."
+            ),
+            "{role}: {text}"
+        );
+        assert!(!text.contains("tries"), "{role}: {text}");
+        assert_eq!(f.state().flail.get(f.step), Some(&1), "{role}: no try");
     }
 }
 
+/// After a counted refusal, the holder starts or resumes a subagent that no packet offered. Its
+/// turn ends wait for that subagent: no try, no reminder and no handover, until it returns.
 #[test]
-fn a_counted_refusal_handover_warns_only_for_a_matching_expired_record() {
-    let (plain, options) = Fixture::refusal_handover(false, None);
-    assert_eq!(options, ["retry", "stop"]);
-    assert!(!plain.contains("may still be running"), "{plain}");
-    let (warned, options) = Fixture::refusal_handover(true, None);
-    assert_eq!(options, ["retry", "stop"]);
-    assert_eq!(warned, format!("{plain}{}", expiry_warning("planner")));
-    // Only the appended note is checked. The usual refusal text is not.
-    for line in expiry_warning("planner").lines() {
-        assert!(line.chars().count() <= 120, "{} chars: {line}", line.len());
-    }
-    type Change = fn(&mut Value);
-    let cases: [(&str, Change); 3] = [
-        ("another holder", |record| record["holder"] = json!("other")),
-        ("another step", |record| record["step"] = json!("other")),
-        ("another open index", |record| record["open"] = json!(99)),
-    ];
-    for (label, change) in cases {
-        let (text, options) = Fixture::refusal_handover(true, Some(change));
-        assert_eq!(options, ["retry", "stop"], "{label}");
-        assert_eq!(text, plain, "{label}");
+fn a_subagent_that_fixes_a_saved_refusal_holds_turn_ends() {
+    for tool in ["task", "subagent"] {
+        let f = Fixture::refused_once("none");
+        assert_eq!(f.tool("holder", None, tool)["decision"], "allow", "{tool}");
+        let first = f.ask("holder", "turn-ended", json!({}));
+        assert!(
+            first["nudge"].as_str().is_some_and(
+                |nudge| nudge.starts_with("A subagent you dispatched is still working.")
+            ),
+            "{tool}: {first}"
+        );
+        assert!(first["wakeAfterMs"].is_u64(), "{tool}: {first}");
+        for _ in 0..5 {
+            let reply = f.ask("holder", "turn-ended", json!({}));
+            assert!(reply["nudge"].is_null(), "{tool}: {reply}");
+        }
+        let st = f.state();
+        assert_eq!(st.flail.get(f.step), Some(&1), "{tool}: no try");
+        assert_eq!(st.nudges.get(f.step), None, "{tool}: no reminder");
+        assert!(st.questions.is_empty(), "{tool}: no handover");
+        assert_eq!(st.waiting_for, state::WaitingFor::Agent, "{tool}");
+
+        // The subagent returns. The holder's reminders start again, still with no try.
+        f.ask("child", "turn-ended", json!({"parentSession":"holder"}));
+        let reply = f.ask("holder", "turn-ended", json!({}));
+        assert!(
+            reply["nudge"]
+                .as_str()
+                .is_some_and(|nudge| nudge.contains("The open step is `build`")),
+            "{tool}: {reply}"
+        );
+        let st = f.state();
+        assert_eq!(st.flail.get(f.step), Some(&1), "{tool}");
+        assert_eq!(st.nudges.get(f.step), Some(&1), "{tool}");
+
+        // A second subagent for the same refusal starts a new wait.
+        f.tool("holder", None, tool);
+        let again = f.ask("holder", "turn-ended", json!({}));
+        assert!(again["wakeAfterMs"].is_u64(), "{tool}: {again}");
+        assert_eq!(f.state().flail.get(f.step), Some(&1), "{tool}");
     }
 }
 
