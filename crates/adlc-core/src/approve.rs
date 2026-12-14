@@ -1238,7 +1238,7 @@ pub(crate) fn eval_refusal() -> Refusal {
 }
 
 /// Next action for a stop that an eval run cannot take from the chat or a pipe.
-pub(crate) const EVAL_STOP_NEXT: &str = "The eval harness stops the run: it runs adlc-next stop --run ID with ADLC_NEXT_EVAL set to the path of that run's eval config.";
+pub(crate) const EVAL_STOP_NEXT: &str = "An eval run stops only from a terminal, which has no chat route: ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
 
 /// `confirm` with kind `stop` in an eval run. The owner stops an eval run in a terminal (contract 7.5).
 pub(crate) fn eval_stop_refusal() -> Refusal {

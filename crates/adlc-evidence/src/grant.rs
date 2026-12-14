@@ -309,7 +309,7 @@ pub fn read_grant(repo: &Path, reference: &str) -> Result<Option<StoredGrant>, E
     if checked != commit {
         return Err(Error::new(
             "The grant commit does not hash to its ref.",
-            "Run adlc-next grant again in a terminal.",
+            "Sign the grant again on the core's page (confirm kind grant), or with adlc-next grant in a terminal.",
         ));
     }
     Ok(Some(StoredGrant { commit, raw, grant }))
@@ -322,7 +322,7 @@ pub fn grant_commit(repo: &Path, raw: &[u8], grant: &[u8]) -> Result<String, Err
     let invalid = |what: &str| {
         Error::new(
             format!("The terminal grant's commit {what}."),
-            "Run adlc-next grant again in a terminal, then start a new run with it.",
+            "Sign the grant again on the core's page (confirm kind grant), or with adlc-next grant in a terminal, then start a new run with it.",
         )
     };
     let blob = crate::git::text(repo, &["hash-object", "--stdin"], grant)?;

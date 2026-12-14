@@ -404,7 +404,7 @@ fn signing_email_line_in_a_cloud_session_says_prompt_approvals_are_evidence_only
     assert_eq!(
         note(git, Some("agent@container.test")).as_deref(),
         Some(
-            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. That approval also delegates the run's signer key, which lets the key certify the run's statements. For an express or policy plan approval, run adlc-next delegate --remote --run <id> right after the run starts"
+            "git-signing: note: git user.email agent@container.test is not in signing.emailDomain example.org. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, sign it from your own clone, with a key that humanGates.grantKeys lists: on the core's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote <run branch> --run <id>. That approval also delegates the run's signer key, which lets the key certify the run's statements. For an express or policy plan approval, delegate it right after the run starts: on the same page with action delegate, or with adlc-next delegate --remote --run <id>"
         )
     );
     // A repository that turns delegated run signers off names no delegation.

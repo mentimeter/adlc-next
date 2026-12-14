@@ -584,7 +584,7 @@ pub fn append_feedback_round(
     {
         return Err(Error::new(
             "Feedback-round statements are only passing real feedback-round statements.",
-            "Ask the owner to run adlc-next reopen in a terminal.",
+            "Ask the owner to say in chat which items to address, so that the agent relays their words, or to confirm kind reopen on the core's page. adlc-next reopen in a terminal is the last route.",
         ));
     }
     append_actor(repo, ticket, st, signer, "person", Some(source), false)
@@ -605,7 +605,7 @@ pub fn append_base_move(
     {
         return Err(Error::new(
             "Base-move statements are only passing real base-move statements.",
-            "Ask the owner to run adlc-next move in a terminal.",
+            "Ask the owner to confirm kind move on the core's page, or to run adlc-next move in a terminal.",
         ));
     }
     append_actor(
@@ -761,21 +761,21 @@ fn append_statement(
     {
         return Err(Error::new(
             "Only a person can waive a not-run step.",
-            "Ask the owner to run adlc-next approve --waive <step> in a terminal.",
+            "Ask the owner whether the run may go on without the step: their answer continue to the not-run question writes no statement. A signed waiver needs adlc-next approve --waive <step> in their terminal.",
         ));
     }
     // Only a person moves an approved run onto a newer base.
     if st.predicate.step == crate::BASE_MOVE_STEP && actor != "person" {
         return Err(Error::new(
             "Only a person can move an approved run onto a newer base.",
-            "Ask the owner to run adlc-next move in a terminal.",
+            "Ask the owner to confirm kind move on the core's page, or to run adlc-next move in a terminal.",
         ));
     }
     // Only a person reopens a certified run for a feedback round.
     if st.predicate.step == crate::FEEDBACK_ROUND_STEP && actor != "person" {
         return Err(Error::new(
             "Only a person can open a feedback round.",
-            "Ask the owner to run adlc-next reopen in a terminal.",
+            "Ask the owner to say in chat which items to address, so that the agent relays their words, or to confirm kind reopen on the core's page. adlc-next reopen in a terminal is the last route.",
         ));
     }
     let reference = git::reference("cert", ticket)?;

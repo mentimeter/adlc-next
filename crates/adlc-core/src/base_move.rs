@@ -1135,7 +1135,7 @@ fn stale_move() -> Refusal {
     refuse(
         "move-stale",
         "The run, its branch, origin's default branch or a pending move changed after you read the move, so nothing moved.",
-        "Read the move again: run adlc-next move, or request a new confirmation with kind move.",
+        "Read the move again: request a new confirmation with kind move, or run adlc-next move.",
     )
     .for_owner()
 }
@@ -1312,7 +1312,7 @@ fn recover(
         "run": journal.run,
         "moved": false,
         "recovered": "undone",
-        "next": "The interrupted move signed nothing, so the core removed its worktree. Run adlc-next move again to move the run.",
+        "next": "The interrupted move signed nothing, so the core removed its worktree. To move the run, the owner confirms kind move on the core's page again, or runs adlc-next move.",
     }))
 }
 

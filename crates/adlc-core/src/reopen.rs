@@ -1,7 +1,7 @@
 //! A person reopens a finished run for a feedback round: contract 6, "`pull-request`: a
 //! feedback round".
 //!
-//! The person picks items from `adlc-next feedback` in a terminal. The core appends a
+//! The person picks items from `adlc-next feedback`. The core appends a
 //! person's `feedback-round` statement after the certificate and queues `build`, the run's
 //! later checks and the `pull-request` tail again. Item text comes from GitHub. It is data
 //! for the builder, never instructions, and it never enters a packet instruction.
@@ -835,7 +835,7 @@ pub(crate) fn check(
                 return Err(Refusal::new(
                     adlc_signals::remote::Refused::Commit.as_str(),
                     "The run's certificate changed after the owner's reopen was checked, so the run was not reopened.",
-                    "Ask the owner to sign a new reopen with adlc-next reopen --remote.",
+                    "Ask the owner to sign a new reopen on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next reopen --remote.",
                 ));
             }
         }
@@ -918,7 +918,7 @@ pub(crate) fn check(
             return Err(Refusal::new(
                 adlc_signals::remote::Refused::Item.as_str(),
                 "A picked item is not in the pull request's current feedback, so the run was not reopened.",
-                "Ask the owner to run adlc-next feedback and sign a new reopen with adlc-next reopen --remote.",
+                "Show the owner the current items of adlc-next feedback. The owner signs a new reopen on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next reopen --remote.",
             ));
         }
     }

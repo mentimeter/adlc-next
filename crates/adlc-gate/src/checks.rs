@@ -1270,7 +1270,7 @@ fn owner_countersignature(
     }
     let fail = |reason: &str| {
         format!(
-            "The owner's countersignature of run {run} does not hold: {reason} The trusted base requires it (humanGates.ownerCountersign). Ask the owner to run adlc-next countersign --remote --run {run} in their own clone, then run the gate again."
+            "The owner's countersignature of run {run} does not hold: {reason} The trusted base requires it (humanGates.ownerCountersign). Ask the owner to countersign from their own clone, on the core's remote-decision page in an OpenCode chat there (action countersign) or with adlc-next countersign --remote --run {run}. Then run the gate again."
         )
     };
     let Some((tip, _)) = entries.last().filter(|_| {

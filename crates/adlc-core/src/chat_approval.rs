@@ -144,8 +144,8 @@ pub fn lead(attended: bool) -> String {
 pub fn off() -> Refusal {
     Refusal::new(
         OFF,
-        "The run's trusted base turns a relayed chat approval off for this run (humanGates.chatApproval), so nothing was signed. It is on by default, but never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
-        "Ask the owner to approve the current plan in the approval prompt when the packet's nativeQuestion offers it, or on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs the approveElsewhere command from their own clone, or adlc-next approve in their terminal. To allow chat approvals, a maintainer removes humanGates.chatApproval off from .adlc/config.json on the base branch, and the owner starts a new run.",
+        "The run's trusted base does not allow a relayed chat approval for this run, so nothing was signed: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. Chat approval is on by default otherwise.",
+        "Ask the owner to approve the current plan in the approval prompt when the packet's nativeQuestion offers it, or on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs the approveElsewhere command from their own clone, or adlc-next approve in their terminal. Where the base sets humanGates.chatApproval to off and requires nothing stricter, a maintainer can remove that setting from .adlc/config.json on the base branch, and the owner starts a new run.",
     )
 }
 
@@ -160,8 +160,8 @@ const STOP_ROUTE: &str = " If the owner says in their own chat message that they
 pub fn stop_off() -> Refusal {
     Refusal::new(
         OFF,
-        "The run's trusted base turns a relayed chat approval or chat stop off for this run (humanGates.chatApproval), so the run was not stopped. It is on by default, but never holds where humanGates.remoteApproval or humanGates.ownerCountersign is required.",
-        "Ask the owner to stop the run on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next stop --remote --run ID from their own clone, or adlc-next stop in their terminal. To allow chat stops, a maintainer removes humanGates.chatApproval off from .adlc/config.json on the base branch, and the owner starts a new run.",
+        "The run's trusted base does not allow a relayed chat approval or chat stop for this run, so the run was not stopped: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. Chat approval is on by default otherwise.",
+        "Ask the owner to stop the run on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next stop --remote --run ID from their own clone, or adlc-next stop in their terminal. Where the base sets humanGates.chatApproval to off and requires nothing stricter, a maintainer can remove that setting from .adlc/config.json on the base branch, and the owner starts a new run.",
     )
 }
 

@@ -223,7 +223,7 @@ pub fn holder_attended(common_dir: &Path, st: &RunState) -> bool {
 pub const NOT_ATTENDED: &str = "This session's last known permission mode lets the AskUserQuestion prompt return without a person, so the core cannot count an answer from it, and the packet offers no prompt. Do not ask through AskUserQuestion. Relay the open questions to the owner in chat, word for word, and end your turn: the run waits for the owner. When the owner replies, relay their own words with answer.";
 
 /// What the agent does at plan approval in the same state.
-pub const NOT_ATTENDED_APPROVAL: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. The owner approves in their own words in this chat, which the agent relays, on the approval page, or on the core's remote-decision page in an OpenCode chat on their own clone. The `approve --remote` command from that clone and `adlc-next approve` in a terminal in this repository are the last routes.";
+pub const NOT_ATTENDED_APPROVAL: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. The run base does not allow a relayed chat approval here. The owner approves on the approval page, or on the core's remote-decision page in an OpenCode chat on their own clone. The `approve --remote` command from that clone and `adlc-next approve` in a terminal in this repository are the last routes.";
 
 /// The instruction for open questions that the answer prompt would ask, when the holder
 /// is not attended. `None` when the prompt would ask nothing.
@@ -338,19 +338,24 @@ pub fn reask_nudge(st: &RunState, step: &str, dir: &Path) -> Option<String> {
 }
 
 /// The notice prompt for an open plan approval. Its answer approves nothing,
-/// and the hook submits nothing for it.
-pub fn approval_notice(st: &RunState) -> Option<Value> {
+/// and the hook submits nothing for it. `chat` is whether the agent may relay the owner's chat
+/// approval: the notice names that route first only then.
+pub fn approval_notice(st: &RunState, chat: bool) -> Option<Value> {
     if !reported(st) || !st.questions.iter().any(|q| q.id.starts_with("approval-")) {
         return None;
     }
-    let question = "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan in your own words in this chat, which the agent relays. Or use the `approve --remote` command that the agent gives you, or `adlc-next approve` in a terminal in this repository. What do you want to do?";
+    let question = if chat {
+        "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan in your own words in this chat, which the agent relays. Or use the `approve --remote` command that the agent gives you, or `adlc-next approve` in a terminal in this repository. What do you want to do?"
+    } else {
+        "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan on the core's remote-decision page in an OpenCode chat on your own clone, with the `approve --remote` command that the agent gives you, or with `adlc-next approve` in a terminal in this repository. What do you want to do?"
+    };
     Some(json!({
         "tool": TOOL,
         "args": {"questions": [{
             "question": question,
             "header": APPROVAL_HEADER,
             "options": [
-                {"label": WILL_APPROVE, "description": "You approve with adlc-next approve or approve --remote. Then the agent calls next."},
+                {"label": WILL_APPROVE, "description": if chat { "You approve in your own words in this chat, or with a route that the agent gives you. Then the agent calls next." } else { "You approve on the core's page or with a command that the agent gives you. Then the agent calls next." }},
                 {"label": CHANGE_PLAN, "description": "You tell the agent what to change. The planner revises the plan."},
             ],
             "multiSelect": false,
@@ -360,7 +365,7 @@ pub fn approval_notice(st: &RunState) -> Option<Value> {
 }
 
 /// The instruction for [`approval_notice`].
-pub const APPROVAL_NOTICE_INSTRUCTION: &str = "After you show the approval request in chat, call the AskUserQuestion tool with nativeQuestion.args exactly, so the owner gets a notification. Its answer approves nothing, and the hook submits nothing for it. On `I will approve`, give the owner the approval commands and end your turn. On `Change the plan` or other words, use the change flow.";
+pub const APPROVAL_NOTICE_INSTRUCTION: &str = "After you show the approval request in chat, call the AskUserQuestion tool with nativeQuestion.args exactly, so the owner gets a notification. Its answer approves nothing, and the hook submits nothing for it. On `I will approve`, name the owner's routes in the order of the packet: their own chat words first where you may relay them, then the core's page, then the commands. Then end your turn. On `Change the plan` or other words, use the change flow.";
 
 /// One prompt entry that matches an open answerable question.
 #[derive(Debug, Clone, PartialEq)]
@@ -690,13 +695,13 @@ mod tests {
             "Approve?",
             &["Approve", "Change"],
         )]);
-        let notice = approval_notice(&st).unwrap();
+        let notice = approval_notice(&st, true).unwrap();
         assert_eq!(notice["answeredBy"], "agent");
         let entry = &notice["args"]["questions"][0];
         assert_ne!(entry["header"], crate::approve::PROMPT_HEADER);
         assert!(entry["header"].as_str().unwrap().chars().count() <= MAX_HEADER);
         // It never binds as an answer.
         assert!(bind(&st, "plan-approval", &notice["args"]["questions"], &on).is_err());
-        assert!(approval_notice(&run(vec![])).is_none());
+        assert!(approval_notice(&run(vec![]), true).is_none());
     }
 }

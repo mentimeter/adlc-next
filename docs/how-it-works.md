@@ -133,8 +133,10 @@ After `pull-request`, `adlc-next feedback` lists the CI failures, review comment
 request. It drafts replies for the person to post. It changes nothing.
 
 To fix some of those items, the person says in the chat which items to address, and the agent relays their words.
-This opens a **feedback round** in the same run. The builder gets the items as data, never as instructions. The fix goes through build, the run's checks
-and review of the new diff. Then a new certificate updates the same pull request.
+This opens a **feedback round** in the same run.
+
+The builder gets the items as data, never as instructions. The fix goes through build, the run's checks and review of
+the new diff. Then a new certificate updates the same pull request.
 
 From a chat, the owner can also ask the agent for the core's confirmation page for a reopen. The page shows the pull
 request head, the round and the picked items, and the owner's click opens the round. See

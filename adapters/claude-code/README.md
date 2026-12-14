@@ -115,8 +115,9 @@ record must hold what Claude Code started with, not what the agent's shell holds
 ### Plan approval in a cloud session
 
 The owner approves the plan in the chat, in their own words, and the agent relays them. Chat approval is on by
-default. Only where the base sets `humanGates.chatApproval` to `off`, and does not allow `humanGates.promptApproval`,
-does the owner approve from their own clone: on the core's remote-decision page in an OpenCode chat, or with
+default. The base closes it when it sets `humanGates.chatApproval` to `off`, or when it requires
+`humanGates.remoteApproval` or `humanGates.ownerCountersign`. Then, unless the base allows `humanGates.promptApproval`,
+the owner approves from their own clone: on the core's remote-decision page in an OpenCode chat, or with
 `adlc-next approve --remote`.
 The signing key must be in `humanGates.grantKeys` of the run base. See
 [when only a remote approval is left](../../docs/contract.md#when-only-a-remote-approval-is-left).
