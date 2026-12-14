@@ -121,6 +121,13 @@ Unchanged: `crates/adlc-core/src/timing.rs`: `the_machine_lock_wait_is_not_core_
 Unchanged: `crates/adlc-packs/src/test_targets.rs`: `machine_lock::tests::free` is sample text for test-name parsing, not a real test.
 Unchanged: `crates/adlc-core/src/human_output.rs`: the `machineWaitMs` label stays for old logs.
 Unchanged: `conformance/vectors/run-state/stats.jsonl`: old log lines stay readable with no edit.
+Unchanged: `.github/scripts/test-git-starts.test.ts`: its allow-list test needs each `PROGRAM_ALLOWED` file to exist. Removing the `machine_lock.rs` entry keeps it passing. Its `base_tests.rs` case is an inline source string.
+Unchanged: `crates/adlc-core/tests/it/lifecycle.rs`: its timing tests check the `lock`, `check` and `packet` phases and the `status` timing fields. None reads `machine-wait` or `machineWaitMs`. The `check` phase keeps its time.
+Unchanged: `crates/adlc-core/tests/it/commit_plan_files.rs`: `timing` appears only in fixture labels.
+Unchanged: `crates/adlc-core/tests/it/doctor_checks.rs`: it calls `node_version::base_tests_line`, which the plan does not touch.
+Unchanged: `crates/adlc-core/tests/support/builder_session.rs`: `base_tests` there is a local list of fixture files, not the doctor module.
+Unchanged: `crates/adlc-core/tests/it/tool_before.rs`: it calls `core_scratch::folder`. Moving `euid()` into that file keeps the folder name and owner check as they are.
+Unchanged: `adapters/opencode/test/fake-core.mjs`, `adapters/opencode/test/drive.mjs`: they read `replyTimeoutMs` work frames, which stay. No adapter reads `waitsFor`.
 
 CI installs cargo, git and `/bin/sh`. Filters reject `--`.
 
