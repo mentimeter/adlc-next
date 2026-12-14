@@ -1,0 +1,46 @@
+[
+  {
+    "id": "D1",
+    "text": "The issue asks for four separate mutation changes in one pull request: skip the baseline when there are no mutants, a pause before long runs, a config for wrapper test scripts, and fail-fast for TypeScript. The last two change the config format and the TypeScript pack, and a conformance test (crates/adlc-conformance/tests/it/mutation_switched_contract.rs) pins on purpose that the TypeScript pack has no failed-test line. The project rule is one change per pull request. What should this pull request hold?",
+    "options": [
+      "All four parts, as the issue plans",
+      "The zero-mutant skip and the pause before long runs; open follow-up issues for the wrapper config and TypeScript fail-fast",
+      "Only the zero-mutant skip"
+    ],
+    "recommended": "The zero-mutant skip and the pause before long runs; open follow-up issues for the wrapper config and TypeScript fail-fast",
+    "reason": "These two are small, independent and stop the worst waste; the other two change formats and need their own review."
+  },
+  {
+    "id": "D2",
+    "text": "The pause stops a fresh mutation run before its first mutant when the estimated time is too long, and asks the owner to continue or stop. The default step time limit is 25 minutes per done call. Where should the line be, and can a repository change it?",
+    "options": [
+      "Over two step time limits, about 50 minutes by default; `mutation.runawayMinutes` in `.adlc/config.json` can change it",
+      "Over 20 minutes, fixed",
+      "Over two step time limits, fixed, and only when the tests cannot be narrowed to the changed files"
+    ],
+    "recommended": "Over two step time limits, about 50 minutes by default; `mutation.runawayMinutes` in `.adlc/config.json` can change it",
+    "reason": "It follows the time limit the owner already sets, avoids pauses on normal runs, and lets teams tune it."
+  },
+  {
+    "id": "D3",
+    "text": "Only if D1 keeps the wrapper config in this pull request: a repository whose test.command is its own script, such as `node src/test-scope.ts`, loses per-file narrowing and per-file test results. How should it name the real test runner?",
+    "options": [
+      "`mutation.testCommand` in `.adlc/config.json`, such as `pnpm exec vitest run`, with an optional `test.runner` hint",
+      "Only a `test.runner` hint that names vitest or jest",
+      "Keep wrapper scripts as they are"
+    ],
+    "recommended": "`mutation.testCommand` in `.adlc/config.json`, such as `pnpm exec vitest run`, with an optional `test.runner` hint",
+    "reason": "The issue recommends it; it is explicit and reuses the runner forms the pack already knows."
+  },
+  {
+    "id": "D4",
+    "text": "Only if D1 keeps TypeScript fail-fast in this pull request: the TypeScript pack has no failed-test line on purpose, and the current line format needs an end text that vitest and jest failure lines do not have. A conformance test pins this. What should change?",
+    "options": [
+      "Keep the TypeScript pack without a failed-test line; the wrapper config already gives vitest and jest their stop-at-first-failure option",
+      "Extend the failed-test line format so vitest and jest lines fit, and add it to the TypeScript pack",
+      "Leave TypeScript fail-fast for a follow-up issue"
+    ],
+    "recommended": "Keep the TypeScript pack without a failed-test line; the wrapper config already gives vitest and jest their stop-at-first-failure option",
+    "reason": "It keeps the pinned kill rule and still stops narrowed runs at the first failure."
+  }
+]
