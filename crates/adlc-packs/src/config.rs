@@ -768,6 +768,41 @@ pub fn mutation_workers_from(text: &str) -> Result<usize, PackError> {
     }
 }
 
+/// The mutation pause limit in minutes from the run base. Absent means two step budgets.
+pub fn mutation_runaway_minutes(top: &Path, run_dir: &Path) -> Result<Option<u64>, PackError> {
+    const MAX_MINUTES: u64 = 1440;
+    let error = |message: String| {
+        PackError::new(
+            message,
+            format!(
+                "Set mutation.runawayMinutes in .adlc/config.json at the run base to a whole number from 0 to {MAX_MINUTES}, or remove it for the default of two step budgets."
+            ),
+        )
+    };
+    let base = crate::changes::base(run_dir)?;
+    let Some(text) =
+        crate::team_rules::base_text(top, &base, ".adlc/config.json").map_err(error)?
+    else {
+        return Ok(None);
+    };
+    let config: Value = serde_json::from_str(&text)
+        .map_err(|e| error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    config
+        .get("mutation")
+        .and_then(|section| section.get("runawayMinutes"))
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|minutes| *minutes <= MAX_MINUTES)
+                .ok_or_else(|| {
+                    error(format!(
+                        ".adlc/config.json: mutation.runawayMinutes is {value}."
+                    ))
+                })
+        })
+        .transpose()
+}
+
 /// The cores that this process may use. The standard library reads the CPU affinity and,
 /// on Linux, the CPU quota of the process's cgroup.
 pub fn cores() -> usize {

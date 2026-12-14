@@ -20,6 +20,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A fresh mutation run needs the owner's decision before it can start mutants.
+pub const RUNAWAY_CAUSE: &str = "mutation-runaway";
+
 fn error(message: impl Into<String>) -> PackError {
     PackError::new(
         message,
@@ -2560,6 +2563,7 @@ fn mutation_check(
     if skip {
         return skipped(ctx, started);
     }
+    let runaway_minutes = config::mutation_runaway_minutes(ctx.top, ctx.run_dir)?;
     let files = before["files"]
         .as_array()
         .expect("snapshot files")
@@ -2622,6 +2626,9 @@ fn mutation_check(
             })
         });
     let previous_ms = cached.as_ref().and_then(|v| v["ms"].as_u64()).unwrap_or(0);
+    let elapsed_ms = || {
+        previous_ms.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
+    };
     let mut completed_before = 0;
     let mut attempted = 0;
     let mut baseline_cut = false;
@@ -2643,17 +2650,13 @@ fn mutation_check(
                 .iter()
                 .any(|form| form.switch.is_some())
         });
-        let mut classic = match saved_baseline {
-            Some(saved) => Some(saved),
-            None if may_switch => None,
-            None => Some(run_classic(ctx, &command, packs, &watched, &before)?),
-        };
         watched.unchanged(ctx.top, "mutation")?;
         let mut changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
         if changed.snapshot()? != before {
             return Err(error(
-                "The baseline test command changed files. Restore them and stop the command from editing files.",
-            ).with_cause("code-changed"));
+                "Files changed before mutant generation. Restore them, then call done again.",
+            )
+            .with_cause("code-changed"));
         }
         let paths = changed.paths.clone();
         let marked = adlc_signals::generated_paths(ctx.top, &base, &paths);
@@ -2709,6 +2712,12 @@ fn mutation_check(
             .mutants
             .sort_by(|a, b| (&a.file, a.start, a.end).cmp(&(&b.file, b.start, b.end)));
         let no_mutants = no_mutants_reason(&generated);
+        let mut classic = match saved_baseline {
+            None if !may_switch && !generated.mutants.is_empty() => {
+                Some(run_classic(ctx, &command, packs, &watched, &before)?)
+            }
+            saved => saved,
+        };
         {
             let syntax_packs = packs
                 .iter()
@@ -2954,7 +2963,8 @@ fn mutation_check(
         );
         // The classic baseline runs now unless the switched build can decide every mutant
         // that this key still needs to decide.
-        if classic.is_none()
+        if !generated.mutants.is_empty()
+            && classic.is_none()
             && (classic_needed || !switched_decides_all(build.as_ref(), &generated.mutants))
         {
             let baseline = run_classic(ctx, &command, packs, &watched, &before)?;
@@ -2968,6 +2978,46 @@ fn mutation_check(
         // baseline on the switched copy. Only the switched build decides with it.
         let switched_baseline = switched::baseline_ms(&switched_record);
         value["switchedBaselineMs"] = json!(switched_baseline);
+        let pending = generated.mutants.len() - completed_before;
+        if !reuse && pending > 0 {
+            const MS_PER_MINUTE: u128 = 60_000;
+            let limit_ms = runaway_minutes.map_or_else(
+                || 2 * crate::steps::step_budget(ctx.top, ctx.run_dir).as_millis(),
+                |minutes| u128::from(minutes) * MS_PER_MINUTE,
+            );
+            let fallback_ms = baseline_of(&value).0;
+            let estimate_ms: u128 = generated
+                .mutants
+                .iter()
+                .filter(|mutant| mutant.outcome == "pending")
+                .map(|mutant| {
+                    let baseline = prepared
+                        .related
+                        .get(&mutant.file)
+                        .and_then(|command| related_baselines[command]["baselineMs"].as_u64())
+                        .unwrap_or(fallback_ms);
+                    u128::from(baseline)
+                })
+                .sum();
+            if limit_ms == 0 || estimate_ms > limit_ms {
+                value["ms"] = json!(elapsed_ms());
+                adlc_mutator::save(&state, &value).map_err(engine_error)?;
+                let estimate_minutes = estimate_ms.div_ceil(MS_PER_MINUTE);
+                let limit_minutes = limit_ms as f64 / MS_PER_MINUTE as f64;
+                let related = value["relatedUnavailable"]
+                    .as_str()
+                    .map_or_else(String::new, |reason| {
+                        format!(" Related tests unavailable: {reason}.")
+                    });
+                return Err(PackError::new(
+                    format!(
+                        "Mutation paused before running {pending} pending mutants. Estimated time: {estimate_minutes} min; limit: {limit_minutes:.2} min.{related}"
+                    ),
+                    "Decide whether the estimated time is acceptable before retrying.",
+                )
+                .with_cause(RUNAWAY_CAUSE));
+            }
+        }
         let limit = match &classic {
             Some(baseline) => timeout(baseline.took),
             None => timeout(Duration::from_millis(switched_baseline.unwrap_or(0))),
@@ -3167,10 +3217,7 @@ fn mutation_check(
         result["mutants"] = serde_json::to_value(generated.mutants).expect("mutants JSON");
         (result, ran)
     };
-    result["ms"] = json!(
-        previous_ms
-            .saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
-    );
+    result["ms"] = json!(elapsed_ms());
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
     ran?;
     let budget = crate::steps::step_budget(ctx.top, ctx.run_dir);

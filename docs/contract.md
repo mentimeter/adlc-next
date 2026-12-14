@@ -2746,7 +2746,7 @@ Each reply with pending mutants ends with an estimate of the time left, so the a
 A call that the budget cuts in a stage of a switched build follows the same rule: it adds no try when it resumed the
 same cache key and finished a part of the stages (see "Mutation: switched build").
 
-These calls count as a try:
+Unless the [runaway pause](#mutation-runaway-pause) applies, these calls count as a try:
 
 - a fresh run, including after a new commit or binary, even when it finishes mutants,
 - a call that finishes no mutant,
@@ -2767,6 +2767,28 @@ When no mutant received time, the refusal says no time was left after the baseli
 says to call done. The next call reuses the saved baseline and gives mutants nearly the whole budget. The refusal does
 not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
+
+#### Mutation: runaway pause
+
+A fresh mutation run with pending mutants pauses before its first mutant if the estimate exceeds the limit. The
+estimate adds the passing related baseline time for each pending mutant that has one. For each other pending mutant,
+it uses `baselineMs`, or `switchedBaselineMs` if the classic baseline did not run.
+
+The limit defaults to two step budgets (50 minutes with the default step budget). The repository can set
+[`mutation.runawayMinutes`](configuration.md#other-repository-settings) at the run base to a whole number from 0 to
+1440. A value of 0 pauses every fresh run with pending mutants, even if the estimate is zero.
+
+The core saves the baselines and pending mutants, then refuses `not-ready` with cause `mutation-runaway`. The message
+names the pending count, estimated minutes, the limit and, when known, why related tests were unavailable. The refusal
+adds no try and opens `handover-mutation` with `retry` and `stop` at once.
+
+`retry` continues the saved run without repeating the pause or the passing classic baseline. A new cache key, such as
+one from changed files, a different selected test command or a new binary, can pause again.
+
+The pinning tests are `mutation_pauses_before_the_first_mutant_when_the_estimate_is_too_long` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and
+`a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try` in
+[`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
 #### Mutation: survivors as they are found
 
@@ -2809,7 +2831,9 @@ per-mutant limit. A timeout caused by a shorter remaining batch budget stays pen
 **The classic baseline runs only when a classic verdict needs it.** A classic verdict is any outcome that the classic
 path decides (see "Mutation: switched build"). The switched build never uses the classic baseline.
 
-- When no pack of the change has a switch form, the classic baseline runs first, as the first stage of a call with a
+- The step runs no classic baseline if the change has no mutants. It still saves the skipped files, unmatched lines
+  and any `noMutants` reason.
+- When no pack of the change has a switch form, the classic baseline runs after mutant generation on a call with a
   new cache key.
 - Otherwise it runs after the stages of the switched build, before the coverage measurement, when any of these holds:
   the switched build is not ready or not used, a pending mutant has no switch in the build, a mutant holds an outcome
@@ -2832,6 +2856,8 @@ path decides (see "Mutation: switched build"). The switched build never uses the
   finished no mutant refuses and names the cut baseline. Its next action says to call done.
 
 So a call whose switched build decides every mutant runs no classic baseline. The pinning tests are
+`mutation_with_no_mutants_runs_no_test_command` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
 `a_call_whose_switched_build_decides_every_mutant_runs_no_classic_baseline`,
 `a_classic_verdict_follows_the_classic_baseline_and_uses_its_limit`,
 `a_failing_base_refuses_when_the_classic_baseline_runs`,
