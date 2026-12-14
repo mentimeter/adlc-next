@@ -374,7 +374,7 @@ fn command_text(text: &str) -> bool {
         let mut words = value.split_whitespace();
         let parts: Vec<&str> = runner.split(' ').collect();
         let matched = parts.iter().all(|part| words.next() == Some(part));
-        // A one-word runner needs an argument: `node_modules` and a lone `pnpm` are words.
+        // A one-word runner needs an argument: a lone `pnpm` or `node` is a tool name.
         matched && (parts.len() > 1 || words.next().is_some())
     })
 }
@@ -994,7 +994,7 @@ mod tests {
             ),
             (
                 "tool names are not commands",
-                with_section("The `pnpm` lockfile and `node_modules` stay."),
+                with_section("The `pnpm` lockfile and the `node` binary stay."),
                 rules(&[]),
                 &[],
                 &[],
