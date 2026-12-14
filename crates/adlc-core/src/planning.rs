@@ -265,9 +265,11 @@ pub(crate) fn brief_with_issue_context(
     if word_count(&shorter) <= MAX_BRIEF_WORDS {
         return shorter;
     }
-    // Last, shorten the test edit text. It keeps the test-file globs and the build route.
+    // Last, shorten the test edit text and drop the settled-choice rule. It keeps the
+    // test-file globs and the build route.
     render(
         &template
+            .replacen(settled_choice!(), "", 1)
             .replacen(
                 predict_test_edits!(),
                 " List expected edits to nearby tests under ## Changed tests after Out of scope: - `<test file>`: <reason>. New tests only in {testFiles}.",
@@ -361,7 +363,7 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
 }
 
 /// The `questions` step instruction, which relays planner questions to the owner.
-pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, the core already linked each answer: do not dispatch a planner. When the planner returns, or without a dispatch, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. When the planner returns, or without a dispatch, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
@@ -383,8 +385,8 @@ fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
     })
 }
 /// At `questions`, the planner links the owner's answers. The core already linked an answer
-/// that the spec states as the recommended option, so when every answer is linked, nothing is
-/// dispatched (contract §3, `decisions`).
+/// that the spec states as the recommended option, so when every answer has a confirmed link,
+/// nothing is dispatched (contract §3, `decisions`).
 fn questions_planner(ctx: &CheckCtx) -> Option<Dispatch> {
     if answers_linked(ctx) {
         return None;
@@ -392,14 +394,15 @@ fn questions_planner(ctx: &CheckCtx) -> Option<Dispatch> {
     planner(ctx)
 }
 
-/// Whether the owner answered at least one planner question and each recorded answer has a
-/// link that the decision checks accept.
+/// Whether the owner answered at least one planner question, each planner answer has a confirmed
+/// link, and the decision checks accept every link.
 pub(crate) fn answers_linked(ctx: &CheckCtx) -> bool {
-    if !ctx
+    let planner_answers: Vec<_> = ctx
         .answers
         .iter()
-        .any(|a| crate::answer_choice::is_planner_question(&a.question))
-    {
+        .filter(|a| crate::answer_choice::is_planner_question(&a.question))
+        .collect();
+    if planner_answers.is_empty() {
         return false;
     }
     let answers: Vec<_> = ctx
@@ -407,8 +410,13 @@ pub(crate) fn answers_linked(ctx: &CheckCtx) -> bool {
         .iter()
         .map(|a| (a.question.as_str(), a.text.as_str()))
         .collect();
-    plan::check_plan(ctx.top, ctx.run, &Lookup::from_env(ctx.top))
-        .is_ok_and(|plan| plan::check_decisions(&plan, ctx.state_dir, &answers).is_empty())
+    plan::check_plan(ctx.top, ctx.run, &Lookup::from_env(ctx.top)).is_ok_and(|plan| {
+        let decisions = adlc_ticket::ticket::decisions(&plan.ticket);
+        planner_answers
+            .iter()
+            .all(|a| decisions.iter().any(|d| d.id == a.question && d.confirms))
+            && plan::check_decisions(&plan, ctx.state_dir, &answers).is_empty()
+    })
 }
 fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
     let answers: Vec<_> = ctx
