@@ -449,6 +449,9 @@ fn sync_answers(
     ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
 ) -> Result<(), CheckError> {
     let mut saved = baselines(state_dir)?;
+    // A recorded answer needs no write, so it needs no write permission: a late
+    // signal can reopen plan approval after the ticket is locked.
+    let recorded = ticket::decisions(&plan.ticket);
     for question in questions {
         if let Some((_, answer)) = answers.iter().find(|(id, _)| *id == question.id) {
             if saved.get(&question.id).is_none() {
@@ -460,6 +463,9 @@ fn sync_answers(
                 saved[&question.id] = Value::Object(sections);
                 ticket::write_json(&state_dir.join("decisions.json"), &saved)
                     .map_err(|e| io_problem("decisions.json", e))?;
+            }
+            if recorded.iter().any(|d| d.id == question.id) {
+                continue;
             }
             let expected = ticket_written(TicketWrite::Before).map_err(CheckError::Write)?;
             let written = ticket::record_answer(
