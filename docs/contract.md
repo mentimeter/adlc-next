@@ -18263,9 +18263,25 @@ one `--test <name>` per target. It does this only when all of these hold:
 
 - The command is `cargo test`, with only package, feature, profile, job and network options. It has no target, test
   name filter or `--` argument.
-- Each covered test file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`.
+- Each covered test file is `<crate>/tests/<name>.rs`, `<crate>/tests/<name>/main.rs` or a test module of a target.
 - That crate's `Cargo.toml` names its package and has no `[[test]]` table and no `autotests` key.
 - The command selects that package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
+
+A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for which all of these hold:
+
+- `<crate>/tests/<name>/main.rs` exists and declares the module with a plain `mod <module>;` line at the start of a
+  line. An attribute on that line or on the line above, such as `#[path]` or `#[cfg]`, means no.
+- No other Rust file of the target names the module as `<module>::`, `crate::<module>` or `super::<module>`. Such a
+  module is a shared support module.
+
+A file in a deeper folder, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of a target.
+
+When every covered file is a test module of a target, the command also gets `--` and one `<module>::` filter per
+module, such as `cargo test --offline -p demo --test it -- worktree:: merged_branch::`. libtest runs a test that matches
+any filter. When one covered file is a whole target, the command gets no filter. A filter that matches no failing test
+cannot pass the step: Cargo exits with 0, and `test-first` refuses because no test failed.
+
+A changed test data file has no target, so the command runs as configured.
 
 Otherwise the command runs as configured. A missing target would make Cargo exit with an error, and that error must
 never count as the failing test. The base proof, `build` and mutation always run the selected command as configured.
