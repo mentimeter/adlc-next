@@ -132,16 +132,20 @@ Before `pull-request`, the core closes the run itself: it signs the final record
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
 request. It drafts replies for the person to post. It changes nothing.
 
-To fix some of those items, the person runs `adlc-next reopen` with their ids. This opens a **feedback round** in the
-same run. The builder gets the items as data, never as instructions. The fix goes through build, the run's checks
+To fix some of those items, the person says in the chat which items to address, and the agent relays their words.
+This opens a **feedback round** in the same run. The builder gets the items as data, never as instructions. The fix goes through build, the run's checks
 and review of the new diff. Then a new certificate updates the same pull request.
 
-When the run lives on another machine, the person runs `adlc-next reopen --remote` in their own clone. It signs a
-remote decision that names the certified commit, the round and the item ids. The run's core acts on it once.
-
-From a chat, the owner can ask the agent for the core's confirmation page for a reopen. The page shows the pull request
-head, the round and the picked items. Only the owner's click on that page in the same chat opens the round. See
+From a chat, the owner can also ask the agent for the core's confirmation page for a reopen. The page shows the pull
+request head, the round and the picked items, and the owner's click opens the round. See
 [feedback rounds from chat](contract.md#feedback-rounds-from-chat).
+
+When the run lives on another machine, the person signs a remote decision in their own clone: on the core's page in a
+chat there, or with `adlc-next reopen --remote`. It names the certified commit, the round and the item ids. The run's
+core acts on it once. `adlc-next reopen` in a terminal is the last route.
+
+Every owner decision works this way: the owner's words in the chat, or the core's page, come first, and the terminal
+comes last. See [owner decisions](contract.md#owner-decisions).
 
 The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
 [steps](contract.md#6-steps).

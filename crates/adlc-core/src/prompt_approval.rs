@@ -512,7 +512,7 @@ fn refused(reason: &str) -> HookText {
 }
 
 /// What the agent does after an approval prompt that no person may have answered.
-const UNATTENDED_NEXT: &str = "Do not ask through the approval prompt again in this session. Tell the owner that the plan waits for their approval with `adlc-next approve` in a terminal, `adlc-next approve --remote` or the approval page, and end your turn.";
+const UNATTENDED_NEXT: &str = "Do not ask through the approval prompt again in this session. Tell the owner that the plan waits for their approval: in their own words in this chat, which you relay, on the approval page, with `adlc-next approve --remote` from their own clone, or with `adlc-next approve` in a terminal. Then end your turn.";
 
 /// The texts for an approval prompt that no person may have answered, for `reason`.
 /// The agent does not ask through the prompt again: the owner approves another way.
@@ -524,7 +524,7 @@ fn unattended(repo: &Repo, st: &RunState, reason: &str) -> HookText {
             "adlc-next signed nothing from this prompt: {reason} {UNATTENDED_NEXT}"
         )),
         person: Some(format!(
-            "adlc-next: this plan approval prompt signed nothing. {reason} Approve with `adlc-next approve` in a terminal, `adlc-next approve --remote` or the approval page."
+            "adlc-next: this plan approval prompt signed nothing. {reason} Approve in your own words in this chat, on the approval page, with `adlc-next approve --remote`, or with `adlc-next approve` in a terminal."
         )),
     }
 }

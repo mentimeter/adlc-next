@@ -994,7 +994,7 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
                 .any(|q| q["header"] == "Owner confirmation")
         })
     {
-        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page, or ask the owner to use a terminal."});
+        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page unchanged, or relay the owner's chat go-ahead where the kind accepts it. The owner's terminal is the last route."});
     }
     if request["input"]["action"] == "render.page"
         || request["tool"]
@@ -1238,7 +1238,7 @@ pub(crate) fn eval_refusal() -> Refusal {
 }
 
 /// Next action for a stop that an eval run cannot take from the chat or a pipe.
-pub(crate) const EVAL_STOP_NEXT: &str = "Ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
+pub(crate) const EVAL_STOP_NEXT: &str = "The eval harness stops the run: it runs adlc-next stop --run ID with ADLC_NEXT_EVAL set to the path of that run's eval config.";
 
 /// `confirm` with kind `stop` in an eval run. The owner stops an eval run in a terminal (contract 7.5).
 pub(crate) fn eval_stop_refusal() -> Refusal {

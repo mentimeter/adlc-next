@@ -131,7 +131,7 @@ const ROUTE: &str = " When the owner approves in chat in any words, call adlc_ne
 pub const FALLBACK: &str = "Remote fallback, apart from the chat route:";
 
 /// The routes without a prompt, after the chat route, in a session that no prompt can reach.
-pub const NOT_ATTENDED_FALLBACK: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. Other routes, apart from the chat route: the approval page, `adlc-next approve` in a terminal in this repository, or the `approve --remote` command from the owner's own machine.";
+pub const NOT_ATTENDED_FALLBACK: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. Other routes, apart from the chat route: the approval page, the core's remote-decision page in an OpenCode chat on the owner's own clone, the `approve --remote` command from that clone, or `adlc-next approve` in a terminal in this repository.";
 
 /// The chat route that leads the `plan-approval` instruction. `attended` is whether a prompt
 /// can reach the owner in this session.
@@ -190,7 +190,7 @@ fn stale_stop(st: &RunState, question: &str) -> Refusal {
     Refusal::new(
         "stale-stop",
         message,
-        "Show the owner the current owner question. When the owner says stop while a question is open, relay their words with that question's id. Without an open question, ask the owner to stop the run with adlc-next stop in their terminal, or with adlc-next stop --remote --run ID from their own clone.",
+        "Show the owner the current owner question. When the owner says stop while a question is open, relay their words with that question's id. Without an open question, the owner stops the run on the core's remote-decision page in an OpenCode chat on their own clone. Otherwise the owner runs adlc-next stop --remote --run ID from that clone, or adlc-next stop in their terminal.",
     )
 }
 

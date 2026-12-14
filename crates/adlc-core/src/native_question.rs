@@ -223,7 +223,7 @@ pub fn holder_attended(common_dir: &Path, st: &RunState) -> bool {
 pub const NOT_ATTENDED: &str = "This session's last known permission mode lets the AskUserQuestion prompt return without a person, so the core cannot count an answer from it, and the packet offers no prompt. Do not ask through AskUserQuestion. Relay the open questions to the owner in chat, word for word, and end your turn: the run waits for the owner. When the owner replies, relay their own words with answer.";
 
 /// What the agent does at plan approval in the same state.
-pub const NOT_ATTENDED_APPROVAL: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. The owner approves on the approval page, with `adlc-next approve` in a terminal in this repository, or with the `approve --remote` command from their own machine.";
+pub const NOT_ATTENDED_APPROVAL: &str = "This session's last known permission mode lets a native prompt return without a person, so the packet offers no approval prompt. Do not ask through AskUserQuestion. The owner approves in their own words in this chat, which the agent relays, on the approval page, or on the core's remote-decision page in an OpenCode chat on their own clone. The `approve --remote` command from that clone and `adlc-next approve` in a terminal in this repository are the last routes.";
 
 /// The instruction for open questions that the answer prompt would ask, when the holder
 /// is not attended. `None` when the prompt would ask nothing.
@@ -343,7 +343,7 @@ pub fn approval_notice(st: &RunState) -> Option<Value> {
     if !reported(st) || !st.questions.iter().any(|q| q.id.starts_with("approval-")) {
         return None;
     }
-    let question = "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan with `adlc-next approve` in a terminal in this repository, or with the `approve --remote` command that the agent gives you. What do you want to do?";
+    let question = "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan in your own words in this chat, which the agent relays. Or use the `approve --remote` command that the agent gives you, or `adlc-next approve` in a terminal in this repository. What do you want to do?";
     Some(json!({
         "tool": TOOL,
         "args": {"questions": [{

@@ -57,7 +57,7 @@ pub(crate) const HANDOVER_PREFIX: &str = "handover-";
 pub(crate) const RELAY_APPROVAL: &str = "If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again.";
 /// What the agent does when the owner approves in chat and its tool has no `approve`
 /// action, as under Claude Code (contract §8, "The Claude Code adapter").
-pub(crate) const NO_APPROVE_ACTION: &str = "The adlc_next tool has no approve action, and the agent cannot approve a plan. When the owner approves in chat, ask them to approve the current plan with adlc-next approve in their terminal, with the approveElsewhere command from their own clone, or in the approval prompt when the packet's nativeQuestion offers it. Then call next.";
+pub(crate) const NO_APPROVE_ACTION: &str = "The run base turns chat approval off (humanGates.chatApproval), so the agent cannot relay an approval, and it never approves a plan itself. The owner approves in the approval prompt when the packet's nativeQuestion offers it, on the core's remote-decision page in an OpenCode chat on their own clone, with the approveElsewhere command from that clone, or with adlc-next approve in their terminal. Then call next.";
 
 /// Whether the run's harness has no relayed `approve` action: an adapter that reports
 /// `nativeQuestion` (Claude Code) has none.
@@ -74,7 +74,7 @@ pub(crate) fn serve_native_refusal(op: &str) -> Refusal {
         format!(
             "`{op}` through adlc-next serve is refused for this run: its adapter asks the owner through the harness prompt, and no harness plugin serves it."
         ),
-        "Ask the owner to approve or confirm in their own terminal, or in the harness prompt when the packet's nativeQuestion offers it. Then call next.",
+        "Ask the owner to approve or confirm in their own words in this chat, which you relay, or in the harness prompt when the packet's nativeQuestion offers it. The owner's own terminal is the last route. Then call next.",
     )
 }
 

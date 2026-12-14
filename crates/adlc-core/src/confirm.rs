@@ -1093,7 +1093,7 @@ pub(crate) fn request(
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
-            "Use a terminal, or call confirm with the appropriate kind (stop, archive, skip-team-review, setting or resume-run) without reserved command text in the run details or reason.",
+            "Call confirm again without reserved command text in the reason. For a stop, an archive or a team-review skip, relay the owner's chat go-ahead. Otherwise the owner uses the matching command in their terminal.",
         ));
     }
     let dir = folder(repo)?;
@@ -1314,7 +1314,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         .is_some_and(|questions| questions.iter().any(|q| q["header"] == HEADER));
     if question {
         return Ok(Some(
-            json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page, or ask the owner to use a terminal."}),
+            json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page unchanged, or relay the owner's chat go-ahead where the kind accepts it. The owner's terminal is the last route."}),
         ));
     }
     let is_page = input["action"] == "render.page"

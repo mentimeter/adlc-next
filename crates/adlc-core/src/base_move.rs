@@ -735,7 +735,7 @@ pub(crate) fn by_hand(repo: &Repo, branch: &str, freeze: &str) -> Result<Refusal
         ),
         match restore {
             Some(commit) => format!(
-                "Ask the owner to put the branch back with `git reset --keep {commit}` in this checkout. Then the owner can run adlc-next move in a terminal to move the run onto the newer base with the core."
+                "Ask the owner to put the branch back with `git reset --keep {commit}` in this checkout. Then the owner moves the run onto the newer base on the core's page (confirm kind move), or with adlc-next move in a terminal."
             ),
             None => RESTART.to_owned(),
         },
@@ -746,7 +746,7 @@ fn interrupted(run: &str) -> Refusal {
     refuse(
         "move-interrupted",
         format!("A move of run {run} onto a newer base stopped before it finished."),
-        "Ask the owner to run adlc-next move in a terminal. It finishes a move that signed its statement, and undoes one that did not.",
+        "Ask the owner to confirm kind move on the core's page, or to run adlc-next move in a terminal. It finishes a move that signed its statement, and undoes one that did not.",
     )
 }
 
@@ -764,7 +764,7 @@ pub(crate) fn agent_rebase(repo: &Repo, dir: &Path, st: &RunState) -> Refusal {
                 plan.tracking
             ),
             format!(
-                "Ask the owner to run `adlc-next move` in a terminal in {}. The move replays the run's {} commits in a new worktree, and the run asks for plan approval again there.",
+                "Ask the owner to confirm kind move on the core's page, or to run `adlc-next move` in a terminal in {}. The move replays the run's {} commits in a new worktree, and the run asks for plan approval again there.",
                 repo.top.display(),
                 plan.commits.len()
             ),

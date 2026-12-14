@@ -954,7 +954,7 @@ impl Engine {
                 Ok(silent)
             } else {
                 Ok(
-                    json!({"ok":true,"stopped":false,"manualStop":"Undo may include the run's starting message. To stop the run, use the confirm action or run adlc-next stop in a terminal."}),
+                    json!({"ok":true,"stopped":false,"manualStop":"Undo may include the run's starting message. To stop the run, tell the agent in this chat, which relays your words with the confirm action, or run adlc-next stop in a terminal."}),
                 )
             };
         }

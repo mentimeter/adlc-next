@@ -149,7 +149,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Err(crate::refusal::Refusal::new(
                     "person-reopen-required",
                     "Only a person can reopen a run for a feedback round.",
-                    "Show the person the items from adlc-next feedback. The person runs adlc-next reopen with the ids to address, in a terminal.",
+                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for the core's page (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
                 ));
             }
             let table = select_table(
@@ -692,8 +692,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                     return Err(crate::refusal::Refusal::new(
                         "person-repin-required",
-                        "Only the owner can re-pin a run's routes, in their own terminal. The agent never re-pins.",
-                        "Show the owner the route-changed refusal. The owner runs adlc-next repin in their own terminal, or signs the repin --remote command from their own clone, or stops the run.",
+                        "adlc-next repin needs the owner at a terminal. The agent never re-pins.",
+                        "Show the owner the route-changed refusal. The owner accepts the re-pin in chat, which you relay with the approve action, or on the core's page (confirm kind repin). Otherwise the owner signs the repin --remote command from their own clone, runs adlc-next repin in their own terminal, or stops the run.",
                     )
                     .for_owner());
                 }
@@ -735,7 +735,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         if eval.is_some() {
                             crate::approve::EVAL_STOP_NEXT
                         } else {
-                            "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal."
+                            "When the owner asks in chat to stop the run, call confirm with kind stop and relay their go-ahead, or show the core's page. Otherwise the owner runs adlc-next stop in a terminal."
                         },
                     ));
                 }
@@ -782,7 +782,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(crate::refusal::Refusal::new(
                         "person-move-required",
                         "Only a person can move an approved run onto a newer base.",
-                        "Ask the owner to run adlc-next move in a terminal.",
+                        "Ask the owner to confirm kind move on the core's page, or to run adlc-next move in a terminal.",
                     ));
                 }
                 let cwd = std::env::current_dir().map_err(|_| {
@@ -849,8 +849,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             let reply = if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 crate::refusal::Refusal::new(
                     "person-grant-required",
-                    "Only a person can grant a run, in a terminal.",
-                    "Ask the owner to run adlc-next grant in their terminal.",
+                    "adlc-next grant needs a person at a terminal.",
+                    "Ask the owner to grant the run on the core's page (confirm kind grant with params scope and expires), or to run adlc-next grant in their terminal.",
                 )
                 .to_json()
             } else {
@@ -1325,8 +1325,8 @@ fn remote_decision(
         // Only a person signs a remote decision; the agent's shell has no terminal.
         crate::refusal::Refusal::new(
             "person-remote-required",
-            "Only a person can sign a remote decision, in a terminal.",
-            "Ask the owner to run this command in their own terminal.",
+            "A --remote command needs a person at a terminal: only a person signs a remote decision.",
+            "Ask the owner to sign on the core's page in an OpenCode chat on their own clone (confirm kind remote-decision with the same values), or to run this command in their own terminal.",
         )
         .to_json()
     } else {

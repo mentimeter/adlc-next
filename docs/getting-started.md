@@ -104,9 +104,10 @@ install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
 
 </details>
 
-**Update later.** Run `adlc-next update` in a terminal and pick one of the newest releases. It checks the download,
-replaces the binary and runs doctor. `adlc-next update v0.1.0-alpha.6` asks, then installs a named release. Update
-works only in a terminal.
+**Update later.** Ask the agent to update the core, or run `adlc-next update` yourself. In a terminal, it lets you
+pick one of the newest releases and asks before it installs. Without a terminal, such as in the agent's shell, it
+installs the release or branch that the command names, for example `adlc-next update v0.1.0-alpha.6` or
+`adlc-next update main`, without a question. Each install checks the download, replaces the binary and runs doctor.
 
 To try a branch before it is released, type its name in the picker's `Build from a branch:` field, or run
 `adlc-next update main` with another branch name. It asks before it builds, and it needs Rust. The version line of a
@@ -239,8 +240,8 @@ While the run works:
 Some changes need your approval, for example sensitive code, changes to CI or agent instructions, and unclear
 requests.
 For these, the agent shows the plan once in the chat. Under OpenCode, the full `spec.md` also opens in your editor,
-and a one-line prompt asks `Approve the plan above?`. Claude Code has no such prompt: approve in a terminal with
-`adlc-next approve`.
+and a one-line prompt asks `Approve the plan above?`. Under Claude Code, reply in the chat in your own words, and the
+agent relays them.
 
 1. Read the plan in the chat. You approve all of `spec.md` above the `---` line:
    - **Intent**: why the change is needed.
@@ -251,7 +252,7 @@ and a one-line prompt asks `Approve the plan above?`. Claude Code has no such pr
 2. Pick **Approve** in the prompt, or reply `approve` in chat. The core signs the plan with your git key.
    Pick **Change** or ask for edits in chat to change the plan. After a change, the chat shows only what changed.
 
-You can also approve in a terminal. The command shows the plan and asks you to type `approve`:
+As a last route, you can approve in a terminal. The command shows the plan and asks you to type `approve`:
 
 ```sh
 adlc-next approve

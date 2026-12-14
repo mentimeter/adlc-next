@@ -1484,7 +1484,7 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
                     format!(
                         "origin's {default} sets signing.delegatedSigners to off, so no run signer can be delegated."
                     ),
-                    "Set signing.delegatedSigners to allowed on the default branch, or approve the plan of a new run in a terminal of the allowed domain.",
+                    "Set signing.delegatedSigners to allowed on the default branch, or approve the plan of a new run in the chat or on the approval page, on a machine of the allowed domain.",
                 ));
             }
             let key = adlc_evidence::fetch_origin_signer(top, run)

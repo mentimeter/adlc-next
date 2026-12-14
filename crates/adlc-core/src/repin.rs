@@ -267,7 +267,7 @@ pub fn chat_off() -> Refusal {
     Refusal::new(
         crate::chat_approval::OFF,
         "The run's trusted base does not allow chat approval (humanGates.chatApproval), so the agent cannot relay a re-pin and nothing changed.",
-        "Ask the owner to run the adlc-next repin command from the route-changed refusal in their own terminal, or its repin --remote form from their own clone. Otherwise the owner stops the run and starts a new one.",
+        "Ask the owner to accept the re-pin on the core's page (confirm kind repin), or with the repin --remote command of the route-changed refusal from their own clone, or with the adlc-next repin command in their own terminal. Otherwise the owner stops the run and starts a new one.",
     )
     .for_owner()
 }

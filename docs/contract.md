@@ -8010,6 +8010,39 @@ The text tells the agent to call `next`. When nothing moved, the reply has `"mov
 The tests are in [`rebase.rs`](../crates/adlc-core/tests/it/rebase.rs). The `decision-record.rebase-*` and
 `decision-record.two-rebases-*` vectors pin the record entries.
 
+#### Owner decisions
+
+The owner makes every decision from the chat that holds the run, or from another chat of the repository. A
+**chat route** is the owner's own words, which the agent relays verbatim. A **prompt or page route** is the harness
+question form or the core's confirmation page. The terminal command is the last route: every refusal and next action
+names the chat, prompt or page route first.
+
+| Decision | Chat route | Prompt or page route | Last route |
+|---|---|---|---|
+| Approve the plan | `approve` action with the open approval question (§7.1, "Plan approval in the chat") | `approvalPrompt` or `nativeQuestion`; `confirm` kind `remote-decision`, action `approve` | `approve --remote`, `adlc-next approve` |
+| Skip a team review | `confirm` kind `skip-team-review`, relayed | The same kind's page | `adlc-next approve --without-team-review` |
+| Stop a run | `confirm` kind `stop`, relayed; `chat-stop` under Claude Code | The `stop` page; `remote-run` action `stop`; `remote-decision` action `stop` | `stop --remote`, `adlc-next stop` |
+| Archive a run | `confirm` kind `archive`, relayed | The `archive` page; `remote-decision` action `archive` | `archive --remote` |
+| Answer a planner question | `answer` with the owner's words in `reply` | The harness question form (`questionPrompt`, `nativeQuestion`); `remote-run` action `answer` | None |
+| Answer a handover | `answer` with the owner's words in `reply` | The harness question form; `remote-run` action `retry`; `remote-decision` action `answer` | `answer --remote` |
+| Decide a review wait | None | `confirm` kind `review-handover` | None |
+| Resume a blocked run | None | `confirm` kind `resume-run` | None |
+| Change a setting | None | `confirm` kind `setting` | `adlc-next settings` |
+| Reopen for a feedback round | `approve` action with the reopen question and `items` (§7.2, "Feedback rounds from the owner's words") | `confirm` kind `reopen`; `remote-decision` action `reopen` | `reopen --remote`, `adlc-next reopen` |
+| Grant runs | None | `confirm` kind `grant` | `adlc-next grant` |
+| Re-pin a run's routes | `approve` action with the re-pin question (§8, "Re-pinning a run's routes") | `confirm` kind `repin`; `remote-decision` action `repin` | `repin --remote`, `adlc-next repin` |
+| Move a run onto a newer base | None | `confirm` kind `move` | `adlc-next move` |
+| Delegate the run's signer key | None | `remote-decision` action `delegate` | `delegate --remote` |
+| Countersign a certificate | None | `remote-decision` action `countersign` | `countersign --remote` |
+| Update the core | The agent runs `adlc-next update` in its shell (§7.1, "Update the core") | `confirm` kind `update-core`; `remote-decision` action `update-core` | `update --remote` |
+| Let a step that did not run pass | The answer `continue` to the `not-run-<step>` question, which writes no statement | The harness question form | `adlc-next approve --waive <step>` for a signed waiver |
+
+- Claude Code's `adlc_next` tool has no `confirm` action. A Claude Code owner uses the chat routes of the table, the
+  native prompt, or a page from an OpenCode chat of the repository.
+- A chat route trusts the agent to relay the owner's own words, as "Agent-relayed approval" says. A page route needs
+  the owner's click on the core's page. Each route keeps the checks of its own section.
+- The `nextContains` of the `tool-before.*-verb*` vectors pin the order in the guard's denials.
+
 #### `confirm`
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
