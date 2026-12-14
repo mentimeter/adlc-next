@@ -338,8 +338,8 @@ fn origin_destinations(top: &Path) -> Result<Vec<String>, DestinationError> {
         }
         String::from_utf8(output.stdout).map_err(|_| DestinationError::ReadFailed)
     };
-    let remotes = read(&["remote"])?;
-    if !remotes.lines().any(|line| line == "origin") {
+    let remotes = adlc_evidence::reuse_remotes(top, || read(&["remote"]))?;
+    if !remotes.iter().any(|remote| remote == "origin") {
         return Err(DestinationError::MissingOrigin);
     }
     let fetch = read(&["remote", "get-url", "--all", "origin"])?;

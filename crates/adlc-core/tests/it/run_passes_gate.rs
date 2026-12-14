@@ -2044,13 +2044,14 @@ fn settings_read(args: &[Value]) -> bool {
 }
 
 /// Each read phase of `events` starts at most one filter and hook scan for each repository
-/// and scan form, and at most one `git remote`. A check boundary starts a new read phase.
+/// and scan form, and at most one `git remote`. A read phase ends where the core drops its
+/// request reads, such as at a check boundary or before a person's program starts.
 fn assert_config_reads_once_per_phase(events: &[Value], label: &str) {
     let mut seen = std::collections::BTreeSet::new();
     for event in events {
         if matches!(
             event["event"].as_str(),
-            Some("adlc_check_started" | "adlc_check_finished")
+            Some("adlc_read_phase_ended" | "adlc_check_finished")
         ) {
             seen.clear();
             continue;
