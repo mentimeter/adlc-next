@@ -237,6 +237,47 @@ fn feedback_rounds_default_to_five_and_take_one_to_twenty() {
     assert!(pull_request_feedback_rounds(&unknown).is_err());
 }
 
+#[test]
+fn title_pattern_takes_one_line_of_at_most_200_characters() {
+    use adlc_paths::config::pull_request_title_pattern;
+    use serde_json::json;
+    let longest = "a".repeat(200);
+    for (name, value, expected) in [
+        ("absent", None, Ok(None)),
+        (
+            "pattern",
+            Some(json!("^(feat|fix): ")),
+            Ok(Some("^(feat|fix): ")),
+        ),
+        ("longest", Some(json!(longest)), Ok(Some(longest.as_str()))),
+        ("too long", Some(json!("a".repeat(201))), Err(())),
+        ("blank", Some(json!("  ")), Err(())),
+        ("two lines", Some(json!("a\nb")), Err(())),
+        ("not text", Some(json!(["a"])), Err(())),
+    ] {
+        let config = match value {
+            Some(value) => json!({"pullRequest":{"titlePattern":value,"skipTokens":["[hold]"]}}),
+            None => json!({"pullRequest":{"skipTokens":["[hold]"]}}),
+        };
+        let found = pull_request_title_pattern(&config);
+        match expected {
+            Ok(pattern) => assert_eq!(found, Ok(pattern.map(str::to_owned)), "{name}"),
+            Err(()) => assert!(
+                found
+                    .unwrap_err()
+                    .message
+                    .contains("pullRequest.titlePattern"),
+                "{name}"
+            ),
+        }
+        // The skip tokens reader accepts the key in every case.
+        assert!(
+            adlc_paths::config::pull_request_skip_tokens(&config).is_ok(),
+            "{name}"
+        );
+    }
+}
+
 /// A named pipe at the config path is refused at once; a read would wait for a writer.
 #[cfg(unix)]
 #[test]
