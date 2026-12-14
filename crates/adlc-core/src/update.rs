@@ -767,7 +767,7 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
     let time = build_info::local_time(commit.time, &build_info::local_zone());
     if terminal {
         let question = format!(
-            "Install adlc-next from branch {branch} at {} ({time})? This builds code that may not be reviewed. [y/N] ",
+            "Install adlc-next from branch {branch} at {} ({time})?\nThis builds code that may not be reviewed. [y/N] ",
             &commit.sha[..8]
         );
         if !ask_person(&question) {
@@ -861,6 +861,13 @@ pub(crate) fn build_commit(
         .env("ADLC_BUILD_COMMIT", &commit.sha)
         .env("ADLC_BUILD_COMMIT_TIME", commit.time.to_string())
         .stdin(Stdio::null());
+    // cargo warns when the install root's bin folder is not on PATH. The binary moves into place later, so
+    // the folder goes last on cargo's PATH only to keep that warning out of the person's output.
+    let bin = folder.join("bin");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Ok(joined) = std::env::join_paths(std::env::split_paths(&path).chain([bin])) {
+        command.env("PATH", joined);
+    }
     let cannot = |error: io::Error| {
         Failure::new(
             format!("Cannot run cargo: {error}."),
@@ -1340,21 +1347,50 @@ pub(crate) fn doctor_quiet(
 }
 
 fn finish(target: &Path, line: &str) -> Result<i32, Failure> {
-    println!("Installed {line} at {}.", target.display());
+    // On a terminal each line gets a mark, bold and space around it. Elsewhere the lines stay plain.
+    let terminal = io::stdout().is_terminal();
+    let style = crate::dashboard::render::Style::from_env(terminal, false);
+    let say = |emoji: &str, text: &str| {
+        if terminal {
+            let mark = if style.emoji {
+                format!("{emoji} ")
+            } else {
+                String::new()
+            };
+            println!("\n{mark}{}", style.strong(text));
+        } else {
+            println!("{text}");
+        }
+    };
+    say("✅", &format!("Installed {line} at {}.", target.display()));
     // The core made these worktrees, so it removes the idle ones. Doctor then shows what is left.
     if let Ok(cwd) = std::env::current_dir() {
         let pruned = crate::worktree::prune_idle(&cwd, crate::worktree::now_secs());
         for text in crate::worktree::prune_report(&pruned) {
-            println!("{text}");
+            say("🧹", &text);
         }
     }
-    println!("Running adlc-next doctor:");
+    say("🩺", "Running adlc-next doctor:");
+    if terminal {
+        println!();
+    }
     let _ = io::stdout().flush();
     let mut command = Command::new(target);
     command.arg("doctor");
     match retry_busy(|| command.status()) {
         Ok(status) if status.success() => {
-            println!("{RESTART_NOTICE}");
+            if terminal {
+                let (first, rest) = RESTART_NOTICE
+                    .split_once(". ")
+                    .unwrap_or((RESTART_NOTICE, ""));
+                say("🔄", &format!("{first}."));
+                let cols = crate::dashboard::render::terminal_columns(true).max(40);
+                for part in crate::dashboard::width::wrap(rest, cols - 3, usize::MAX, '…') {
+                    println!("   {part}");
+                }
+            } else {
+                println!("{RESTART_NOTICE}");
+            }
             Ok(0)
         }
         result => {

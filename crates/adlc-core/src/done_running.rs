@@ -186,7 +186,7 @@ pub(crate) fn nudge(step: &str, mutant: Option<&str>) -> String {
         format!(" for step `{step}`")
     };
     let mut text = format!(
-        "A done call{step} is still running. Wait for its reply, and do not start another done meanwhile. If the adlc_next tool replied that done is still running, call it with action done and the same fields to wait for that reply. If done runs in the background, end your turn: its return wakes you."
+        "A done call{step} is still running. Wait for its reply, and do not start another done meanwhile. If the adlc_next tool replied that done is still running, call it with action done and the same fields to wait for that reply. If done runs in the background, end your turn: its return wakes you. To tell the owner what runs and how long it takes, call status: its runningCheck names the command, its elapsed time and the time left."
     );
     if let Some(file) = mutant {
         text.push_str(&format!(

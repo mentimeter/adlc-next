@@ -26,8 +26,8 @@ pub(crate) fn write_command(top: &Path) -> Result<Command> {
 /// Trusted git for the working-tree read. Clone filters and config-defined hooks are
 /// blank, and the stat, line-ending and exclude settings do not come from clone config.
 fn tree_command(top: &Path) -> Result<impl Fn() -> Command> {
-    let reader = adlc_evidence::GitReader::open(top).map_err(trusted_error)?;
-    let autocrlf = reader.checkout_autocrlf().map_err(trusted_error)?;
+    let (reader, autocrlf) =
+        adlc_evidence::GitReader::open_with_checkout(top).map_err(trusted_error)?;
     Ok(move || {
         let mut command = reader.command();
         command.stdin(Stdio::null()).args([
