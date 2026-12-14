@@ -10856,7 +10856,12 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
 - The top folder is the nearest folder, from the working folder upward, that has a `.git` entry.
 - Git comes from the trusted lookup. It runs with `GIT_WORK_TREE` set to the top folder, so a `core.worktree` in clone
   config does not move it.
-- Git then reads the shared git folder and the current branch.
+- One git process then reads the shared git folder and the git folder of the current worktree.
+- The core reads the current branch from the `HEAD` file in the worktree's git folder:
+  - `ref: refs/heads/<name>` with a valid branch name gives the branch `<name>`.
+  - A commit id gives no branch: the HEAD is detached.
+  - For anything else, git reads the branch with `symbolic-ref --short`. Examples are the reftable ref store, which
+    keeps a placeholder in the file, and a `HEAD` that is a symbolic link.
 - A working folder outside a clone, or inside the git folder, refuses `no-repo`.
 - `tool-before` is the one exception. When no folder from the working folder upward has a `.git` entry of any kind,
   and neither `GIT_DIR` nor `GIT_COMMON_DIR` is set, it allows the call. No run can exist there, and the adapters let
