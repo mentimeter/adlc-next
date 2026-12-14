@@ -7,7 +7,7 @@ Mutation stops wasting machine time on changes with nothing to test, and asks th
 - A run with 87 mutants and a 153-second test suite ground on for 44 minutes and estimated 4.7 hours.
 - The core told the agent to keep calling done, and the owner was never asked.
 
-The wrapper test config and TypeScript fail-fast move to follow-up issues.
+Scope: the zero-mutant skip and the pause before long runs; open follow-up issues for the wrapper config and TypeScript fail-fast.
 
 ## Done when
 1. A change that makes no mutants passes mutation without running the test command.
@@ -17,14 +17,14 @@ The wrapper test config and TypeScript fail-fast move to follow-up issues.
 
 ## Behavior choices
 - With no mutants, mutation still reports skipped files, unmatched lines and the "no mutants on changed lines" question as today.
-- The limit is two step time limits by default, about 50 minutes. The setting `mutation.runawayMinutes` changes it, and 0 asks before every fresh run.
+- The pause fires over two step time limits, about 50 minutes by default; `mutation.runawayMinutes` in `.adlc/config.json` can change it. The value 0 asks before every fresh run.
 - The estimate counts each pending mutant at the baseline time of the test command that will run it.
 - The pause happens once per set of inputs. A new commit, a new test command or a new binary starts a fresh run, which can pause again.
 - To narrow the tests, the owner edits the test config and answers retry. The new test command starts a fresh run with a new estimate.
 
 ## Out of scope
-- A config for wrapper test scripts that names the real vitest or jest runner.
-- A failed-test line for the TypeScript pack.
+- A config for wrapper test scripts. Its follow-up issue uses `mutation.testCommand` in `.adlc/config.json`, such as `pnpm exec vitest run`, with an optional `test.runner` hint.
+- A failed-test line for the TypeScript pack. Keep the TypeScript pack without a failed-test line; the wrapper config already gives vitest and jest their stop-at-first-failure option.
 - The one-off mutation reply that conformance vectors use keeps its baseline rules.
 - Skipping mutation with a recorded caveat as a third answer.
 
