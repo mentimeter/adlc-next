@@ -2337,8 +2337,6 @@ run starts, so the owner hears it before any build work. It only reports: it ski
   given paths instead, by the same scope rules (§11, "Scoped test commands"). `--scope` can repeat. When the rules
   select several commands, they run in config order, and the first that does not pass ends the run. The record then
   names them joined with ` && `. When the rules select `test.command`, the run is a whole run.
-- The run takes the machine-wide lock of heavy steps (§13). When another run holds it, doctor prints what it waits
-  for, then waits up to 30 minutes.
 - When `HEAD` moves while the command runs, doctor saves no record and says so.
 - The core saves the result in `<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`. It holds the
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
@@ -6459,7 +6457,7 @@ sorted by id.
 | `runs` | The runs with at least one visit of the step |
 | `visits` | All visits of the step |
 | `wall_p50`, `wall_p90` | The median and the 90th percentile of the step's total wall time per run. The total of a run is the sum of its visits |
-| `core` | The total core time: the sum of `ms` of the step's lines, without the machine-lock wait (`machine-wait`). A `+` marks a lower bound: some lines have no `ms` |
+| `core` | The total core time: the sum of `ms` of the step's lines, without the `machine-wait` phase. Only logs of older cores hold that phase. A `+` marks a lower bound: some lines have no `ms` |
 | `refused` | The refused calls while the step was open |
 | `top causes` | The 3 most frequent refusal causes, with their counts. `unknown` counts the refusals whose line names no cause |
 
@@ -6471,7 +6469,7 @@ sorted by id.
 - A run line follows: the number of finished runs, of the runs with a log, and the median and the 90th percentile of
   the time from `start` to finish.
 - When a run has a log, the run line ends with `start core` and the total core time of those `start` lines, without
-  the machine-lock wait. A `+` marks a lower bound: such a line has no `ms`.
+  the `machine-wait` phase of older logs. A `+` marks a lower bound: such a line has no `ms`.
 - A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. Its time
   runs from the first accepted `start` to the first such reply. A stopped run is not finished.
 - The run line counts a finished run whose `start` or finishing line has no `ts` as unknown. It counts in no
@@ -7313,12 +7311,6 @@ All times and thresholds are milliseconds since the Unix epoch, or elapsed milli
 
 A row has two more fields that appear only when they apply:
 
-- `machineWait` is `{since, holder}`. It shows while the run waits for the machine-wide lock of heavy steps (§13).
-  `since` is when the wait began. `holder` is the text that the run's work frame gives: it names the holder's run
-  and step when the holder recorded them.
-  - The waiting run keeps a note in its run folder for the length of the wait and removes it when the wait ends.
-  - The row keeps its state, `working` or `idle`. A note older than the longest wait is from a run that died, and
-    the row ignores it.
 - `mutantLeftover` is the same field that `status` gives (§7.2). It shows a mutant that a stopped or crashed
   mutation step left in a source file.
 - `runningCheck` is the same field that `status` gives (§7.2, "`status`: a running check"). It shows what a running
@@ -7946,13 +7938,13 @@ Each reason has a `by` field:
 `status` adds `timing`. The core derives it from the log. It holds per-step `wallMs`, `coreMs`, `machineWaitMs`,
 `done`, `refused`, `causes` and commands by kind.
 
-- `machineWaitMs` is the time that the step's `done` calls waited for the machine-wide lock (§13). `coreMs` does
-  not include it.
+- `machineWaitMs` is the time that older cores recorded in the `machine-wait` phase of the step's `done` lines.
+  Only logs of older cores hold that phase, so a new step shows 0. `coreMs` does not include it.
 - `machineWaitMs` is `null` when a `done` line of the step has no `phases`.
 - A step's `coreMs` counts the lines that are written while the step is open. The `start` line that opens the first
-  step is written before that step's `wallMs` starts. `status` shows its core time, without the machine-lock wait, as
-  `startCoreMs`, next to `timing`. It is `null` when the log has no such line, when that line has no `ms`, or when the
-  log cannot be read.
+  step is written before that step's `wallMs` starts. `status` shows its core time, without the `machine-wait` phase,
+  as `startCoreMs`, next to `timing`. It is `null` when the log has no such line, when that line has no `ms`, or when
+  the log cannot be read.
 
 - `wallMs` starts at the first accepted packet that names the step.
 - `wallMs` ends at the first accepted reply that names a later step, or that finishes or stops the run.
@@ -11081,9 +11073,6 @@ then send one work frame after preflight, before its final reply. A work frame i
 
 - Short operations send only the final reply.
 - Requests without `replyBudget` get only the final reply.
-- A `done` that finds the machine-wide lock of §13 busy sends its one work frame before the check. The frame adds
-  `waitsFor`, a text that says what the run may wait for. Its `replyTimeoutMs` adds the 30-minute wait limit to the
-  step's limit.
 
 The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
 its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
@@ -13021,7 +13010,7 @@ agent command.
 
 **Orphaned serve processes.** An **orphaned serve process** is an `adlc-next serve` process whose parent process is
 gone. It outlived the harness that started it, so no harness uses it. On Unix, doctor lists the processes of the
-machine and prints one `serve-orphans:` line after the `machine-lock` line. Windows gets no line.
+machine and prints one `serve-orphans:` line. Windows gets no line.
 
 - A serve process is one whose first command word is `adlc-next`, or a path that ends in it, and whose second word is
   `serve`. A trailing `.exe` counts as the same name.
@@ -18621,8 +18610,6 @@ checks. Then `static-checks` does not run a command that passed again.
   files, so they run only in `static-checks`, as usual. Lint checks and rule-pack checks also run only there.
 - Only the `build` step runs them. When `static-checks` runs build's checks again because the tree moved, it then runs
   its own checks in sequence.
-- When another run holds the machine-wide lock, command starts are closed (§13). Then no static command runs beside
-  the tests.
 - The core waits for every static command before `build` replies. A failed static command does not refuse `build`.
 - The static commands use the time budget of `build`. Each one keeps its normal command limit.
 
@@ -20700,38 +20687,9 @@ config (§7.5). No repository strength or effort override applies to it.
     started before away answers kept their questions.
 - Not built yet: a push copies the run state to `refs/adlc/runs/<ticket id>`.
 - A new session resumes a run with `/adlc-next` and no other text.
-- Heavy steps take a machine-wide lock. Heavy steps are the core checks of `test-first`, `base-proof`, `build` and
-  `mutation`: builds, test suites and mutation. The base test run of `doctor --run-base-tests` (§6) takes the lock
-  too. The lock is a file in the system temporary folder.
-  - The lock is per user. The file names carry the user id, so users of one host do not share a lock. The core opens
-    the lock file and the holder note without following a link, creates them with mode 0600, and refuses a file that
-    another user owns.
-  - A `done` tries the lock once before the step's check starts. A free lock is held for the whole check.
-  - With a busy lock, the check runs with command starts closed. A check that starts no command answers without a
-    wait.
-  - When the check tries to start a command, the core waits for the lock and then runs the check again from the
-    start. The second run gets a full step budget, so the wait does not count against it.
-  - A waiting run says what it waits for in its work frame (§7.3). The text names the holder's run and step when the
-    holder recorded them and the holder's process still runs.
-  - The holder note has the holder text on its first line. Its second line holds the process id and start time of the
-    holding core. A note whose process has ended, or that has no second line, names no holder: a killed core left it.
-    The wait text then says "Another run".
-  - The wait does not count as `check` time. The log and `status` report it apart (§7.2 timing, "Timing in the log"),
-    and the dashboard shows it while it lasts (§7.1).
-  - A wait stops after 30 minutes. The `done` then refuses `machine-busy`. The refusal does not count as a try.
-    Its next action is to let the other run's step finish and call `done` again.
-  - The lock is best effort. When the core cannot open or take the lock file, it prints a warning and runs the
-    check without the lock. `doctor` prints a `machine-lock: warning` line when it cannot open the lock files.
-  - The lock is released when the check ends, before a judge reads the diff. The core unlocks the file before it
-    closes it. A child process that another thread starts holds a copy of the file until its program runs, so a
-    close alone can leave the lock held. The pinning test is
-    `a_dropped_guard_frees_the_lock_while_another_handle_is_open` in
-    [`machine_lock.rs`](../crates/adlc-core/src/machine_lock.rs).
-  - Every command that the core starts gets the environment variable `ADLC_NEXT_MACHINE_LOCK=held`. A core that
-    starts with this value takes no machine-wide lock: it runs inside the check of the core that holds it. So a test
-    that drives `adlc-next` itself does not wait for the lock of the core that runs the test. The pinning test is
-    `a_serve_driven_check_does_not_deadlock_on_the_machine_lock` in
-    [`build_steps.rs`](../crates/adlc-core/tests/it/build_steps.rs).
+- adlc-next does not serialize heavy steps across runs. Heavy steps are the core checks of `test-first`,
+  `base-proof`, `build` and `mutation`, and the base test run of `doctor --run-base-tests` (§6). The operating system
+  and the harness own concurrency limits, so runs never wait for each other.
 
 #### The run's writer
 
@@ -20798,8 +20756,7 @@ request can end it.
   - A record whose core still runs stays. That core ends its own groups.
 - These tests pin the rules: [`process_groups.rs`](../crates/adlc-packs/tests/it/process_groups.rs) and
   `done_and_stop_end_a_check_group_that_a_killed_core_left` and `status_clears_a_check_group_record_of_a_dead_core` in
-  [`engine.rs`](../crates/adlc-core/src/engine.rs). `a_note_of_a_dead_or_unrecorded_process_names_no_holder` in
-  [`machine_lock.rs`](../crates/adlc-core/src/machine_lock.rs) pins the holder note.
+  [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### Step table
 
@@ -21106,8 +21063,9 @@ A `done` line has these fields:
 - `phases`: phase names with milliseconds. A phase that did not run is absent. The phases are `lock`,
   `machine-wait`, `clean-before`, `check`, `clean-after`, `statement`, `signals`, `publish`, `certificate` and
   `packet`.
-  - `lock` is the per-run state lock. `machine-wait` is the wait for the machine-wide lock of heavy steps (§13).
-  - A phase that contains a machine wait does not count it. `check` holds the check, not the wait.
+  - `lock` is the per-run state lock.
+  - Only older cores wrote `machine-wait`: their wait before a heavy step (§13). The current core writes no such
+    phase. In those logs, no other phase counts that wait.
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.

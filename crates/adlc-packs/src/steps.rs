@@ -2480,12 +2480,9 @@ fn test_runs(
 /// check keys. Build runs them beside its tests (contract §11.1, "Static checks beside
 /// build's tests"). Such a command runs no project code and writes nothing. Any other
 /// command, such as one that compiles the project or one from config or a package script,
-/// waits for `static-checks`. A closed command gate is per thread, so a busy machine lock
-/// gives none. A plan that cannot be read gives none; `static-checks` reports it.
+/// waits for `static-checks`. A plan that cannot be read gives none; `static-checks`
+/// reports it.
 fn overlap_checks(ctx: &Ctx, paths: &[String]) -> Vec<(CheckCommand, String)> {
-    if !command::commands_open() {
-        return Vec::new();
-    }
     let Ok(base) = changes::base(ctx.run_dir) else {
         return Vec::new();
     };

@@ -415,26 +415,8 @@ impl Engine {
         } else {
             limit
         };
-        // Heavy steps share a machine-wide lock. A busy lock sends the one work
-        // frame with the wait cap and says what the run may wait for.
-        let heavy = crate::machine_lock::heavy(open.id) && self.machine_lock;
-        let mut machine_lock = heavy.then(|| {
-            crate::machine_lock::Slot::try_take(
-                &self.machine_lock_dir,
-                &crate::machine_lock::holder(&run, open.id),
-            )
-            .noting_in(&dir)
-        });
-        match (
-            machine_lock.as_ref().and_then(|slot| slot.waits_for()),
-            limit,
-        ) {
-            (Some(waits_for), limit) => announce(ReplyBudget::Waiting(
-                limit.unwrap_or(DONE_REPLY_MARGIN) + crate::machine_lock::WAIT_CAP,
-                waits_for.into(),
-            )),
-            (None, Some(limit)) => announce(ReplyBudget::Work(limit)),
-            (None, None) => {}
+        if let Some(limit) = limit {
+            announce(ReplyBudget::Work(limit));
         }
         let mut publication_announced = false;
         let mut before_publish = || {
@@ -453,12 +435,8 @@ impl Engine {
         };
         let outcome = match verified {
             Ok(()) => timing::phase("check", || {
-                let check = || adlc_evidence::check_boundary(|| (open.check)(&ctx));
-                match machine_lock.as_mut() {
-                    Some(slot) => slot.run(crate::machine_lock::WAIT_CAP, check),
-                    None => Ok(check()),
-                }
-            })?,
+                adlc_evidence::check_boundary(|| (open.check)(&ctx))
+            }),
             Err(error) => {
                 if let Some(cause) = error.cause {
                     adlc_packs::trace::cause(cause);
@@ -469,8 +447,6 @@ impl Engine {
                 }
             }
         };
-        // Release the machine-wide lock before a judge reads the diff.
-        drop(machine_lock);
         let clean = if let Some(head) = checked_head {
             let result = timing::phase("clean-after", || {
                 if matches!(open.id, "test-first" | "mutation") {

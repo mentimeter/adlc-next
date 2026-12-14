@@ -947,7 +947,7 @@ fn changed_state_and_cached_base_are_refused_before_base_proof() {
 
 #[cfg(unix)]
 #[test]
-fn read_only_machine_lock_does_not_refuse_the_step() {
+fn a_read_only_old_machine_lock_file_does_not_refuse_the_step() {
     use std::os::unix::fs::PermissionsExt;
     let mut f = Fixture::new("existing-readonly-lock", "Add CSV export for invoices");
     open_base_proof(&mut f);

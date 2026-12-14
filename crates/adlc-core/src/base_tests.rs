@@ -358,10 +358,7 @@ pub(crate) fn doctor(
     scope: &[String],
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
-    // A core that runs inside another core's heavy check takes no machine lock (§13).
-    // scratch: allow: the machine lock lives in the system temporary folder; no test folder.
-    let locks = (!crate::machine_lock::inherited()).then(std::env::temp_dir);
-    doctor_with_limit(repo, scope, limit(repo), locks.as_deref(), out)
+    doctor_with_limit(repo, scope, limit(repo), out)
 }
 
 /// The step limit of `build` for a run that starts from this checkout: `test.budgetSeconds`
@@ -416,13 +413,10 @@ fn commands(repo: &Repo, scope: &[String]) -> Result<(Vec<String>, Option<Vec<St
     }
 }
 
-/// `locks` is the folder of the machine-wide lock of heavy steps, or `None` to run
-/// without it.
 fn doctor_with_limit(
     repo: &Repo,
     scope: &[String],
     limit: Duration,
-    locks: Option<&Path>,
     out: &mut impl std::io::Write,
 ) -> std::io::Result<()> {
     let (commands, paths) = match commands(repo, scope) {
@@ -458,33 +452,6 @@ fn doctor_with_limit(
             return writeln!(out, "{}", not_run(&error.message, "fix the repository"));
         }
     }
-    // The base tests are a test suite: they take the machine-wide lock of heavy
-    // steps, so they never run beside another run's build (§13).
-    let _machine = match locks.map(|dir| {
-        crate::machine_lock::acquire(
-            dir,
-            "doctor --run-base-tests",
-            crate::machine_lock::WAIT_CAP,
-            &mut |text| {
-                // Say what doctor waits for before the wait starts.
-                let _ = writeln!(out, "base-tests: waiting for the machine-wide lock. {text}");
-                let _ = out.flush();
-            },
-        )
-    }) {
-        Some(Err(refusal)) => {
-            return writeln!(
-                out,
-                "{}",
-                not_run(
-                    refusal.message.trim_end_matches('.'),
-                    "let the other run's step finish"
-                )
-            );
-        }
-        Some(Ok(guard)) => guard,
-        None => None,
-    };
     let dir = shared_dir(&repo.common_dir);
     let record = dir.join(FILE);
     let log = dir.join(LOG);
@@ -956,24 +923,13 @@ mod tests {
     }
 
     fn doctor_lines(repo: &Repo, limit: Duration) -> Vec<String> {
-        let locks = repo.common_dir.join("machine-lock");
-        std::fs::create_dir_all(&locks).unwrap();
-        doctor_lines_with(repo, limit, Some(&locks))
+        doctor_scope_lines(repo, &[], limit)
     }
 
-    fn doctor_lines_with(repo: &Repo, limit: Duration, locks: Option<&Path>) -> Vec<String> {
-        doctor_scope_lines(repo, &[], limit, locks)
-    }
-
-    fn doctor_scope_lines(
-        repo: &Repo,
-        scope: &[&str],
-        limit: Duration,
-        locks: Option<&Path>,
-    ) -> Vec<String> {
+    fn doctor_scope_lines(repo: &Repo, scope: &[&str], limit: Duration) -> Vec<String> {
         let scope: Vec<String> = scope.iter().map(|path| path.to_string()).collect();
         let mut out = Vec::new();
-        doctor_with_limit(repo, &scope, limit, locks, &mut out).unwrap();
+        doctor_with_limit(repo, &scope, limit, &mut out).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -1133,38 +1089,6 @@ mod tests {
         assert!(!repo.common_dir.join("adlc-next").join(FILE).exists());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn doctor_waits_for_the_machine_lock_of_heavy_steps() {
-        let (top, repo) = repo_with(
-            "base-tests-lock",
-            "./cargo test",
-            "#!/bin/sh\necho ran >> runs.txt\nexit 0\n",
-        );
-        let locks = repo.common_dir.join("machine-lock");
-        std::fs::create_dir_all(&locks).unwrap();
-        let held =
-            crate::machine_lock::acquire(&locks, "T-other at build", Duration::ZERO, &mut |_| {})
-                .unwrap()
-                .unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            drop(held);
-        });
-        let lines = doctor_lines_with(&repo, Duration::from_secs(60), Some(&locks));
-        release.join().unwrap();
-        assert!(
-            lines[0].starts_with("base-tests: waiting for the machine-wide lock."),
-            "{lines:?}"
-        );
-        assert!(lines[0].contains("T-other at build"), "{lines:?}");
-        assert!(lines[2].starts_with("base-tests: ok"), "{lines:?}");
-        assert_eq!(
-            std::fs::read_to_string(top.join("runs.txt")).unwrap(),
-            "ran\n"
-        );
-    }
-
     #[test]
     fn the_progress_text_names_the_last_target_the_finished_count_and_a_failure() {
         let mut progress = CargoProgress::of(
@@ -1203,17 +1127,10 @@ mod tests {
             }),
             "#!/bin/sh\necho \"$*\" >> runs.txt\nexit 0\n",
         );
-        let locks = repo.common_dir.join("machine-lock");
-        std::fs::create_dir_all(&locks).unwrap();
         let runs = || std::fs::read_to_string(repo.top.join("runs.txt")).unwrap_or_default();
         let shared = repo.common_dir.join("adlc-next").join(FILE);
 
-        let lines = doctor_scope_lines(
-            &repo,
-            &["crates/a/src/lib.rs"],
-            Duration::from_secs(60),
-            Some(&locks),
-        );
+        let lines = doctor_scope_lines(&repo, &["crates/a/src/lib.rs"], Duration::from_secs(60));
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(
             lines[0].starts_with("base-tests: running `./cargo test -p a` once on HEAD ("),
@@ -1256,7 +1173,6 @@ mod tests {
             &repo,
             &["crates/b/x.rs", "crates/a/y.rs"],
             Duration::from_secs(60),
-            Some(&locks),
         );
         assert!(
             lines[0]
@@ -1270,8 +1186,7 @@ mod tests {
         );
 
         // A path that no scope covers runs test.command, and the record is a whole run.
-        let lines =
-            doctor_scope_lines(&repo, &["README.md"], Duration::from_secs(60), Some(&locks));
+        let lines = doctor_scope_lines(&repo, &["README.md"], Duration::from_secs(60));
         assert!(
             lines[0].starts_with("base-tests: running `./cargo test --workspace` once"),
             "{lines:?}"
@@ -1293,13 +1208,10 @@ mod tests {
             }),
             "#!/bin/sh\necho \"$*\" >> runs.txt\necho 'error: 1 target failed:'\necho '    `-p a --test report`'\nexit 101\n",
         );
-        let locks = repo.common_dir.join("machine-lock");
-        std::fs::create_dir_all(&locks).unwrap();
         let lines = doctor_scope_lines(
             &repo,
             &["crates/a/x.rs", "crates/b/y.rs"],
             Duration::from_secs(60),
-            Some(&locks),
         );
         assert!(
             lines[1].contains("test targets `-p a --test report` already fail"),
@@ -1309,7 +1221,7 @@ mod tests {
             std::fs::read_to_string(repo.top.join("runs.txt")).unwrap(),
             "test -p a --no-fail-fast\n"
         );
-        let lines = doctor_scope_lines(&repo, &["a`b"], Duration::from_secs(60), Some(&locks));
+        let lines = doctor_scope_lines(&repo, &["a`b"], Duration::from_secs(60));
         assert!(
             lines[0].starts_with("base-tests: not run: a --scope path"),
             "{lines:?}"

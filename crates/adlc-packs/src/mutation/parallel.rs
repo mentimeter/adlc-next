@@ -205,9 +205,8 @@ pub(crate) fn run(batch: &Batch<'_>, mutants: &mut [Mutant]) -> Result<usize, Pa
         .collect::<VecDeque<_>>();
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let workers = batch.workers.min(queue.len()).min(cores);
-    // Links to the shared folders need Unix symbolic links. A thread that cannot
-    // start commands passes that on to no worker.
-    if !cfg!(unix) || workers < 2 || !crate::command::commands_open() {
+    // Links to the shared folders need Unix symbolic links.
+    if !cfg!(unix) || workers < 2 {
         return Ok(0);
     }
     if !links_stay_inside(batch.top, batch.paths) || clean(batch.state).is_err() {

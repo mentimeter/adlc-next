@@ -64,7 +64,7 @@ pub(crate) fn run(
         })
         .collect::<VecDeque<_>>();
     let (workers, threads) = sizes(batch.workers, queue.len(), batch.cores);
-    if workers < 2 || !crate::command::commands_open() {
+    if workers < 2 {
         return Ok(0);
     }
     let layout = &build.layout;
