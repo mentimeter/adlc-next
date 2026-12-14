@@ -37,6 +37,9 @@ jobs:
       contents: read
       # Post the status comment.
       pull-requests: write
+      # Read the CI checks that run the broad tests, when test.broadTests is "ci".
+      checks: read
+      statuses: read
     steps:
       - name: Install adlc-next
         env:

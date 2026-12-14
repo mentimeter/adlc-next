@@ -5071,7 +5071,8 @@ reads them from the root manifests and the git identity.
   See "The learn job in CI" below.
 - With `--verify-ci`, it also adds the pull request verify workflow `.github/workflows/adlc-verify.yml`. A present
   file is never changed: `init` prints `verify-ci: kept`. The workflow runs on `pull_request_target`, has empty default
-  permissions and pins its actions to full commit SHAs. It installs the release of this binary's version after it
+  permissions, gives its job only `contents: read`, `pull-requests: write`, `checks: read` and `statuses: read`, and
+  pins its actions to full commit SHAs. It installs the release of this binary's version after it
   checks the archive against the release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit
   and runs `adlc-next verify --mode warn` (§10). The conformance check is
   `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
@@ -15899,7 +15900,7 @@ has one `broad-tests` evidence entry.
 - The core rebuilds it from the run's config (§6, "The run's config"), not from a saved choice.
 - The core gives a notice that names the step and each CI check.
 - A run whose broad tests run locally has no entry and no notice. Its statements stay unchanged.
-- The gate does not read this entry. A repository that uses `ci` makes the named CI checks required on its branch.
+- The gate reads the entry of the last `certificate` statement (§10, "Broad tests in CI at the gate").
 
 The check is `build_records_that_ci_runs_the_broad_tests` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
@@ -16889,6 +16890,8 @@ steps:
      below).
    - Each `unproven-tests` evidence entry matches its passing `build` or `static-checks` statement (see "Tests of
      test-first not proven" below).
+   - When the last certificate leaves the broad tests to CI, each CI check of the trusted base passed on the certified
+     commit (see "Broad tests in CI at the gate" below).
    - The latest plan approval records the Appendix checks (see "Approved checks" below).
    - The head `spec.md` holds no hidden character above the `---` line (§4, "Hidden characters above the line").
    - The latest plan approval records each `trust-root-change`, `sensitive-code` and `gate-policy-change` signal of
@@ -17682,6 +17685,39 @@ Tests were not written first. The core proved them against the base (base-proof)
 - For other proofs, the tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
 
 [Gate scenarios](../crates/adlc-gate/tests/it/existing_work.rs) pin the derived report and rebase checks.
+#### Broad tests in CI at the gate
+
+A run whose broad tests CI runs records `broad-tests` evidence (§9, "Broad tests evidence"). The gate then requires
+proof from CI.
+
+- The gate reads the `broad-tests` entry of the last `certificate` statement only. A certificate without the entry
+  keeps the gate result unchanged.
+- The CI check names come from `test.ciChecks` in `.adlc/config.json` of the trusted base, never from the head or the
+  evidence.
+- The certified commit is the commit of the certificate's `change` subject.
+- The gate asks the host for the latest result of each check run and commit status on that commit. A rerun replaces
+  the earlier result of the same name.
+- Each named check must have passed on that exact commit. A pass on another commit does not count.
+
+Each of these cases is a finding. A finding warns in `warn` mode and fails in `enforce` mode. It names the check and
+the next action.
+
+| Case | Next action |
+|---|---|
+| A named check did not run on the certified commit | Run it on that commit, then rerun the gate |
+| A named check has not finished | Wait for it to finish, then rerun the gate |
+| A named check finished with any result other than success | Fix the broad tests in a new run, then certify again |
+| The host cannot report the checks | The host's next action, for example a missing token permission |
+| The trusted base runs the broad tests locally (`test.broadTests` is not `ci`) | Run the broad tests in a new run, or set both keys on the base branch |
+| The base config has invalid `test.broadTests` or `test.ciChecks` | Fix the base config (§11.1, "Broad tests in CI") |
+| The evidence is missing, unreadable or has another schema or mode | Publish the run's original evidence ref |
+
+When every check passed, the report names the checks and the certified commit. On GitHub, the job token needs
+`checks: read` and `statuses: read`.
+
+The checks are the rows of `broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit` in
+[`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
+
 #### Stacked pull requests
 
 A stacked pull request carries the commits of its parent run. After the parent is squash-merged and the child pull

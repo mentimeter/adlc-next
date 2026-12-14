@@ -25,7 +25,8 @@ adlc-next verify --base origin/main --head HEAD --pr 1 --repo example/project
 The CI job needs:
 
 - the history of both the base and the head.
-- `GITHUB_TOKEN` with `contents: read` and `pull-requests: write`.
+- `GITHUB_TOKEN` with `contents: read`, `pull-requests: write`, `checks: read` and `statuses: read`. The gate reads
+  checks only when CI runs the broad tests ([contract §10](../../docs/contract.md#broad-tests-in-ci-at-the-gate)).
 - `GITHUB_API_URL` only for another host. The default is `https://api.github.com`.
 
 The gate accepts HTTP only on loopback. Offline tests use this.
