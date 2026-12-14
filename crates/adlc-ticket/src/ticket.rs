@@ -167,6 +167,33 @@ pub fn record_answer_from(
     replace: bool,
     expected_sha256: Option<&str>,
 ) -> io::Result<Option<Write>> {
+    let decision =
+        json!({"id":id, "question":question, "answer":answer, "by":by, "specSection":null});
+    write_decision(path, decision, replace, expected_sha256)
+}
+
+/// Records an owner answer that the named section above the `---` line already states, as a
+/// confirmed link (contract §3, `decisions`). Like [`record_answer`], it keeps an existing decision.
+pub fn record_confirmed_answer(
+    path: &Path,
+    id: &str,
+    question: &str,
+    answer: &str,
+    section: &str,
+    expected_sha256: Option<&str>,
+) -> io::Result<Option<Write>> {
+    let decision = json!({"id":id, "question":question, "answer":answer, "by":"owner",
+        "specSection":section, "confirms":true});
+    write_decision(path, decision, false, expected_sha256)
+}
+
+fn write_decision(
+    path: &Path,
+    decision: Value,
+    replace: bool,
+    expected_sha256: Option<&str>,
+) -> io::Result<Option<Write>> {
+    let id = decision["id"].clone();
     let previous = std::fs::read(path)?;
     check_digest(&previous, expected_sha256)?;
     check_json(&previous).map_err(|p| io::Error::other(format!("{} {}", p.message, p.next)))?;
@@ -177,8 +204,6 @@ pub fn record_answer_from(
     if decisions.iter().any(|v| v["id"] == id) && !replace {
         return Ok(None);
     }
-    let decision =
-        json!({"id":id, "question":question, "answer":answer, "by":by, "specSection":null});
     if let Some(existing) = decisions.iter_mut().find(|v| v["id"] == id) {
         *existing = decision;
     } else {

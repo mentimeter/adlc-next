@@ -428,7 +428,10 @@ impl Engine {
             && matches!(step.as_str(), Some("plan" | "questions"))
             && let Some(work) = &st.existing_work
         {
-            crate::existing_work::planner::for_work(&ctx, work, &st.request)
+            // As in a new-work run, linked answers leave nothing for the planner at `questions`.
+            (step != "questions" || !crate::planning::answers_linked(&ctx))
+                .then(|| crate::existing_work::planner::for_work(&ctx, work, &st.request))
+                .flatten()
         } else {
             dispatch
         };

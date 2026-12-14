@@ -468,13 +468,24 @@ fn sync_answers(
                 continue;
             }
             let expected = ticket_written(TicketWrite::Before).map_err(CheckError::Write)?;
-            let written = ticket::record_answer(
-                &plan.change_dir.join("ticket.json"),
-                &question.id,
-                &question.text,
-                answer,
-                expected.as_deref(),
-            )
+            let path = plan.change_dir.join("ticket.json");
+            let written = match stated_section(plan, &saved[&question.id], question, answer) {
+                Some(section) => ticket::record_confirmed_answer(
+                    &path,
+                    &question.id,
+                    &question.text,
+                    answer,
+                    section.name(),
+                    expected.as_deref(),
+                ),
+                None => ticket::record_answer(
+                    &path,
+                    &question.id,
+                    &question.text,
+                    answer,
+                    expected.as_deref(),
+                ),
+            }
             .map_err(CheckError::Write)?;
             if let Some(digest) = written {
                 ticket_written(TicketWrite::After(digest)).map_err(CheckError::Write)?;
@@ -482,6 +493,30 @@ fn sync_answers(
         }
     }
     Ok(())
+}
+
+/// The first section above the `---` line that already states an answer, so that the core can
+/// record a confirmed link without a planner. Only the recommended answer, byte for byte, qualifies:
+/// another option or added owner conditions need the planner to change the spec. The section must
+/// be unchanged since the answer's baseline and must reflect the answer.
+fn stated_section(
+    plan: &Plan,
+    baseline: &Value,
+    question: &Question,
+    answer: &str,
+) -> Option<Section> {
+    if question.recommended.as_deref() != Some(answer) {
+        return None;
+    }
+    Section::ALL.into_iter().find(|section| {
+        section.is_human()
+            && baseline[section.name()].as_str()
+                == Some(section_hash(&plan.spec, *section).as_str())
+            && plan
+                .spec
+                .section(*section)
+                .is_some_and(|text| reflects(text, answer, &question.options))
+    })
 }
 
 pub fn check_step(
