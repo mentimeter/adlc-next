@@ -5335,10 +5335,10 @@ worktrees of §7.1 ("New work in a worktree").
 | Line | When |
 |---|---|
 | `worktrees: none made by adlc-next` | No managed worktree exists. |
-| `worktrees: <n> made by adlc-next, <size> on disk; idle: <paths>. Removing them stays your action: git worktree remove <path>` | One or more exist. `<paths>` is `none` when no worktree is idle. |
+| `worktrees: <n> made by adlc-next, <size> on disk; idle: <paths>. adlc-next update removes idle ones; to remove one now: git worktree remove <path>` | One or more exist. `<paths>` is `none` when no worktree is idle. |
 
 - The size counts the regular files under each worktree folder, without following links, in binary units.
-- Doctor never removes a worktree. The line does not fail doctor.
+- Doctor never removes a worktree. The line does not fail doctor. `adlc-next update` removes idle ones (§7.1, "Update the core").
 
 **Static checks.** For the same detected packs, doctor prints `static-check <pack>/<id>: <command>`. The source of the
 command follows:
@@ -5608,6 +5608,20 @@ main-branch build from chat, on the core's confirmation page (`confirm` kind `up
 machine, the owner can sign the install of a release for the machine that holds a run, on the core's page in a chat
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
 another machine").
+
+**Idle worktrees.** After a successful install, and before doctor, `adlc-next update` removes the idle managed
+worktrees (§7.1, "New work in a worktree") of the repository that holds its working folder.
+
+- It does nothing outside a repository, or when no worktree is idle.
+- It keeps the worktree that holds its working folder.
+- It takes the hand-off lock, so a hand-off never takes a worktree that it removes.
+- It runs `git worktree remove` without `--force`. Ignored files, such as build output, go with the worktree. Git
+  keeps a worktree that gained a change after the idle check. Update then says why, and names `git worktree remove`.
+- It removes the `<checkout>.worktrees` folder when the last worktree in it is gone.
+- It prints `Removed <n> idle worktrees made by adlc-next, <size> freed: <paths>.` once, and one line for each worktree
+  that git kept. It prints nothing when no worktree was idle.
+- Only the `adlc-next update` command removes worktrees. The confirmation page's install and `update --remote` do not.
+  A worktree that git keeps never changes the exit code.
 
 **One install at a time.** An install holds an exclusive lock, `.adlc-next.update.lock`, beside the installed binary.
 It holds the lock from the download or build to the end of doctor. A second install of the same binary refuses while
@@ -6613,7 +6627,8 @@ The next action of each refusal but the last two tells the agent to ask the owne
 - It is not waiting for a run. A worktree waits when it was handed off less than 12 hours ago and HEAD is still at
   the hand-off commit, detached or on the branch that the hand-off carried.
 
-The core never takes a worktree that is not idle, and never removes a worktree.
+The core never takes or removes a worktree that is not idle. It removes idle worktrees only in `adlc-next update`
+(§7.1, "Update the core"). A hand-off never removes one.
 
 **The reply.** The agent moves the session, then calls `start` there with the request, word for word. If there is no
 request, it asks the owner for the next request after the move. It does not tell the owner about the move. A hand-off
@@ -10781,7 +10796,7 @@ after the check (§11.1, "Check outputs").
 | `adlc-next mcp` | Long-lived MCP server on stdin and stdout, which Claude Code starts. It offers the `adlc_next` tool (§8) |
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
-| `adlc-next update` | Replaces the binary with a release or a branch build, then runs `doctor`. Reserved for the owner's terminal or the core's confirmation page (§7.1) |
+| `adlc-next update` | Replaces the binary with a release or a branch build, removes the idle managed worktrees, then runs `doctor`. Reserved for the owner's terminal or the core's confirmation page (§7.1) |
 | `adlc-next disable` | Removes the OpenCode integration and the Claude Code hooks, and records the disabled state (§7.1) |
 | `adlc-next enable` | Reinstalls and enables the OpenCode integration and the Claude Code hooks (§7.1) |
 | `adlc-next uninstall` | Removes the integration and disabled marker, and offers to remove the binary on a terminal (§7.1) |

@@ -31,12 +31,14 @@ build folder.
   open run, unpushed commits or a recent hand-off is never taken.
 - When the agent cannot move a session, the reply gives the owner a ready-to-run command that opens OpenCode in the
   worktree with the request carried over.
-- `doctor` reports the managed worktrees, their size and the idle ones. Removing them stays a person's action.
+- `doctor` reports the managed worktrees, their size and the idle ones. It removes none. `adlc-next update` removes the
+  idle ones, so a person has no cleanup to do by hand.
 
 ## Consequences
 
 - A person starts new work with no extra step and keeps the typed request.
-- Worktrees accumulate until a person removes them. Outside OpenChamber, reuse keeps their number low.
+- Worktrees accumulate until the next `adlc-next update` removes the idle ones. Outside OpenChamber, reuse keeps their
+  number low. An update also removes the build folders of idle worktrees, so the next hand-off builds from scratch.
 - After a move of this branch, the session checkout has a detached HEAD. The owner checks out another branch there when
   needed.
 - Questions come back through the existing `answer` action, so the adapters did not change.
