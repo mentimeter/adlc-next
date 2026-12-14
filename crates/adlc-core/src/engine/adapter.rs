@@ -166,15 +166,6 @@ pub(super) fn harness_base_gateway(harness: &adlc_models::Harness) -> bool {
         })
 }
 
-/// What an owner question adds when the holder's own dispatch record for the
-/// step has expired (#569). The core never stops a child, so the text does not
-/// say that stopping the run does.
-fn expiry_warning(role: &str) -> String {
-    format!(
-        "\n\nThe {role} for this step made no tool call for 10 minutes, but it may still be running.\n\n- If you reply `retry`, the next packet can offer to dispatch that {role} again.\n- If you reply `stop`, the run ends, but the core does not stop a {role} that is still running."
-    )
-}
-
 /// The whole spent-nudges question when the holder's own record for the step
 /// has expired (#569). Every line is short. `retry` and `stop` mean what they
 /// mean in the usual text. The core never stops a child.
@@ -1621,6 +1612,9 @@ impl Engine {
             finish_turn_reply(dir, st, session, commit)?;
             return Ok(reply);
         }
+        // A turn end is no `done` try: it never adds to the step's try count. A saved
+        // counted refusal only notes whether the checkout changed since the last turn
+        // end, so the spent-nudge rules below can tell progress from none.
         let mut fingerprint_changed = false;
         if st.builder.as_deref() != Some(session)
             && let Some(failure) = st
@@ -1632,30 +1626,6 @@ impl Engine {
             if current != failure.fingerprint {
                 failure.fingerprint = current;
                 fingerprint_changed = true;
-            } else if current.is_some() {
-                let failure = st.counted_refusal.take().expect("matched refusal");
-                if let Some((id, _)) = Self::count_refusal(st, failure, || None) {
-                    if let Some(flight) = expired_flight
-                        && let Some(question) = st.questions.iter_mut().find(|q| q.id == id)
-                    {
-                        question.text.push_str(&expiry_warning(&flight.role));
-                    }
-                    let reply = self.eval_turn_reply(repo, st).unwrap_or_else(|| {
-                        json!({"ok":true,"nudge":format!("Call adlc_next with action next to see the owner question `{id}`.")})
-                    });
-                    let mut reply = titled_open(st, reply);
-                    stage_turn_reply(st, session, commit, &mut reply);
-                    notifications.persist(
-                        repo,
-                        dir,
-                        st,
-                        &Value::Object(obj.clone()),
-                        &mut reply,
-                        None,
-                    )?;
-                    finish_turn_reply(dir, st, session, commit)?;
-                    return Ok(reply);
-                }
             }
         }
         // A live record of this session for the open step holds the handover

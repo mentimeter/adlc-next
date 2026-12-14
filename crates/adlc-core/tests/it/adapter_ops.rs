@@ -2553,27 +2553,35 @@ fn turn_ended_stops_after_three_nudges_per_step() {
     );
     assert!(turn(&e, "s-1")["nudge"].is_null());
 }
+/// A turn end is no `done` try, also after a restarted serve loads the run again. The handover
+/// after the spent reminders names reminders, never tries.
 #[test]
-fn two_ended_turns_after_one_counted_refusal_open_a_handover() {
+fn ended_turns_after_one_counted_refusal_add_no_try() {
     let (repo, e) = engine();
     started(&e);
-    let refused = counted_plan_refusal(&e);
+    counted_plan_refusal(&e);
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
     let e = Engine::new(repo.path.clone(), steps::builtin());
-    assert!(turn(&e, "s-1")["nudge"].is_string());
+    spend_nudges(&e);
+    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
     let handover = turn(&e, "s-1");
+    assert!(
+        handover["nudge"]
+            .as_str()
+            .is_some_and(|text| text.contains("handover-plan")),
+        "{handover}"
+    );
     let packet = ask(&e, "s-1", "next", json!({}));
-    assert_eq!(packet["waitingFor"], "owner", "{packet}");
     let question = &packet["questions"][0];
-    assert_eq!(question["id"], "handover-plan");
+    assert_eq!(question["id"], "handover-plan", "{packet}");
     assert_eq!(question["options"], json!(["retry", "stop"]));
-    for field in ["message", "next"] {
-        for line in refused["refusal"][field].as_str().unwrap().lines() {
-            assert!(question["text"].as_str().unwrap().contains(line.trim()));
-        }
-    }
-    assert!(handover["nudge"].as_str().unwrap().contains("next"));
-    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 3);
+    let text = question["text"].as_str().unwrap();
+    assert!(
+        text.contains("after 3 reminders without calling done"),
+        "{text}"
+    );
+    assert!(!text.contains("tries"), "{text}");
+    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
 }
 
 fn turn_after_progress(commit: bool) {
@@ -2620,18 +2628,18 @@ fn turn_after_progress(commit: bool) {
     }
 }
 
+/// With the reminders spent, a turn end that sees the checkout change stays silent. The next idle
+/// turn end compares with that new checkout and opens the handover. No turn end adds a try.
 #[test]
 fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
     let (top, e) = engine();
     started(&e);
     counted_plan_refusal(&e);
+    spend_nudges(&e);
     std::fs::write(top.join("draft.md"), "Draft after refusal.\n").unwrap();
-    assert!(turn(&e, "s-1")["nudge"].is_string());
-    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
     let e = Engine::new(top.path.clone(), steps::builtin());
-    assert!(turn(&e, "s-1")["nudge"].is_string());
-    let status = ask(&e, "s-1", "status", json!({}));
-    assert_eq!(status["flail"]["count"], 2, "{status}");
+    let progress = turn(&e, "s-1");
+    assert!(progress["nudge"].is_null(), "{progress}");
     let handover = turn(&e, "s-1");
     assert!(
         handover["nudge"]
@@ -2639,7 +2647,7 @@ fn idle_turns_after_progress_use_the_new_checkout_as_baseline() {
             .is_some_and(|text| text.contains("handover-plan")),
         "{handover}"
     );
-    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 3);
+    assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
 }
 
 /// Progress spends no try: an edited working file, or a new head.
@@ -2668,9 +2676,9 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
     .unwrap();
     let e = Engine::new(top.path.clone(), table);
     let started = started(&e);
-    ask(&e, "s-1", "done", json!({}));
-    turn(&e, "s-1");
-    turn(&e, "s-1");
+    for _ in 0..3 {
+        ask(&e, "s-1", "done", json!({}));
+    }
     let packet = ask(&e, "s-1", "next", json!({}));
     assert_eq!(
         packet["questions"][0]["id"], "handover-plan-approval",
