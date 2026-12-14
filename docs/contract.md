@@ -5065,6 +5065,17 @@ reads them from the root manifests and the git identity.
   and runs `adlc-next verify --mode warn` (§10). The conformance check is
   `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
 
+When `init` adds `test`, it also looks for CI jobs that run the tests on each pull request (§11.1, "Detect broad
+tests in CI"):
+
+- When it finds at least one, it writes `test.broadTests: "ci"` and `test.ciChecks` with the check names. Its
+  `broad tests: ci (CI checks: …)` line names the checks and says how to turn the setting off.
+- When it finds none, it writes neither key and prints `broad tests: local (…)`.
+- It prints one `broad tests: not counted: <file> job <id>: <why>` line for each workflow file or test job that does
+  not count.
+- When `test` is kept, `init` does not change it. When `test` has no `broadTests` and checks are found, `init` names
+  them and points to doctor.
+
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
 - It appends the fewest lines that un-ignore them: `!/.adlc/changes/` and `!/.adlc/changes/**`.
@@ -5154,6 +5165,22 @@ present and passes the safety check. See "The learn job in CI" below.
 | `learn-ci: present (.github/workflows/adlc-learn.yml, unsigned by choice)` | The file is there, passes the check and holds the unsigned mark. |
 | `learn-ci: absent (…). To propose learnings every week: adlc-next init --learn-ci` | The file is not there. The job is opt-in, so this is not a missing prerequisite. |
 | `learn-ci: warning: … is present, but <rule> (<code>). Fix: …` | The file breaks a rule of the check. |
+
+**Broad tests.** In a repository, doctor prints a `broad-tests` line after the `learn-ci` line. It reads
+`.adlc/config.json` and the workflows by the rule of §11.1, "Detect broad tests in CI".
+
+| Line | When |
+|---|---|
+| `broad-tests: ok (CI runs the broad tests in …)` | `test.broadTests` is `ci`, and a workflow job gives each name of `test.ciChecks`, with any trigger. |
+| `broad-tests: warning: test.ciChecks names …, which no workflow job produces… Fix: …` | A name of `test.ciChecks` comes from no job. |
+| `broad-tests: warning: <refusal> Fix: <fix>` | `test.broadTests` or `test.ciChecks` is invalid. |
+| `broad-tests: local (set by test.broadTests)` | `test.broadTests` is `local`. |
+| `broad-tests: note: CI runs the tests on each pull request in …. To run only the changed tests locally, add …` | `test.broadTests` is absent, and checks are found. The line gives the JSON to add. |
+| `broad-tests: local (no CI job surely runs the tests on each pull request)` | `test.broadTests` is absent, and no check is found. |
+
+After the `warning`, `note` and second `local` lines, doctor prints a `broad-tests: not counted: …` line for each
+workflow file or test job that does not count. None of these lines fails doctor. The checks are in
+[`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs).
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
@@ -18565,6 +18592,57 @@ statements then record `broad-tests` evidence (§9), which names the CI checks.
 The check is `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
+#### Detect broad tests in CI
+
+`init` and doctor look for the GitHub Actions checks that run the tests on each pull request. The rule never guesses.
+A file, a job or a check name that it cannot read exactly does not count, and the output says why.
+
+**Files.** The reader reads `.github/workflows/*.yml` and `*.yaml`. It reads only block YAML. It does not read a
+file that has any of these:
+
+- an anchor, an alias, a tag, a merge key or a flow mapping other than `{}`;
+- a `[ ]` list over more than one line, or a list in a list;
+- a tab indent, a repeated key, or a plain value over more than one line;
+- an escape in double quotes other than `\\`, `\"`, `\/`, `\n` and `\t`.
+
+**Test jobs.** A job runs the tests when a `run:` script of one of its steps holds one of these word sequences:
+`cargo test`, `cargo nextest`, `vitest`, `jest`, `npm test`, `pnpm test`, `yarn test`, `bun test`, the same with
+`run test`, `turbo run test`, `turbo test`, or the repository's `test.command`. Words split at spaces and at
+`; | & ( )` and backticks. A `+toolchain` word is skipped.
+
+A test job counts only when all of these hold:
+
+- The workflow runs on `pull_request` or `merge_group`. `pull_request_target`, `push`, `schedule` and the other
+  events do not count.
+- The `pull_request` trigger has no `paths` or `paths-ignore` filter. When it has `types`, they include
+  `synchronize`.
+- The job and its test step have no `if:` and no `continue-on-error` other than `false`.
+- Each check name of the job is known.
+
+**Reusable workflows.** A job with `uses:` counts only when it calls a local file `./.github/workflows/<file>` that
+the reader can read, and has no `strategy`. Its check names are `<caller> / <called job>` for each called job that
+runs the tests. A call to another repository, a missing file or a nested call does not count. A workflow that runs only
+on `workflow_call` gives checks only through its callers.
+
+**Check names.** The check name is the job `name`, or the job id. With `strategy.matrix`, there is one name for each
+combination:
+
+- The combinations are the product of the matrix keys in their order, less `exclude`, plus `include` by GitHub's rule.
+  An `include` entry adds its other keys to each combination whose matrix keys it matches. When it matches none, it
+  is a new combination.
+- When the name has no `${{ }}`, GitHub appends the values: `<name> (<value>, <value>)`.
+- When the name has `${{ matrix.<key> }}`, the value replaces it and nothing is appended. Any other expression is not
+  known.
+- A matrix, `include` or `exclude` from an expression is not known. So is a matrix value that is not one plain or
+  quoted word, and a plain number that YAML shows another way, such as `3.10`.
+
+The names are kept in file and job order, without repeats. More than 16 names count as none, because `test.ciChecks`
+holds at most 16.
+
+The check is `detection_counts_only_checks_that_surely_run_the_tests_on_each_pull_request` in
+[`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs). The init check is
+`init_turns_on_ci_broad_tests_only_for_a_pull_request_test_job` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
+
 #### Optional Cargo test wrapper
 
 `ADLC_NEXT_CARGO_TEST_WRAPPER` is an optional process setting. It must be an absolute UTF-8 path to one executable.
@@ -19929,6 +20007,8 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
   skips the signing settings and gives a fix.
 - Default models are pinned and checked against the configuration of this repository.
 - `packs` gets `use` with the recommended set of rule packs (§11.2). `init` reports it as `rule packs`.
+- When `init` adds `test` and finds CI checks that run the tests on each pull request, `test` also gets
+  `broadTests: "ci"` and `ciChecks` (§11.1, "Detect broad tests in CI").
 
 #### Repository `test` settings
 

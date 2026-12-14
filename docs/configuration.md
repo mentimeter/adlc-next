@@ -72,6 +72,8 @@ Commit the file before you start a run.
   the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate does
   not check them, so make them required checks on the branch. The default, `"local"`, runs the test commands as
   configured.
+  When `adlc-next init` adds `test` and finds a CI job that runs the tests on each pull request, it sets both keys.
+  `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
   [The contract](contract.md#broad-tests-in-ci) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.

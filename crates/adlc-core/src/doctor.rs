@@ -2001,6 +2001,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
         )?;
         writeln!(out, "{}", crate::learn::ci::doctor_line(&repo.top))?;
+        for line in crate::ci_tests::doctor_lines(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
     } else {
         writeln!(out, "{OUTSIDE_REPOSITORY_LINE}")?;
     }

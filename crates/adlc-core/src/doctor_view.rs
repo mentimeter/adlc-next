@@ -35,7 +35,7 @@ impl Section {
             "repository" | "run-documents" | "publication" | "pack-tools" | "node"
             | "static-check" | "proxy-answers" | "chat-approval" | "human-gates" | "human-gate"
             | "runs" | "worktrees" | "learn-ci" | "core" | "shallow" | "base" | "origin"
-            | "run-branch" | "base-tests" => Self::Repository,
+            | "run-branch" | "base-tests" | "broad-tests" => Self::Repository,
             "model" => Self::Models,
             "signing" | "signing-email" => Self::Signing,
             _ => return None,
