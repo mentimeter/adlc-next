@@ -278,6 +278,74 @@ fn title_pattern_takes_one_line_of_at_most_200_characters() {
     }
 }
 
+#[test]
+fn screenshots_comment_takes_one_line_without_a_backtick() {
+    use adlc_paths::config::screenshots_comment;
+    use serde_json::json;
+    let longest = "a".repeat(200);
+    for (name, config, expected) in [
+        ("absent", json!({}), Ok(None)),
+        ("no comment", json!({"screenshots":{}}), Ok(None)),
+        (
+            "comment",
+            json!({"screenshots":{"comment":" [agent screenshots] "}}),
+            Ok(Some("[agent screenshots]")),
+        ),
+        (
+            "longest",
+            json!({"screenshots":{"comment":longest}}),
+            Ok(Some(longest.as_str())),
+        ),
+        (
+            "too long",
+            json!({"screenshots":{"comment":"a".repeat(201)}}),
+            Err("screenshots.comment"),
+        ),
+        (
+            "blank",
+            json!({"screenshots":{"comment":"  "}}),
+            Err("screenshots.comment"),
+        ),
+        (
+            "two lines",
+            json!({"screenshots":{"comment":"take\nshots"}}),
+            Err("screenshots.comment"),
+        ),
+        (
+            "backtick",
+            json!({"screenshots":{"comment":"take `shots`"}}),
+            Err("screenshots.comment"),
+        ),
+        (
+            "not text",
+            json!({"screenshots":{"comment":true}}),
+            Err("screenshots.comment"),
+        ),
+        (
+            "not an object",
+            json!({"screenshots":"shots"}),
+            Err("set screenshots to an object"),
+        ),
+        (
+            "unknown key",
+            json!({"screenshots":{"comment":"shots","label":"x"}}),
+            Err("unknown key screenshots.label"),
+        ),
+    ] {
+        let found = screenshots_comment(&config);
+        match expected {
+            Ok(comment) => assert_eq!(found, Ok(comment.map(str::to_owned)), "{name}"),
+            Err(wanted) => {
+                let message = found.unwrap_err().message;
+                assert!(
+                    message.starts_with(FILE) && message.contains(wanted),
+                    "{name}: {message}"
+                );
+            }
+        }
+    }
+}
+
 /// A named pipe at the config path is refused at once; a read would wait for a writer.
 #[cfg(unix)]
 #[test]

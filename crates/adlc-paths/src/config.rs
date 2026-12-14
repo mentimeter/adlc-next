@@ -91,6 +91,45 @@ pub fn pull_request_title_pattern(config: &Value) -> Result<Option<String>, Conf
     }
 }
 
+/// The most characters of `screenshots.comment`.
+pub const SCREENSHOTS_COMMENT_MAX: usize = 200;
+
+/// `screenshots.comment`: the pull request comment that starts the repository's own
+/// screenshot tool, or `None` when the repository declares none.
+pub fn screenshots_comment(config: &Value) -> Result<Option<String>, ConfigError> {
+    let Some(section) = config.get("screenshots") else {
+        return Ok(None);
+    };
+    let fields = section.as_object().ok_or_else(|| {
+        error(format!(
+            "{FILE}: set screenshots to an object, or remove it."
+        ))
+    })?;
+    if let Some(key) = fields.keys().find(|key| *key != "comment") {
+        return Err(error(format!(
+            "{FILE}: unknown key screenshots.{key}. Remove it; use only comment."
+        )));
+    }
+    match fields.get("comment") {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(str::trim)
+            .filter(|comment| {
+                (1..=SCREENSHOTS_COMMENT_MAX).contains(&comment.chars().count())
+                    && !comment.chars().any(|c| {
+                        c.is_control() || matches!(c, '`' | '\u{2028}' | '\u{2029}')
+                    })
+            })
+            .map(|comment| Some(comment.to_owned()))
+            .ok_or_else(|| {
+                error(format!(
+                    "{FILE}: set screenshots.comment to one line of 1 to {SCREENSHOTS_COMMENT_MAX} characters without a backtick, or remove it."
+                ))
+            }),
+    }
+}
+
 pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigError> {
     let Some(section) = config.get("pullRequest") else {
         return Ok(Vec::new());
