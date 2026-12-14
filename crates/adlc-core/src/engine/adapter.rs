@@ -1757,10 +1757,19 @@ impl Engine {
             nudge.push(' ');
             nudge.push_str(&text);
         }
-        if matches!(step.id, "minimal" | "pull-request")
+        // A nudge that cannot write the guide still names the step; `next` refuses with the cause.
+        if step.id == "pull-request"
+            && !st.eval
             && let Some(settings) = personal
+            && let Ok(tail) = crate::pull_request_step::tail(
+                &repo.top,
+                dir,
+                &st.run,
+                settings,
+                crate::human_gates::without_you(repo, st).as_deref(),
+            )
         {
-            crate::steps::add_title_rule(&mut nudge, &settings.pull_request_title_rule);
+            nudge.push_str(&tail);
         }
         let mut reply = titled_open(st, json!({"ok":true,"nudge":nudge}));
         stage_turn_reply(st, session, commit, &mut reply);

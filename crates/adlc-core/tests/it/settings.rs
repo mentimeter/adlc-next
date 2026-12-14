@@ -32,7 +32,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 12);
+    assert_eq!(settings.len(), 13);
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
@@ -84,6 +84,13 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             "two\nlines",
         ),
         (
+            "pullRequest.descriptionRule",
+            json!(""),
+            "Lead with the user",
+            json!("Lead with the user"),
+            too_long.as_str(),
+        ),
+        (
             "branch.nameRule",
             json!(""),
             max.as_str(),
@@ -120,7 +127,10 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         assert_eq!(entry["current"], default, "{key}");
         let text = matches!(
             key,
-            "pullRequest.titleRule" | "branch.nameRule" | "session.titleRule"
+            "pullRequest.titleRule"
+                | "pullRequest.descriptionRule"
+                | "branch.nameRule"
+                | "session.titleRule"
         );
         if text {
             assert_eq!(entry["options"], json!([]));

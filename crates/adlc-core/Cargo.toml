@@ -50,6 +50,9 @@ sha2 = "0.11"
 # The local time zone for a branch build's `--version` line. Zone files keep current summer-time
 # rules in a POSIX TZ footer, which a small hand parser would get wrong.
 jiff = { version = "1.0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# The repository's `pullRequest.titlePattern` is a regular expression, and the description rules
+# read Markdown with Unicode word classes. The workspace already builds it for adlc-lint.
+regex = "1"
 
 [target.'cfg(unix)'.dependencies]
 # Open core-owned title records without following links or blocking on a replaced FIFO.

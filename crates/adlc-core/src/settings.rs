@@ -40,6 +40,7 @@ pub struct Settings {
     pub approval_express: bool,
     pub pull_request_draft: bool,
     pub pull_request_title_rule: String,
+    pub pull_request_description_rule: String,
     pub branch_name_rule: String,
     pub session_title_rule: String,
     pub questions_level: QuestionsLevel,
@@ -58,6 +59,7 @@ impl Default for Settings {
             approval_express: false,
             pull_request_draft: false,
             pull_request_title_rule: String::new(),
+            pull_request_description_rule: String::new(),
             branch_name_rule: String::new(),
             session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
             questions_level: QuestionsLevel::default(),
@@ -220,7 +222,12 @@ fn definitions() -> Vec<Definition> {
         text(
             "pullRequest.titleRule",
             "Pull request title rule",
-            "Type a rule for commit subjects and pull request titles. An empty answer clears it.",
+            "Type a rule for pull request titles. Commit subjects keep the conventional commit form. An empty answer clears it.",
+        ),
+        text(
+            "pullRequest.descriptionRule",
+            "Pull request description rule",
+            "Type a rule for pull request descriptions. It never removes a heading of the repository's template. An empty answer clears it.",
         ),
         text(
             "branch.nameRule",
@@ -641,6 +648,7 @@ impl Settings {
                     approval_express: boolean("approval.express")?,
                     pull_request_draft: boolean("pullRequest.draft")?,
                     pull_request_title_rule: text("pullRequest.titleRule")?,
+                    pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     branch_name_rule: text("branch.nameRule")?,
                     session_title_rule: text("session.titleRule")?,
                     questions_level: serde_json::from_value(get("questions.level")?)

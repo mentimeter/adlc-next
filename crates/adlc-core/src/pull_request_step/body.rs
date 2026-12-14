@@ -1,0 +1,1153 @@
+//! The description rules of the `pull-request` step (contract §6, "`pull-request`: the
+//! description check"). A structure rule refuses the description. A length rule is a notice.
+//!
+//! Text in a closed `<details>` block, code, link targets and HTML comments is not visible,
+//! so no word rule counts it.
+
+use regex::Regex;
+use std::sync::LazyLock;
+
+/// The most words of a sentence before a notice.
+pub(crate) const MAX_SENTENCE_WORDS: usize = 25;
+/// The most words of a prose paragraph before a notice.
+pub(crate) const MAX_PARAGRAPH_WORDS: usize = 40;
+/// The most words of a list item before a notice.
+pub(crate) const MAX_BULLET_WORDS: usize = 30;
+/// The most visible words of a description before a notice.
+pub(crate) const MAX_BODY_WORDS: usize = 250;
+/// The table words that a word budget does not count.
+pub(crate) const ARTIFACT_ALLOWANCE: usize = 50;
+/// The most test file names under a Testing or Evidence heading.
+const MAX_TEST_FILES: usize = 2;
+/// The commands that start a test run.
+const TEST_RUNNERS: &[&str] = &[
+    "pnpm",
+    "npm",
+    "npx",
+    "yarn",
+    "bun",
+    "node",
+    "vitest",
+    "jest",
+    "pytest",
+    "go test",
+    "cargo test",
+    "cargo nextest",
+    "make test",
+];
+
+/// One broken rule: its name, its 1-based line when it has one, and the fix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Problem {
+    pub rule: &'static str,
+    pub line: Option<usize>,
+    pub fix: String,
+}
+
+/// The refusals and the notices of one description. Each rule reports at most once.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Report {
+    pub refusals: Vec<Problem>,
+    pub notices: Vec<Problem>,
+}
+
+impl Report {
+    fn refuse(&mut self, rule: &'static str, line: Option<usize>, fix: impl Into<String>) {
+        if !self.refusals.iter().any(|problem| problem.rule == rule) {
+            self.refusals.push(Problem {
+                rule,
+                line,
+                fix: fix.into(),
+            });
+        }
+    }
+
+    fn notice(&mut self, rule: &'static str, line: Option<usize>, fix: impl Into<String>) {
+        if !self.notices.iter().any(|problem| problem.rule == rule) {
+            self.notices.push(Problem {
+                rule,
+                line,
+                fix: fix.into(),
+            });
+        }
+    }
+}
+
+/// What the rules compare the description with.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Rules {
+    /// The repository template's path and its headings as written, in order.
+    pub template: Option<(String, Vec<String>)>,
+    /// The run's spec path, when the certified commit holds it.
+    pub spec: Option<String>,
+    /// The spec's blob URL at the certified commit, for the fix text.
+    pub spec_url: Option<String>,
+}
+
+/// The problems as one line: `1. \`rule\` (line N): fix 2. …`.
+pub(crate) fn list(problems: &[Problem]) -> String {
+    problems
+        .iter()
+        .enumerate()
+        .map(|(index, problem)| {
+            let line = problem
+                .line
+                .map(|line| format!(" (line {line})"))
+                .unwrap_or_default();
+            format!("{}. `{}`{line}: {}", index + 1, problem.rule, problem.fix)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn regex(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a valid built-in pattern")
+}
+
+static FENCE: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(`{3,}|~{3,})"));
+static DETAILS: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)</?details\b[^>]*>"));
+static DETAILS_OPEN: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)^<details\b[^>]*\bopen(?:\s|=|>)"));
+static HEADING: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$"));
+static IS_HEADING: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s{0,3}#{1,6}\s+"));
+static BULLET: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:[-*+] |\d+[.)] )"));
+static LINK: LazyLock<Regex> = LazyLock::new(|| regex(r"!?\[([^\]]*)\]\(([^\s)]+)(?:\s+[^)]*)?\)"));
+static SPEC_LINE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"^(\s*)[-*+]\s+See \[spec\]\((<[^\s)]+>|[^\s)]+)\)\.\s*$"));
+static CODE_SPAN: LazyLock<Regex> = LazyLock::new(|| regex(r"`+[^`]*`+"));
+static LINK_LABEL: LazyLock<Regex> = LazyLock::new(|| regex(r"!?(\[[^\]]*\])\([^)]*\)"));
+static ANGLE_URL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<https?://[^>]+>"));
+static BARE_URL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(?:https?|ftp)://\S+"));
+static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<[^>]+>"));
+static LEAD_MARK: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:#{1,6}|[-*+]|\d+[.)]|>)\s+"));
+static MARKS: LazyLock<Regex> = LazyLock::new(|| regex(r"[|\[\]_*~]+"));
+static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"[\p{L}\p{N}][\p{L}\p{N}.'’-]*"));
+static ABBREVIATION: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)(?:^|[\s(])(?:e\.g|i\.e|vs)\.$"));
+static VERSION: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\bv?\d+(?:\.\d+)+\.$"));
+static ENVIRONMENT: LazyLock<Regex> =
+    LazyLock::new(|| regex(r#"^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+"#));
+static CHANGE_DIRECTORY: LazyLock<Regex> =
+    LazyLock::new(|| regex(r#"^cd\s+(?:"[^"]+"|'[^']+'|\S+)\s*&&\s*"#));
+static INLINE_CODE: LazyLock<Regex> = LazyLock::new(|| regex(r"`([^`\n]+)`"));
+static TEST_FILE: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"[\w./-]+\.(?:test|spec)\.[\w.-]+|[\w./-]+_test\.\w+"));
+
+/// What the reader knows about one line.
+#[derive(Debug, Default)]
+struct LineState {
+    /// Inside a fenced block.
+    fence: bool,
+    /// A line that opens or closes a fence.
+    fence_marker: bool,
+    /// Inside a closed, collapsed `<details>` block.
+    hidden: bool,
+    /// The line without HTML comment text.
+    text: String,
+}
+
+/// The `(start, length)` of each run of backticks in `text`.
+fn backtick_runs(text: &str) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut runs = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'`' {
+            let start = index;
+            while index < bytes.len() && bytes[index] == b'`' {
+                index += 1;
+            }
+            runs.push((start, index - start));
+        } else {
+            index += 1;
+        }
+    }
+    runs
+}
+
+/// The line without the text of HTML comments. A comment start inside a code span is code.
+fn without_comments(line: &str, in_comment: &mut bool) -> String {
+    let mut text = String::new();
+    let mut offset = 0;
+    while offset < line.len() {
+        if *in_comment {
+            let Some(end) = line[offset..].find("-->") else {
+                break;
+            };
+            *in_comment = false;
+            offset += end + 3;
+            continue;
+        }
+        let Some(start) = line[offset..].find("<!--").map(|at| at + offset) else {
+            text.push_str(&line[offset..]);
+            break;
+        };
+        if let Some(tick) = line[offset..].find('`').map(|at| at + offset)
+            && tick < start
+        {
+            let opening = backtick_runs(&line[tick..])[0].1;
+            let after = tick + opening;
+            let end = backtick_runs(&line[after..])
+                .into_iter()
+                .find(|(_, length)| *length == opening)
+                .map_or(after, |(at, length)| after + at + length);
+            text.push_str(&line[offset..end]);
+            offset = end;
+            continue;
+        }
+        text.push_str(&line[offset..start]);
+        *in_comment = true;
+        offset = start + 4;
+    }
+    text
+}
+
+/// The state of each line, and the 1-based line of the first `<details>` that never closes.
+fn line_states(lines: &[&str]) -> (Vec<LineState>, Option<usize>) {
+    let mut states: Vec<LineState> = lines
+        .iter()
+        .map(|line| LineState {
+            text: (*line).to_owned(),
+            ..LineState::default()
+        })
+        .collect();
+    let mut details: Vec<(usize, bool)> = Vec::new();
+    let mut closed: Vec<(usize, usize)> = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut in_comment = false;
+    let marker = |text: &str| {
+        FENCE
+            .captures(text)
+            .map(|found| (found[1].as_bytes()[0], found[1].len()))
+    };
+    for (index, line) in lines.iter().enumerate() {
+        let raw = marker(line);
+        if let Some((char, size)) = fence {
+            if let Some((found, length)) = raw {
+                states[index].fence_marker = true;
+                if found == char && length >= size {
+                    fence = None;
+                }
+            } else {
+                states[index].fence = true;
+            }
+            continue;
+        }
+        if !in_comment && raw.is_some() {
+            states[index].fence_marker = true;
+            fence = raw;
+            continue;
+        }
+        let text = without_comments(line, &mut in_comment);
+        if let Some(opened) = marker(&text) {
+            states[index].text = text;
+            states[index].fence_marker = true;
+            fence = Some(opened);
+            continue;
+        }
+        for token in DETAILS.find_iter(&text) {
+            if token.as_str().starts_with("</") {
+                if let Some((start, true)) = details.pop() {
+                    closed.push((start, index));
+                }
+            } else {
+                details.push((index, !DETAILS_OPEN.is_match(token.as_str())));
+            }
+        }
+        states[index].text = text;
+    }
+    for (start, end) in closed {
+        for state in &mut states[start..=end] {
+            state.hidden = true;
+        }
+    }
+    (states, details.first().map(|(line, _)| line + 1))
+}
+
+fn visible_line(state: &LineState) -> &str {
+    if state.hidden || state.fence || state.fence_marker {
+        ""
+    } else {
+        &state.text
+    }
+}
+
+/// The text with each closed code span replaced by spaces of the same length.
+fn without_inline_code(text: &str) -> String {
+    let runs = backtick_runs(text);
+    let mut result = String::new();
+    let mut offset = 0;
+    let mut index = 0;
+    while index < runs.len() {
+        let (start, length) = runs[index];
+        if let Some(closing) = (index + 1..runs.len()).find(|other| runs[*other].1 == length) {
+            let end = runs[closing].0 + runs[closing].1;
+            result.push_str(&text[offset..start]);
+            result.push_str(&" ".repeat(end - start));
+            offset = end;
+            index = closing;
+        }
+        index += 1;
+    }
+    result + &text[offset..]
+}
+
+/// The text that the word rules count. Link labels count; targets and code do not.
+fn countable(text: &str) -> String {
+    let text = CODE_SPAN.replace_all(text, " ");
+    let text = LINK_LABEL.replace_all(&text, "$1");
+    let text = ANGLE_URL.replace_all(&text, " ");
+    let text = BARE_URL.replace_all(&text, " ");
+    let text = TAG.replace_all(&text, " ");
+    let text = LEAD_MARK.replace(&text, "");
+    MARKS.replace_all(&text, " ").into_owned()
+}
+
+/// Words, as a reader counts them.
+pub(crate) fn word_count(text: &str) -> usize {
+    WORD.find_iter(&countable(text)).count()
+}
+
+/// The sentences of `text`. An abbreviation or a version number does not end a sentence.
+fn sentences(text: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut result = Vec::new();
+    let mut start = 0;
+    for (at, &(index, char)) in chars.iter().enumerate() {
+        if !matches!(char, '.' | '?' | '!') {
+            continue;
+        }
+        if chars
+            .get(at + 1)
+            .is_some_and(|(_, next)| !next.is_whitespace())
+        {
+            continue;
+        }
+        let end = index + char.len_utf8();
+        let part = &text[start..end];
+        if char == '.' && (ABBREVIATION.is_match(part) || VERSION.is_match(part)) {
+            continue;
+        }
+        result.push(part);
+        start = end;
+    }
+    if !text[start..].trim().is_empty() {
+        result.push(&text[start..]);
+    }
+    result
+}
+
+fn is_heading(line: &str) -> bool {
+    IS_HEADING.is_match(line)
+}
+
+fn is_bullet(line: &str) -> bool {
+    BULLET.is_match(line)
+}
+
+fn is_prose(line: &str) -> bool {
+    let text = line.trim();
+    !text.is_empty()
+        && !is_heading(line)
+        && !is_bullet(line)
+        && !["<", ">", "|", "```", "~~~"]
+            .iter()
+            .any(|start| text.starts_with(start))
+}
+
+/// Whether `text` starts a test run, after environment assignments and a `cd … &&`.
+fn command_text(text: &str) -> bool {
+    let mut value = text.trim();
+    loop {
+        let before = value;
+        if let Some(found) = ENVIRONMENT.find(value) {
+            value = &value[found.end()..];
+        }
+        if let Some(found) = CHANGE_DIRECTORY.find(value) {
+            value = &value[found.end()..];
+        }
+        if value == before {
+            break;
+        }
+    }
+    TEST_RUNNERS.iter().any(|runner| {
+        let mut words = value.split_whitespace();
+        let parts: Vec<&str> = runner.split(' ').collect();
+        let matched = parts.iter().all(|part| words.next() == Some(part));
+        // A one-word runner needs an argument: a lone `pnpm` or `node` is a tool name.
+        matched && (parts.len() > 1 || words.next().is_some())
+    })
+}
+
+/// The level and the title of a heading line.
+fn heading(line: &str) -> Option<(usize, &str)> {
+    HEADING.captures(line).map(|found| {
+        (
+            found[1].len(),
+            found.get(2).map_or("", |title| title.as_str()),
+        )
+    })
+}
+
+/// A heading title without emoji, punctuation or case, for matching.
+pub(crate) fn heading_key(title: &str) -> String {
+    title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() {
+                c.to_lowercase().next().unwrap_or(c)
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The visible headings of a template, as written, in order. Headings in comments, fences
+/// and folded blocks do not count, nor does a heading with no letter or digit.
+pub(crate) fn template_headings(template: &str) -> Vec<String> {
+    let normalized = template.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let (states, _) = line_states(&lines);
+    states
+        .iter()
+        .filter_map(|state| heading(visible_line(state)))
+        .map(|(_, title)| title.trim().to_owned())
+        .filter(|title| !heading_key(title).is_empty())
+        .collect()
+}
+
+fn table_words(lines: &[&str]) -> usize {
+    lines
+        .iter()
+        .filter(|line| line.trim_start().starts_with('|'))
+        .map(|line| word_count(line))
+        .sum()
+}
+
+/// Whether `target` is a blob URL of `spec` at a commit.
+fn spec_url(target: &str, spec: &str) -> bool {
+    let target = target.trim_start_matches('<').trim_end_matches('>');
+    let Some(rest) = target.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((host, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    let Some((repository, after)) = path.split_once("/blob/") else {
+        return false;
+    };
+    let Some((commit, file)) = after.split_once('/') else {
+        return false;
+    };
+    !host.is_empty()
+        && repository
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .count()
+            >= 2
+        && (7..=64).contains(&commit.len())
+        && commit
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && file == spec
+}
+
+fn leading_spaces(line: &str) -> usize {
+    line.chars().take_while(|c| c.is_whitespace()).count()
+}
+
+/// The budget of a section heading, when it has one.
+fn section_budget(title: &str) -> Option<usize> {
+    match heading_key(title).as_str() {
+        "implementation" | "what changes" => Some(80),
+        "testing" | "evidence" => Some(50),
+        "unknowns" => Some(60),
+        _ => None,
+    }
+}
+
+/// Every problem of `body` under `rules`.
+pub(crate) fn check(body: &str, rules: &Rules) -> Report {
+    let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let (states, unclosed) = line_states(&lines);
+    let visible: Vec<&str> = states.iter().map(visible_line).collect();
+    let mut report = Report::default();
+
+    if let Some((path, headings)) = &rules.template {
+        let found: Vec<String> = visible
+            .iter()
+            .filter_map(|line| heading(line))
+            .map(|(_, title)| heading_key(title))
+            .collect();
+        let mut at = 0;
+        for wanted in headings {
+            let key = heading_key(wanted);
+            if let Some(position) = found[at..].iter().position(|title| *title == key) {
+                at += position + 1;
+                continue;
+            }
+            let fix = if found.contains(&key) {
+                format!(
+                    "Move the heading \"{wanted}\": keep the headings of the repository's template `{path}` in its order."
+                )
+            } else {
+                format!(
+                    "Add the heading \"{wanted}\" of the repository's template `{path}`. Keep every template heading, in order; write \"N/A\" under one that does not apply."
+                )
+            };
+            report.refuse("template-headings", None, fix);
+            break;
+        }
+    }
+
+    if let Some(line) = unclosed {
+        report.refuse(
+            "unclosed-details",
+            Some(line),
+            "Close this `<details>` block with `</details>`.",
+        );
+    }
+
+    if let Some(spec) = &rules.spec {
+        let example = rules.spec_url.as_deref().map_or_else(
+            || format!("<blob URL of `{spec}` at the certified commit>"),
+            str::to_owned,
+        );
+        let linked = lines.iter().any(|line| {
+            LINK.captures_iter(line)
+                .any(|found| spec_url(&found[2], spec))
+        });
+        if !linked {
+            report.refuse(
+                "spec-link",
+                None,
+                format!("Link the spec at a commit, not a branch: `- See [spec]({example}).`"),
+            );
+        } else {
+            let headings: Vec<(usize, usize)> = visible
+                .iter()
+                .enumerate()
+                .filter_map(|(index, line)| heading(line).map(|(level, _)| (level, index)))
+                .collect();
+            let highest = headings.iter().map(|(level, _)| *level).min();
+            let second = headings
+                .iter()
+                .filter(|(level, _)| Some(*level) == highest)
+                .nth(1)
+                .map_or(visible.len(), |(_, index)| *index);
+            let has_line = visible[..second].iter().enumerate().any(|(index, line)| {
+                let Some(found) = SPEC_LINE.captures(line) else {
+                    return false;
+                };
+                let indent = found[1].chars().count() + 2;
+                let next = visible.get(index + 1).copied().unwrap_or_default();
+                let continued = leading_spaces(next) >= indent && !next.trim().is_empty();
+                !continued && spec_url(&found[2], spec)
+            });
+            if !has_line {
+                report.refuse(
+                    "spec-line",
+                    None,
+                    format!(
+                        "Add `- See [spec]({example}).` as its own list item in the first section."
+                    ),
+                );
+            }
+        }
+    }
+
+    for (index, state) in states.iter().enumerate() {
+        if state.fence || state.fence_marker || state.hidden {
+            continue;
+        }
+        let text = without_inline_code(&state.text);
+        for found in LINK.captures_iter(&text) {
+            let target = found[2].trim_start_matches('<').trim_end_matches('>');
+            let lower = target.to_ascii_lowercase();
+            if !["https:", "http:", "mailto:", "#"]
+                .iter()
+                .any(|start| lower.starts_with(start))
+            {
+                report.refuse(
+                    "relative-link",
+                    Some(index + 1),
+                    "Replace this relative link with a full `https://` URL, such as a blob URL at a commit.",
+                );
+            }
+        }
+    }
+
+    let lead = visible
+        .iter()
+        .map(|line| line.trim())
+        .find(|text| !text.is_empty() && !is_heading(text));
+    if !lead.is_some_and(is_prose) {
+        report.refuse(
+            "lead",
+            None,
+            "Start with a short prose paragraph about the intent: who asked, what hurt and what changes for them.",
+        );
+    }
+
+    for (index, state) in states.iter().enumerate() {
+        if state.hidden || state.fence_marker {
+            continue;
+        }
+        let command = if state.fence {
+            command_text(&state.text)
+        } else {
+            INLINE_CODE
+                .captures_iter(&state.text)
+                .any(|found| command_text(&found[1]))
+        };
+        if command {
+            report.refuse(
+                "test-command",
+                Some(index + 1),
+                "Move this test command into a folded `<details>` block, and say what the tests prove instead.",
+            );
+        }
+    }
+
+    let mut testing: Option<usize> = None;
+    let mut files: Vec<&str> = Vec::new();
+    let mut first_file = None;
+    for (index, line) in visible.iter().enumerate() {
+        if let Some((level, title)) = heading(line) {
+            if matches!(heading_key(title).as_str(), "testing" | "evidence") {
+                testing = Some(level);
+            } else if testing.is_some_and(|section| level <= section) {
+                testing = None;
+            }
+            continue;
+        }
+        if testing.is_some() {
+            for found in TEST_FILE.find_iter(line) {
+                if !files.contains(&found.as_str()) {
+                    files.push(found.as_str());
+                }
+                first_file.get_or_insert(index + 1);
+            }
+        }
+    }
+    if files.len() > MAX_TEST_FILES {
+        report.refuse(
+            "test-file-list",
+            first_file,
+            "Replace the list of test files with what the tests prove.",
+        );
+    }
+
+    for index in 1..visible.len() {
+        let (previous, current) = (visible[index - 1], visible[index]);
+        if previous.trim().is_empty() || current.trim().is_empty() {
+            continue;
+        }
+        let nested = is_bullet(current)
+            || ["|", "```", "~~~", "<"]
+                .iter()
+                .any(|start| current.trim_start().starts_with(start));
+        let bullet_wrap = is_bullet(previous) && !nested && leading_spaces(current) >= 2;
+        if (is_prose(previous) && is_prose(current)) || bullet_wrap {
+            report.notice(
+                "hard-wrap",
+                Some(index + 1),
+                "Join this paragraph onto one line.",
+            );
+            break;
+        }
+    }
+
+    for (index, line) in visible.iter().enumerate() {
+        if line.trim().is_empty() || is_heading(line) || line.trim_start().starts_with(['|', '>']) {
+            continue;
+        }
+        if sentences(&countable(line))
+            .iter()
+            .any(|sentence| word_count(sentence) > MAX_SENTENCE_WORDS)
+        {
+            report.notice(
+                "sentence-length",
+                Some(index + 1),
+                format!("Split this sentence: keep each one to {MAX_SENTENCE_WORDS} words."),
+            );
+        }
+    }
+
+    let mut paragraph = String::new();
+    let mut paragraph_line = 0;
+    for (index, line) in visible.iter().chain([&""]).enumerate() {
+        if is_prose(line) {
+            if paragraph.is_empty() {
+                paragraph_line = index + 1;
+            } else {
+                paragraph.push(' ');
+            }
+            paragraph.push_str(line);
+            continue;
+        }
+        if word_count(&paragraph) > MAX_PARAGRAPH_WORDS {
+            report.notice(
+                "paragraph-length",
+                Some(paragraph_line),
+                format!("Split this paragraph: keep each one to {MAX_PARAGRAPH_WORDS} words."),
+            );
+        }
+        paragraph.clear();
+    }
+
+    let mut bullet = String::new();
+    let mut bullet_line = 0;
+    for (index, line) in visible.iter().chain([&""]).enumerate() {
+        if !bullet.is_empty() && !is_bullet(line) && leading_spaces(line) >= 2 {
+            bullet.push(' ');
+            bullet.push_str(line.trim());
+            continue;
+        }
+        if word_count(&bullet) > MAX_BULLET_WORDS {
+            report.notice(
+                "bullet-length",
+                Some(bullet_line),
+                format!("Shorten this list item to {MAX_BULLET_WORDS} words."),
+            );
+        }
+        bullet.clear();
+        if is_bullet(line) {
+            bullet.push_str(line);
+            bullet_line = index + 1;
+        }
+    }
+
+    for (index, line) in visible.iter().enumerate() {
+        let Some((level, title)) = heading(line) else {
+            continue;
+        };
+        let Some(budget) = section_budget(title) else {
+            continue;
+        };
+        let end = (index + 1..visible.len())
+            .find(|next| heading(visible[*next]).is_some_and(|(other, _)| other <= level))
+            .unwrap_or(visible.len());
+        let content: Vec<&str> = visible[index + 1..end]
+            .iter()
+            .copied()
+            .filter(|line| !is_heading(line))
+            .collect();
+        let allowance = table_words(&content).min(ARTIFACT_ALLOWANCE);
+        if word_count(&content.join("\n")) > budget + allowance {
+            report.notice(
+                "section-length",
+                Some(index + 1),
+                format!(
+                    "Shorten this section to {budget} words, plus up to {ARTIFACT_ALLOWANCE} words of tables: move detail to the spec or a folded block."
+                ),
+            );
+        }
+    }
+
+    let allowance = table_words(&visible).min(ARTIFACT_ALLOWANCE);
+    if word_count(&visible.join("\n")) > MAX_BODY_WORDS + allowance {
+        report.notice(
+            "body-length",
+            None,
+            format!(
+                "Shorten the description to {MAX_BODY_WORDS} visible words, plus up to {ARTIFACT_ALLOWANCE} words of tables: move detail to the spec or a folded block."
+            ),
+        );
+    }
+
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SPEC: &str = ".adlc/changes/T-1/spec.md";
+    const SPEC_URL: &str =
+        "https://github.com/example/project/blob/4f1c2d3/.adlc/changes/T-1/spec.md";
+
+    /// A description that follows the guide.
+    fn good() -> String {
+        format!(
+            "## Why\n\nThis change keeps a draft when the network drops. Writers no longer lose text.\n\n- The save tries again three times before it gives up.\n- See [spec]({SPEC_URL}).\n\n| Case | Before | After | Verdict |\n| --- | --- | --- | --- |\n| Offline save | Text lost | Text kept | Better |\n\n## Evidence\n\n- CI proved that the retry keeps the draft.\n\n<details>\n<summary>Test commands</summary>\n\n`cargo test -p editor draft`\n\n</details>\n\n## Unknowns\n\n- None known.\n"
+        )
+    }
+
+    /// `n` distinct words, so no rule sees a repeated token.
+    fn words(n: usize, stem: &str) -> String {
+        (0..n)
+            .map(|i| format!("{stem}{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// `n` list items of 10 distinct words each.
+    fn bullets(n: usize, stem: &str) -> String {
+        (0..n)
+            .map(|i| format!("- {}.", words(10, &format!("{stem}{i}x"))))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The good description with `extra` in a Notes section, which has no budget.
+    fn with_section(extra: &str) -> String {
+        good().replace(
+            "## Unknowns",
+            &format!("## Notes\n\n{extra}\n\n## Unknowns"),
+        )
+    }
+
+    fn rules(template: &[&str]) -> Rules {
+        Rules {
+            template: (!template.is_empty()).then(|| {
+                (
+                    ".github/pull_request_template.md".to_owned(),
+                    template.iter().map(|title| (*title).to_owned()).collect(),
+                )
+            }),
+            spec: Some(SPEC.into()),
+            spec_url: Some(SPEC_URL.into()),
+        }
+    }
+
+    fn names(problems: &[Problem]) -> Vec<&'static str> {
+        problems.iter().map(|problem| problem.rule).collect()
+    }
+
+    #[test]
+    fn each_rule_refuses_or_notices_once() {
+        let see = format!("- See [spec]({SPEC_URL}).");
+        let no_spec = Rules {
+            spec: None,
+            ..rules(&[])
+        };
+        type Case<'a> = (&'a str, String, Rules, &'a [&'a str], &'a [&'a str]);
+        let cases: Vec<Case> = vec![
+            ("good", good(), rules(&[]), &[], &[]),
+            ("crlf", good().replace('\n', "\r\n"), rules(&[]), &[], &[]),
+            (
+                "template headings with emoji and case",
+                good(),
+                rules(&["🧩 why", "✅ EVIDENCE", "❓ Unknowns"]),
+                &[],
+                &[],
+            ),
+            (
+                "template heading missing",
+                good(),
+                rules(&["Why", "🛠️ Implementation", "Evidence"]),
+                &["template-headings"],
+                &[],
+            ),
+            (
+                "template headings out of order",
+                good(),
+                rules(&["Unknowns", "Why"]),
+                &["template-headings"],
+                &[],
+            ),
+            (
+                "template heading in a fold",
+                with_section("<details>\n<summary>More</summary>\n\n## Risks\n\n</details>"),
+                rules(&["Why", "Risks"]),
+                &["template-headings"],
+                &[],
+            ),
+            (
+                "no spec link",
+                good().replace(&format!("[spec]({SPEC_URL})"), "spec"),
+                rules(&[]),
+                &["spec-link"],
+                &[],
+            ),
+            (
+                "spec link at a branch",
+                good().replace("4f1c2d3", "main"),
+                rules(&[]),
+                &["spec-link"],
+                &[],
+            ),
+            (
+                "spec link of another run",
+                good().replace("T-1/spec.md", "T-2/spec.md"),
+                rules(&[]),
+                &["spec-link"],
+                &[],
+            ),
+            (
+                "spec link without the rules",
+                good().replace(&format!("[spec]({SPEC_URL})"), "spec"),
+                no_spec,
+                &[],
+                &[],
+            ),
+            (
+                "spec line in prose",
+                good().replace(&see, &format!("- The [spec]({SPEC_URL}) has the details.")),
+                rules(&[]),
+                &["spec-line"],
+                &[],
+            ),
+            (
+                "spec line with more text",
+                good().replace(&see, &format!("{see} It has the design.")),
+                rules(&[]),
+                &["spec-line"],
+                &[],
+            ),
+            (
+                "spec line late",
+                good().replace(&format!("{see}\n"), "").replace(
+                    "- CI proved that the retry keeps the draft.",
+                    &format!("- CI proved that the retry keeps the draft.\n{see}"),
+                ),
+                rules(&[]),
+                &["spec-line"],
+                &[],
+            ),
+            (
+                "spec line under a sub-heading of the first section",
+                good().replace(&format!("{see}\n"), "").replace(
+                    "| Case |",
+                    &format!("### What's in it\n\n{see}\n\n| Case |"),
+                ),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "lead is a list",
+                good().replace(
+                    "This change keeps a draft when the network drops. Writers no longer lose text.\n\n",
+                    "",
+                ),
+                rules(&[]),
+                &["lead"],
+                &[],
+            ),
+            (
+                "lead after a comment",
+                format!("<!-- Write the summary. -->\n{}", good()),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "relative link",
+                with_section("See [the hook](src/hooks/save.ts) for more."),
+                rules(&[]),
+                &["relative-link"],
+                &[],
+            ),
+            (
+                "anchor and mail links",
+                with_section("See [above](#why) or [mail](mailto:team@example.com) for more."),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "relative link in a fold or in code",
+                with_section(
+                    "Run `[a](b)` once.\n\n<details>\n<summary>More</summary>\n\n[hook](src/a.rs)\n\n</details>",
+                ),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "unclosed details",
+                with_section("<details>\n<summary>Oops</summary>\n\nText."),
+                rules(&[]),
+                &["unclosed-details"],
+                &[],
+            ),
+            (
+                "open details shows its command",
+                with_section(
+                    "<details open>\n<summary>Commands</summary>\n\n`pnpm test`\n\n</details>",
+                ),
+                rules(&[]),
+                &["test-command"],
+                &[],
+            ),
+            (
+                "fenced command",
+                with_section("```bash\ncargo nextest run -p editor\n```"),
+                rules(&[]),
+                &["test-command"],
+                &[],
+            ),
+            (
+                "command after environment and cd",
+                with_section("Run `FOO=1 cd app && vitest run` to see it."),
+                rules(&[]),
+                &["test-command"],
+                &[],
+            ),
+            (
+                "tool names are not commands",
+                with_section("The `pnpm` lockfile and the `node` binary stay."),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "three test files under Evidence",
+                good().replace(
+                    "- CI proved that the retry keeps the draft.",
+                    "- `save.test.ts` covers retries.\n- `draft.test.ts` covers drafts.\n- `offline.spec.ts` covers offline.",
+                ),
+                rules(&[]),
+                &["test-file-list"],
+                &[],
+            ),
+            (
+                "two test files under Evidence",
+                good().replace(
+                    "- CI proved that the retry keeps the draft.",
+                    "- `save.test.ts` covers retries.\n- `draft.test.ts` covers drafts.",
+                ),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "hard wrap",
+                good().replace(
+                    "drops. Writers no longer lose text.",
+                    "drops.\nWriters no longer lose text.",
+                ),
+                rules(&[]),
+                &[],
+                &["hard-wrap"],
+            ),
+            (
+                "long sentence",
+                with_section(&format!("{}.", words(MAX_SENTENCE_WORDS + 1, "w"))),
+                rules(&[]),
+                &[],
+                &["sentence-length"],
+            ),
+            (
+                "sentence at the limit",
+                with_section(&format!("{}.", words(MAX_SENTENCE_WORDS, "w"))),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "abbreviations and versions do not end a sentence",
+                with_section(&format!(
+                    "Use a plain word, e.g. {}, and version v1.2.3 of {}.",
+                    words(10, "e"),
+                    words(8, "v")
+                )),
+                rules(&[]),
+                &[],
+                &["sentence-length"],
+            ),
+            (
+                "link targets do not count",
+                with_section(&format!(
+                    "{} [see](https://example.com/a/very/long/path/that/is/not/words).",
+                    words(MAX_SENTENCE_WORDS - 2, "w")
+                )),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "long paragraph",
+                with_section(&format!(
+                    "{}. {}. {}. {}.",
+                    words(10, "a"),
+                    words(10, "b"),
+                    words(10, "c"),
+                    words(11, "d")
+                )),
+                rules(&[]),
+                &[],
+                &["paragraph-length"],
+            ),
+            (
+                "long list item",
+                with_section(&format!(
+                    "- {}. {}. {}.",
+                    words(10, "a"),
+                    words(10, "b"),
+                    words(11, "c")
+                )),
+                rules(&[]),
+                &[],
+                &["bullet-length"],
+            ),
+            (
+                "long Evidence section",
+                good().replace(
+                    "- CI proved that the retry keeps the draft.",
+                    &bullets(6, "t"),
+                ),
+                rules(&[]),
+                &[],
+                &["section-length"],
+            ),
+            (
+                "long body",
+                with_section(&bullets(25, "t")),
+                rules(&[]),
+                &[],
+                &["body-length"],
+            ),
+            (
+                "folded, fenced and commented words do not count",
+                with_section(&format!(
+                    "<details>\n<summary>More</summary>\n\n{}\n\n</details>\n\n```text\n{}\n```\n\n<!--\n{}\n-->",
+                    bullets(30, "h"),
+                    bullets(30, "f"),
+                    bullets(30, "c")
+                )),
+                rules(&[]),
+                &[],
+                &[],
+            ),
+        ];
+        for (name, body, rules, refusals, notices) in cases {
+            let report = check(&body, &rules);
+            assert_eq!(names(&report.refusals), refusals, "{name}: {report:?}");
+            assert_eq!(names(&report.notices), notices, "{name}: {report:?}");
+        }
+    }
+
+    #[test]
+    fn words_skip_code_link_targets_and_markup() {
+        for (text, expected) in [
+            ("one two three", 3),
+            ("[see this](https://example.com/a/b/c)", 2),
+            ("use `cargo test --all` now", 2),
+            ("<b>bold</b> text", 2),
+            ("- item one", 2),
+            ("it's v1.2 fine", 3),
+            ("go https://example.com/a/b now", 2),
+            ("| a | b |", 2),
+        ] {
+            assert_eq!(word_count(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn template_headings_skip_comments_fences_and_folds() {
+        let template = "## 🧩 Summary\n\n<!-- ## Hidden -->\n\n```md\n## Fenced\n```\n\n<details>\n<summary>x</summary>\n\n## Folded\n\n</details>\n\n### ✅ What it solves\n\n## ❓\n";
+        assert_eq!(
+            template_headings(template),
+            ["🧩 Summary", "✅ What it solves"]
+        );
+    }
+}

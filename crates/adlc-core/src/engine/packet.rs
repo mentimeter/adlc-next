@@ -436,13 +436,16 @@ impl Engine {
         });
         // The planner and the builder get team rules from the run base only. A
         // builder that continues in its own session keeps the file its dispatch named.
-        let team_rules = if dispatch
-            .as_ref()
-            .is_some_and(|d| matches!(d.role.as_str(), "planner" | "builder"))
-        {
-            team_rules_line(&repo.top, &state_dir)?
-        } else {
-            String::new()
+        // The builder's brief also carries the commit subject line. The owner's title rule
+        // reaches neither role: it is for the pull request title only.
+        let team_rules = match dispatch.as_ref().map(|d| d.role.as_str()) {
+            Some("planner") => team_rules_line(&repo.top, &state_dir)?,
+            Some("builder") => format!(
+                "{}\n{}",
+                crate::pull_request_step::COMMIT_SUBJECT_LINE,
+                team_rules_line(&repo.top, &state_dir)?
+            ),
+            _ => String::new(),
         };
         let dispatch = if st.builder.as_deref() == Some(st.session.as_str()) {
             instruction = if st.questions.is_empty() && st.waiting_for == WaitingFor::Agent {
@@ -537,11 +540,6 @@ impl Engine {
                 } else {
                     template.into_owned()
                 };
-                let title_rule = if matches!(d.role.as_str(), "planner" | "builder") {
-                    settings.pull_request_title_rule.as_str()
-                } else {
-                    ""
-                };
                 let links = if matches!(step.as_str(), Some("plan" | "questions"))
                     && d.role == "planner"
                     && !st.eval
@@ -563,7 +561,6 @@ impl Engine {
                         crate::steps::BriefText {
                             template: &template,
                             context: &links,
-                            title_rule,
                             rules: &team_rules,
                         },
                     )
@@ -581,7 +578,6 @@ impl Engine {
                         crate::steps::BriefText {
                             template: &template,
                             context: &crate::planning::eval_issue_context(&reference.label()),
-                            title_rule,
                             rules: &team_rules,
                         },
                     )
@@ -595,7 +591,6 @@ impl Engine {
                         crate::steps::BriefText {
                             template: &template,
                             context: &links,
-                            title_rule,
                             rules: &team_rules,
                         },
                     )
@@ -608,7 +603,6 @@ impl Engine {
                         crate::steps::BriefText {
                             template: &template,
                             context: "",
-                            title_rule,
                             rules: &team_rules,
                         },
                     )
@@ -727,8 +721,15 @@ impl Engine {
         if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {
             instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. The owner's ADLC model config chose it, so it is the owner's explicit model request: do not ask the owner to confirm it. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");
         }
-        if matches!(step.as_str(), Some("minimal" | "pull-request")) {
-            crate::steps::add_title_rule(&mut instruction, &settings.pull_request_title_rule);
+        if step == "pull-request" && !st.eval {
+            let without_you = crate::human_gates::without_you(repo, st);
+            instruction.push_str(&crate::pull_request_step::tail(
+                &repo.top,
+                &state_dir,
+                &st.run,
+                settings,
+                without_you.as_deref(),
+            )?);
         }
         if matches!(
             step.as_str(),

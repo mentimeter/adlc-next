@@ -2568,7 +2568,7 @@ fn start_dispatches_the_planner() {
 }
 
 #[test]
-fn personal_question_levels_and_title_rule_change_only_the_planner_brief() {
+fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_never_does() {
     let mut model = Model::builtin("personal-planning").with_personal_settings();
     let request = "Export rows. ".repeat(220);
     let started = model.one(Call::send_with("start", json!({"request":request})));
@@ -2588,6 +2588,7 @@ fn personal_question_levels_and_title_rule_change_only_the_planner_brief() {
         for defaults in [
             r#"{"questions":{"level":"default"}}"#,
             r#"{"pullRequest":{"titleRule":""}}"#,
+            r#"{"pullRequest":{"titleRule":"Use imperative verbs"}}"#,
             r#"{"branch":{"nameRule":""}}"#,
             r#"{"branch":{"nameRule":"topic/{request}"}}"#,
             r#"{"notify":{"waiting":false}}"#,
@@ -2606,10 +2607,7 @@ fn personal_question_levels_and_title_rule_change_only_the_planner_brief() {
             let mut packet = next(&mut model);
             let brief = packet["dispatch"]["brief"].as_str().unwrap();
             assert!(brief.contains(expected), "{brief}");
-            assert!(
-                brief.ends_with("\nTitle rule: Use imperative verbs"),
-                "{brief}"
-            );
+            assert!(!brief.contains("Use imperative verbs"), "{brief}");
             assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
             packet["dispatch"]["brief"] = baseline["dispatch"]["brief"].clone();
             assert_eq!(packet, baseline);

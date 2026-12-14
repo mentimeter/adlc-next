@@ -125,7 +125,7 @@ The core still checks the diff, and new signals can add steps.
 | `mutation` | Strengthens weak tests. | Every small deliberate bug in the changed lines makes a test fail, or the agent explains why it cannot. |
 | `review` | Dispatches reviewers and fixes confirmed findings. | A verifier confirms or dismisses each finding. |
 | `second-opinion` | Nothing. | A model from a different family reviews the change. |
-| `pull-request` | Opens the pull request. | An open pull request exists at the certified commit. |
+| `pull-request` | Writes the description by the repository's pull request template, and opens the pull request. | An open pull request exists at the certified commit, and its description keeps the template's headings and links the spec at a commit. |
 
 Before `pull-request`, the core closes the run itself: it signs the final record and pushes the branch.
 

@@ -221,6 +221,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
 | `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 5. See [a feedback round](contract.md#pull-request-a-feedback-round). |
+| `pullRequest.titlePattern` | A regular expression of at most 200 characters that each pull request title must match. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
 | `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only the core; the gate accepts either name. |
 | `publication.pushRunBranch` | When the core pushes the run branch after each `done`, so commits survive a lost container: `"cloud"` (the default) only in a Claude Code cloud session, `true` always, `false` never. The push is fast-forward only and never forced. See [the run branch at done](contract.md#the-run-branch-at-done). |
 | `planReview.team` | `true` opens each plan for team review before approval. |
@@ -255,7 +256,8 @@ each change.
 | `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes a planning question's recommended answer after this wait. It never approves a plan. |
 | `pullRequest.hold` | `true`, `false` | `false` | Stops after the certificate, without opening a pull request. |
 | `pullRequest.draft` | `true`, `false` | `false` | Opens the pull request as a draft. |
-| `pullRequest.titleRule` | text | empty | A rule for commit subjects and pull request titles, for example "Use conventional commits". |
+| `pullRequest.titleRule` | text | empty | A rule for pull request titles, for example "Start the summary with a verb". Commit subjects keep the form `type(scope): summary`. |
+| `pullRequest.descriptionRule` | text | empty | A rule for pull request descriptions, for example "Lead with the user". It never removes a heading of the repository's template. |
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The session title. An empty value turns title updates off. |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` | How many choices the planner asks you about. |
 | `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |

@@ -122,7 +122,7 @@ mod tests {
                 crate::settings::QuestionsLevel::EveryChoice,
             ] {
                 let template = crate::planning::outside_states_brief(source_template, level);
-                for title_rule in ["", "Use short titles"] {
+                for rules in ["", "Team rules (run base): `/run/team-rules.md`."] {
                     let brief = dispatch.brief_with_context(
                         "T-00000000000000000000000000",
                         &request,
@@ -131,19 +131,17 @@ mod tests {
                         crate::steps::BriefText {
                             template: &template,
                             context: "",
-                            title_rule,
-                            rules: "",
+                            rules,
                         },
                     );
                     if !source_template.contains("{request}") {
                         // The person's request is named, never copied.
                         assert!(!brief.contains("cut at"), "{brief}");
                         assert!(!brief.contains("Synthetic requirement"), "{brief}");
-                    } else if title_rule.is_empty() {
-                        assert!(brief.contains(&format!("{label} cut at")), "{brief}");
                     } else {
-                        assert!(brief.contains(&format!("(Full {label}:")), "{brief}");
+                        assert!(brief.contains(&format!("{label} cut at")), "{brief}");
                     }
+                    assert!(brief.ends_with(rules), "{brief}");
                     assert!(brief.contains(&format!("`{file}`")), "{brief}");
                     assert!(brief.contains("## Outside states"), "{brief}");
                     assert!(
@@ -182,11 +180,11 @@ mod tests {
             QuestionsLevel::EveryChoice,
         ] {
             let template = crate::planning::outside_states_brief(dispatch.brief, level);
-            for title_rule in ["", "Use short titles"] {
+            for rules in ["", "Team rules (run base): `/run/team-rules.md`."] {
                 let brief = crate::planning::issue_brief(
-                    &dispatch, run, request, state_dir, "", &template, title_rule,
+                    &dispatch, run, request, state_dir, "", &template, rules,
                 );
-                let case = format!("{level:?}, title rule {title_rule:?}");
+                let case = format!("{level:?}, rules {rules:?}");
                 let words = word_count(&brief);
                 if words > MAX_BRIEF_WORDS {
                     failures.push(format!("{case}: {words} words exceeds {MAX_BRIEF_WORDS}"));
@@ -206,8 +204,8 @@ mod tests {
                         failures.push(format!("{case}: copied request text {word:?}"));
                     }
                 }
-                if !title_rule.is_empty() && !brief.contains("Title rule: Use short titles") {
-                    failures.push(format!("{case}: missing title rule"));
+                if !brief.ends_with(rules) {
+                    failures.push(format!("{case}: missing the lines after the brief"));
                 }
             }
         }

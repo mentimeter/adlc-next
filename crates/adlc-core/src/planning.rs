@@ -156,13 +156,12 @@ pub(crate) fn issue_brief(
     state_dir: &std::path::Path,
     ticket_shape: &str,
     template: &str,
-    title_rule: &str,
+    rules: &str,
 ) -> String {
     let text = crate::steps::BriefText {
         template,
         context: "",
-        title_rule,
-        rules: "",
+        rules,
     };
     issue_brief_with_links(dispatch, run, request, state_dir, ticket_shape, text)
 }
@@ -179,7 +178,6 @@ pub(crate) fn issue_brief_with_links(
     let crate::steps::BriefText {
         template,
         context: links,
-        title_rule,
         rules,
     } = text;
     let context = if links.is_empty() {
@@ -199,7 +197,6 @@ pub(crate) fn issue_brief_with_links(
         crate::steps::BriefText {
             template,
             context: &context,
-            title_rule,
             rules,
         },
     )
@@ -224,7 +221,6 @@ pub(crate) fn brief_with_issue_context(
     let crate::steps::BriefText {
         template,
         context,
-        title_rule,
         rules,
     } = text;
     let render = |template| {
@@ -236,7 +232,6 @@ pub(crate) fn brief_with_issue_context(
             crate::steps::BriefText {
                 template,
                 context,
-                title_rule,
                 rules,
             },
         )
@@ -1346,7 +1341,6 @@ pub(crate) mod tests {
         level: QuestionsLevel,
         outside: bool,
         issue: bool,
-        title_rule: &str,
     ) -> String {
         let shape = r#"{"schema":"adlc.ticket/1","id":"<run>"}"#;
         let template: String = if outside {
@@ -1355,9 +1349,7 @@ pub(crate) mod tests {
             personal_brief(dispatch.brief, level).into_owned()
         };
         if issue {
-            issue_brief(
-                dispatch, RUN, request, state_dir, shape, &template, title_rule,
-            )
+            issue_brief(dispatch, RUN, request, state_dir, shape, &template, "")
         } else {
             dispatch.brief_with_context(
                 RUN,
@@ -1367,7 +1359,6 @@ pub(crate) mod tests {
                 crate::steps::BriefText {
                     template: &template,
                     context: "",
-                    title_rule,
                     rules: "",
                 },
             )
@@ -1388,7 +1379,6 @@ pub(crate) mod tests {
                 file,
             })
         };
-        let long_rule = "Use a short imperative title ".repeat(6);
         let short = "Fix the QuasarMarker export";
         let long = "Rename the QuasarMarker rows. ".repeat(800);
         let mut failures = Vec::new();
@@ -1440,49 +1430,43 @@ pub(crate) mod tests {
                 ] {
                     for outside in [false, true] {
                         for issue in [false, true] {
-                            for title_rule in ["", long_rule.as_str()] {
-                                let case = format!(
-                                    "{name}, {level:?}, outside {outside}, issue {issue}, rule {}, request {} words",
-                                    !title_rule.is_empty(),
-                                    word_count(request)
-                                );
-                                let render = |request| {
-                                    render_planner_brief(
-                                        &dispatch, request, state_dir, level, outside, issue,
-                                        title_rule,
-                                    )
-                                };
-                                let brief = render(request);
-                                let words = word_count(&brief);
-                                if words > MAX_BRIEF_WORDS {
-                                    failures.push(format!("{case}: {words} words"));
-                                }
-                                // Run files read with `/` below the repository (contract
-                                // section 2), as the state folder text spells them.
-                                let shown = format!(
-                                    "{}/{}",
-                                    state_dir.display(),
-                                    file.strip_prefix(state_dir).unwrap().display()
-                                );
-                                if !brief.contains(&format!("`{shown}`")) {
-                                    failures.push(format!("{case}: does not name its file"));
-                                }
-                                if !brief.contains("request.txt") {
-                                    failures.push(format!("{case}: does not name request.txt"));
-                                }
-                                if !brief
-                                    .contains(&format!("New tests only in {}.", test_file_globs()))
-                                    || !brief.contains("`**/tests.rs`")
-                                {
-                                    failures
-                                        .push(format!("{case}: does not name the test-file globs"));
-                                }
-                                if brief.contains("QuasarMarker") || brief.contains("cut at") {
-                                    failures.push(format!("{case}: copies the person's words"));
-                                }
-                                if brief != render("") {
-                                    failures.push(format!("{case}: depends on the request"));
-                                }
+                            let case = format!(
+                                "{name}, {level:?}, outside {outside}, issue {issue}, request {} words",
+                                word_count(request)
+                            );
+                            let render = |request| {
+                                render_planner_brief(
+                                    &dispatch, request, state_dir, level, outside, issue,
+                                )
+                            };
+                            let brief = render(request);
+                            let words = word_count(&brief);
+                            if words > MAX_BRIEF_WORDS {
+                                failures.push(format!("{case}: {words} words"));
+                            }
+                            // Run files read with `/` below the repository (contract
+                            // section 2), as the state folder text spells them.
+                            let shown = format!(
+                                "{}/{}",
+                                state_dir.display(),
+                                file.strip_prefix(state_dir).unwrap().display()
+                            );
+                            if !brief.contains(&format!("`{shown}`")) {
+                                failures.push(format!("{case}: does not name its file"));
+                            }
+                            if !brief.contains("request.txt") {
+                                failures.push(format!("{case}: does not name request.txt"));
+                            }
+                            if !brief.contains(&format!("New tests only in {}.", test_file_globs()))
+                                || !brief.contains("`**/tests.rs`")
+                            {
+                                failures.push(format!("{case}: does not name the test-file globs"));
+                            }
+                            if brief.contains("QuasarMarker") || brief.contains("cut at") {
+                                failures.push(format!("{case}: copies the person's words"));
+                            }
+                            if brief != render("") {
+                                failures.push(format!("{case}: depends on the request"));
                             }
                         }
                     }
@@ -1499,7 +1483,6 @@ pub(crate) mod tests {
             "/repo one two three/.git/adlc-next/runs/T-00000000000000000000000000",
         );
         let links = crate::links::BRIEF;
-        let long_rule = "Use a short imperative title ".repeat(6);
         let shape = r#"{"schema":"adlc.ticket/1","id":"<run>"}"#;
         let mut failures = Vec::new();
         let input = |label, text: &str, file: &str| {
@@ -1544,38 +1527,32 @@ pub(crate) mod tests {
                     } else {
                         personal_brief(dispatch.brief, level).into_owned()
                     };
-                    for title_rule in ["", long_rule.as_str()] {
-                        let text = crate::steps::BriefText {
-                            template: &template,
-                            context: links,
-                            title_rule,
-                            rules: "",
-                        };
-                        let with_issue =
-                            issue_brief_with_links(&dispatch, RUN, "", state_dir, shape, text);
-                        let alone = brief_with_issue_context(
-                            &dispatch,
-                            RUN,
-                            "",
-                            &state_dir.join("request.txt"),
-                            shape,
-                            text,
-                        );
-                        for (issue, rendered) in [(true, with_issue), (false, alone)] {
-                            let case = format!(
-                                "{name}, {level:?}, outside {outside}, issue {issue}, rule {}",
-                                !title_rule.is_empty()
-                            );
-                            let words = word_count(&rendered);
-                            if words > MAX_BRIEF_WORDS {
-                                failures.push(format!("{case}: {words} words"));
-                            }
-                            if rendered.contains("cut at") {
-                                failures.push(format!("{case}: cuts the person's words"));
-                            }
-                            if !rendered.contains("links.txt beside") {
-                                failures.push(format!("{case}: does not name the link list"));
-                            }
+                    let text = crate::steps::BriefText {
+                        template: &template,
+                        context: links,
+                        rules: "",
+                    };
+                    let with_issue =
+                        issue_brief_with_links(&dispatch, RUN, "", state_dir, shape, text);
+                    let alone = brief_with_issue_context(
+                        &dispatch,
+                        RUN,
+                        "",
+                        &state_dir.join("request.txt"),
+                        shape,
+                        text,
+                    );
+                    for (issue, rendered) in [(true, with_issue), (false, alone)] {
+                        let case = format!("{name}, {level:?}, outside {outside}, issue {issue}");
+                        let words = word_count(&rendered);
+                        if words > MAX_BRIEF_WORDS {
+                            failures.push(format!("{case}: {words} words"));
+                        }
+                        if rendered.contains("cut at") {
+                            failures.push(format!("{case}: cuts the person's words"));
+                        }
+                        if !rendered.contains("links.txt beside") {
+                            failures.push(format!("{case}: does not name the link list"));
                         }
                     }
                 }

@@ -462,7 +462,7 @@ fn scenario_with_usage(
         let allowed = serve.ask(&json!({"id":"pr-create-hook","session":"lifecycle","op":"tool-before","tool":"bash","args":{"command":"gh pr create --head change --title \"Synthetic change\" --body \"Description\""}}).to_string(), Duration::from_secs(30)).unwrap();
         assert_eq!(allowed["decision"], "allow", "{allowed}");
         assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
-        server.open(&git(&repo.0, &["rev-parse", "HEAD"]));
+        server.open(&git(&repo.0, &["rev-parse", "HEAD"]), run);
         let passed = ask(&mut serve, "done");
         assert_eq!(passed["ok"], true, "{passed}");
         assert!(passed["step"].is_null(), "{passed}");

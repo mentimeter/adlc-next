@@ -240,6 +240,105 @@ pub fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     }
 }
 
+/// The pull request template files that the core reads, in the order it tries them.
+pub const PULL_REQUEST_TEMPLATES: &[&str] = &[
+    ".github/pull_request_template.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    "docs/pull_request_template.md",
+    "pull_request_template.md",
+];
+/// The folder of several pull request templates.
+pub const PULL_REQUEST_TEMPLATE_FOLDER: &str = ".github/PULL_REQUEST_TEMPLATE";
+/// The most bytes of a pull request template that the core reads.
+pub const MAX_TEMPLATE_BYTES: u64 = 64 * 1024;
+
+/// The pull request template of one base commit (contract §6, "`pull-request`: the guide
+/// file").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PullRequestTemplate {
+    /// The template's repository path and its text with secrets redacted, when the base
+    /// has exactly one template.
+    pub file: Option<(String, String)>,
+    /// The files of the template folder, when it holds more than one.
+    pub choices: Vec<String>,
+    /// One line for each template file that was skipped.
+    pub notices: Vec<String>,
+}
+
+/// Read the pull request template of `base`. The first file of
+/// [`PULL_REQUEST_TEMPLATES`] that is readable text wins. Without one, the only Markdown
+/// file of [`PULL_REQUEST_TEMPLATE_FOLDER`] counts; several are listed as choices. A
+/// symlink, a file over [`MAX_TEMPLATE_BYTES`] or text that is not UTF-8 is skipped with a
+/// notice, as team rules are.
+pub fn pull_request_template(top: &Path, base: &str) -> Result<PullRequestTemplate> {
+    object(base)?;
+    let mut out = PullRequestTemplate::default();
+    let read = |path: &str, out: &mut PullRequestTemplate| -> Result<bool> {
+        let skip = |why: &str| format!("Skipped the pull request template {path}: {why}.");
+        match entry(top, base, path)? {
+            Entry::Missing => Ok(false),
+            Entry::Symlink => {
+                out.notices
+                    .push(skip("it is a symlink, and templates never follow symlinks"));
+                Ok(false)
+            }
+            Entry::Other => {
+                out.notices.push(skip("it is not a file in the run base"));
+                Ok(false)
+            }
+            Entry::Blob { size, .. } if size > MAX_TEMPLATE_BYTES => {
+                out.notices.push(skip(&format!(
+                    "it is larger than {} KB",
+                    MAX_TEMPLATE_BYTES / 1024
+                )));
+                Ok(false)
+            }
+            Entry::Blob { id, .. } => match blob_text(top, &id)? {
+                Some(text) => {
+                    out.file = Some((path.to_owned(), scrub(&text)));
+                    Ok(true)
+                }
+                None => {
+                    out.notices.push(skip("it is not UTF-8 text"));
+                    Ok(false)
+                }
+            },
+        }
+    };
+    for path in PULL_REQUEST_TEMPLATES {
+        if read(path, &mut out)? {
+            return Ok(out);
+        }
+    }
+    let prefix = format!("{PULL_REQUEST_TEMPLATE_FOLDER}/");
+    let mut files: Vec<String> = files_under(top, base, PULL_REQUEST_TEMPLATE_FOLDER)?
+        .into_iter()
+        .filter(|path| {
+            path.strip_prefix(&prefix).is_some_and(|name| {
+                !name.contains('/') && name.to_ascii_lowercase().ends_with(".md")
+            })
+        })
+        .collect();
+    files.sort();
+    match files.as_slice() {
+        [] => {}
+        [only] => {
+            read(only, &mut out)?;
+        }
+        _ => {
+            if files.iter().any(|path| scrub(path) != *path) {
+                out.notices.push(
+                    "Skipped the pull request template folder: a file name needs secret redaction."
+                        .into(),
+                );
+            } else {
+                out.choices = files;
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The regular files under `folder` at `rev`, by repository path. Symlinks and
 /// other entries are left out.
 pub fn files_under(top: &Path, rev: &str, folder: &str) -> Result<Vec<String>> {

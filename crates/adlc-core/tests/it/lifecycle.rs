@@ -811,7 +811,7 @@ fn finished_session_title_rejects_fifo_and_symlink_records_without_blocking() {
 }
 
 #[test]
-fn personal_title_rule_reaches_the_builder_dispatch() {
+fn personal_title_rule_never_reaches_the_builder_dispatch() {
     let mut model = Model::new("builder-title-rule")
         .with_personal_settings()
         .with_env(vec![("ADLC_NEXT_STEP_TABLE", "build-steps".into())]);
@@ -829,13 +829,12 @@ fn personal_title_rule_reaches_the_builder_dispatch() {
         settings,
         r#"{"pullRequest":{"titleRule":"Start with a verb"}}"#,
     )]);
-    let revised = next(&mut model);
-    assert_eq!(
-        revised["dispatch"]["brief"].as_str().unwrap(),
-        format!(
-            "{}\nTitle rule: Start with a verb",
-            baseline["dispatch"]["brief"].as_str().unwrap()
-        )
+    // The title rule shapes the pull request title only; commit subjects keep their form.
+    assert_eq!(next(&mut model), baseline);
+    let brief = baseline["dispatch"]["brief"].as_str().unwrap();
+    assert!(
+        brief.contains(adlc_core::pull_request_step::COMMIT_SUBJECT_LINE),
+        "{brief}"
     );
 }
 
