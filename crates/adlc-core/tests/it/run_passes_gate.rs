@@ -1197,13 +1197,11 @@ fn test_first_after_minimal_hands_over_when_the_delayed_proof_starts_red() {
             .is_some_and(|text| text.contains("`test-first`")),
         "{first}"
     );
-    let second = support::handle(&engine, &event);
-    assert!(
-        second["nudge"]
-            .as_str()
-            .is_some_and(|text| text.contains("handover-test-first")),
-        "{second}"
-    );
+    // A turn end adds no try. Two more refused tries reach the limit.
+    for _ in 0..2 {
+        let again = run.call(&["done"]);
+        assert_eq!(again["refusal"]["message"], message, "{again}");
+    }
     let packet = run.call(&["next"]);
     assert_eq!(
         packet["questions"][0]["id"], "handover-test-first",
