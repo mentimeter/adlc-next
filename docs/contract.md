@@ -2383,6 +2383,8 @@ with `build` run beside this list and are not part of it.
 - When a done-when check fails, the core does not start the test commands. The trace records them with exit
   `not-run`, and the refusal says that they did not run and why.
 - A missing program is a setup error, not a failed check. Then every command still runs.
+- A check that edits the code can make a test fail. So when a command fails, the core reads the tree again. If a
+  command changed the code, the refusal adds the changed paths.
 - The per-test proof, the flaky rerun and the changed-tree check read the same commands in any order.
 
 The pinning test is `build_records_the_test_and_each_check` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
