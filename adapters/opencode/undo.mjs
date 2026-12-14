@@ -33,11 +33,18 @@ const LOST = "OpenCode did not return the session within 5 s, so adlc-next did n
   + "restart OpenCode.";
 
 // The error of a call that missed its time limit. A late start or answer may still take effect.
-function missed(op) {
-  return /^(start|answer)$/.test(op)
+function missed(p, pending) {
+  const { op } = p;
+  const advice = /^(start|answer)$/.test(op)
     ? `adlc-next missed the ${op} time limit and is still running, so the ${op} may still take effect. Do not repeat it: call adlc_next `
       + "with action status to check it."
     : `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
+  return advice + timeoutDetail(p, pending);
+}
+
+function timeoutDetail(p, pending) {
+  const seconds = ((Date.now() - p.sent) / 1000).toFixed(1), others = pending.size - 1;
+  return ` The ${p.op} request waited ${seconds} s; ${others} other ${others === 1 ? "request was" : "requests were"} waiting.`;
 }
 
 // The forward nonces and the per-prompt snapshots of each location. OpenCode loads the plugin again when its
@@ -57,7 +64,7 @@ export function plugin(ctx, url) {
   const abort = new AbortController();
   const wakes = new Map(), notices = new Set(), requests = new Map();
   const { nonces, asked } = heldNonces(cwd);
-  const core = coreConnection(bin, opts, wakes, notices, abort.signal);
+  const core = coreRouter(bin, opts, wakes, notices, abort.signal);
   const look = sessionID => new Promise((ok, no) => {
     AbortSignal.timeout(5000).onabort = () => no(new Error(LOST));
     ctx.session.get({ sessionID }).then(ok, no);
@@ -126,25 +133,54 @@ export function plugin(ctx, url) {
 // never answers; when it runs out, the waiting request has missed its limit.
 const FIRST_ANSWER = 60000;
 
+// Keep usage, turn ends, and other workflow calls on the main process. Only quick checks
+// can pass a request that announced an extended limit.
+function coreRouter(bin, opts, wakes, notices, signal) {
+  const main = coreConnection(bin, opts, notices, signal, wakes);
+  let quick, serial = 0;
+  const connection = (op, args = {}) => {
+    const check = op === "tool-before" || op === "status" || (op === "session-reverted" && args.event === false);
+    if (check && (main.pending.values().next().value?.budgetPhase > 0 || quick?.pending.size)) {
+      quick ??= coreConnection(bin, opts, notices, signal);
+      return quick.connection();
+    }
+    return main.connection();
+  };
+  const ask = async (session, op, args = {}, c, after) => {
+    c ??= await connection(op, args);
+    if (c.failure) throw c.failure;
+    const id = ++serial, { pending } = c;
+    return new Promise((resolve, reject) => {
+      pending.set(id, {
+        op, after, resolve, reject, sent: Date.now(), budgetPhase: 0, timeout: 10000, canPublish: /^(start|done)$/.test(op),
+      });
+      if (pending.size === 1) c.arm();
+      c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true, replyPhases: true }) + "\n");
+    });
+  };
+  return { connection, ask, stop: () => { main.stop(); quick?.stop(); } };
+}
+
 // The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
 // raise the time limit of the first request with a reply budget line. A missing, stopped or invalid core
 // fails every waiting request; a later call starts a new core at least five seconds after the failure.
-function coreConnection(bin, opts, wakes, notices, signal) {
-  let serial = 0, core;
+function coreConnection(bin, opts, notices, signal, wakes) {
+  let core;
   const start = () => {
     const pending = new Map(), c = core = { pending };
     let child, lines, timer, stall, exited, late, spawned = false, closed = false, answered = false;
-    const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode)) => {
+    const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode), detail = "") => {
       if (c !== core || c.failure) return;
-      c.failure = new Error(spawned ? why + RECOVER : INSTALL);
+      c.failure = new Error(spawned ? why + RECOVER + detail : INSTALL);
       c.failedAt = Date.now();
-      for (const t of [timer, stall, exited, ...wakes.values()]) clearTimeout(t);
-      wakes.clear();
+      for (const t of [timer, stall, exited, ...(wakes?.values() ?? [])]) clearTimeout(t);
+      wakes?.clear();
       for (const p of pending.values()) p.reject(c.failure);
       pending.clear();
       lines?.close();
       child?.kill();
     };
+    const stalled = p => stop(DEAD, timeoutDetail(p, pending));
     try {
       child = c.child = spawn(bin(), ["serve"], opts);
     } catch {
@@ -183,8 +219,8 @@ function coreConnection(bin, opts, wakes, notices, signal) {
       if (p && late === undefined) {
         timer = setTimeout(() => {
           late = id;
-          stall = setTimeout(stop, 60000, DEAD);
-          if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p.op)), { late: true }));
+          stall = setTimeout(stalled, 60000, p);
+          if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p, pending)), { late: true }));
         }, answered ? p.timeout : FIRST_ANSWER);
       }
     };
@@ -203,7 +239,7 @@ function coreConnection(bin, opts, wakes, notices, signal) {
           p.timeout = r.replyTimeoutMs;
           if (late != null) {
             clearTimeout(stall);
-            stall = setTimeout(stop, r.replyTimeoutMs, DEAD);
+            stall = setTimeout(stalled, r.replyTimeoutMs, p);
           } else c.arm();
           return;
         }
@@ -231,17 +267,7 @@ function coreConnection(bin, opts, wakes, notices, signal) {
     await c.ready;
     return c;
   };
-  const ask = async (session, op, args = {}, c, after) => {
-    c ??= await connection();
-    if (c.failure) throw c.failure;
-    const id = ++serial, { pending } = c;
-    return new Promise((resolve, reject) => {
-      pending.set(id, { op, after, resolve, reject, budgetPhase: 0, timeout: 10000, canPublish: /^(start|done)$/.test(op) });
-      if (pending.size === 1) c.arm();
-      c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true, replyPhases: true }) + "\n");
-    });
-  };
-  return { connection, ask, stop: () => core.stop() };
+  return { connection, get pending() { return core.pending; }, stop: () => core.stop() };
 }
 
 // Whether a reply budget line `r` is valid for the waiting request `p`. Only the first request gets one. Its
@@ -316,10 +342,12 @@ function guard(ctx, { core, look, calls, undo, notices }) {
     const entry = calls.begin(e);
     let c;
     try {
-      c = await core.connection();
+      c = await core.connection("tool-before");
       if (c.failure) throw c.failure;
       await undo.before(sessionID);
       if (!parents.has(sessionID)) parents.set(sessionID, (await look(sessionID)).parentID ?? null);
+      // A work frame can arrive while the guard reads the session or checks undo.
+      c = await core.connection("tool-before");
       const r = await core.ask(sessionID, "tool-before", { tool, args: e.input, parentSession: parents.get(sessionID) }, c);
       if (r.ok !== true || r.decision !== "allow") {
         throw new Error([
