@@ -378,13 +378,14 @@ repeated is refused, as [The shape of a spec](#the-shape-of-a-spec) says.
 #### Readability of the approved text
 
 The text above `---` must be easy to scan. At `plan`, `questions` and `plan-approval`, the core refuses it when a part
-is longer than its refusal limit. Each limit is the target plus a margin of about 10%:
+is longer than its refusal limit. Each limit is the target plus a margin of about 30%, so a plan that is a few words
+over its target is not refused:
 
 | Part | Target | Refused above |
 |---|---|---|
-| A sentence | 25 words | 27 words |
-| A paragraph | 50 words | 55 words |
-| A list item, with its indented continuation lines | 40 words | 44 words |
+| A sentence | 25 words | 32 words |
+| A paragraph | 50 words | 64 words |
+| A list item, with its indented continuation lines | 40 words | 52 words |
 
 The core also refuses a parenthetical that lists three or more items, separated by commas or semicolons. Write them as
 a sub-list instead.
@@ -424,14 +425,14 @@ also carry the ticket shape and the Appendix part order: optional `### Changes`,
 #### Length of the approved text
 
 At the same steps, with the same exemptions, the approved text also has length limits. Each limit has a target, and a
-refusal limit 10% above it:
+refusal limit about 30% above it:
 
 | Part | Target | Refused above |
 |---|---|---|
-| `## Intent` | 100 words | 110 words |
-| One Done-when outcome, with its continuation lines and sub-list | 60 words | 66 words |
-| `## Done when` | 10 outcomes | 11 outcomes |
-| All text above `---`, `## Outside states` included | 600 words | 660 words |
+| `## Intent` | 100 words | 130 words |
+| One Done-when outcome, with its continuation lines and sub-list | 60 words | 78 words |
+| `## Done when` | 10 outcomes | 13 outcomes |
+| All text above `---`, `## Outside states` included | 600 words | 750 words |
 
 - The core counts words as in the readability rule above.
 - The limits are fixed. They do not depend on signals or on `size`. The planner can add signals, and no diff exists at
@@ -647,13 +648,24 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
     names, such as `serde_json`, `symlink_metadata`, `HashMap` and `to_json`.
     [`affected_tests.rs`](../crates/adlc-core/src/affected_tests.rs) holds the full lists. A longer name such as `json_out` is still searched.
   - A span that starts with `std::`, `core::` or `alloc::` gives no name.
-- The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`.
+- The core searches the test files committed at `HEAD` for each name as literal text. It skips `.adlc/`. A file holds
+  a name only as code, by the kind of name:
+  - A **flag** is held by any text in the file. Tests pass flags as strings.
+  - A **symbol** is held by code. A match that sits only in a string literal or in a comment, such as a fixture label,
+    does not count.
+  - A **file stem** names a module. It is held only by a module reference in code: the stem as a path part, as in
+    `stem::item`, or on an import line, as in `use crate::stem;` or `import x from "./stem"`. A local variable, a
+    string or a comment that holds the stem does not count.
+  - A name that the spec gives in more than one form keeps the widest form: flag, then symbol, then file stem.
+  - The core finds strings and comments by the forms of the file's language. A file that it cannot read counts as
+    holding the name.
 - A line that names a test file binds each name on it to that file, as in
   ``Change `usage_errors_exit_2` in `tests/cli.rs`.``
   - A name that every line binds finds only the test files that bind it. Another test with the same name in another
     file is not a hint.
   - A name on a line without a test file finds every test file that holds it.
-- A name that more than 10 test files hold is too common to be a hint. It finds no file.
+- A name that more than 10 test files hold is too common to be a hint. It finds no file. A name that more than 100
+  test files hold as text is too common too, and the core does not read them.
   - When the step is refused, the next action names each such name.
   - The plan approval request names each such name too, so the owner sees what the hint did not check.
 - It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan`.
@@ -10533,7 +10545,9 @@ In `plan`, `questions` and `plan-approval`, `done` does these in order:
 1. It runs the step check.
 2. It updates and seals the ticket's run fields.
 3. It saves signals.
-4. It requires `.adlc/changes/<run>/` to be clean.
+4. It requires `.adlc/changes/<run>/` to be clean. At `plan` and `questions`, when the folder was clean before step 2
+   and the core's run-field write left only `ticket.json` changed, the core first commits that file. See "Run fields
+   commit" below.
 
 The step check refuses once with all the problems it finds: `ticket.json` problems, `spec.md` structure problems, then
 readability problems. The core runs the other `spec.md` checks only when the structure is valid.
@@ -10542,7 +10556,8 @@ readability problems. The core runs the other `spec.md` checks only when the str
 - The refusal lists at most 20 problems and counts the rest.
 - A problem about an unknown `ticket.json` field names the fields allowed at that place.
 
-A dirty folder refuses `uncommitted-changes` and leaves the step open.
+A dirty folder refuses `uncommitted-changes` and leaves the step open. A folder that only the core's own run-field
+write made dirty is not refused: see "Run fields commit" below.
 
 - The first such refusal at a step adds no try.
 - A repeat with the same message adds a try and hands over at the normal limit. This holds even if HEAD moved, or an
@@ -10582,11 +10597,12 @@ The commit flow for a new plan, and for the planner's answer links at `questions
 1. The planner returns without committing. The planner brief says that the coordinator commits, then calls `done`.
 2. The agent commits the plan files with the command that the step instruction names.
 3. The agent calls `done`. A draft that keeps the run fields of the brief's ticket shape passes on this first call.
-4. If the core updated run fields, `done` refuses `uncommitted-changes`. The agent commits the listed files and calls
-   `done` again.
+4. If the core updated run fields, it commits `ticket.json` itself, and `done` passes on this first call too. If that
+   commit fails, `done` refuses `uncommitted-changes`. The agent commits the listed files and calls `done` again.
 
 The agent commits before `done` because `done` accepts only committed plan files. The core verifies the committed
-content and never commits plan files for the agent, so an uncommitted or unchecked file never counts.
+content. The one file that the core commits is `ticket.json`, and only for its own run-field write. An uncommitted or
+unchecked file never counts.
 
 - After a refusal of the step check, the agent fixes the plan files, commits them and calls `done` again.
 - The workflow never amends a pushed or unrelated commit.
@@ -10605,6 +10621,25 @@ The pinning tests are `planning_dirty_repeats_handover_and_retry`, `planning_dir
 [`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs). They also include
 `planning_dirty_handover_contract` and `planning_dirty_turn_handover_contract` in
 [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
+
+#### Run fields commit
+
+The core writes run fields into `ticket.json` after the step check. This write must not refuse a plan that was clean.
+
+- The condition: the step is `plan` or `questions`, and the run folder was clean before the write. At
+  `plan-approval` the ticket is locked for the owner, so the core commits nothing there.
+- The core commits when `ticket.json` is the only changed path under the run folder. A hidden path, or any other
+  changed path, keeps the `uncommitted-changes` refusal above.
+- The commit holds `ticket.json` only. Its message is `chore(plan): update run fields`.
+- The core commits with the repository's own Git configuration, as for the test command. So the commit is signed when
+  Git is set to sign. The core never changes Git settings.
+- When Git refuses the commit, the core leaves the file as it is. `done` then refuses `uncommitted-changes`, and the
+  log cause is `run-fields-updated`.
+- Run fields and HEAD are not in the approval digest, so the commit voids no approval.
+
+The pinning tests are `draft_with_other_run_fields_passes_done_first` and
+`run_field_rewrite_refusal_has_cause_run_fields_updated` in
+[`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs).
 
 #### Rules for `done`: extra plan files
 
@@ -10625,6 +10660,7 @@ Rules:
 Who commits:
 
 - The agent commits the planning files.
+- The core commits `ticket.json` when only its own run-field write changed it. See "Run fields commit".
 - The core commits the test command, when it asked the owner for it.
 - The core commits a safe start ignore repair.
 
@@ -20867,7 +20903,8 @@ These tests pin the timing rules:
 - [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs):
   `mutation_records_baseline_mutant_and_syntax_kinds` pins command kinds and causes.
 - [`commit_plan_files.rs`](../crates/adlc-core/tests/it/commit_plan_files.rs):
-  `run_field_rewrite_refusal_has_cause_run_fields_updated` pins the run-field refusal.
+  `run_field_rewrite_refusal_has_cause_run_fields_updated` pins the refusal and its cause when the core cannot commit
+  its run-field write, and `draft_with_other_run_fields_passes_done_first` pins the commit itself.
 - [`dashboard.rs`](../crates/adlc-core/tests/it/dashboard.rs): `timing_fields_do_not_change_the_snapshot` pins reader
   compatibility.
 

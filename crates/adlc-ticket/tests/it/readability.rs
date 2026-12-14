@@ -63,31 +63,31 @@ fn words(n: usize) -> String {
 
 #[test]
 fn sentence_limit_and_abbreviations() {
-    // The target is 25 words; the core refuses only above 27.
-    for count in [25, 26, 27] {
+    // The target is 25 words; the core refuses only above 32.
+    for count in [25, 26, 32] {
         assert!(
             check(&format!("{}.", words(count)), false).is_empty(),
             "{count}"
         );
     }
-    let problems = check(&format!("{}.", words(28)), false);
+    let problems = check(&format!("{}.", words(33)), false);
     assert!(
         problems.iter().any(|p| p.line == Some(4)
             && p.message.contains("Intent")
             && p.message.contains("word word word word word word…")
             && p.message.contains("over 25 words")
-            && !p.message.contains("28")
+            && !p.message.contains("33")
             && p.next.contains("sentence")),
         "{problems:?}"
     );
-    assert!(!check(&format!("e.g. {}.", words(27)), false).is_empty());
+    assert!(!check(&format!("e.g. {}.", words(32)), false).is_empty());
 }
 
 #[test]
 fn paragraph_limit() {
     let paragraph = |count| format!("{}. {}. {}.", words(20), words(20), words(count));
-    assert!(check(&paragraph(15), false).is_empty());
-    let problems = check(&paragraph(16), false);
+    assert!(check(&paragraph(24), false).is_empty());
+    let problems = check(&paragraph(25), false);
     assert!(
         problems.iter().any(|p| p.next.contains("paragraph")),
         "{problems:?}"
@@ -101,7 +101,7 @@ fn markers_do_not_count_as_words_in_items_or_sentences() {
         assert!(check(&sentence, false).is_empty(), "{marker}");
         let item = format!("{marker} {}.\n  {}.", words(20), words(20));
         assert!(check(&item, false).is_empty(), "{marker}");
-        let over = format!("{marker} {}.\n  {}.", words(20), words(25));
+        let over = format!("{marker} {}.\n  {}. {}.", words(20), words(16), words(17));
         assert!(
             check(&over, false)
                 .iter()
@@ -114,8 +114,8 @@ fn markers_do_not_count_as_words_in_items_or_sentences() {
 #[test]
 fn list_item_limit_includes_indented_continuations() {
     let item = |count| format!("- {}.\n  {}.", words(20), words(count));
-    assert!(check(&item(24), false).is_empty());
-    let problems = check(&item(25), false);
+    assert!(check(&item(32), false).is_empty());
+    let problems = check(&item(33), false);
     assert!(
         problems.iter().any(|p| p.next.contains("item")),
         "{problems:?}"
@@ -133,18 +133,18 @@ fn parenthetical_list_requires_sublist() {
 
 #[test]
 fn existing_work_quote_exemption_does_not_apply_to_normal_runs() {
-    let quote = format!("> {}.", words(30));
+    let quote = format!("> {}.", words(34));
     assert!(check(&quote, true).is_empty());
     assert!(!check(&quote, false).is_empty());
 }
 
 #[test]
 fn code_spans_and_links_count_as_words_while_fences_and_tables_are_skipped() {
-    let content = format!("{} `two words` [three words](path).", words(24));
+    let content = format!("{} `two words` [three words](path).", words(29));
     assert!(!check(&content, false).is_empty());
     let ignored = format!("```\n{}\n```\n| {} |\n\nShort.", words(60), words(60));
     assert!(check(&ignored, false).is_empty());
-    assert!(!check(&format!("{}.", words(28)), false).is_empty());
+    assert!(!check(&format!("{}.", words(33)), false).is_empty());
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn answer_recording_revokes_readability_exemption_when_digest_changes() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     let text = include_str!("../fixtures/specs/listed.md")
-        .replace("Keep exported rows readable.", &format!("{}.", words(28)));
+        .replace("Keep exported rows readable.", &format!("{}.", words(33)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     std::fs::write(dir.join("questions.json"), r#"[{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Portable."}]"#).unwrap();
     let digest = approval::covered_ticket(&spec::parse(&text).unwrap(), &ticket).hash();
@@ -192,7 +192,7 @@ fn all_planning_stages_refuse_long_text() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     let text = include_str!("../fixtures/specs/listed.md")
-        .replace("Keep exported rows readable.", &format!("{}.", words(28)));
+        .replace("Keep exported rows readable.", &format!("{}.", words(33)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     assert!(plan::check_plan(&top, run, &Lookup::from_env(&top)).is_ok());
     for stage in [Stage::Plan, Stage::Questions, Stage::Approval] {
@@ -220,7 +220,7 @@ fn one_refusal_lists_ticket_structure_and_readability_problems() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     let text = include_str!("../fixtures/specs/listed.md")
-        .replace("Keep exported rows readable.", &format!("{}.", words(28)))
+        .replace("Keep exported rows readable.", &format!("{}.", words(33)))
         .replace("## Out of scope", "## Bogus\n\n## Out of scope");
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     let result = plan::check_step(
@@ -306,12 +306,14 @@ fn length_problems(problems: &[adlc_ticket::Problem]) -> Vec<String> {
 
 #[test]
 fn intent_is_refused_only_above_its_margin() {
-    assert!(length_problems(&check(&prose(110), false)).is_empty());
-    let problems = length_problems(&check(&prose(111), false));
+    // 111 words, one over the old limit, now pass.
+    assert!(length_problems(&check(&prose(111), false)).is_empty());
+    assert!(length_problems(&check(&prose(130), false)).is_empty());
+    let problems = length_problems(&check(&prose(131), false));
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
         problems[0].starts_with(
-            "## Intent has 111 words, over the limit of 110. Aim for 100 words or fewer"
+            "## Intent has 131 words, over the limit of 130. Aim for 100 words or fewer"
         ),
         "{problems:?}"
     );
@@ -322,13 +324,13 @@ fn intent_is_refused_only_above_its_margin() {
 
 #[test]
 fn each_outcome_counts_its_sub_list() {
-    let ok = document(&prose(10), &[outcome(1, 66), outcome(2, 5)]);
+    let ok = document(&prose(10), &[outcome(1, 78), outcome(2, 5)]);
     assert!(length_problems(&check_document(&ok, false)).is_empty());
-    let long = document(&prose(10), &[outcome(1, 5), outcome(2, 67)]);
+    let long = document(&prose(10), &[outcome(1, 5), outcome(2, 79)]);
     let problems = check_document(&long, false);
     let found = length_problems(&problems);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("## Done when outcome 2 has 67 words, over the limit of 66."));
+    assert!(found[0].starts_with("## Done when outcome 2 has 79 words, over the limit of 78."));
     let problem = problems
         .iter()
         .find(|p| p.message.contains("outcome 2"))
@@ -338,20 +340,20 @@ fn each_outcome_counts_its_sub_list() {
 
 #[test]
 fn outcomes_and_the_whole_approved_text_have_limits() {
-    let eleven: Vec<_> = (1..=11).map(|n| outcome(n, 5)).collect();
-    assert!(length_problems(&check_document(&document(&prose(10), &eleven), false)).is_empty());
-    let twelve: Vec<_> = (1..=12).map(|n| outcome(n, 5)).collect();
-    let found = length_problems(&check_document(&document(&prose(10), &twelve), false));
+    let thirteen: Vec<_> = (1..=13).map(|n| outcome(n, 5)).collect();
+    assert!(length_problems(&check_document(&document(&prose(10), &thirteen), false)).is_empty());
+    let fourteen: Vec<_> = (1..=14).map(|n| outcome(n, 5)).collect();
+    let found = length_problems(&check_document(&document(&prose(10), &fourteen), false));
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].starts_with("## Done when has 12 outcomes, over the limit of 11. Aim for 10"));
-    // 100 + 10 x 55 + 2 = 652 words, then 662 with a longer Intent.
-    let outcomes: Vec<_> = (1..=10).map(|n| outcome(n, 55)).collect();
+    assert!(found[0].starts_with("## Done when has 14 outcomes, over the limit of 13. Aim for 10"));
+    // 100 + 10 x 64 + 2 = 742 words, then 752 with a longer Intent.
+    let outcomes: Vec<_> = (1..=10).map(|n| outcome(n, 64)).collect();
     assert!(length_problems(&check_document(&document(&prose(100), &outcomes), false)).is_empty());
     let found = length_problems(&check_document(&document(&prose(110), &outcomes), false));
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
         found[0]
-            .starts_with("The text above --- has 662 words, over the limit of 660. Aim for 600"),
+            .starts_with("The text above --- has 752 words, over the limit of 750. Aim for 600"),
         "{found:?}"
     );
 }

@@ -804,6 +804,21 @@ impl Engine {
                 })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
                     let prefix = format!(".adlc/changes/{}", st.run);
+                    // The core's own run-field write must not refuse a plan that was clean
+                    // before. The core commits `ticket.json` itself; a plan-approval ticket
+                    // is locked for the owner and is never committed here.
+                    if plan_clean_before
+                        && open.id != "plan-approval"
+                        && crate::statements::require_clean_under_with(
+                            repo,
+                            open.id,
+                            &prefix,
+                            commit_next,
+                        )
+                        .is_err()
+                    {
+                        crate::planning::commit_run_fields(repo, open.id, &st.run);
+                    }
                     if let Err(refusal) = crate::statements::require_clean_under_with(
                         repo,
                         open.id,

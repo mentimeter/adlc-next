@@ -231,8 +231,50 @@ pub fn run_affected_tests_contract(bin: &Path) {
     assert_ne!(planned["step"], "plan", "{planned}");
 
     run_hint_scope_and_tries(bin);
+    run_hint_ignores_labels_and_local_names(bin);
     run_hint_entry_forms(bin);
     run_hint_binds_names_to_files(bin);
+}
+
+/// A word in a string label, a comment or a local variable is no use of a name. A flag still
+/// counts as text, and a module reference counts for a file stem.
+fn run_hint_ignores_labels_and_local_names(bin: &Path) {
+    let extra = [
+        (
+            "tests/labels.rs".to_string(),
+            "// LegacyWriter and timing\n#[test]\nfn labels() {\n    let timing = 1;\n    let base_tests = [\"timing\", \"LegacyWriter\"];\n}\n"
+                .to_string(),
+        ),
+        (
+            "tests/uses_module.rs".to_string(),
+            "use rows::timing;\n#[test]\nfn uses_module() {}\n".to_string(),
+        ),
+    ];
+    let kept = "- Unchanged: `tests/rows.rs`: It checks the old helper, which stays.\n";
+    let text = SPEC.replace(
+        "Rows always use the new layout.",
+        "Rows always use the new layout. Also drop `LegacyWriter`, `src/timing.rs` and `src/base_tests.rs`.",
+    );
+    let (repo, mut serve, run, _stub) = start_with(bin, &extra);
+    write_spec_text(&repo, &run, &text, "", kept);
+    let refused = done(&mut serve, &repo, &run);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("\n`tests/uses_module.rs` holds `timing`."),
+        "{refused}"
+    );
+    assert!(!message.contains("tests/labels.rs"), "{refused}");
+    assert!(!message.contains("`base_tests`"), "{refused}");
+
+    // Keeping the one real match passes `plan`: the labels need no `Unchanged:` lines.
+    let kept = format!(
+        "{kept}- Unchanged: `tests/uses_module.rs`: It only loads the module, which stays.\n"
+    );
+    write_spec_text(&repo, &run, &text, "", &kept);
+    let planned = done(&mut serve, &repo, &run);
+    assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
+    assert_ne!(planned["step"], "plan", "{planned}");
 }
 
 /// A name that the spec names with a test file finds that file only, not a same-named
@@ -312,7 +354,7 @@ fn run_hint_entry_forms(bin: &Path) {
     // A test that only calls a helper the plan reads.
     let extra = [(
         "tests/cache.rs".to_string(),
-        "#[test]\nfn cache() {\n    let _ = \"load_rows_cache\";\n}\n".to_string(),
+        "#[test]\nfn cache() {\n    let _ = rows::load_rows_cache();\n}\n".to_string(),
     )];
     let (repo, mut serve, run, _stub) = start_with(bin, &extra);
     let kept = "- Unchanged: `tests/rows.rs`: It checks the old helper, which stays.\n";
@@ -348,7 +390,7 @@ fn run_hint_scope_and_tries(bin: &Path) {
     let mut extra = vec![
         (
             "tests/writer.rs".to_string(),
-            "#[test]\nfn writer() {\n    let _ = \"LegacyWriter\";\n}\n".to_string(),
+            "#[test]\nfn writer() {\n    let _ = rows::LegacyWriter::new();\n}\n".to_string(),
         ),
         (
             "tests/std_only.rs".to_string(),
@@ -363,7 +405,7 @@ fn run_hint_scope_and_tries(bin: &Path) {
     for n in 0..=10 {
         extra.push((
             format!("tests/shared_{n}.rs"),
-            "#[test]\nfn shared() {\n    let _ = \"shared_store\";\n}\n".to_string(),
+            "#[test]\nfn shared() {\n    let _ = rows::shared_store();\n}\n".to_string(),
         ));
     }
     let (repo, mut serve, run, _stub) = start_with(bin, &extra);

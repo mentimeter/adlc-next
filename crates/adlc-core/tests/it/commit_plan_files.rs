@@ -55,7 +55,6 @@ fn planning_dirty_review_clean_before_test_command_question() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-question", true);
     let run = started["run"].as_str().unwrap();
     let folder = format!(".adlc/changes/{run}");
-    let ticket = repo.join(&folder).join("ticket.json");
     std::fs::write(
         repo.join(".adlc/config.json"),
         r#"{"signing":{"mode":"unsigned"}}"#,
@@ -73,6 +72,10 @@ fn planning_dirty_review_clean_before_test_command_question() {
         ],
     );
     support::planning::commit(&repo, &folder);
+    // A dirty spec.md is not the core's own run-field write, so `done` refuses it.
+    let spec = repo.join(&folder).join("spec.md");
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, format!("{text}\nExtra appendix text.\n")).unwrap();
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     support::planning::commit(&repo, &folder);
@@ -84,8 +87,8 @@ fn planning_dirty_review_clean_before_test_command_question() {
         json!({"question":"test-command","text":"git status --short"}),
     );
     assert_eq!(answer["ok"], true, "{answer}");
-    let bytes = std::fs::read_to_string(&ticket).unwrap();
-    std::fs::write(&ticket, format!("{bytes}\n")).unwrap();
+    let text = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, format!("{text}\nMore appendix text.\n")).unwrap();
     let again = ask(&mut serve, "done", json!({}));
     assert_eq!(
         again["refusal"]["message"], first["refusal"]["message"],
@@ -193,15 +196,22 @@ fn planning_dirty_different_message_is_free() {
     let run = started["run"].as_str().unwrap();
     let folder = format!(".adlc/changes/{run}");
     support::planning::commit(&repo, &folder);
+    let spec = repo.join(&folder).join("spec.md");
+    std::fs::write(
+        &spec,
+        format!("{}\nExtra appendix text.\n", support::planning::SPEC),
+    )
+    .unwrap();
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
     let repeated = ask(&mut serve, "done", json!({}));
     assert_eq!(repeated["refusal"]["message"], first["refusal"]["message"]);
     assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
-    let spec = repo.join(&folder).join("spec.md");
+    // The agent commits both files, then changes only spec.md again: a shorter list.
+    support::planning::commit(&repo, &folder);
     std::fs::write(
         &spec,
-        format!("{}\nExtra appendix text.\n", support::planning::SPEC),
+        format!("{}\nMore appendix text.\n", support::planning::SPEC),
     )
     .unwrap();
     let changed = ask(&mut serve, "done", json!({}));
@@ -565,29 +575,26 @@ fn coordinator_commits_before_each_plan_done() {
 }
 
 #[test]
-fn draft_with_other_run_fields_is_refused_once_then_passes() {
+fn draft_with_other_run_fields_passes_done_first() {
     let (repo, mut serve, started) = start_shape_plan("first-done-other-fields", true);
     let run = started["run"].as_str().unwrap();
     let folder = format!(".adlc/changes/{run}");
     support::planning::commit(&repo, &folder);
-    let first = ask(&mut serve, "done", json!({}));
-    assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
-    assert!(
-        first["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("the core has updated the run fields"),
-        "{first}"
-    );
-    let log =
-        std::fs::read_to_string(repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"))).unwrap();
-    let last: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    assert_eq!(last["cause"], "run-fields-updated", "{last}");
-    support::planning::commit(&repo, &folder);
+    let before = git(&repo, &["rev-parse", "HEAD"]);
     let reply = ask(&mut serve, "done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert_ne!(reply["step"], "plan", "{reply}");
+    // The core committed its own run-field write, and nothing else.
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
+    let range = format!("{}..HEAD", before.trim());
+    assert_eq!(
+        git(&repo, &["log", "--format=%s", &range]).trim(),
+        "chore(plan): update run fields"
+    );
+    assert_eq!(
+        git(&repo, &["diff", "--name-only", &range]).trim(),
+        format!("{folder}/ticket.json")
+    );
 }
 
 #[test]
@@ -618,6 +625,7 @@ fn inline_shape_is_filled_last_and_counted_before_request_truncation() {
     assert!(brief.contains("change cut at"), "{brief}");
 }
 
+/// The core commits its own run-field write. When Git cannot commit, `done` keeps the refusal.
 #[test]
 fn run_field_rewrite_refusal_has_cause_run_fields_updated() {
     let last = first_plan_done("timing-plan-rewrite", true);
@@ -672,6 +680,9 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
     support::planning::write_plan(&repo, run);
     if commit {
         support::planning::commit(&repo, &format!(".adlc/changes/{run}"));
+        // The core cannot commit its own run fields now, so `done` falls back to the refusal.
+        git(&repo, &["config", "commit.gpgsign", "true"]);
+        git(&repo, &["config", "gpg.program", "false"]);
     }
     let reply = ask(&mut serve, "done", json!({}));
     assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");

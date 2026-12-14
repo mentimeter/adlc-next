@@ -274,6 +274,38 @@ pub(crate) fn plan_commit_command(paths: &[String]) -> String {
     format!("git add -- {words} && git commit -m \"chore(plan): update plan files\" -- {words}")
 }
 
+/// Commit `ticket.json` when the core's own run-field write is the only change under the run
+/// folder, so a clean plan needs no second `done`. It commits with the repository's own Git
+/// config, so signing follows the person's settings. It returns whether the folder is now
+/// committed. It commits nothing else, and any Git failure leaves the files as they are.
+pub(crate) fn commit_run_fields(repo: &crate::git::Repo, step: &str, run: &str) -> bool {
+    let prefix = format!(".adlc/changes/{run}");
+    let ticket = format!("{prefix}/ticket.json");
+    let Ok((_, hidden, changed)) = crate::statements::dirty_under(repo, step, &prefix) else {
+        return false;
+    };
+    if !hidden.is_empty() || changed != [ticket.clone()] {
+        return false;
+    }
+    let git = || adlc_evidence::git_publish_command(&repo.top).ok();
+    let (Some(mut add), Some(mut commit)) = (git(), git()) else {
+        return false;
+    };
+    add.args(["--literal-pathspecs", "add", "--", &ticket]);
+    commit.args([
+        "--literal-pathspecs",
+        "commit",
+        "--no-verify",
+        "-m",
+        "chore(plan): update run fields",
+        "--",
+        &ticket,
+    ]);
+    [add, commit]
+        .iter_mut()
+        .all(|command| command.output().is_ok_and(|output| output.status.success()))
+}
+
 pub(crate) fn commit_next(run: &str) -> String {
     commit_paths_next(run, &[format!(".adlc/changes/{run}")])
 }

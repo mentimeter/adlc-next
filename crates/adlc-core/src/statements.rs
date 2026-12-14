@@ -392,14 +392,21 @@ pub fn require_clean_under(
     require_clean_under_with(repo, step, prefix, |_| next.to_owned())
 }
 
-/// [`require_clean_under`], with a next action built from the changed paths that the refusal
-/// lists. The paths are repository-relative and complete, not shortened as in the message.
-pub(crate) fn require_clean_under_with(
+/// The untracked-ignore baseline, the hidden paths and the changed paths under `prefix`.
+/// The paths are repository-relative and complete.
+#[allow(clippy::type_complexity)]
+pub(crate) fn dirty_under(
     repo: &Repo,
     step: &str,
     prefix: &str,
-    next: impl Fn(&[String]) -> String,
-) -> Result<(), Refusal> {
+) -> Result<
+    (
+        Option<crate::ignore_baseline::Baseline>,
+        Vec<String>,
+        Vec<String>,
+    ),
+    Refusal,
+> {
     let baseline = crate::ignore_baseline::for_step(repo, step)?;
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
@@ -420,6 +427,18 @@ pub(crate) fn require_clean_under_with(
     };
     hidden.retain(under);
     changed.retain(under);
+    Ok((baseline, hidden, changed))
+}
+
+/// [`require_clean_under`], with a next action built from the changed paths that the refusal
+/// lists. The paths are repository-relative and complete, not shortened as in the message.
+pub(crate) fn require_clean_under_with(
+    repo: &Repo,
+    step: &str,
+    prefix: &str,
+    next: impl Fn(&[String]) -> String,
+) -> Result<(), Refusal> {
+    let (baseline, hidden, changed) = dirty_under(repo, step, prefix)?;
     let hidden_next = format!(
         "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {}",
         next(&hidden)

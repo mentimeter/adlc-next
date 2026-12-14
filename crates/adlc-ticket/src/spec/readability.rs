@@ -146,16 +146,17 @@ fn finish_item(problems: &mut Vec<Problem>, section: Section, item: Item<'_>) {
     }
 }
 
-/// Length limits of the approved text (#581). The planner brief aims at the target; the
-/// core refuses only above the target plus a 10% margin.
-pub const INTENT_WORDS: (usize, usize) = (100, 110);
-pub const OUTCOME_WORDS: (usize, usize) = (60, 66);
-pub const OUTCOMES: (usize, usize) = (10, 11);
-pub const APPROVED_WORDS: (usize, usize) = (600, 660);
+/// Length limits of the approved text. The planner brief aims at the target; the core
+/// refuses only above the target plus a margin of about 30%, so a plan that is a few words
+/// over its target costs no extra round.
+pub const INTENT_WORDS: (usize, usize) = (100, 130);
+pub const OUTCOME_WORDS: (usize, usize) = (60, 78);
+pub const OUTCOMES: (usize, usize) = (10, 13);
+pub const APPROVED_WORDS: (usize, usize) = (600, 750);
 /// Scan limits. The refusal names the target and never the count.
-pub const SENTENCE_WORDS: (usize, usize) = (25, 27);
-pub const PARAGRAPH_WORDS: (usize, usize) = (50, 55);
-pub const ITEM_WORDS: (usize, usize) = (40, 44);
+pub const SENTENCE_WORDS: (usize, usize) = (25, 32);
+pub const PARAGRAPH_WORDS: (usize, usize) = (50, 64);
+pub const ITEM_WORDS: (usize, usize) = (40, 52);
 
 /// The plan text limits that the checks enforce, as one line for a planner brief. It names
 /// each target, built from the constants above, so the brief and the checks cannot differ.
