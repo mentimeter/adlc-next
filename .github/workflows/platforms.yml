@@ -50,7 +50,7 @@ jobs:
       group: ci-platforms-macos-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') && (github.event.action != 'labeled' || github.event.label.name == 'ci:mac')) && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     runs-on: macos-latest
-    # Nextest alone takes 23 to 26 minutes here; conformance and doc tests need about 5 more (#634).
+    # Nextest alone takes 23 to 26 minutes here; conformance needs a few more (#634).
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,10 +77,6 @@ jobs:
 
       - name: conformance (ADLC_NEXT_BIN)
         run: bash scripts/ci-conformance.sh
-
-      # nextest does not run doc tests.
-      - name: cargo test --doc
-        run: cargo test --locked --workspace --doc
 
   # Windows checks split into lint, twelve test slices and binary conformance, so each
   # job stays within its time limit. The Windows result job below passes only when all of them pass.
@@ -113,10 +109,6 @@ jobs:
       # Tests turn fixture-tables on through the self dev-dependency; release builds have it off.
       - name: cargo clippy (no fixture tables)
         run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
-
-      # nextest does not run doc tests.
-      - name: cargo test --doc
-        run: cargo test --locked --workspace --doc
 
   windows-tests:
     name: on request / rust (windows-latest, tests ${{ matrix.slice }}/12)

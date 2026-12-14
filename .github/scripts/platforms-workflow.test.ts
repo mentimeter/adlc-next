@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const read = (path: string) => readFileSync(new URL(`../workflows/${path}`, import.meta.url), "utf8");
@@ -135,7 +138,7 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.ok(numbers.length > 0);
   assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_, index) => index + 1));
   assert.match(shards, /^ {6}fail-fast: false$/m);
-  assert.match(shards, /run: cargo nextest run --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst" --workspace-remap \. --extract-to \. --extract-overwrite --profile ci --partition slice:\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
+  assert.match(shards, /run: cargo nextest run --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst" --workspace-remap \. --extract-to \. --extract-overwrite --profile ci --partition "\$SHARD_PARTITION" -E "\$SHARD_FILTER"$/m);
   assert.match(shards, /run: cargo nextest list --binaries-metadata target\/nextest\/binaries-metadata\.json --cargo-metadata target\/nextest\/cargo-metadata\.json --workspace-remap \. --profile ci --message-format json > target\/nextest\/ci\/list\.json/);
   assert.match(shards, /name: nextest-shard-\$\{\{ matrix\.shard \}\}/);
   assert.match(shards, /target\/nextest\/ci\/junit\.xml/);
@@ -145,6 +148,39 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.match(shards, /shards=\$\{\{ strategy\.job-total \}\}/);
   assert.match(job(platforms, "macos"), /^ {4}name: on request \/ rust \(macos-latest\)$/m);
   assert.match(job(platforms, "macos"), /^ {4}runs-on: macos-latest$/m);
+});
+
+// The last shard runs the heavy test group of .config/nextest.toml. Every other shard runs one
+// slice of the remaining tests, so together the shards run each test once.
+test("the last shard runs the heavy tests and the others slice the rest", () => {
+  const shards = job(ci, "rust-tests");
+  const start = shards.indexOf("      - name: Pick the shard's tests\n");
+  assert.notEqual(start, -1, "missing step Pick the shard's tests");
+  const step = shards.slice(start, shards.indexOf("\n      - ", start + 1));
+  assert.match(step, /^ {10}SHARD: \$\{\{ matrix\.shard \}\}\n {10}SHARDS: \$\{\{ strategy\.job-total \}\}$/m);
+  const script = step.slice(step.indexOf("        run: |\n") + "        run: |\n".length)
+    .split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "shard-pick-"));
+  try {
+    const pick = (shard: number, total: number) => {
+      const env = join(dir, `env-${shard}-${total}`);
+      execFileSync("bash", ["-e", "-c", script], { env: { ...process.env, SHARD: `${shard}`, SHARDS: `${total}`, GITHUB_ENV: env } });
+      return readFileSync(env, "utf8");
+    };
+    for (const [shard, total, expected] of [
+      [1, 8, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:1/7\n"],
+      [7, 8, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:7/7\n"],
+      [8, 8, "SHARD_FILTER=group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
+      [1, 2, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
+      [2, 2, "SHARD_FILTER=group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
+    ] as const) {
+      assert.equal(pick(shard, total), expected, `shard ${shard} of ${total}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const config = readFileSync(new URL("../../.config/nextest.toml", import.meta.url), "utf8");
+  assert.match(config, /^\[test-groups\]\nheavy = /m, "nextest.toml must define the heavy test group");
 });
 
 test("the Linux tests run in 8 shards", () => {
@@ -184,8 +220,8 @@ test("the test shards watch the free disk and start the tests without a cleanup"
 });
 
 // The macOS job runs every step in one job. Nextest took 23 to 26 minutes there, and
-// conformance and doc tests take about 5 more, so 30 minutes cut it off before them (#634).
-test("the macOS job has time for conformance and doc tests after nextest", () => {
+// conformance takes a few more, so 30 minutes cut it off before it (#634).
+test("the macOS job has time for conformance after nextest", () => {
   const limit = job(platforms, "macos").match(/^ {4}timeout-minutes: (\d+)$/m);
   assert.ok(limit, "the macos job has no timeout-minutes");
   assert.ok(Number(limit[1]) >= 45, `macOS timeout is ${limit[1]} minutes; it needs at least 45`);

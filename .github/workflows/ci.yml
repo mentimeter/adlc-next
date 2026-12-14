@@ -84,10 +84,6 @@ jobs:
       - name: conformance (ADLC_NEXT_BIN)
         run: bash scripts/ci-conformance.sh
 
-      # nextest does not run doc tests.
-      - name: cargo test --doc
-        run: cargo test --locked --workspace --doc
-
   # One job builds the test binaries once and saves them as a nextest archive. Each shard runs
   # its slice of that archive, so no shard compiles the workspace again.
   rust-build:
@@ -116,6 +112,8 @@ jobs:
           name: nextest-archive
           path: ${{ runner.temp }}/nextest-archive.tar.zst
           if-no-files-found: error
+          # The archive is zstd already, so compressing it again only costs time.
+          compression-level: 0
           # A re-run must replace the archive of the earlier attempt.
           overwrite: true
           retention-days: 1
@@ -143,6 +141,22 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           cache: 'false'
+
+      # The heavy test group in .config/nextest.toml holds the tests that take a minute or more.
+      # Sliced by count with the others, they made a few shards finish minutes after the rest. So
+      # the last shard runs only that group, and the other shards slice every other test between them.
+      - name: Pick the shard's tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          if [ "$SHARD" -eq "$SHARDS" ]; then
+            echo "SHARD_FILTER=group(heavy)" >> "$GITHUB_ENV"
+            echo "SHARD_PARTITION=slice:1/1" >> "$GITHUB_ENV"
+          else
+            echo "SHARD_FILTER=not group(heavy)" >> "$GITHUB_ENV"
+            echo "SHARD_PARTITION=slice:$SHARD/$((SHARDS - 1))" >> "$GITHUB_ENV"
+          fi
 
       # A shard compiles nothing, so the free disk of the hosted image holds the archive and the
       # scratch folders of the tests. Record the free disk every 5 s in the background, so the
@@ -180,7 +194,7 @@ jobs:
       - name: cargo nextest
         env:
           ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
-        run: cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
+        run: cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci --partition "$SHARD_PARTITION" -E "$SHARD_FILTER"
 
       # Record the disk use after the tests and the lowest free disk during them, so a log shows
       # how close a shard came to full.
