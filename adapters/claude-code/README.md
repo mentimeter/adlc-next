@@ -203,9 +203,9 @@ Ask the agent to update the core. It runs `adlc-next update` with a release tag 
 command needs no terminal and has no time limit. A cloud environment can reuse a container, so change the setup script
 too when the next session must start with the new core.
 
-**A release** can also install from your own machine. This needs a run in the session, origin, and an SSH key of yours in
-`humanGates.grantKeys`. It also needs a release binary that did not come from npm, so install the release archive in
-the setup script.
+**A release** can also install from your own machine. This needs a run in the session, origin, and an SSH key of
+yours in `humanGates.grantKeys`. It also needs a release binary that did not come from npm, so install the release
+archive in the setup script.
 
 1. Ask the agent for the `updateElsewhere` command from `adlc-next status`.
 2. In your own clone of the repository, sign it on the core's remote-decision page in an OpenCode chat, with the
@@ -334,8 +334,9 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
 - Each call names the caller's session id in `session`. The session context gives the id. A subagent uses its own id,
   which a denial names.
 - The `PreToolUse` hook judges every call. It denies an owner action, such as `confirm`, `stop`, `grant` or `update`,
-  and a call that names another session. `approve` relays your chat approval, a re-pin or a feedback round, and the core signs it
-  unless the base sets `humanGates.chatApproval` to `off`.
+  and a call that names another session. `approve` relays your chat approval, a re-pin or a feedback round. The core
+  signs it unless the base sets `humanGates.chatApproval` to `off`, or requires `humanGates.remoteApproval` or
+  `humanGates.ownerCountersign`.
 - The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
 - `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. Only `approve` also takes
   `reply`.

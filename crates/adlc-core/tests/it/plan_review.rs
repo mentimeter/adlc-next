@@ -292,7 +292,9 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         "{next}"
     );
     assert!(next.contains("kind `skip-team-review`"), "{next}");
-    assert!(!next.to_lowercase().contains("terminal"), "{next}");
+    // A terminal route, when the text names one, comes after the confirmation.
+    let terminal = next.find("terminal").unwrap_or(usize::MAX);
+    assert!(next.find("skip-team-review").unwrap() < terminal, "{next}");
     host.respond_path(
         REVIEWS,
         200,

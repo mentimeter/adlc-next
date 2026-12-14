@@ -185,8 +185,8 @@ fn require_clean(repo: &git::Repo) -> Result<(), Refusal> {
         repo,
         "reopen",
         (
-            "Commit or remove these changes, then run adlc-next reopen again.",
-            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then run adlc-next reopen again.",
+            "Commit or remove these changes, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
+            "Run git update-index --no-skip-worktree / --no-assume-unchanged on them, commit or remove the changes, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
         ),
     )
     .map_err(Refusal::for_owner)
@@ -208,7 +208,7 @@ pub fn pick(listing: &Value, ids: &[String]) -> Result<Vec<Value>, Refusal> {
         return Err(for_owner(
             "bad-request",
             "Name at least one feedback item to address.",
-            "Run adlc-next feedback to list the items, then run adlc-next reopen with their ids.",
+            "Run adlc-next feedback to list the items, then ask for the reopen again with their ids: in the chat, on the core's page or with adlc-next reopen.",
         ));
     }
     if ids.len() > PICK_LIMIT {
@@ -224,7 +224,7 @@ pub fn pick(listing: &Value, ids: &[String]) -> Result<Vec<Value>, Refusal> {
             return Err(for_owner(
                 "bad-request",
                 "An item id is named twice.",
-                "Name each item once, then run adlc-next reopen again.",
+                "Name each item once, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
             ));
         }
         if !items.iter().any(|item| item["id"] == id.as_str()) {
@@ -236,7 +236,7 @@ pub fn pick(listing: &Value, ids: &[String]) -> Result<Vec<Value>, Refusal> {
             return Err(for_owner(
                 "unknown-feedback-item",
                 named,
-                "Run adlc-next feedback to list the current items, then run adlc-next reopen with their ids.",
+                "Run adlc-next feedback to list the current items, then ask for the reopen again with their ids: in the chat, on the core's page or with adlc-next reopen.",
             ));
         }
     }
@@ -392,7 +392,7 @@ pub(crate) fn certified_in(entries: &[(String, Vec<u8>)]) -> Result<(String, u64
             Refusal::new(
                 "evidence",
                 format!("Certificate commit {commit} holds an unreadable statement."),
-                "Restore the original certificate ref, then run adlc-next reopen again.",
+                "Restore the original certificate ref, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
             )
         })?;
         if st.predicate.step == FEEDBACK_ROUND_STEP {
@@ -424,7 +424,7 @@ pub(crate) fn certified_in(entries: &[(String, Vec<u8>)]) -> Result<(String, u64
         _ => Err(for_owner(
             "not-certified",
             "The run's statement chain does not end with a certificate.",
-            "Finish the run first, or publish its certificate refs, then run adlc-next reopen again.",
+            "Finish the run first, or publish its certificate refs, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
         )),
     }
 }
@@ -473,7 +473,7 @@ fn round_limit(top: &Path) -> Result<u8, Refusal> {
             for_owner(
                 "config",
                 ".adlc/config.json is not valid JSON.",
-                "Fix .adlc/config.json in a run, then run adlc-next reopen again.",
+                "Fix .adlc/config.json in a run, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
             )
         })?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
@@ -481,7 +481,7 @@ fn round_limit(top: &Path) -> Result<u8, Refusal> {
             return Err(for_owner(
                 "config",
                 format!("Cannot read .adlc/config.json: {error}."),
-                "Make the file readable, then run adlc-next reopen again.",
+                "Make the file readable, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
             ));
         }
     };
@@ -489,7 +489,7 @@ fn round_limit(top: &Path) -> Result<u8, Refusal> {
         for_owner(
             "config",
             error.message,
-            "Fix .adlc/config.json in a run, then run adlc-next reopen again.",
+            "Fix .adlc/config.json in a run, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
         )
     })
 }
@@ -593,7 +593,7 @@ pub(crate) fn reopen_from(
             _ => for_owner(
                 "head-moved",
                 "HEAD moved from the certified commit while the reopen was checked, so nothing was signed.",
-                "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
+                "Check out the run's branch at its certified commit, without new commits, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
             ),
         });
     }
@@ -886,7 +886,7 @@ pub(crate) fn check(
         return Err(for_owner(
             "head-moved",
             "HEAD or the recorded pull request head is not the certified commit.",
-            "Check out the run's branch at its certified commit, without new commits, then run adlc-next reopen again.",
+            "Check out the run's branch at its certified commit, without new commits, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
         ));
     }
     require_clean(repo)?;

@@ -1093,7 +1093,7 @@ pub(crate) fn request(
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
-            "Call confirm again without reserved command text in the reason. For a stop, an archive or a team-review skip, relay the owner's chat go-ahead. For a reopen whose feedback item holds such text, relay the owner's chat words with the approve action and reopen.question from adlc-next feedback. Otherwise the owner uses the matching command in their terminal.",
+            "Call confirm again without reserved command text in the reason. When the text comes from the run or a feedback item, use another route of the decision: for a reopen, relay the owner's chat words with the approve action and reopen.question from adlc-next feedback, where the run base allows a relayed chat approval. Otherwise the owner uses the matching command in their terminal.",
         ));
     }
     let dir = folder(repo)?;

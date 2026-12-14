@@ -20,9 +20,9 @@ the tool, run its verbs in the shell instead.
 
 Then follow each packet. Where a packet or reply says to call adlc_next with action X, use action X, or run
 `adlc-next X`.
-Relay owner questions and refusals to the owner word for word. Plan approval needs the owner: they approve in
-their own words in the chat, and you relay them with action approve. `adlc-next approve` in their own terminal is the
-last route.
+Relay owner questions and refusals to the owner word for word. Plan approval needs the owner: where the run base
+allows a relayed chat approval, they approve in their own words in the chat, and you relay them with action approve.
+The packet names the other routes. `adlc-next approve` in their own terminal is the last route.
 
 Request:
 

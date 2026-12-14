@@ -650,7 +650,7 @@ fn apply(
             {
                 return refused(
                     Refused::Signer,
-                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval with adlc-next approve --remote after the agent calls next.".into(),
+                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval after the agent calls next: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.".into(),
                 );
             }
             let record = record(id, bytes, signature)?;

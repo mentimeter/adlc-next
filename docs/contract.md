@@ -7511,7 +7511,8 @@ the local default branch ref lists it. Without such a key, doctor prints no line
 
 #### When only a remote approval is left
 
-The owner can approve a plan only with `approve --remote` in two cases:
+In two cases, the owner can approve a plan only with a signed remote approval: on the core's remote-decision page in
+an OpenCode chat on their own clone (§7.2, "Remote decisions from chat"), or with `approve --remote`. The cases are:
 
 - The run base sets `humanGates.remoteApproval` to `required` (§12). `humanGates.ownerCountersign` set to `required`
   counts as this setting, and the texts name `remoteApproval`.
@@ -8012,10 +8013,10 @@ The tests are in [`rebase.rs`](../crates/adlc-core/tests/it/rebase.rs). The `dec
 
 #### Owner decisions
 
-The owner makes every decision from the chat that holds the run, or from another chat of the repository. A
+The owner makes almost every decision from the chat that holds the run, or from another chat of the repository. A
 **chat route** is the owner's own words, which the agent relays verbatim. A **prompt or page route** is the harness
 question form or the core's confirmation page. The terminal command is the last route: every refusal and next action
-names the chat, prompt or page route first.
+names the chat, prompt or page route first. Two decisions need a terminal; the bullets below the table name them.
 
 | Decision | Chat route | Prompt or page route | Last route |
 |---|---|---|---|
@@ -8025,6 +8026,7 @@ names the chat, prompt or page route first.
 | Archive a run | `confirm` kind `archive`, relayed | The `archive` page; `remote-decision` action `archive` | `archive --remote` |
 | Answer a planner question | `answer` with the owner's words in `reply` | The harness question form (`questionPrompt`, `nativeQuestion`); the core's question page (`questionPage`); `remote-run` action `answer` | None |
 | Answer a handover | `answer` with the owner's words in `reply` | The harness question form; `remote-run` action `retry`; `remote-decision` action `answer` | `answer --remote` |
+| Answer another owner question, such as an advisory to accept (§5, "`advisory-check`"), the test command question or a named-issue question | `answer` with the owner's words in `reply` | None | None |
 | Decide a review wait | None | `confirm` kind `review-handover` | None |
 | Resume a blocked run | None | `confirm` kind `resume-run` | None |
 | Change a setting | None | `confirm` kind `setting` | `adlc-next settings` |
@@ -8034,16 +8036,16 @@ names the chat, prompt or page route first.
 | Move a run onto a newer base | None | `confirm` kind `move` | `adlc-next move` |
 | Delegate the run's signer key | None | `remote-decision` action `delegate` | `delegate --remote` |
 | Countersign a certificate | None | `remote-decision` action `countersign` | `countersign --remote` |
-| Update the core | The agent runs `adlc-next update` in its shell (§7.1, "Update the core") | `confirm` kind `update-core`; `remote-decision` action `update-core` | `adlc-next update` on a terminal; `update --remote` |
-| Let a step that did not run pass | The answer `continue` to the `not-run-<step>` question. It writes no statement, and the gate still reports the step as not run | The harness question form | None |
+| Update the core | None: the agent runs `adlc-next update` in its shell, as the owner asks (§7.1, "Update the core") | `confirm` kind `update-core`; `remote-decision` action `update-core` | `adlc-next update` on a terminal; `update --remote` |
+| Let a step that did not run pass | `answer` `continue` to the `not-run-<step>` question. It writes no statement, and the gate still reports the step as not run | None | None |
 | Waive a step that did not run | None | None | `adlc-next approve --waive <step>`, which signs a waiver (§7.1, "Waive a step that did not run") |
 
 - Claude Code's `adlc_next` tool has no `confirm` action. A Claude Code owner uses the chat routes of the table, the
   native prompt, or a page from an OpenCode chat of the repository.
 - A chat route trusts the agent to relay the owner's own words, as "Agent-relayed approval" says. A page route needs
   the owner's click on the core's page. Each route keeps the checks of its own section.
-- Stopping an eval run is the one exception: it has no chat or page route, and only a terminal stops it (§7.5,
-  "Stops").
+- Two decisions need a terminal. A signed waiver of a step that did not run is one: the answer `continue` is a
+  different decision, which signs nothing. Stopping an eval run is the other (§7.5, "Stops").
 
 #### `confirm`
 

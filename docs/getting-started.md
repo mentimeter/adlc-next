@@ -111,8 +111,8 @@ installs the release or branch that the command names, for example `adlc-next up
 and runs doctor.
 
 To try a branch before it is released, type its name in the picker's `Build from a branch:` field, or run
-`adlc-next update main` with another branch name. On a terminal it asks before it builds, and it needs Rust. The version line of a
-branch build names the branch, the commit and the commit time.
+`adlc-next update main` with another branch name. On a terminal it asks before it builds, and it needs Rust. The
+version line of a branch build names the branch, the commit and the commit time.
 
 An npm install updates through npm: run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`.
 
@@ -242,7 +242,7 @@ Some changes need your approval, for example sensitive code, changes to CI or ag
 requests.
 For these, the agent shows the plan once in the chat. Under OpenCode, the full `spec.md` also opens in your editor,
 and a one-line prompt asks `Approve the plan above?`. Under Claude Code, reply in the chat in your own words, and the
-agent relays them.
+agent relays them, unless the base closes chat approval.
 
 1. Read the plan in the chat. You approve all of `spec.md` above the `---` line:
    - **Intent**: why the change is needed.

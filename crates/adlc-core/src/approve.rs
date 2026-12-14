@@ -305,7 +305,7 @@ fn again(source: Source<'_>) -> &'static str {
             "show the current approval request and relay the owner's approval with the approve action"
         }
         ApprovalSource::Remote => {
-            "ask the owner to sign a new approval with adlc-next approve --remote"
+            "ask the owner to sign a new approval on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote"
         }
         ApprovalSource::Prompt => "show the packet's nativeQuestion approval prompt again",
     }
@@ -577,7 +577,7 @@ fn approve_person(
             return Err(Refusal::new(
                 "remote-checks",
                 "The Appendix checks changed after the owner signed the remote approval, so nothing was signed.",
-                "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+                "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         // The owner signed the gated signals too: the approval covers no other.
@@ -594,7 +594,7 @@ fn approve_person(
                     "The approval would cover the gated signals {}, which the owner's remote approval does not list, so nothing was signed.",
                     missing.join(", ")
                 ),
-                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval with adlc-next approve --remote.",
+                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         statement
@@ -770,7 +770,7 @@ fn check_remote_plan(source: Source<'_>, current: &Covered) -> Result<(), Refusa
         Source::Remote { plan, .. } if current.hash() != plan => Err(Refusal::new(
             "remote-plan",
             "The plan changed after the owner signed the remote approval, so nothing was signed.",
-            "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+            "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
         )),
         _ => Ok(()),
     }

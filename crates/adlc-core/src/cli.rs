@@ -149,7 +149,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Err(crate::refusal::Refusal::new(
                     "person-reopen-required",
                     "Only a person can reopen a run for a feedback round.",
-                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for the core's page (confirm kind reopen) from an OpenCode chat. Otherwise the person runs adlc-next reopen with the ids in a terminal.",
+                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for the core's page in an OpenCode chat (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
                 ));
             }
             let table = select_table(
@@ -693,7 +693,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(crate::refusal::Refusal::new(
                         "person-repin-required",
                         "adlc-next repin needs the owner at a terminal. The agent never re-pins.",
-                        format!("Show the owner the route-changed refusal. The owner accepts the re-pin in chat, which you relay with the approve action, or on the core's page (confirm kind repin){}. Otherwise the owner signs the repin --remote command from their own clone, runs adlc-next repin in their own terminal, or stops the run.", page_where()),
+                        String::from("Show the owner the route-changed refusal. The owner accepts the re-pin in chat, which you relay with the approve action, or on the core's page in an OpenCode chat (confirm kind repin). Otherwise the owner signs the repin --remote command from their own clone, runs adlc-next repin in their own terminal, or stops the run."),
                     )
                     .for_owner());
                 }
@@ -735,7 +735,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         if eval.is_some() {
                             crate::approve::EVAL_STOP_NEXT
                         } else if in_claude_code() {
-                            "When the owner says in chat to stop the run, call adlc_next with action chat-stop, the id of a question that is open in the run as question and their words verbatim as reply. Otherwise the owner stops the run on the core's page from an OpenCode chat of this repository, or runs adlc-next stop in a terminal."
+                            "While a question is open in the run and the run base allows a relayed chat approval, call adlc_next with action chat-stop when the owner says in chat to stop the run, with that question's id as question and their words verbatim as reply. Otherwise the owner stops the run from an OpenCode chat: in this repository with confirm kind remote-run, action stop, or in their own clone with confirm kind remote-decision, action stop. adlc-next stop in a terminal is the last route."
                         } else {
                             "When the owner asks in chat to stop the run, call confirm with kind stop and the run id, then relay their go-ahead verbatim in reply, or show the page that it returns. Otherwise the owner runs adlc-next stop in a terminal."
                         },
@@ -784,10 +784,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     return Err(crate::refusal::Refusal::new(
                         "person-move-required",
                         "Only a person can move an approved run onto a newer base.",
-                        format!(
-                            "Ask the owner to confirm kind move on the core's page{}, or to run adlc-next move in a terminal.",
-                            page_where()
-                        ),
+                        "Ask the owner to confirm kind move on the core's page in an OpenCode chat, or to run adlc-next move in a terminal.",
                     ));
                 }
                 let cwd = std::env::current_dir().map_err(|_| {
@@ -855,7 +852,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 crate::refusal::Refusal::new(
                     "person-grant-required",
                     "adlc-next grant needs a person at a terminal.",
-                    format!("Ask the owner to grant the run on the core's page (confirm kind grant with params scope and expires){}, or to run adlc-next grant in their terminal.", page_where()),
+                    "Ask the owner to grant the run on the core's page in an OpenCode chat (confirm kind grant with params scope and expires), or to run adlc-next grant in their terminal.",
                 )
                 .to_json()
             } else {
@@ -2152,15 +2149,6 @@ fn answer_args(rest: &[String]) -> Result<(&str, Option<String>, Option<&str>), 
 /// Whether the command runs under Claude Code, whose `adlc_next` tool has no `confirm` action.
 fn in_claude_code() -> bool {
     crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok())
-}
-
-/// Where the owner opens the core's page: under Claude Code, from an OpenCode chat.
-fn page_where() -> &'static str {
-    if in_claude_code() {
-        " from an OpenCode chat of this repository"
-    } else {
-        ""
-    }
 }
 
 #[cfg(test)]

@@ -1045,14 +1045,14 @@ fn prompt_approvals(
         let source = adlc_evidence::approval_source(top, sha).ok().flatten();
         if source.is_none() && adlc_evidence::actor(top, sha).is_ok_and(|actor| actor == "person") {
             violations.push(format!(
-                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan with adlc-next approve or approve --remote in a new run.",
+                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan in a new run: in the chat, on the core's page, or with adlc-next approve or approve --remote.",
                 report_name(sha)
             ));
             continue;
         }
         if source == Some(adlc_evidence::ApprovalSource::Prompt) && !allowed {
             violations.push(format!(
-                "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan with adlc-next approve or approve --remote in a new run.",
+                "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan in a new run: in the chat, on the core's page, or with adlc-next approve or approve --remote.",
                 report_name(sha)
             ));
         }
@@ -1263,7 +1263,7 @@ fn owner_countersignature(
         );
         if !(remote && (step == "plan-approval" || step == adlc_evidence::FEEDBACK_ROUND_STEP)) {
             violations.push(format!(
-                "The person statement {} ({step}) is not the owner's remote decision. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), and then only a remote plan approval or a remote reopen counts as a person's statement. A person must decide with adlc-next approve --remote or reopen --remote in a new run.",
+                "The person statement {} ({step}) is not the owner's remote decision. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), and then only a remote plan approval or a remote reopen counts as a person's statement. A person must decide in a new run with a signed remote decision: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote or reopen --remote.",
                 report_name(sha)
             ));
         }
@@ -1378,7 +1378,7 @@ fn delegate_decisions(
         });
     let Some(records) = records else {
         violations.push(format!(
-            "Cannot read the {name} evidence of the closing statement; publish the run's evidence ref, or ask the owner to sign a new delegation with adlc-next delegate --remote in a new run."
+            "Cannot read the {name} evidence of the closing statement; publish the run's evidence ref, or ask the owner to sign a new delegation in a new run: on the core's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote."
         ));
         return vec![];
     };
@@ -1400,7 +1400,7 @@ fn delegate_decisions(
     for record in records {
         let fail = |reason: &str| {
             format!(
-                "The owner's delegation {} does not hold: {reason} Ask the owner to sign a new delegation with adlc-next delegate --remote in a new run.",
+                "The owner's delegation {} does not hold: {reason} Ask the owner to sign a new delegation in a new run: on the core's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote.",
                 report_name(&record.id)
             )
         };

@@ -58,7 +58,7 @@ pub(crate) const RELAY_APPROVAL: &str = "If the owner approves in chat in any wo
 /// What the agent does when the owner approves in chat under an adapter without its own relayed
 /// approval, such as Claude Code, and the run base does not allow a relayed chat approval
 /// (contract §8, "Plan approval in the chat under Claude Code").
-pub(crate) const NO_APPROVE_ACTION: &str = "The run base does not allow a relayed chat approval here: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. So the agent cannot relay an approval, and it never approves a plan itself. The owner approves in the approval prompt when the packet's nativeQuestion offers it, on the core's remote-decision page in an OpenCode chat on their own clone, with the approveElsewhere command from that clone, or with adlc-next approve in their terminal. Then call next.";
+pub(crate) const NO_APPROVE_ACTION: &str = "The run base does not allow a relayed chat approval here: it sets humanGates.chatApproval to off, or it requires humanGates.remoteApproval or humanGates.ownerCountersign. So the agent cannot relay an approval, and it never approves a plan itself. The owner approves in the approval prompt when the packet's nativeQuestion offers it, on the core's remote-decision page in an OpenCode chat on their own clone, with the approveElsewhere command from that clone, or, where the base requires no remote approval, with adlc-next approve in their terminal. Then call next.";
 
 /// Whether the run's harness has no relayed `approve` action of its own: an adapter that reports
 /// `nativeQuestion` (Claude Code) relays approvals only where the run base allows chat approval.
@@ -75,7 +75,7 @@ pub(crate) fn serve_native_refusal(op: &str) -> Refusal {
         format!(
             "`{op}` through adlc-next serve is refused for this run: its adapter asks the owner through the harness prompt, and no harness plugin serves it."
         ),
-        "Ask the owner to approve or confirm in their own words in this chat, which you relay, or in the harness prompt when the packet's nativeQuestion offers it. The owner's own terminal is the last route. Then call next.",
+        "Ask the owner to approve in their own words in the chat that holds the run, which its agent relays, or in the harness prompt when the packet's nativeQuestion offers it. The owner's own terminal is the last route. Then call next.",
     )
 }
 

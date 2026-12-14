@@ -345,7 +345,7 @@ pub fn approval_notice(st: &RunState, chat: bool) -> Option<Value> {
         return None;
     }
     let question = if chat {
-        "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan in your own words in this chat, which the agent relays. Or use the `approve --remote` command that the agent gives you, or `adlc-next approve` in a terminal in this repository. What do you want to do?"
+        "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan in your own words in this chat, which the agent relays. Or sign it on the core's remote-decision page in an OpenCode chat on your own clone, or with the `approve --remote` command that the agent gives you. `adlc-next approve` in a terminal in this repository is the last route. What do you want to do?"
     } else {
         "adlc-next waits for your approval of the plan. This prompt approves nothing. Approve the plan on the core's remote-decision page in an OpenCode chat on your own clone, with the `approve --remote` command that the agent gives you, or with `adlc-next approve` in a terminal in this repository. What do you want to do?"
     };
@@ -703,5 +703,14 @@ mod tests {
         // It never binds as an answer.
         assert!(bind(&st, "plan-approval", &notice["args"]["questions"], &on).is_err());
         assert!(approval_notice(&run(vec![]), true).is_none());
+        // The notice names the chat route first only where the agent may relay it, and the
+        // terminal last in both cases.
+        for (chat, first) in [(true, "in this chat"), (false, "remote-decision page")] {
+            let notice = approval_notice(&st, chat).unwrap();
+            let text = notice["args"]["questions"][0]["question"].as_str().unwrap();
+            let at = text.find(first).unwrap_or_else(|| panic!("{text}"));
+            assert!(at < text.find("adlc-next approve").unwrap(), "{text}");
+            assert_eq!(text.contains("in this chat"), chat, "{text}");
+        }
     }
 }
