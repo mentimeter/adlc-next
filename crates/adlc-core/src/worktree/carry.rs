@@ -504,6 +504,7 @@ fn output(
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
+    let _refs = adlc_evidence::git_runs(&command);
     let out = command
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;

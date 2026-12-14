@@ -11124,6 +11124,36 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
   and neither `GIT_DIR` nor `GIT_COMMON_DIR` is set, it allows the call. No run can exist there, and the adapters let
   the same calls pass when the core is down ("When the core cannot start"). Eval mode still refuses.
 
+#### Ref reads within a request
+
+A **read phase** is the part of a request between two points where refs can change. The core keeps the answer of a
+ref read for the rest of its read phase, in [`refs.rs`](../crates/adlc-evidence/src/refs.rs). The key is the
+repository and the exact ref text, such as `HEAD^{commit}` or `refs/adlc/cert/<run>`.
+
+A read phase ends, and every kept answer drops, at these points:
+
+- The request's thread starts a git command that can change refs, such as `update-ref`, `commit`, `fetch`, `push` or
+  `checkout`. The answers drop again when that command ends. Every git runner of the core marks its commands with
+  `git_runs`.
+- A check boundary starts or ends, because the person's check can change refs.
+- The request ends.
+
+Rules for kept answers:
+
+- A git command counts as a ref change unless it is on a short list of known reads, such as `rev-parse`, `cat-file`,
+  `ls-tree`, `diff`, `status` and `config`. An unknown command or an alias is a ref change.
+- A failed read is not kept. A missing ref is kept as missing.
+- A ref write keeps its compare-and-swap old value. A ref that another process moved still fails the write.
+- These reads stay live, because their decision must see a ref that another process may move during the request:
+  - the check that `HEAD` is still the run's branch commit, before a push;
+  - the check that a fetched ref still names the object that `ls-remote` listed.
+
+Limits:
+
+- A ref that another process moves inside one read phase is not seen until the phase ends.
+- The kept answers belong to one thread, like the rest of the request's reads. A ref change on another thread counts
+  as a change by another process.
+
 #### Known limits
 
 - With `--separate-git-dir`, nothing on disk points back to the main checkout. Git itself lists the git folder as

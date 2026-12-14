@@ -22,6 +22,7 @@ mod object_id;
 #[cfg(unix)]
 mod private_group;
 mod program;
+mod refs;
 mod remote;
 pub mod run_data;
 mod scrub;
@@ -94,6 +95,7 @@ pub use program::{
     git_publish_command, git_read_command, git_write_command, local_url, owner_only_group,
     publication_programs, signing_programs,
 };
+pub use refs::{GitRun, git_runs, reuse_ref};
 pub use remote::{
     DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, countersign_ref,
     fetch_origin_branch, fetch_origin_chain, fetch_remote_decisions, list_remote_decisions,

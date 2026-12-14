@@ -369,7 +369,7 @@ pub fn fetch_origin_signer(repo: &Path, run: &str) -> Result<Option<String>, Err
     }
     args.extend(["origin", &spec]);
     publisher.bounded_text(&args, LIMIT)?.ok_or_else(late)?;
-    if crate::git::resolve(repo, &local)?.as_deref() != Some(oid) {
+    if crate::git::resolve_live(repo, &local)?.as_deref() != Some(oid) {
         return Err(invalid("moved while it was read"));
     }
     let kind = crate::git::text(repo, &["cat-file", "-t", oid], &[])
