@@ -1,6 +1,7 @@
 //! Thin workflow adapters: the pack crate owns every build check.
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step, StepTable};
 use adlc_packs::steps::{self, Ctx, Verdict};
+use adlc_signals::SignalId;
 
 macro_rules! test_quality_checks {
     () => {
@@ -163,9 +164,23 @@ const CONTINUE_SURVIVORS_MUTATION_BRIEF: &str = continue_mutation_brief!(
     "Add tests that kill the surviving mutants listed below to a test file that this run created at test-first, after or between its lines, or in new test files"
 );
 
+/// The signals that keep `test-first` and `build` in two builder sessions. With them the builder
+/// could weaken the checks that judge its own work, or the change is security-relevant.
+pub(crate) const SPLIT_SIGNALS: [SignalId; 4] = [
+    SignalId::TrustRootChange,
+    SignalId::GatePolicyChange,
+    SignalId::OwnershipChange,
+    SignalId::SensitiveCode,
+];
+
+/// Whether one builder continues from `test-first` into `build`: the run has `behavior-change`
+/// and none of the [`SPLIT_SIGNALS`].
 pub(crate) fn joined(dir: &std::path::Path, table: &StepTable) -> bool {
     table.signal_driven()
-        && crate::signals::signal_ids(dir, table).is_ok_and(|ids| ids == ["behavior-change"])
+        && crate::signals::signal_ids(dir, table).is_ok_and(|ids| {
+            let has = |signal: SignalId| ids.iter().any(|id| id == signal.as_str());
+            has(SignalId::BehaviorChange) && !SPLIT_SIGNALS.into_iter().any(has)
+        })
 }
 
 /// Whether the builder that holds the run keeps working at `step` in its own session. Otherwise
@@ -1277,26 +1292,87 @@ mod tests {
         }
     }
 
-    #[test]
-    fn joined_reads_only_the_current_behavior_change_signal() {
-        let top = crate::testutil::temp_repo("joined-signals");
+    /// Writes a run's `signals.json` with `ids` and returns whether the run joins `test-first`
+    /// and `build`.
+    fn joins_with(top: &std::path::Path, ids: &[&str]) -> bool {
+        let mut expected: Vec<String> = ids.iter().map(|id| (*id).into()).collect();
+        expected.sort();
+        expected.dedup();
+        let signals: Vec<_> = expected
+            .iter()
+            .map(|id| json!({"id":id,"from":"request","reason":"Synthetic signal"}))
+            .collect();
+        std::fs::write(
+            top.join("signals.json"),
+            json!({
+                "base":null,"signals":signals,
+                "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
+            })
+            .to_string(),
+        )
+        .unwrap();
         let builtin = crate::steps::builtin();
-        assert!(!joined(&top, &builtin));
-        let mut signals = json!({
-            "base":null,"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic change"}],
-            "steps":["test-first","build"],"notRun":[],"reviewers":[],"size":"standard"
-        });
-        std::fs::write(top.join("signals.json"), signals.to_string()).unwrap();
-        assert!(joined(&top, &builtin));
-        assert!(!joined(&top, &table()));
-        signals["signals"].as_array_mut().unwrap().push(json!({
-            "id":"sensitive-code","from":"diff","reason":"Synthetic sensitive path"
-        }));
-        std::fs::write(top.join("signals.json"), signals.to_string()).unwrap();
-        assert!(!joined(&top, &builtin));
-        signals["signals"] = json!([]);
-        std::fs::write(top.join("signals.json"), signals.to_string()).unwrap();
-        assert!(!joined(&top, &builtin));
+        let mut read = crate::signals::signal_ids(top, &builtin).expect("signals.json loads");
+        read.sort();
+        assert_eq!(read, expected, "the run must record {ids:?}");
+        joined(top, &builtin)
+    }
+
+    #[test]
+    fn joined_keeps_one_builder_unless_a_split_signal() {
+        let top = crate::testutil::temp_repo("joined-signals");
+        assert!(!joined(&top, &crate::steps::builtin()), "no signals.json");
+        // Each row is `behavior-change` plus that signal. Every `SignalId` needs a row.
+        let rows = [
+            (SignalId::BehaviorChange, true),
+            (SignalId::SensitiveCode, false),
+            (SignalId::TrustRootChange, false),
+            (SignalId::OwnershipChange, false),
+            (SignalId::UnclearRequest, true),
+            (SignalId::ExistingWork, true),
+            (SignalId::ExistingTestChange, true),
+            (SignalId::OutsideDependency, true),
+            (SignalId::DependencyChange, true),
+            (SignalId::WideChange, true),
+            (SignalId::LintIgnore, true),
+            (SignalId::GatePolicyChange, false),
+            (SignalId::Removal, true),
+            (SignalId::TestSetupChange, true),
+        ];
+        assert_eq!(rows.len(), SignalId::ALL.len(), "one row per signal");
+        for signal in SignalId::ALL {
+            let (_, joins) = rows
+                .iter()
+                .find(|(id, _)| *id == signal)
+                .unwrap_or_else(|| panic!("add a row for {} to decide its join", signal.as_str()));
+            assert_eq!(
+                joins_with(&top, &["behavior-change", signal.as_str()]),
+                *joins,
+                "behavior-change with {}",
+                signal.as_str()
+            );
+        }
+        for (ids, joins) in [
+            (&["behavior-change"][..], true),
+            (&[][..], false),
+            (&["unclear-request"][..], false),
+            (&["existing-test-change", "unclear-request"][..], false),
+            (
+                &["behavior-change", "unclear-request", "existing-test-change"][..],
+                true,
+            ),
+            (
+                &["behavior-change", "unclear-request", "sensitive-code"][..],
+                false,
+            ),
+        ] {
+            assert_eq!(joins_with(&top, ids), joins, "{ids:?}");
+        }
+        assert!(joins_with(&top, &["behavior-change"]));
+        assert!(
+            !joined(&top, &table()),
+            "a fixed step table keeps separate dispatches"
+        );
     }
 
     #[test]

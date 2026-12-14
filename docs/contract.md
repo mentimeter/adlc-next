@@ -1867,14 +1867,24 @@ not the tests.
 
 #### One builder across steps
 
-When `test-first` passes and `behavior-change` is the run's only known signal, one builder continues. The builder that
-`test-first` dispatched continues into `build` in the same session.
+When `test-first` passes, one builder continues unless the run has a split signal. The builder that `test-first`
+dispatched continues into `build` in the same session. This is the join.
+
+The run joins when all of these hold:
+
+- the step table is signal-driven;
+- the run has `behavior-change`, so `test-first` exists;
+- the run has none of the split signals.
+
+The split signals are `trust-root-change`, `gate-policy-change`, `ownership-change` and `sensitive-code`. With them, the
+builder could weaken the checks that judge its own work, or the change is security-relevant. Every other signal keeps
+the join, including `unclear-request` and `existing-test-change`.
 
 In every run, the builder that passes `build` keeps calling `done` through `static-checks` and `mutation`. The core
 names the builder (§7.4, §13). Every check is the same as for two dispatches.
 
-A signal found in the diff at `build` only adds its steps. It does not undo the join. The builder still hands back
-before review.
+A signal found in the diff at `build` only adds its steps and reviewers. It does not undo the join, also when it is a
+split signal. The builder still hands back before review.
 
 #### Existing work
 
@@ -9980,7 +9990,8 @@ When the session that asks is the run's builder, the packet has `dispatch: null`
 `Continue as the builder in this session`. This applies to these steps:
 
 - `test-first`;
-- `build`, when joined, or when the builder was named at `build` or later;
+- `build`, when the run joins `test-first` and `build` (§6, "One builder across steps"), or when the builder was named
+  at `build` or later;
 - `static-checks`;
 - `mutation`.
 
@@ -11163,7 +11174,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | Main agent | The owner's session | mid | The harness | Following steps and talking to the owner. It never plans or builds |
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Not built yet. Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
-| `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` when `behavior-change` is the only signal |
+| `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` unless the run has a split signal (§6, "One builder across steps") |
 | `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
@@ -11189,7 +11200,8 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 - A handoff is a packet. The packet holds the brief, what may be written, the model and effort, and the shape of the
   result.
 - The receiver starts with a fresh context and sees nothing else. The builder is the one exception:
-  - it keeps its context from `test-first` into `build` when `behavior-change` is the run's only signal;
+  - it keeps its context from `test-first` into `build` unless the run has a split signal (§6, "One builder across
+    steps");
   - it keeps its context from `build` into `static-checks` and `mutation` in every run.
 - `test-first` proves the tests before `build`. The gate names each test that changed after `test-first`. Mutation and
   the `tests` reviewer check that the tests do not just follow the code.

@@ -605,6 +605,46 @@ fn rust_fixture_one_builder_session_runs_from_test_first_to_mutation() {
 }
 
 #[test]
+fn test_first_insert_into_an_existing_test_file_keeps_one_builder() {
+    const LATER_TEST: &str = "\n#[test]\nfn later() {\n    let _ = builder_fixture::ready();\n}\n";
+    let base = format!("{BASE_TEST}{LATER_TEST}");
+    let (mut f, planned) = BuilderRun::plan(
+        BuilderRun::start_with_base_tests(false, true, &[("tests/ready.rs", &base)]),
+        false,
+        true,
+        "",
+    );
+    assert!(
+        planned["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Dispatch the builder once"),
+        "{planned}"
+    );
+    assert_eq!(f.guard("tests/ready.rs")["decision"], "allow");
+    // The new test goes between the two existing tests, so the old lines are no longer a prefix.
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        format!("{BASE_TEST}{NEW_TEST}{LATER_TEST}"),
+    )
+    .unwrap();
+    commit(&f.top);
+    let packet = f.ask("b", "done", json!({}));
+    assert!(existing_test_signal(&f), "{packet}");
+    continues(&packet, "build");
+    assert_eq!(f.state()["builder"], "b");
+    let saved = saved_signals(&f);
+    assert!(
+        saved["reviewers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reviewer| reviewer == "tests"),
+        "{saved}"
+    );
+}
+
+#[test]
 fn second_signal_keeps_two_builder_dispatches() {
     if super::fixture::isolated(
         "full_lifecycle::builder_session::second_signal_keeps_two_builder_dispatches",
