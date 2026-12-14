@@ -24,13 +24,14 @@ Boundary: only the shared wait between runs goes; each run's own checks do not c
 
 ## Behavior choices
 
-- Heavy checks of different runs run at the same time. Heavy checks are those of `test-first`, `base-proof`, `build`, `mutation` and `doctor --run-base-tests`.
+- The lock is deleted outright, with no setting to turn it back on: runs never wait for each other. (D1)
+- Heavy checks run at the same time across runs: `test-first`, `base-proof`, `build`, `mutation` and `doctor --run-base-tests`.
 - `done` never refuses with `machine-busy`. Its work frame no longer carries `waitsFor`.
 - `doctor` no longer prints a `machine-lock` line. `doctor --run-base-tests` no longer prints a wait line.
 - The dashboard row no longer has `machineWait`. A wait note that an older core left is ignored.
 - `status` keeps `machineWaitMs` and `stats` keeps reading old logs. New runs record no wait, so new steps show 0.
 - Commands that the core starts no longer get `ADLC_NEXT_MACHINE_LOCK`.
-- This core ignores the old lock file, which an older core in another session can still hold.
+- This core ignores the old lock file that an older core can still hold.
 - `build` always runs its quick static checks beside its tests.
 
 ## Out of scope
