@@ -1620,6 +1620,14 @@ impl Publisher {
         ))
     }
 
+    /// Whether the clone has a remote named `origin`, from the remote list of this read
+    /// phase ([`crate::reuse_remotes`]).
+    pub(crate) fn has_origin(&self) -> Result<bool, Error> {
+        Ok(crate::reuse_remotes(&self.repo, || self.text(&["remote"]))?
+            .iter()
+            .any(|remote| remote == "origin"))
+    }
+
     pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {
         let mut command = self.command();
         command.args(args);

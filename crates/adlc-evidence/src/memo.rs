@@ -93,6 +93,7 @@ pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
 
 /// End the read phase before running code that can change the repository.
 pub fn reset_request_reads() {
+    crate::batch::trace(serde_json::json!({"event":"adlc_read_phase_ended"}));
     MEMO.with_borrow_mut(|memo| {
         memo.batches.clear();
         memo.reads.clear();
@@ -122,7 +123,6 @@ pub fn check_boundary<T>(f: impl FnOnce() -> T) -> T {
         }
     }
     reset_request_reads();
-    crate::batch::trace(serde_json::json!({"event":"adlc_check_started"}));
     let _finished = Finished;
     f()
 }

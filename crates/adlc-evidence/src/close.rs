@@ -95,11 +95,11 @@ pub fn close_run_with_packs(
             );
         }
     };
-    let remotes = match publisher.text(&["remote"]) {
-        Ok(s) => s,
+    let origin = match publisher.has_origin() {
+        Ok(origin) => origin,
         Err(e) => return failed(e),
     };
-    if !remotes.lines().any(|s| s == "origin") {
+    if !origin {
         return issued(
             false,
             "Certificate refs are local; origin is not configured.",

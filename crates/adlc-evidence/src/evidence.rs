@@ -681,7 +681,7 @@ pub(crate) fn publish_with(
     namespace: Namespace,
     publisher: &crate::program::Publisher,
 ) -> Result<bool, PublishError> {
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(false);
     }
     let local = local_refs(repo, ticket)?;
@@ -975,7 +975,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
 /// other ref. `Ok(false)` without origin, or when every push URL already holds `head`.
 pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(false);
     }
     let reference = format!("refs/heads/{branch}");
@@ -1332,7 +1332,7 @@ fn probe_publication_inner(
     tips: &mut Vec<String>,
 ) -> Result<PublicationProbe, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(PublicationProbe::NoOrigin);
     }
     let Some(head) = git::resolve(repo, "HEAD")? else {
