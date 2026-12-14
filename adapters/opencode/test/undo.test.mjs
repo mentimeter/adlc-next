@@ -200,6 +200,36 @@ test("a delayed release in another plugin cannot replace the newer title", async
   assert.equal(f.getTitle(), "Run B");
 });
 
+test("two plugin copies that share storage follow every title without a false lock", async () => {
+  const key = "session-title:session";
+  const settle = () => new Promise(setImmediate);
+  for (const row of ["a stale memory", "a live title applied before its record"]) {
+    const f = fixture(), other = sessionTitles(f.ctx, new AbortController().signal);
+    await f.ctx.session.update({ sessionID: "session", title: "Run · plan" });
+    await f.ctx.storage.set(key, { title: "Run · plan", run: "run-a", previous: "Original title", grace: 0 });
+    other.apply("session", "Run · build", "run-a");
+    await settle();
+    if (row === "a stale memory") {
+      f.titles.apply("session", "Run · plan approval", "run-a");
+      await settle();
+    } else {
+      // The first copy changed the live title and has not saved its record yet.
+      await f.ctx.session.update({ sessionID: "session", title: "Run · plan approval" });
+    }
+    other.apply("session", "Run · plan approval", "run-a");
+    await settle();
+    assert.equal((await f.ctx.storage.get(key)).locked, undefined, row);
+    other.apply("session", "Run · PR #1 · certified", "run-a");
+    await settle();
+    assert.equal(f.getTitle(), "Run · PR #1 · certified", row);
+    await f.ctx.session.update({ sessionID: "session", title: "Owner title" });
+    f.titles.apply("session", "Run · later", "run-a");
+    await settle();
+    assert.equal(f.getTitle(), "Owner title", row);
+    assert.equal((await f.ctx.storage.get(key)).locked, true, row);
+  }
+});
+
 test("an old title record without an original uses a neutral title", async () => {
   const f = fixture();
   await f.ctx.session.update({ sessionID: "session", title: "Old run" });

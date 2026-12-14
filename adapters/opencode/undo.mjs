@@ -559,8 +559,10 @@ export function sessionTitles(ctx, signal) {
     if (signal.aborted || (!check && typeof title !== "string")) return;
     const key = `session-title:${sessionID}`;
     writes.set(sessionID, (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
-      const stored = run ? await ctx.storage?.get(key) : undefined;
-      const last = stored?.released ? stored : titles.get(sessionID) ?? stored ?? await ctx.storage?.get(key);
+      // Another copy of this plugin can write the same record. Storage is the truth; memory
+      // only stands in when storage has no record.
+      const stored = await ctx.storage?.get(key);
+      const last = stored ?? titles.get(sessionID);
       const owner = run ?? last?.run;
       if (owner && active.has(sessionID) && active.get(sessionID) !== owner) return;
       if (owner && stored?.run && stored.run !== owner && active.get(sessionID) !== owner) return;
@@ -568,7 +570,8 @@ export function sessionTitles(ctx, signal) {
           (check ? !last?.grace || last.run !== owner : last?.title === title && last.run === owner)) return;
       if (check) title = last.title;
       const { title: current } = await ctx.session.get({ sessionID });
-      const changed = last && current !== last.title;
+      // A live title that another copy just applied is not a rename by the owner.
+      const changed = last && current !== last.title && current !== title;
       const locked = !check && changed && Date.now() >= last.grace;
       if (!locked && (!check || changed)) await ctx.session.update({ sessionID, title });
       const saved = locked ? { ...last, locked } : {

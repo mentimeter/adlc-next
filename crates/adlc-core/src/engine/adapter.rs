@@ -1177,11 +1177,28 @@ impl Engine {
             return Ok(silent);
         };
         if st.session != session {
+            let root = st.root_session.as_deref() == Some(session);
+            // Each plugin copy reports the same turn of the title owner. Only the first report
+            // gets the title, so a second copy has no title to race with the first.
+            if root
+                && let Some(id) = obj
+                    .get("turnId")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.trim().is_empty())
+            {
+                if !st
+                    .ended_turns
+                    .entry(session.to_owned())
+                    .or_default()
+                    .insert(id.to_owned())
+                {
+                    return Ok(duplicate_turn_reply(&st, session));
+                }
+                state::save_atomic(&dir, &st).map_err(|error| state_io(&dir, &error))?;
+            }
             record_dispatch_turn_end();
             return Ok(
-                if st.root_session.as_deref() == Some(session)
-                    && crate::eval::check_run(self.eval.as_ref(), &repo, &st).is_ok()
-                {
+                if root && crate::eval::check_run(self.eval.as_ref(), &repo, &st).is_ok() {
                     titled(&st, silent, None)
                 } else {
                     silent
@@ -1328,6 +1345,11 @@ impl Engine {
         }
         if st.status != RunStatus::Open {
             return Ok(titled(st, silent, None));
+        }
+        // The step's nudge is for the main agent. A builder that the core told to return gets
+        // none; the main agent takes the run back with `next`.
+        if self.builder_handed_back(st, repo, dir, session) {
+            return Ok(silent);
         }
         let settings = Self::open_personal_settings(st);
         let titled_open = |st: &RunState, reply| titled(st, reply, settings.as_ref());
@@ -1745,6 +1767,23 @@ impl Engine {
         persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
         finish_turn_reply(dir, st, session, commit)?;
         Ok(reply)
+    }
+
+    /// Whether `session` holds the run as a builder whose packet says to return to the main
+    /// agent, as `next` would give it.
+    fn builder_handed_back(&self, st: &RunState, repo: &Repo, dir: &Path, session: &str) -> bool {
+        if st.builder.as_deref() != Some(session) || st.root_session.as_deref() == Some(session) {
+            return false;
+        }
+        if !st.questions.is_empty() || st.waiting_for != WaitingFor::Agent {
+            return true;
+        }
+        let step = self.open_step(st, repo).map_or("", |step| step.id);
+        !crate::build_steps::builder_continues(
+            step,
+            crate::build_steps::joined(dir, &self.table),
+            st.builder_step.as_deref(),
+        )
     }
 
     fn eval_turn_reply(&self, repo: &Repo, st: &mut RunState) -> Option<Value> {
