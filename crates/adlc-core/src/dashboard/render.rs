@@ -55,6 +55,16 @@ impl Style {
         )
     }
 
+    /// Bold text, when the terminal shows bold.
+    pub(crate) fn strong(self, text: &str) -> String {
+        self.paint(text, "1", self.bold)
+    }
+
+    /// Text in the ANSI colour `code`, when colour is on.
+    pub(crate) fn coloured(self, text: &str, code: &str) -> String {
+        self.paint(text, code, self.color)
+    }
+
     fn paint(self, text: &str, code: &str, enabled: bool) -> String {
         if enabled && !text.is_empty() {
             format!("\x1b[{code}m{text}\x1b[0m")
