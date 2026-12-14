@@ -168,6 +168,16 @@ pub(crate) fn joined(dir: &std::path::Path, table: &StepTable) -> bool {
         && crate::signals::signal_ids(dir, table).is_ok_and(|ids| ids == ["behavior-change"])
 }
 
+/// Whether the builder that holds the run keeps working at `step` in its own session. Otherwise
+/// its packet is [`HAND_BACK`].
+pub(crate) fn builder_continues(step: &str, joined: bool, builder_step: Option<&str>) -> bool {
+    match step {
+        "test-first" | "static-checks" | "mutation" => true,
+        "build" => joined || matches!(builder_step, Some("build" | "static-checks" | "mutation")),
+        _ => false,
+    }
+}
+
 pub(crate) fn builder_packet(
     ctx: &CheckCtx,
     step: &str,
@@ -177,11 +187,12 @@ pub(crate) fn builder_packet(
     test_at_start: bool,
     request: &str,
 ) -> String {
+    if !builder_continues(step, joined, builder_step) {
+        return HAND_BACK.into();
+    }
     let brief = match step {
         "test-first" => test_first_brief(joined, test_at_start),
-        "build"
-            if joined || matches!(builder_step, Some("build" | "static-checks" | "mutation")) =>
-        {
+        "build" => {
             if existing_work {
                 existing_build_brief(false, crate::premortem_step::has_items(ctx.state_dir))
             } else {

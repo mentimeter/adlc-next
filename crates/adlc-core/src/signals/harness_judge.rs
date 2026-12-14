@@ -195,7 +195,6 @@ pub(crate) fn guard_denial(
     tool: &str,
     args: &Value,
 ) -> Option<adlc_paths::decide::Decision> {
-    use adlc_paths::decide::Decision;
     let common = repo
         .common_dir
         .canonicalize()
@@ -209,12 +208,11 @@ pub(crate) fn guard_denial(
         .replace('\\', "/");
     let folder = format!("{parent}/judge");
     let root = crate::launch_env::plain_root(&repo.top);
-    crate::launch_env::writes_guarded_folder(&root, &parent, &folder, tool, args).then(|| {
-        Decision::Deny {
-            reason: "Agents must not write the signal judge's packet folder.".into(),
-            next:
-                "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
-                    .into(),
-        }
+    crate::launch_env::writes_guarded_folder(&root, &parent, &folder, tool, args).map(|write| {
+        crate::launch_env::guarded_denial(
+            write,
+            "the signal judge's packet folder",
+            "Return the judge's reply as text, and pass it to start or done in `judgeReplies`.",
+        )
     })
 }

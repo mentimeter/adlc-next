@@ -566,6 +566,22 @@ fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled()
             "{reply}"
         );
     }
+    // Two plugin copies report the same turn of the root: only the first gets the title.
+    let turn = |model: &mut Model| {
+        model.one(Call::send_with(
+            "turn-ended",
+            json!({"session":"s-1","turnId":"turn-a"}),
+        ))
+    };
+    let first = turn(&mut model);
+    assert_eq!(
+        first["sessionTitle"],
+        format!("Export rows · {step}"),
+        "{first}"
+    );
+    let again = turn(&mut model);
+    assert_eq!(again["duplicate"], true, "{again}");
+    assert!(again.get("sessionTitle").is_none(), "{again}");
     let log = model.log(run);
     let adoption = log
         .iter()

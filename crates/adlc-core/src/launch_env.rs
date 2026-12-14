@@ -1010,22 +1010,37 @@ pub fn startup_write_denial(
         .then(startup_denial)
 }
 
+/// How a call may write a guarded folder under the git folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardedWrite {
+    /// The call names the folder, a path below it, or its parent folder.
+    Named,
+    /// The call names a path that the core cannot place, such as a Windows short name that it
+    /// cannot spell. The path may be in the folder.
+    Unplaced,
+}
+
 /// Whether a call writes the guarded `folder`, a path below it, or its `parent` folder. Both
 /// are paths below `root`, with `/`. The guards for folders under the git folder use it, with
 /// or without an open run.
 ///
 /// It fails closed:
-/// - A path that the core cannot place counts, such as a Windows short name it cannot spell.
+/// - A path that the core cannot place counts as [`GuardedWrite::Unplaced`].
 /// - With a Windows root, it also reads every path on the root's drive or share from that
 ///   drive or share, in any ASCII letter case. So another spelling of the root still counts.
+/// - A shell command that writes a folder above `parent`, such as `chmod -R 700 .`, counts.
+///
+/// A path argument of another tool that names a folder above `parent`, such as the root as a
+/// tool's working folder, does not count: it does not prove a write in the folder.
 pub(crate) fn writes_guarded_folder(
     root: &str,
     parent: &str,
     folder: &str,
     tool: &str,
     args: &Value,
-) -> bool {
+) -> Option<GuardedWrite> {
     let windows = adlc_paths::normalise::is_windows_root(root);
+    let shell = tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell");
     let names = |root: &str, parent: &str, folder: &str| {
         let context = StepContext {
             harness: "opencode".into(),
@@ -1038,7 +1053,7 @@ pub(crate) fn writes_guarded_folder(
         };
         // The step guard names the protected path it would change.
         let Decision::Deny { reason, .. } = decide(&context, tool, args) else {
-            return false;
+            return None;
         };
         let fold = |text: String| {
             if windows {
@@ -1048,20 +1063,41 @@ pub(crate) fn writes_guarded_folder(
             }
         };
         let text = fold(reason.clone());
-        text.contains(&fold(format!("`{folder}")))
-            || text.contains(&fold(format!("`{parent}`")))
-            || adlc_paths::normalise::unproven_place(&reason)
+        let above = reason.contains(adlc_paths::decide::HOLDS_PROTECTED);
+        if (shell || !above)
+            && (text.contains(&fold(format!("`{folder}")))
+                || text.contains(&fold(format!("`{parent}`"))))
+        {
+            return Some(GuardedWrite::Named);
+        }
+        adlc_paths::normalise::unproven_place(&reason).then_some(GuardedWrite::Unplaced)
     };
-    if names(root, parent, folder) {
-        return true;
-    }
-    adlc_paths::normalise::volume_of(root).is_some_and(|(volume, below)| {
-        names(
-            &volume,
-            &format!("{below}/{parent}"),
-            &format!("{below}/{folder}"),
-        )
+    names(root, parent, folder).or_else(|| {
+        adlc_paths::normalise::volume_of(root).and_then(|(volume, below)| {
+            names(
+                &volume,
+                &format!("{below}/{parent}"),
+                &format!("{below}/{folder}"),
+            )
+        })
     })
+}
+
+/// The denial of a guarded folder's write. `what` names the folder, as in "the signal judge's
+/// packet folder"; `next` is the action for a call that names it.
+pub(crate) fn guarded_denial(write: GuardedWrite, what: &str, next: &str) -> Decision {
+    match write {
+        GuardedWrite::Named => Decision::Deny {
+            reason: format!("Agents must not write {what}."),
+            next: next.into(),
+        },
+        GuardedWrite::Unplaced => Decision::Deny {
+            reason: format!(
+                "This call names a path that the core cannot place, so it may write {what}. Agents must not write there."
+            ),
+            next: "Name each path in full: no Windows short name with `~`, and no network or device path.".into(),
+        },
+    }
 }
 
 /// The text of a root folder for the path rules. A canonical Windows path starts with `\\?\`;
@@ -1097,11 +1133,13 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
             .to_string_lossy()
             .replace('\\', "/");
         let folder = format!("{parent}/{FOLDER}");
-        if writes_guarded_folder(&plain_root(&root), &parent, &folder, tool, args) {
-            return Some(Decision::Deny {
-                reason: "Agents must not write the core's session-start records.".into(),
-                next: "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.".into(),
-            });
+        if let Some(write) = writes_guarded_folder(&plain_root(&root), &parent, &folder, tool, args)
+        {
+            return Some(guarded_denial(
+                write,
+                "the core's session-start records",
+                "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.",
+            ));
         }
     }
     None
@@ -1813,7 +1851,7 @@ mod tests {
         for folder in [".git/adlc-next/claude-code", ".git/adlc-next/judge"] {
             let writes = |path: String| {
                 let args = json!({"filePath": path, "content": "{}"});
-                writes_guarded_folder(root, parent, folder, "write", &args)
+                writes_guarded_folder(root, parent, folder, "write", &args).is_some()
             };
             for path in [
                 format!(r"{root}\{folder}\x.json"),
@@ -1842,7 +1880,7 @@ mod tests {
             ] {
                 let shell = json!({ "command": command });
                 assert!(
-                    writes_guarded_folder(root, parent, folder, "bash", &shell),
+                    writes_guarded_folder(root, parent, folder, "bash", &shell).is_some(),
                     "{command}"
                 );
             }
@@ -1866,20 +1904,22 @@ mod tests {
             assert!(with_model_disk(model, || writes(short.clone())), "{short}");
             let notes = r"C:\Users\RUNNER~1\repo\notes.txt".to_string();
             assert!(!with_model_disk(model, || writes(notes.clone())), "{notes}");
-            assert!(
-                with_model_disk(|_| Lookup::Failed, || writes(notes.clone())),
-                "{notes}"
+            // A path that the core cannot place gets its own denial.
+            let unplaced = with_model_disk(
+                |_| Lookup::Failed,
+                || {
+                    let args = json!({"filePath": notes.clone(), "content": "{}"});
+                    writes_guarded_folder(root, parent, folder, "write", &args)
+                },
             );
+            assert_eq!(unplaced, Some(GuardedWrite::Unplaced), "{notes}");
         }
         // A Unix root keeps exact letter case.
         let args = json!({"filePath": "/work/repo/.GIT/adlc-next/judge/x", "content": "x"});
-        assert!(!writes_guarded_folder(
-            "/work/repo",
-            parent,
-            ".git/adlc-next/judge",
-            "write",
-            &args
-        ));
+        assert!(
+            writes_guarded_folder("/work/repo", parent, ".git/adlc-next/judge", "write", &args)
+                .is_none()
+        );
     }
 
     #[test]

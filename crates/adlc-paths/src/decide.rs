@@ -476,7 +476,8 @@ pub(crate) fn decide_guarded(
         let writes_nothing = !crate::shell::has_write_redirect(part);
         // In the build steps, a read part may also be a build form of the read proof
         // or `cargo fmt --check` (contract section 8, "Read-only forms in build steps").
-        let build_read = crate::read_only::proven_in_build_without_assignments(part)
+        let build_read = (build_step(ctx)
+            && crate::read_only::proven_in_build_without_assignments(part))
             || crate::shell::cargo_fmt_check(part);
         let kind = crate::shell::planning_commit(part).is_some()
             || (writes_nothing
@@ -500,6 +501,14 @@ pub(crate) fn decide_guarded(
     } else {
         decision
     }
+}
+
+/// Whether the step is one of the four build steps of "Read-only forms in build steps".
+fn build_step(ctx: &StepContext) -> bool {
+    matches!(
+        ctx.step.as_str(),
+        "test-first" | "build" | "static-checks" | "mutation"
+    )
 }
 
 /// Whether two absolute folder names name the same folder, ignoring trailing separators.
@@ -706,7 +715,12 @@ fn decide_line(
         && matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
         && args["command"].as_str().is_some_and(|command| {
             (root_workdir(&ctx.root, args) && crate::read_only::proven(command))
-                || crate::read_only::proven_in_build(command)
+                // Only the build steps take the build forms, such as a wait loop.
+                || if build_step(ctx) {
+                    crate::read_only::proven_in_build(command)
+                } else {
+                    crate::read_only::proven(command)
+                }
         })
     {
         access = Access::Read;
@@ -930,11 +944,19 @@ fn check_line_writes(
     // A plain removal of build output that git ignores and does not track passes the
     // step's write list. Protected files are still checked below.
     let ignored = line.map_or_else(Vec::new, |line| ignored_removals(ctx, line));
+    // A folder that `mkdir` makes is covered by the write list `a/**` when it is `a`.
+    let made = |target: &Target| {
+        line.is_some_and(|line| {
+            line.commands
+                .iter()
+                .any(|cmd| cmd.made_folders.contains(target))
+        })
+    };
     for target in &targets {
         if let Some(denial) = check_write_target_of(
             ctx,
             target,
-            false,
+            made(target),
             test_config_repair,
             true,
             ignored.contains(target),
@@ -2337,6 +2359,10 @@ fn protected_denial(ctx: &StepContext, path: &str, reason: String) -> Decision {
     deny(reason, next)
 }
 
+/// The words of a denial for a written folder that holds a protected path, after the folder.
+/// A guard that acts only on a write in its own folder reads them to tell such a denial apart.
+pub const HOLDS_PROTECTED: &str = "holds protected";
+
 /// The denial for a written folder that holds a protected path. Such a folder is
 /// protected too: a write to it, such as `chmod -R`, can change what it holds.
 /// With `lexical`, only the path as written counts, not a link's target.
@@ -2365,7 +2391,7 @@ fn check_held_protected(ctx: &StepContext, target: &Target, lexical: bool) -> Op
                 ctx,
                 path,
                 format!(
-                    "{} holds protected {}, so it is protected in step `{}` too; protected files stay as they are.",
+                    "{} {HOLDS_PROTECTED} {}, so it is protected in step `{}` too; protected files stay as they are.",
                     place_first(path),
                     place(pattern),
                     ctx.step

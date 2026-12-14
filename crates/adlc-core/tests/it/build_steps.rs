@@ -100,10 +100,19 @@ fn main_packet_does_not_wait_for_a_nonjoined_test_first_builder_at_build() {
     let child = builder_request(&engine, "child-builder", "next");
     assert_eq!(child["step"], "test-first", "{child}");
     assert!(child["dispatch"].is_null(), "{child}");
-    assert_eq!(
-        builder_request(&engine, "child-builder", "done")["step"],
-        "build"
+    let done = builder_request(&engine, "child-builder", "done");
+    assert_eq!(done["step"], "build", "{done}");
+    assert!(
+        done["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{done}"
     );
+    // The builder was told to return: its turn end gets no nudge for the main agent.
+    let turn = builder_request(&engine, "child-builder", "turn-ended");
+    assert_eq!(turn["ok"], true, "{turn}");
+    assert!(turn["nudge"].is_null(), "{turn}");
     let main = builder_request(&engine, "builder-scenario", "next");
     assert_eq!(main["step"], "build", "{main}");
     assert_builder_dispatch_wait(&main, false);
