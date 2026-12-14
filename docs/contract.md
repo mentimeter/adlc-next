@@ -105,7 +105,8 @@ published JSON Schema.
     since the answer. Another answer, or an answer with added conditions, gets no link from the core.
   - The core links the answers that it records together only when it can link each of them. Otherwise the planner
     links them all.
-  - When each answer has a link that the core accepts, the `questions` packet dispatches no planner.
+  - When each planner answer has a confirmed link that the core accepts, the `questions` packet dispatches no
+    planner.
   - A section reflects an answer when both rules hold after the core normalizes the texts. To normalize, the core
     lowercases the text, removes each `` ` `` and `*`, and makes each run of whitespace one space.
     - The section contains the answer, without one final period, as whole words.
@@ -809,8 +810,8 @@ The planner recommends existing behavior unless the request explicitly changes i
 unsafe request as written. Eval mode takes the recommended option as usual.
 
 When the request already picks an option and the code agrees, the planner follows that option and asks no question
-about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule, except
-with the personal setting that asks about every choice or with the outside-states line.
+about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule. It leaves
+the rule out with the personal setting that asks about every choice, and when other rules need its words.
 
 #### The spec of a run for existing work
 
