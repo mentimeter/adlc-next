@@ -16,7 +16,7 @@ impl Scenario {
     pub fn new(label: &str, required: bool, reason: &str) -> Self {
         Self::with_files(label, required, reason, &[])
     }
-    /// Like `new`, with extra files committed in the run's base.
+    /// Like `new`, with extra files or replacements committed in the run's base.
     pub fn with_files(label: &str, required: bool, reason: &str, files: &[(&str, &str)]) -> Self {
         let top = super::scratch_repo(label);
         let source =
@@ -31,17 +31,17 @@ impl Scenario {
             std::fs::write(target, text).unwrap();
         }
         std::fs::write(top.join(".gitignore"), "/target\n").unwrap();
-        for (path, text) in files {
-            let target = top.join(path);
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::write(target, text).unwrap();
-        }
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
             r#"{"test":{"command":"cargo test --offline"}}"#,
         )
         .unwrap();
+        for (path, text) in files {
+            let target = top.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
         for args in [
             vec!["add", "."],
             vec![

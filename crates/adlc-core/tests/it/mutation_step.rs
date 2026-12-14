@@ -4,14 +4,20 @@ use serde_json::{Value, json};
 use support::model::assert_refusal;
 use support::scenario::Scenario;
 fn building(label: &str) -> Scenario {
-    let mut s = Scenario::new(label, true, "");
+    building_with_files(label, &[])
+}
+fn building_with_files(label: &str, files: &[(&str, &str)]) -> Scenario {
+    let mut s = Scenario::with_files(label, true, "", files);
     std::fs::write(s.top.join("tests/free.rs"),"use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert!(shipping_fee(0, false) < 100);\n}\n").unwrap();
     s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
     assert_eq!(s.done()["step"], "build");
     s
 }
 fn prepared(label: &str) -> Scenario {
-    let mut s = building(label);
+    prepared_with_files(label, &[])
+}
+fn prepared_with_files(label: &str, files: &[(&str, &str)]) -> Scenario {
+    let mut s = building_with_files(label, files);
     let file = s.top.join("src/lib.rs");
     let source = std::fs::read_to_string(&file).unwrap().replace(
         "    if weight_kg > 30 {",
@@ -47,6 +53,55 @@ fn assert_ticket_frozen(reply: &Value, run: &str) {
             .unwrap()
             .contains("Restore"),
         "{reply}"
+    );
+}
+
+#[test]
+fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
+    let mut s = prepared_with_files(
+        "mutation-runaway-handover",
+        &[(
+            ".adlc/config.json",
+            r#"{"test":{"command":"cargo test --offline"},"mutation":{"runawayMinutes":0}}"#,
+        )],
+    );
+    let paused = s.done();
+    assert_refusal(&paused, "not-ready");
+    let status = s.ask("status", json!({}));
+    assert_eq!(status["flail"]["count"], 0, "{status}");
+    let packet = s.ask("next", json!({}));
+    assert_eq!(packet["waitingFor"], "owner", "{packet}");
+    let question = &packet["questions"][0];
+    assert_eq!(question["id"], "handover-mutation", "{packet}");
+    assert_eq!(question["options"], json!(["retry", "stop"]), "{packet}");
+    let text = question["text"].as_str().unwrap();
+    assert!(text.contains("saved"), "{text}");
+
+    let answer = s.ask(
+        "answer",
+        json!({"question":"handover-mutation","text":"retry"}),
+    );
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["waitingFor"], "agent", "{answer}");
+    let resumed = s.done();
+    assert_refusal(&resumed, "not-ready");
+    assert!(
+        resumed["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Surviving mutants"),
+        "{resumed}"
+    );
+    let packet = s.ask("next", json!({}));
+    assert_eq!(packet["waitingFor"], "agent", "{packet}");
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state().join("mutation/result.json")).unwrap())
+            .unwrap();
+    let mutants = report["mutants"].as_array().unwrap();
+    assert!(!mutants.is_empty(), "{report}");
+    assert!(
+        mutants.iter().all(|m| m["outcome"] != "pending"),
+        "{report}"
     );
 }
 

@@ -52,6 +52,18 @@ impl Scenario {
         overrides: Option<Value>,
         lib_change: Option<(&str, &str)>,
     ) -> Self {
+        let mut config = json!({"test":test.unwrap_or_else(|| json!({"command":"git diff --no-index --quiet -- .git/green .git/green"}))});
+        if let Some(overrides) = overrides {
+            config["staticChecks"] = overrides;
+        }
+        Self::with_config(mixed, config, helper, lib_change)
+    }
+    fn with_config(
+        mixed: bool,
+        config: Value,
+        helper: Option<&str>,
+        lib_change: Option<(&str, &str)>,
+    ) -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let scratch = Scratch::new(&root.join("target/tmp"), "pack-step-unmatched").unwrap();
         let top = &scratch.path;
@@ -111,10 +123,6 @@ impl Scenario {
         ticket["id"] = json!(RUN);
         ticket["tests"] = json!({"required":true,"skipReason":""});
         fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
-        let mut config = json!({"test":test.clone().unwrap_or_else(|| json!({"command":"git diff --no-index --quiet -- .git/green .git/green"}))});
-        if let Some(overrides) = overrides {
-            config["staticChecks"] = overrides;
-        }
         fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
         {
             for args in [
@@ -472,7 +480,7 @@ fn mutation_lint_reserve_cuts_after_first_file_and_resumes() {
 
 #[test]
 fn mutation_lint_all_cached_does_not_require_handoff_reserve() {
-    let scenario = Scenario::new(false);
+    let scenario = lint_cache_scenario();
     new_test(&scenario, "first.rs", "// clean test\n");
     fs::remove_file(scenario.scratch.path.join(".git/green")).unwrap();
     assert!(matches!(
@@ -647,7 +655,7 @@ fn mutation_lints_the_tests_added_to_a_run_owned_file() {
 
 #[test]
 fn mutation_lint_cut_records_clean_files_and_resumes() {
-    let scenario = Scenario::new(false);
+    let scenario = lint_cache_scenario();
     new_test(&scenario, "first.rs", "// clean test\n");
     fs::remove_file(scenario.scratch.path.join(".git/green")).unwrap();
     assert!(matches!(
@@ -672,7 +680,7 @@ fn mutation_lint_cut_records_clean_files_and_resumes() {
 
 #[test]
 fn mutation_lint_rechecks_an_edited_recorded_file() {
-    let scenario = Scenario::new(false);
+    let scenario = lint_cache_scenario();
     new_test(&scenario, "first.rs", "// clean test\n");
     fs::remove_file(scenario.scratch.path.join(".git/green")).unwrap();
     assert!(matches!(
@@ -693,7 +701,7 @@ fn mutation_lint_rechecks_an_edited_recorded_file() {
 #[test]
 fn mutation_lint_invalidates_saved_files_when_asset_key_changes() {
     use sha2::{Digest, Sha256};
-    let scenario = Scenario::new(false);
+    let scenario = lint_cache_scenario();
     new_test(&scenario, "first.rs", "// clean test\n");
     fs::remove_file(scenario.scratch.path.join(".git/green")).unwrap();
     assert!(matches!(
@@ -716,6 +724,16 @@ fn mutation_lint_invalidates_saved_files_when_asset_key_changes() {
     assert!(message.contains("run-data-reference"), "{message}");
 }
 
+fn lint_cache_scenario() -> Scenario {
+    // Leave a clean lint record even when the static check that follows refuses.
+    Scenario::with_overrides(
+        false,
+        None,
+        None,
+        Some(json!({"rust/format":"git diff --no-index --quiet -- .git/green .git/green"})),
+    )
+}
+
 #[test]
 fn mutation_lint_and_following_work_stay_before_hard_deadline() {
     let scenario = Scenario::new(false);
@@ -735,10 +753,11 @@ fn mutation_lint_and_following_work_stay_before_hard_deadline() {
 #[test]
 fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
     let command = "git diff --no-index --quiet -- .git/green .git/green";
+    let fallback = "git diff --no-index --quiet -- .git/missing .git/missing";
     let scenario = Scenario::with_test(
         false,
         Some(json!({
-            "command":"git diff --no-index --quiet -- .git/missing .git/missing",
+            "command":fallback,
             "scopes":[{"paths":["src/**","tests/new.rs"],"command":command}]
         })),
     );
@@ -749,13 +768,54 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
         "// New test outside the scope.\n",
     )
     .unwrap();
-    let Verdict::NotReady { message, .. } = scenario.check(false) else {
-        panic!("the new test must fall back to the full baseline");
-    };
-    assert!(
-        message.contains("The test command fails without mutants."),
-        "{message}"
-    );
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    assert_eq!(scenario.report()["testCommand"], fallback);
+}
+
+#[test]
+fn mutation_pauses_before_the_first_mutant_when_the_estimate_is_too_long() {
+    for limit in [None, Some(30), Some(0)] {
+        let mut config = json!({
+            "test":{"command":"git diff --no-index --quiet -- .git/green .git/green"}
+        });
+        if let Some(limit) = limit {
+            config["mutation"]["runawayMinutes"] = json!(limit);
+        }
+        let scenario = Scenario::with_config(true, config, None, None);
+        let (verdict, trace) = crate::trace::recording(|| scenario.check(true));
+        let first = scenario.report();
+        let mutants = first["mutants"].as_array().unwrap();
+        assert!(!mutants.is_empty(), "{first}");
+        assert!(first["baselineMs"].is_u64(), "{first}");
+        assert_eq!(
+            trace.causes.contains(&"mutation-runaway"),
+            limit == Some(0),
+            "{verdict:?}"
+        );
+        if limit != Some(0) {
+            assert!(mutants.iter().all(|m| m["outcome"] != "pending"), "{first}");
+            continue;
+        }
+
+        assert!(matches!(verdict, Verdict::NotReady { .. }), "{verdict:?}");
+        assert!(mutants.iter().all(|m| m["outcome"] == "pending"), "{first}");
+        assert!(!trace.commands.iter().any(|call| call["kind"] == "mutant"));
+
+        let (verdict, trace) = crate::trace::recording(|| scenario.check(true));
+        assert!(!trace.causes.contains(&"mutation-runaway"), "{verdict:?}");
+        assert!(!trace.commands.iter().any(|call| call["kind"] == "baseline"));
+        let resumed = scenario.report();
+        assert_eq!(resumed["key"], first["key"]);
+        assert_eq!(resumed["baselineMs"], first["baselineMs"]);
+        assert!(
+            resumed["mutants"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|m| m["outcome"] != "pending"),
+            "{resumed}"
+        );
+    }
 }
 
 #[test]
@@ -1633,6 +1693,37 @@ fn mutation_lint_worker_kill_keeps_earlier_clean_records() {
 }
 
 const SIGNATURE: &str = "pub fn needs_signature(value_cents: u32, trusted: bool) -> bool {\n";
+
+#[test]
+fn mutation_with_no_mutants_runs_no_test_command() {
+    let added = format!("{SIGNATURE}    let _trusted = trusted;\n");
+    for lib_change in [None, Some((SIGNATURE, added.as_str()))] {
+        let mixed = lib_change.is_some();
+        let scenario = Scenario::with_lib_change(mixed, None, None, None, lib_change);
+        // Test-first and build used the command. Remove its input so mutation
+        // would refuse if it still ran the command.
+        fs::remove_file(scenario.scratch.path.join(".git/green")).unwrap();
+        assert_eq!(scenario.check(mixed), Verdict::Pass, "Rust pack: {mixed}");
+        let report = scenario.report();
+        assert_eq!(report.get("baselineMs"), Some(&Value::Null), "{report}");
+        assert_eq!(report["mutants"], json!([]), "{report}");
+        assert_eq!(report["unmatched"], json!(["src/value.unit"]), "{report}");
+        assert!(
+            report["skipped"].as_array().unwrap().contains(&json!({
+                "file":"tests/new.rs","reason":"test file"
+            })),
+            "{report}"
+        );
+        if mixed {
+            let reason = report["noMutants"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{report}"));
+            assert!(reason.contains("src/lib.rs:23"), "{reason}");
+        } else {
+            assert_eq!(report["noMutants"], Value::Null, "{report}");
+        }
+    }
+}
 
 #[test]
 fn mutation_with_changed_code_but_no_mutant_reports_not_run() {

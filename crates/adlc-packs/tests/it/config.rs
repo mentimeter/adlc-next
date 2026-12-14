@@ -583,6 +583,57 @@ fn mutation_workers_come_from_the_config_at_the_run_base() {
 }
 
 #[test]
+fn mutation_runaway_minutes_come_from_the_config_at_the_run_base() {
+    use adlc_packs::{changes, config::mutation_runaway_minutes};
+    use serde_json::json;
+
+    let top = support::scratch("mutation-runaway-base");
+    let path = top.join(".adlc/config.json");
+    let state = top.join(".git/run");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    for (setting, expected) in [
+        (None, Ok(None)),
+        (Some(json!(0)), Ok(Some(0))),
+        (Some(json!(30)), Ok(Some(30))),
+        (Some(json!(1440)), Ok(Some(1440))),
+        (Some(json!(1441)), Err(())),
+        (Some(json!(-1)), Err(())),
+        (Some(json!(0.5)), Err(())),
+        (Some(json!("30")), Err(())),
+    ] {
+        let base = match &setting {
+            Some(value) => json!({"mutation":{"runawayMinutes":value}}),
+            None => json!({}),
+        };
+        std::fs::write(&path, base.to_string()).unwrap();
+        support::commit(&top);
+        changes::record_base(&top, &state).unwrap();
+
+        // A later commit and an uncommitted edit must not change the limit.
+        std::fs::write(&path, r#"{"mutation":{"runawayMinutes":60}}"#).unwrap();
+        support::commit(&top);
+        std::fs::write(&path, r#"{"mutation":{"runawayMinutes":120}}"#).unwrap();
+        let actual = mutation_runaway_minutes(&top, &state);
+        match expected {
+            Ok(expected) => assert_eq!(actual.unwrap(), expected, "{base}"),
+            Err(()) => {
+                let error = actual.unwrap_err();
+                let text = format!("{} {}", error.message, error.next);
+                for part in ["mutation.runawayMinutes", "default"] {
+                    assert!(text.contains(part), "missing {part}: {text}");
+                }
+                let numbers: Vec<_> = error.next.split(|c: char| !c.is_ascii_digit()).collect();
+                assert!(
+                    numbers.contains(&"0") && numbers.contains(&"1440"),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_run_reads_its_config_at_the_base_and_a_repaired_command_at_head() {
     use adlc_packs::config::{At, test_command};
     let top = support::scratch("run-config-base");
