@@ -83,6 +83,7 @@ Test: `adapters/opencode/test/phased-budget.test.mjs`
 
 Unchanged: `crates/adlc-core/tests/it/opencode_adapter.rs`: its late-start, late-answer, slow-check and `broken_core` cases have no work frame, so they keep one process; the slow-done case keeps its first four timers.
 Unchanged: `adapters/opencode/test/undo.test.mjs`, `adapters/opencode/test/undo-integration.test.mjs`, `adapters/opencode/test/usage.test.mjs`: undo events and usage stay on the first process.
+Unchanged: `crates/adlc-core/tests/it/adapter_ops.rs`, `crates/adlc-core/tests/it/build_steps.rs`: they test the core's `session-reverted` op and `waitsFor` reply, which this plan reads without changing.
 
 CI installs node and cargo. Filters reject `--`.
 
