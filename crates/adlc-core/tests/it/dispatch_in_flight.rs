@@ -11,6 +11,8 @@ use std::{fs, path::PathBuf};
 /// What a Claude Code stop says while the child works.
 const HOLD: &str = "A subagent you dispatched is still working. To wait for it, end your turn now: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done. The subagent may still be editing the working tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide commits and pushes, and done's reply names what to commit.";
 
+type DispatchFn = fn(&CheckCtx) -> Option<Dispatch>;
+
 fn planner(_: &CheckCtx) -> Option<Dispatch> {
     Some(Dispatch {
         role: "planner".into(),
@@ -66,7 +68,7 @@ impl Fixture {
     fn new(role: &str) -> (Self, Value) {
         let scratch = support::scratch_repo("in-flight");
         let path = scratch.path.clone();
-        let (step, dispatch): (_, Option<fn(&CheckCtx) -> Option<Dispatch>>) = match role {
+        let (step, dispatch): (_, Option<DispatchFn>) = match role {
             "planner" => ("draft", Some(planner)),
             "builder" => ("build", Some(builder)),
             _ => ("build", None),
