@@ -919,6 +919,85 @@ fn human_size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// One idle managed worktree that `prune_idle` tried to remove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pruned {
+    pub path: PathBuf,
+    /// The bytes on disk before the removal.
+    pub size: u64,
+    /// Why git kept the worktree. `None` when it is gone.
+    pub error: Option<String>,
+}
+
+/// Removes the idle managed worktrees of the repository that holds `cwd`. Nothing happens outside a
+/// repository. The worktree that holds `cwd` stays. The hand-off lock is held, so a hand-off never takes a
+/// worktree that this call removes. Git refuses a worktree that gained a change since the idle check.
+pub fn prune_idle(cwd: &Path, now: u64) -> Vec<Pruned> {
+    let Ok(repo) = crate::git::discover(cwd) else {
+        return Vec::new();
+    };
+    let Ok(_lock) = lock(&repo) else {
+        return Vec::new();
+    };
+    let here = std::fs::canonicalize(&repo.top).unwrap_or_else(|_| repo.top.clone());
+    let mut pruned = Vec::new();
+    for managed in list(&repo.common_dir) {
+        let canonical =
+            std::fs::canonicalize(&managed.path).unwrap_or_else(|_| managed.path.clone());
+        if canonical == here || !idle(&managed, &repo.common_dir, now) {
+            continue;
+        }
+        let size = disk_size(&managed.path);
+        let error = managed
+            .path
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", managed.path.display()))
+            .and_then(|text| run_git(&repo.top, &["worktree", "remove", text]))
+            .err();
+        if error.is_none()
+            && let Some(parent) = managed.path.parent()
+            && parent
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".worktrees"))
+        {
+            // Fails while another worktree is in the folder, which is the wanted result.
+            let _ = std::fs::remove_dir(parent);
+        }
+        pruned.push(Pruned {
+            path: managed.path,
+            size,
+            error,
+        });
+    }
+    pruned
+}
+
+/// What `adlc-next update` says about `prune_idle`. Empty when nothing was idle.
+pub fn prune_report(pruned: &[Pruned]) -> Vec<String> {
+    let gone: Vec<_> = pruned.iter().filter(|p| p.error.is_none()).collect();
+    let mut lines = Vec::new();
+    if !gone.is_empty() {
+        let size: u64 = gone.iter().map(|p| p.size).sum();
+        let paths: Vec<_> = gone.iter().map(|p| p.path.display().to_string()).collect();
+        lines.push(format!(
+            "Removed {} idle worktree{} made by adlc-next, {} freed: {}.",
+            gone.len(),
+            if gone.len() == 1 { "" } else { "s" },
+            human_size(size),
+            paths.join(", ")
+        ));
+    }
+    for kept in pruned.iter().filter(|p| p.error.is_some()) {
+        lines.push(format!(
+            "Kept the idle worktree {}: {} Check it, then run git worktree remove {} when you no longer need it.",
+            kept.path.display(),
+            kept.error.as_deref().unwrap_or_default(),
+            kept.path.display()
+        ));
+    }
+    lines
+}
+
 /// The `worktrees:` line of `doctor`.
 pub fn doctor_line(common_dir: &Path, now: u64) -> String {
     let managed = list(common_dir);
@@ -937,7 +1016,7 @@ pub fn doctor_line(common_dir: &Path, now: u64) -> String {
         idle.join(", ")
     };
     format!(
-        "worktrees: {} made by adlc-next, {} on disk; idle: {idle}. Removing them stays your action: git worktree remove <path>",
+        "worktrees: {} made by adlc-next, {} on disk; idle: {idle}. adlc-next update removes idle ones; to remove one now: git worktree remove <path>",
         managed.len(),
         human_size(size)
     )

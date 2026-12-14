@@ -107,8 +107,9 @@ install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
 **Update later.** Ask the agent to update the core, or run `adlc-next update` yourself. In a terminal, it lets you
 pick one of the newest releases and asks before it installs. Without a terminal, such as in the agent's shell, it
 installs the release or branch that the command names, for example `adlc-next update v0.1.0-alpha.6` or
-`adlc-next update main`, without a question. A release install checks the download. Each install replaces the binary
-and runs doctor.
+`adlc-next update main`, without a question. A release install checks the download. Each install replaces the binary,
+removes the idle worktrees that adlc-next made for the repository you are in, and runs doctor. A worktree with
+changes, unpushed commits or an open run stays.
 
 To try a branch before it is released, type its name in the picker's `Build from a branch:` field, or run
 `adlc-next update main` with another branch name. On a terminal it asks before it builds, and it needs Rust. The

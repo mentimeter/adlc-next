@@ -1341,6 +1341,13 @@ pub(crate) fn doctor_quiet(
 
 fn finish(target: &Path, line: &str) -> Result<i32, Failure> {
     println!("Installed {line} at {}.", target.display());
+    // The core made these worktrees, so it removes the idle ones. Doctor then shows what is left.
+    if let Ok(cwd) = std::env::current_dir() {
+        let pruned = crate::worktree::prune_idle(&cwd, crate::worktree::now_secs());
+        for text in crate::worktree::prune_report(&pruned) {
+            println!("{text}");
+        }
+    }
     println!("Running adlc-next doctor:");
     let _ = io::stdout().flush();
     let mut command = Command::new(target);

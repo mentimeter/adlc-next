@@ -223,6 +223,60 @@ fn reuse_never_takes_dirty_or_unpushed_work_and_keeps_it() {
 }
 
 #[test]
+fn prune_removes_only_idle_worktrees_and_the_empty_folder_after_the_last() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
+    let f = Fixture::new("worktree-prune");
+    let idle_one = f.hand_off(WorktreeMode::Reuse, NOW).path;
+    let idle_two = f.hand_off(WorktreeMode::Reuse, NOW).path;
+    let dirty = f.hand_off(WorktreeMode::Reuse, NOW).path;
+    let waiting = f.hand_off(WorktreeMode::Reuse, NOW).path;
+    for path in [&idle_one, &idle_two, &dirty] {
+        expire(path);
+    }
+    // Ignored files, such as build output, do not make a worktree busy.
+    std::fs::write(f.common().join("info/exclude"), "build/\n").unwrap();
+    std::fs::create_dir_all(idle_one.join("build")).unwrap();
+    std::fs::write(idle_one.join("build/out.bin"), "output\n").unwrap();
+    std::fs::write(dirty.join("draft.txt"), "keep me\n").unwrap();
+
+    let pruned = worktree::prune_idle(&f.main, NOW);
+    assert_eq!(
+        pruned.iter().map(|p| &p.path).collect::<Vec<_>>(),
+        [&idle_one, &idle_two]
+    );
+    assert!(pruned.iter().all(|p| p.error.is_none()), "{pruned:?}");
+    assert!(pruned[0].size > 0);
+    assert!(!idle_one.exists() && !idle_two.exists());
+    assert_eq!(
+        std::fs::read_to_string(dirty.join("draft.txt")).unwrap(),
+        "keep me\n"
+    );
+    assert!(waiting.is_dir());
+    assert_eq!(worktree::list(&f.common()).len(), 2);
+    let report = worktree::prune_report(&pruned);
+    assert!(
+        report.len() == 1 && report[0].starts_with("Removed 2 idle worktrees made by adlc-next"),
+        "{report:?}"
+    );
+
+    // A session in a managed worktree keeps that worktree, and the empty folder goes with the last one.
+    std::fs::remove_file(dirty.join("draft.txt")).unwrap();
+    expire(&waiting);
+    let from_inside = worktree::prune_idle(&waiting, NOW);
+    assert_eq!(
+        from_inside.iter().map(|p| &p.path).collect::<Vec<_>>(),
+        [&dirty]
+    );
+    assert!(waiting.is_dir());
+    let rest = worktree::prune_idle(&f.main, NOW);
+    assert_eq!(rest.len(), 1);
+    assert!(!f.slot(1).parent().unwrap().exists());
+    assert!(worktree::prune_idle(&f.main, NOW).is_empty());
+}
+
+#[test]
 fn the_request_runs_here_where_no_worktree_applies() {
     if adlc_conformance::test_env::in_git_isolated_child() {
         return;
