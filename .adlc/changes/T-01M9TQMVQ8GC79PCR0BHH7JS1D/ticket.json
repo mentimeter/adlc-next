@@ -64,11 +64,21 @@
     },
     {
       "from": "request",
+      "id": "gate-policy-change",
+      "reason": ".adlc/config.json holds adlc-next configuration or policy"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".adlc/config.json is a trust-root path"
+    },
+    {
+      "from": "request",
       "id": "unclear-request",
       "reason": "The planner has open questions or low confidence"
     }
   ],
-  "size": "standard",
+  "size": "deep",
   "steps": [
     "plan",
     "questions",
@@ -78,7 +88,8 @@
     "build",
     "static-checks",
     "mutation",
-    "review"
+    "review",
+    "second-opinion"
   ],
   "tests": {
     "required": true,
