@@ -337,6 +337,8 @@ struct FakeComments {
     reads: RefCell<usize>,
     /// The gate's clock. `None` reads the real clock.
     now: Option<String>,
+    /// The CI checks the host reports. `None`: the host cannot report them.
+    ci_checks: Option<Vec<CiCheck>>,
 }
 /// The creation time of the fixture's pull request, before every fixture statement.
 const OPENED: &str = "2026-11-01T00:00:00Z";
@@ -374,6 +376,12 @@ fn with_host_times<T>(created: Option<Created>, now: Option<&str>, run: impl FnO
     result
 }
 impl Comments for FakeComments {
+    fn ci_checks(&self, _: &str) -> Result<Vec<CiCheck>, Error> {
+        self.ci_checks.clone().ok_or_else(|| Error {
+            message: "The host did not report CI checks.".into(),
+            next: "Rerun the job.".into(),
+        })
+    }
     fn created(&self, _: u64) -> Result<String, Error> {
         match HOST_TIMES.with_borrow(|times| times.created.clone()) {
             Some(Created::Hidden) => Err(Error {
@@ -4576,6 +4584,217 @@ fn flaky_evidence_must_match_its_statement() {
             r.text
         );
         assert!(!r.text.contains("Flaky pass at build"), "{}", r.text);
+    }
+}
+
+/// A full passing chain on a base with `config`. Each of `build`, `static-checks` and
+/// `certificate` carries `record` as its `broad-tests` evidence, when given. The host
+/// reports `reported`; a check named `@first` runs on the test-first commit.
+fn broad_tests_report(
+    config: &str,
+    record: Option<serde_json::Value>,
+    reported: Option<&[(&str, CiState)]>,
+    mode: Mode,
+) -> Report {
+    let mut f = Fixture::new(config);
+    let evidence = record.map(|record| {
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = BROAD_TESTS_EVIDENCE.into();
+        entry
+    });
+    f.comments.ci_checks = reported.map(|reported| {
+        reported
+            .iter()
+            .map(|(name, state)| CiCheck {
+                name: name.trim_start_matches('@').into(),
+                commit: if name.starts_with('@') {
+                    f.first.clone()
+                } else {
+                    f.head.clone()
+                },
+                state: state.clone(),
+            })
+            .collect()
+    });
+    f.chain_steps(STEPS, true, |_, st| {
+        if let Some(evidence) = &evidence
+            && ["build", "static-checks", "certificate"].contains(&st.predicate.step.as_str())
+        {
+            st.predicate.evidence.push(evidence.clone());
+        }
+    });
+    f.report(mode)
+}
+
+#[test]
+fn broad_tests_in_ci_need_each_base_ci_check_to_pass_on_the_certified_commit() {
+    use CiState::{Failed, Passed, Pending};
+    const CI: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]}}"#;
+    const LOCAL: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
+    const BAD: &str =
+        r#"{"signing":{"mode":"git","emailDomain":"example.org"},"test":{"broadTests":"ci"}}"#;
+    let ci = json!({"schema":BROAD_TESTS_SCHEMA,"broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]});
+    let both = [
+        ("tests (ubuntu-latest)", Passed),
+        ("tests (windows-latest)", Passed),
+    ];
+    // (case, base config, evidence, host report, finding or `None` for a pass, report line)
+    type Case<'a> = (
+        &'a str,
+        &'a str,
+        Option<serde_json::Value>,
+        Option<&'a [(&'a str, CiState)]>,
+        Option<&'a str>,
+        &'a str,
+    );
+    let cases: &[Case] = &[
+        (
+            "both passed",
+            CI,
+            Some(ci.clone()),
+            Some(&both),
+            None,
+            "Broad tests: the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` passed on the certified commit",
+        ),
+        (
+            "no evidence keeps today's result",
+            CI,
+            None,
+            Some(&[]),
+            None,
+            "",
+        ),
+        ("no evidence on a local base", LOCAL, None, None, None, ""),
+        (
+            "one did not run",
+            CI,
+            Some(ci.clone()),
+            Some(&both[..1]),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
+            ),
+            "; run it on that commit, then rerun the gate.",
+        ),
+        (
+            "one is pending",
+            CI,
+            Some(ci.clone()),
+            Some(&[
+                ("tests (ubuntu-latest)", Passed),
+                ("tests (windows-latest)", Pending),
+            ]),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` has not finished on the certified commit",
+            ),
+            "; wait for it to finish, then rerun the gate.",
+        ),
+        (
+            "one failed",
+            CI,
+            Some(ci.clone()),
+            Some(&[
+                ("tests (ubuntu-latest)", Failed),
+                ("tests (windows-latest)", Passed),
+            ]),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the CI check `tests (ubuntu-latest)` failed on the certified commit",
+            ),
+            "; fix the broad tests in a new run, then certify again.",
+        ),
+        (
+            "a pass on another commit does not count",
+            CI,
+            Some(ci.clone()),
+            Some(&[
+                ("tests (ubuntu-latest)", Passed),
+                ("@tests (windows-latest)", Passed),
+            ]),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
+            ),
+            "",
+        ),
+        (
+            "the base names the checks, not the evidence",
+            CI,
+            Some(json!({"schema":BROAD_TESTS_SCHEMA,"broadTests":"ci","ciChecks":["other"]})),
+            Some(&[("other", Passed), ("tests (ubuntu-latest)", Passed)]),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the CI check `tests (windows-latest)` did not run on the certified commit",
+            ),
+            "",
+        ),
+        (
+            "the host cannot report checks",
+            CI,
+            Some(ci.clone()),
+            None,
+            Some(
+                "- The certificate leaves the broad tests to CI, but the gate cannot read the CI checks `tests (ubuntu-latest)`, `tests (windows-latest)` on the certified commit",
+            ),
+            ": The host did not report CI checks. Rerun the job.",
+        ),
+        (
+            "the base runs the broad tests locally",
+            LOCAL,
+            Some(ci.clone()),
+            Some(&both),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the trusted base runs them locally (test.broadTests is not \"ci\"); run the broad tests in a new run, or set test.broadTests and test.ciChecks on the base branch.",
+            ),
+            "",
+        ),
+        (
+            "unknown evidence schema",
+            CI,
+            Some(json!({"schema":"adlc.broad-tests/0","broadTests":"ci","ciChecks":[]})),
+            Some(&both),
+            Some(
+                "- The certificate leaves the broad tests to CI, but its broad-tests evidence has an unknown schema or mode; publish the run's original evidence ref, then retry verify.",
+            ),
+            "",
+        ),
+        (
+            "invalid base config",
+            BAD,
+            Some(ci.clone()),
+            Some(&both),
+            Some(
+                "- The certificate leaves the broad tests to CI, but the base config cannot name its CI checks: .adlc/config.json: test.broadTests is \"ci\", and test.ciChecks is missing.",
+            ),
+            "",
+        ),
+    ];
+    for (case, config, record, reported, finding, line) in cases {
+        for mode in [Mode::Warn, Mode::Enforce] {
+            let r = broad_tests_report(config, record.clone(), *reported, mode);
+            let expected = match (finding, mode) {
+                (None, _) => Verdict::Pass,
+                (Some(_), Mode::Warn) => Verdict::Warn,
+                (Some(_), _) => Verdict::Fail,
+            };
+            assert_eq!(r.verdict, expected, "{case} {mode:?}: {}", r.text);
+            if let Some(finding) = finding {
+                assert!(r.text.contains(finding), "{case}: {}", r.text);
+                assert_eq!(
+                    r.text.matches("leaves the broad tests to CI").count(),
+                    1,
+                    "{case}: {}",
+                    r.text
+                );
+                assert!(!r.text.contains("Broad tests: "), "{case}: {}", r.text);
+            } else if line.is_empty() {
+                assert!(!r.text.contains("broad tests"), "{case}: {}", r.text);
+                assert!(!r.text.contains("Broad tests"), "{case}: {}", r.text);
+            }
+            assert!(r.text.contains(line), "{case}: {}", r.text);
+        }
     }
 }
 

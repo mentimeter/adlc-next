@@ -1194,7 +1194,15 @@ fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
         .filter(|line| !line.starts_with('#'))
         .collect();
     assert_eq!(text.matches("permissions:").count(), 2, "{text}");
-    assert_eq!(job_permissions, ["contents: read", "pull-requests: write"]);
+    assert_eq!(
+        job_permissions,
+        [
+            "contents: read",
+            "pull-requests: write",
+            "checks: read",
+            "statuses: read"
+        ]
+    );
     assert!(!text.contains("secrets."));
     assert!(!text.contains("id-token"));
 

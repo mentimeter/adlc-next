@@ -292,7 +292,8 @@ pull request, set `"gate": {"mode": "enforce"}` in that file.
 - It runs on `pull_request_target`, so GitHub reads the workflow from the repository's own branch, never from the pull
   request. Do not change the trigger to `pull_request`.
 - It reads the policy from the base commit, and it never checks out or runs the head of the pull request.
-- Its default permissions are empty. The job gets only `contents: read` and `pull-requests: write`.
+- Its default permissions are empty. The job gets only `contents: read`, `pull-requests: write`, `checks: read` and
+  `statuses: read`.
 - It pins each action to a full commit SHA, and the `adlc-next` release to one version.
 
 To make the check block a merge:
