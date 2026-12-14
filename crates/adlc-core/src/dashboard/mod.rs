@@ -133,6 +133,9 @@ pub struct Row {
     /// Set while the run waits for the machine-wide lock of heavy steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_wait: Option<MachineWait>,
+    /// The `runningCheck` of `status`: what a running `done` call checks now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub running_check: Option<Value>,
     /// The `mutantLeftover` of `status`: a mutant that a crash left in a source file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutant_leftover: Option<Value>,
@@ -528,6 +531,9 @@ pub(crate) fn row(
             .then(|| crate::machine_lock::waiting(dir, now))
             .flatten()
             .map(|(since, holder)| MachineWait { since, holder }),
+        running_check: (st.status == RunStatus::Open && crate::done_running::lock_busy(dir))
+            .then(|| crate::done_running::running_check(dir, now))
+            .flatten(),
         mutant_leftover: crate::mutant_leftover::status_in(worktrees, st, dir),
         session: Session {
             holder: st.session.clone(),
@@ -568,6 +574,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         away_answers: vec![],
         plan_review: None,
         machine_wait: None,
+        running_check: None,
         mutant_leftover: None,
         handover: None,
         session: Session {

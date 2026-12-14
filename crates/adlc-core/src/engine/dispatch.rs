@@ -465,6 +465,17 @@ impl Engine {
             })();
             return log_relay_approval(&dir, req, result);
         }
+        // A `done` holds the run lock for its whole check, which can take many minutes. A
+        // `status` then reads without the lock, writes nothing and names what the check
+        // runs (contract §7.2, "`status`: a running check").
+        if op == "status"
+            && crate::done_running::lock_busy(&dir)
+            && let Some(check) = crate::done_running::running_check(&dir, now_millis())
+        {
+            let mut reply = self.status(&st, &repo);
+            reply["runningCheck"] = check;
+            return Ok(reply);
+        }
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         // Refusals from here until persist() still reach the log, without saving state.
         let logged = |refusal: Refusal| log_refused_before_save(&dir, req, refusal);

@@ -86,6 +86,7 @@ fn snapshot() -> Dashboard {
                 away_answers: vec![],
                 plan_review: None,
                 machine_wait: None,
+                running_check: None,
                 mutant_leftover: None,
                 handover: None,
                 session: Session {

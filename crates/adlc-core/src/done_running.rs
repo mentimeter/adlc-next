@@ -43,16 +43,116 @@ impl Marker {
 impl Drop for Marker {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::remove_file(dir.join(adlc_packs::command::running::FILE));
+        }
     }
 }
 
-/// Removes a marker that no running call owns. The caller holds the run lock, so no `done`
-/// runs.
+/// Removes a marker that no running call owns, with the command record of its check. The
+/// caller holds the run lock, so no `done` runs.
 pub(crate) fn clear_stale(dir: &Path) {
-    let path = path(dir);
-    if std::fs::symlink_metadata(&path).is_ok() {
-        let _ = std::fs::remove_file(path);
+    for path in [path(dir), dir.join(adlc_packs::command::running::FILE)] {
+        if std::fs::symlink_metadata(&path).is_ok() {
+            let _ = std::fs::remove_file(path);
+        }
     }
+}
+
+/// Whether another process holds the run lock now. It never creates the lock file, and it
+/// holds the lock only for the probe when it is free.
+pub(crate) fn lock_busy(dir: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(dir.join("state.lock")) else {
+        return false;
+    };
+    matches!(
+        file.try_lock_shared(),
+        Err(std::fs::TryLockError::WouldBlock)
+    )
+}
+
+/// The most bytes of a command log that [`running_check`] reads for Cargo progress.
+const LOG_READ_LIMIT: u64 = 2 * 1024 * 1024;
+
+/// What the running `done` call checks now, from its marker and the command record of its
+/// check (contract §7.2, "`status`: a running check"). The caller found the run lock busy.
+/// `None` when no marker exists: another operation holds the lock.
+pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
+    let bytes = std::fs::read(path(dir)).ok()?;
+    let marker: Value = serde_json::from_slice(&bytes).ok()?;
+    if !marker.is_object() {
+        return None;
+    }
+    let record: Value = std::fs::read(dir.join(adlc_packs::command::running::FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let command = record["running"]
+        .as_object()
+        .and_then(|running| running_command(dir, running, now));
+    let finished = record["finished"].as_array().cloned().unwrap_or_default();
+    Some(json!({
+        "step": marker["step"],
+        "since": marker["startedAt"],
+        "command": command,
+        "finished": finished,
+    }))
+}
+
+fn running_command(
+    dir: &Path,
+    running: &serde_json::Map<String, Value>,
+    now: u64,
+) -> Option<Value> {
+    let text = running.get("command")?.as_str()?;
+    let started = running.get("startedAt")?.as_u64()?;
+    let deadline = running.get("deadlineAt")?.as_u64()?;
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(|value| value.trim()).collect();
+    let mut command = json!({
+        "id": running.get("id"),
+        "kind": running.get("kind"),
+        "text": adlc_evidence::scrub(text, &known),
+        "startedAt": started,
+        "elapsedMs": now.saturating_sub(started),
+        "deadlineAt": deadline,
+        "leftMs": deadline.saturating_sub(now),
+        "earlier": adlc_packs::command::running::earlier(dir, text)
+            .map(|(ms, exit)| json!({"ms": ms, "exit": exit})),
+    });
+    if adlc_packs::command::is_cargo_command(text)
+        && let Some(progress) = running
+            .get("log")
+            .and_then(Value::as_str)
+            .and_then(|log| cargo_progress(dir, Path::new(log)))
+    {
+        command["progress"] = json!({
+            "lastStarted": progress.last_started,
+            "started": progress.started,
+            "finished": progress.finished,
+            "failed": progress.failed,
+        });
+    }
+    Some(command)
+}
+
+/// How far a Cargo test command got, from its log in the run folder.
+fn cargo_progress(dir: &Path, log: &Path) -> Option<adlc_packs::test_targets::CargoProgress> {
+    use std::io::Read;
+    if !log.starts_with(dir) || !std::fs::symlink_metadata(log).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(log)
+        .ok()?
+        .take(LOG_READ_LIMIT)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let mut progress = adlc_packs::test_targets::CargoProgress::default();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        progress.line(line);
+    }
+    Some(progress)
 }
 
 /// The step of the running `done`, from its marker. The caller found the run lock busy, so

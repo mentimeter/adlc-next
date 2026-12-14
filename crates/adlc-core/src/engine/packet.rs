@@ -14,6 +14,10 @@ use crate::steps::CheckCtx;
 use crate::timing;
 use serde_json::{Value, json};
 
+/// The sentence of a heavy step's packet about a long `done` (contract §7.2, "`status`: a
+/// running check").
+pub(crate) const RUNNING_CHECK_STATUS: &str = "The core's check of this step can run for many minutes. While done runs, call status: its runningCheck names the command that runs, how long it has run, the time left until its limit and the commands that finished. Use it to answer the owner what runs and how long it takes.";
+
 impl Engine {
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
@@ -730,6 +734,10 @@ impl Engine {
                 settings,
                 without_you.as_deref(),
             )?);
+        }
+        if step.as_str().is_some_and(crate::machine_lock::heavy) {
+            instruction.push(' ');
+            instruction.push_str(RUNNING_CHECK_STATUS);
         }
         if matches!(
             step.as_str(),
