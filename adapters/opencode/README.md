@@ -49,6 +49,13 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
 
 ### When the core is not available
 
+The plugin starts a second `serve` process on demand when a request on the first process announces an extended time
+limit. The second process handles tool checks, status calls and undo checks during that wait. Usage reports, turn ends
+and undo events stay on the first process.
+
+The second process stays open until the plugin closes. When the extended request ends and the second process has
+answered its pending calls, new requests go to the first process again.
+
 If the core cannot start, stops, or sends an invalid reply:
 
 - Every tool still works, and the session gets one warning that the guard cannot check calls.
@@ -56,6 +63,9 @@ If the core cannot start, stops, or sends an invalid reply:
 - The plugin tries again on a later call, at least five seconds after the failure.
 - A new core can start slowly. So a request's time limit starts only when the core first answers. The plugin waits up
   to 60 s for that first answer.
+
+These rules apply to each process. A time limit error also names the stalled request, how long it waited and how many
+other requests were waiting on that process.
 
 The error names the cause, so you can tell the failures apart:
 

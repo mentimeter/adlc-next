@@ -35,7 +35,11 @@ async function exercise(t, mode, args, queued = 0) {
     if (queued) {
       const write = child.stdin.write.bind(child.stdin);
       t.mock.method(child.stdin, "write", (line, ...rest) => {
-        if (JSON.parse(line).op === args.action) sent.resolve();
+        const { op } = JSON.parse(line);
+        if (op === args.action) sent.resolve();
+        // The fake core skips the silent request and would answer the commands out of order.
+        // Leave those commands pending in the plugin, as a serial core would.
+        if (op === "command") return true;
         return write(line, ...rest);
       });
     }
