@@ -192,8 +192,10 @@ mod tests {
         }
     }
 
-    fn git(args: &[&str]) -> Command {
-        let mut command = Command::new("git");
+    /// A command with git's arguments that is never started: `git_runs` reads only the
+    /// arguments, so the program name does not matter.
+    fn unstarted(args: &[&str]) -> Command {
+        let mut command = Command::new("synthetic-never-started");
         command.args(args);
         command
     }
@@ -236,7 +238,7 @@ mod tests {
                 4,
                 "the key is the repository and the exact ref text"
             );
-            drop(git_runs(&git(&["update-ref", "refs/x", "e"])));
+            drop(git_runs(&unstarted(&["update-ref", "refs/x", "e"])));
             assert_eq!(
                 reuse_ref(repo, "HEAD", read(Some("e"))),
                 Ok(Some("e".into()))
@@ -246,7 +248,7 @@ mod tests {
                 5,
                 "a ref-changing git command drops the answers"
             );
-            drop(git_runs(&git(&["for-each-ref"])));
+            drop(git_runs(&unstarted(&["for-each-ref"])));
             assert_eq!(
                 reuse_ref(repo, "HEAD", read(Some("f"))),
                 Ok(Some("e".into()))
