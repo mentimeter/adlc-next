@@ -285,6 +285,9 @@ pub struct SelectedTest {
     pub paths: Option<Vec<String>>,
     /// Further selected entries, in config order. Empty unless several entries cover the change.
     pub more: Vec<SelectedScope>,
+    /// The changed files that no entry covers, when that made the step run `test.command`
+    /// (rule 7 of "Scoped test commands"). Empty otherwise.
+    pub uncovered: Vec<String>,
 }
 
 impl SelectedTest {
@@ -366,6 +369,7 @@ pub fn select_test_command(
         command: test.command.clone(),
         paths: None,
         more: Vec::new(),
+        uncovered: Vec::new(),
     };
     if config_changed || files.is_empty() {
         return Ok(Some(full()));
@@ -381,11 +385,20 @@ pub fn select_test_command(
         (Some((index, _)), None) => vec![index],
         (Some(_), Some(_)) => return Ok(Some(full())),
         (None, _) => {
-            if !files
+            let uncovered: Vec<String> = files
                 .iter()
-                .all(|file| test.scopes.iter().any(|scope| covers(scope, file)))
-            {
-                return Ok(Some(full()));
+                .filter(|file| !test.scopes.iter().any(|scope| covers(scope, file)))
+                .map(|file| (*file).clone())
+                .collect();
+            if !uncovered.is_empty() {
+                return Ok(Some(SelectedTest {
+                    uncovered: if test.scopes.is_empty() {
+                        Vec::new()
+                    } else {
+                        uncovered
+                    },
+                    ..full()
+                }));
             }
             let mut uncovered = files.clone();
             let mut picked = Vec::new();
@@ -417,6 +430,7 @@ pub fn select_test_command(
         command: first.command,
         paths: Some(first.paths),
         more: scopes.collect(),
+        uncovered: Vec::new(),
     }))
 }
 

@@ -305,22 +305,6 @@ fn start_line(
     )
 }
 
-/// How far a stopped command got, as sentences for the doctor line.
-fn progress_text(progress: &CargoProgress) -> String {
-    let Some(last) = &progress.last_started else {
-        return "The output named no Cargo test target that started, so the core cannot say how far the tests got.".into();
-    };
-    let failed = if progress.failed {
-        "a test failed before the stop"
-    } else {
-        "no failed test was seen before the stop"
-    };
-    format!(
-        "The last test target that started was `{last}`. {} of {} started test targets finished, and {failed}.",
-        progress.finished, progress.started
-    )
-}
-
 /// The line that doctor prints for the finished run. `progress` is how far a stopped
 /// command got.
 fn result_line(run: &BaseRun, log: &Path, progress: &CargoProgress) -> String {
@@ -359,7 +343,7 @@ fn result_line(run: &BaseRun, log: &Path, progress: &CargoProgress) -> String {
             };
             format!(
                 "base-tests: stopped {at}: the command hit its time limit or ended by a signal, so the tests after the stop never ran. {} A build step has the same limit.{smaller} Check: read the log {log}",
-                progress_text(progress)
+                progress.text()
             )
         }
     }
@@ -1168,17 +1152,19 @@ mod tests {
             "     Running unittests src/lib.rs (target/debug/deps/demo-1)\ntest result: ok. 1 passed; 0 failed\n     Running tests/slow.rs (target/debug/deps/slow-2)\n",
         );
         assert_eq!(
-            progress_text(&progress),
+            progress.text(),
             "The last test target that started was `tests/slow.rs (target/debug/deps/slow-2)`. 1 of 2 started test targets finished, and no failed test was seen before the stop."
         );
         progress.line("test slow::one ... FAILED");
         assert!(
-            progress_text(&progress).ends_with("and a test failed before the stop."),
+            progress
+                .text()
+                .ends_with("and a test failed before the stop."),
             "{}",
-            progress_text(&progress)
+            progress.text()
         );
         assert_eq!(
-            progress_text(&CargoProgress::default()),
+            CargoProgress::default().text(),
             "The output named no Cargo test target that started, so the core cannot say how far the tests got."
         );
     }
