@@ -72,5 +72,7 @@ export ADLC_NEXT_BIN
 bash scripts/check-no-fixture-tables.sh "$ADLC_NEXT_BIN"
 log=$(mktemp "$PWD/target/ci-conformance.XXXXXX")
 echo "Conformance log: $log"
-cargo nextest run --locked -p adlc-conformance --profile ci --no-capture 2>&1 | tee "$log"
+# --no-capture would run the tests one at a time. Printing the output of every passing test keeps
+# the tests in parallel and still puts each skipped: line in the log.
+cargo nextest run --locked -p adlc-conformance --profile ci --success-output immediate 2>&1 | tee "$log"
 check_log "$log" "$os"

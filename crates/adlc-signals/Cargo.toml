@@ -11,6 +11,10 @@ publish.workspace = true
 # again, so one binary saves link time and disk.
 autotests = false
 
+[lib]
+# The crate has no documentation tests, so cargo test skips compiling them.
+doctest = false
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
