@@ -260,6 +260,14 @@ pub(crate) fn refresh_follow_ups(st: &mut RunState, dir: &Path, finishing: bool)
     st.follow_ups = crate::review_findings::record_entries(dir, finishing);
 }
 
+/// Whether the record would have an entry without its `stats`. A record with no other entry is
+/// measurements only: the core writes it when it can, and a finish never depends on it.
+pub(crate) fn has_entries_without_stats(st: &RunState) -> bool {
+    let mut plain = st.clone();
+    plain.stats = None;
+    has_entries(&plain)
+}
+
 /// Whether the record has at least one entry.
 pub fn has_entries(st: &RunState) -> bool {
     let record = build(st);
@@ -865,7 +873,7 @@ fn tempfile_index(top: &Path, run: &str) -> std::path::PathBuf {
 
 /// Whether the tip of the run branch holds a file in the run folder. A branch with no commit
 /// counts as holding it, so that the write reports the missing commit.
-fn folder_on_branch(top: &Path, st: &RunState) -> bool {
+pub(crate) fn folder_on_branch(top: &Path, st: &RunState) -> bool {
     let Some(branch) = &st.branch else {
         return true;
     };

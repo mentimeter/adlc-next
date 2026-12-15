@@ -72,16 +72,36 @@ impl Engine {
         }
         crate::decision_record::refresh_follow_ups(st, dir, true);
         crate::run_stats::refresh(st, dir);
-        if !crate::decision_record::has_entries(st) {
+        // A record with no decision and no finding holds the run stats only. The core writes it on a
+        // branch that already holds the run folder, and a failed write never stops the finish.
+        let essential = crate::decision_record::has_entries_without_stats(st);
+        let skip = |st: &mut RunState, reason: String, outcome: &str| {
+            st.stats = None;
+            state::append_log(
+                dir,
+                &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":outcome,"reason":reason}),
+            )
+            .map_err(|e| state_io(dir, &e))
+        };
+        if !essential
+            && (st.stats.is_none() || !crate::decision_record::folder_on_branch(&repo.top, st))
+        {
+            if st.stats.is_some() {
+                skip(
+                    st,
+                    "The run branch does not hold the run folder, so the stats add no run folder to it.".into(),
+                    "skipped",
+                )?;
+            }
             return Ok(None);
         }
         let made = match crate::decision_record::write(&repo.top, st) {
             Err(refusal) if refusal.code == crate::decision_record::SKIPPED_DEFAULT_BRANCH => {
-                state::append_log(
-                    dir,
-                    &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":"skipped","reason":refusal.message}),
-                )
-                .map_err(|e| state_io(dir, &e))?;
+                skip(st, refusal.message, "skipped")?;
+                return Ok(None);
+            }
+            Err(refusal) if !essential => {
+                skip(st, refusal.message, "failed")?;
                 return Ok(None);
             }
             made => made?,

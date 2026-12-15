@@ -10056,8 +10056,8 @@ Follow-ups in the record:
 - The record has the key `schema`. Version 2 adds `schema` and `followUps`. `stats` joined it as one more optional key,
   and the version stayed 2. A later section can join in the same way, unless an older reader would read it wrongly. A
   reader skips a key that it does not know.
-- A run with findings but no decision still gets a record. A run that has finished also gets one, for its `stats`. A
-  run with none of these, such as a stopped run with no answer, gets none.
+- A run with findings but no decision still gets a record. A run that has finished also gets one, for its `stats`, when
+  its branch holds the run folder. A run with none of these, such as a stopped run with no answer, gets none.
 - `adlc-next feedback` and `reopen` list the findings of a run whose folder holds no review records from the
   `followUps` of the record at `HEAD`.
 
@@ -10171,6 +10171,12 @@ When the core writes the record:
 | The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
 
 - An eval run never writes the record. A finished run writes it, as its `stats` count as an entry.
+- A record with no decision and no finding holds `stats` only. The core writes it only when the run branch already holds
+  a file in the run folder, so a run with no plan files gets none. A failed write of such a record does not stop the
+  finish: the log gets a `decision-record` event with `outcome: failed` or `skipped` and the reason, and the run has
+  no section.
+- A retried `done` for `review` or `second-opinion` after a record commit passes on the reviewed change: a tree that
+  differs only in run data is the reviewed tree.
 - A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
   branch. The run log gets a `decision-record` event with `outcome: skipped`.
 - The core writes the record only on the run's own branch. A run with no branch, as on a detached HEAD, gets no record
