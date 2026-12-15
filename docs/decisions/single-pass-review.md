@@ -1,4 +1,4 @@
-# Decision: review runs one pass and the core's checks prove a fix
+# Decision: review runs one pass, the core's checks prove a fix, and review never blocks the run
 
 ## Context
 
@@ -45,6 +45,42 @@ The exact rules are in [the contract](../contract.md#review-rounds).
   the human pull request review can catch. The `fix-review` mark tells that reader where to look.
 - A run is faster: a fix costs one quick test rerun and one pass of build, the static checks and mutation, not
   another AI round.
-- The owner no longer decides at a rounds limit. Dismissal handovers still ask the owner.
+- The owner no longer decides at a rounds limit.
 - The human gate policy and the eval policy no longer answer `another round`. The `reviewDecision` gate stays a valid
   name, but no decision uses it.
+
+## Decision: findings that the run does not fix go to the pull request
+
+Review never stops a run to ask the owner about a finding. The human reviewer of the pull request judges what is left.
+
+- A dismissed finding of any severity no longer hands over to the owner.
+- With a provider key, the provider still checks each dismissal. A dismissal that it does not uphold goes to the fixer.
+- Each finding that the run does not fix gets a stable id from the core's records: `R<n>` for `review`, `S<n>` for
+  `second-opinion`. An id never changes and is never given again in the run.
+- The pull request description, `status` and the finished packet list these findings by id in three groups:
+
+| Group | Holds |
+| --- | --- |
+| Not fixed | Confirmed findings that the run did not fix. |
+| Disputed | Findings that the verifier dismissed, with the verifier's reason. |
+| Follow-ups | Findings below the autofix level. |
+
+- The description check refuses a description that leaves out an id. A run with no such finding needs no group.
+- The finding text stays reviewer text, marked as data, with the same limits as before.
+
+The exact rules are in [the contract](../contract.md#review-findings-the-run-does-not-fix).
+
+The studies above support this design. More rounds of LLM review add false positives, and LLMs lose track of a
+defect's state across rounds. So the run does not reopen a round to settle a disputed finding. It hands the finding,
+with the verifier's reason, to one human review of the whole pull request.
+
+## Consequences of this decision
+
+- Accepted risk: without a provider key, no one checks a dismissal before the pull request review. A wrong
+  dismissal of a high finding can reach the pull request. The Disputed group names it there, with the verifier's
+  reason, so the reviewer can find it.
+- A run no longer waits mid-review for the owner. The owner's time moves to the pull request review.
+- The `needsPerson` count of a review statement is always 0.
+- A person can name a finding by its id, for example to ask for a fix in a later feedback round. The ids stay the
+  same across later certificates of the run, so such a request keeps its meaning.
+- The Not fixed group has a place for findings that a later rule leaves unfixed, such as a fix that the run reverts.

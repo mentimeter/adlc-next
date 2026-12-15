@@ -1088,7 +1088,7 @@ fn an_early_refused_done_keeps_the_wait_count() {
 }
 
 #[test]
-fn dismissed_high_finding_waits_for_owner() {
+fn a_dismissed_high_finding_passes_with_no_owner_question_and_stays_disputed() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
@@ -1097,15 +1097,19 @@ fn dismissed_high_finding_waits_for_owner() {
     ask(&engine, "done");
     verdict(&repo, &run, "dismissed");
     let reply = ask(&engine, "done");
-    assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    assert!(!reply["questions"].as_array().unwrap().is_empty());
-    let chain = adlc_evidence::read_chain(&repo.top, &run).unwrap();
-    let statement: adlc_evidence::Statement =
-        serde_json::from_slice(&chain.last().unwrap().1).unwrap();
-    assert_eq!(
-        statement.predicate.result,
-        adlc_evidence::StepResult::NeedsAttention
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert!(
+        reply["step"].is_null(),
+        "the run moves past review: {reply}"
     );
+    let statement = adlc_evidence::read_chain(&repo.top, &run)
+        .unwrap()
+        .into_iter()
+        .map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(&bytes).unwrap())
+        .rfind(|statement| statement.predicate.step == "review")
+        .unwrap();
+    assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
     let reviewer = statement
         .predicate
         .reviewers
@@ -1113,7 +1117,29 @@ fn dismissed_high_finding_waits_for_owner() {
         .find(|r| r.id == "correctness")
         .unwrap();
     assert_eq!(reviewer.dismissed, 1);
-    assert_eq!(reviewer.needs_person, 1);
+    assert_eq!(reviewer.needs_person, 0);
+    let disputed = ask(&engine, "status")["reviewFindings"]["disputed"].clone();
+    assert_eq!(disputed[0]["id"], "R1", "{disputed}");
+    assert_eq!(disputed[0]["severity"], "high", "{disputed}");
+    assert_eq!(
+        disputed[0]["reason"], "Checked synthetic behavior",
+        "{disputed}"
+    );
+    assert_eq!(
+        ask(&engine, "status")["reviewFindings"]["disputed"],
+        disputed
+    );
+}
+
+/// Turn the saved review state into an owner handover on the current tree, as a failed
+/// review eval does. A dismissed finding no longer hands over.
+fn hand_over(repo: &Repo, run: &str) {
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let mut state = adlc_review::state::load(&dir).unwrap().unwrap();
+    state.phase = adlc_review::state::Phase::Owner;
+    state.owner_reason = Some("Synthetic handover. Ask the owner to inspect it.".into());
+    state.to = adlc_review::snapshot::tree(&repo.top).unwrap();
+    adlc_review::state::save(&dir, &state).unwrap();
 }
 
 /// Finds a high bug in `src/a.rs` until the file holds a good fix.
@@ -1297,7 +1323,7 @@ fn another_round_refuses_at_a_review_handover_with_its_next_action() {
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "dismissed");
+    hand_over(&repo, &run);
     let reply = ask(&engine, "done");
     assert_eq!(review_handover(&reply)["options"], json!(["stop"]));
     let refused = answer_review(&engine, "another round");
@@ -1447,7 +1473,7 @@ fn terminal_review_ask_with_failing_push_hands_over() {
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "dismissed");
+    hand_over(&repo, &run);
     let publication = failing_origin(&repo, &run);
     assert_publication_handover(&repo, &engine, &run, &publication);
 }
@@ -1473,7 +1499,7 @@ fn continue_with_failing_push_adds_no_try() {
         .unwrap()
         .unwrap();
     assert_eq!(review.phase, adlc_review::state::Phase::Verifying);
-    verdict(&repo, &run, "dismissed");
+    hand_over(&repo, &run);
     assert_publication_handover(&repo, &engine, &run, &publication);
 }
 
@@ -1856,15 +1882,15 @@ fn review_rerun_also_runs_the_dependents_of_a_covering_scope() {
     assert_eq!(rerun_commands(&repo), ["tests", "src"]);
 }
 
-/// Hands review to the owner with a dismissed high finding.
-fn dismissed_high_wait() -> (Repo, Engine, String) {
+/// Hands review to the owner while the verifier is due.
+fn owner_wait() -> (Repo, Engine, String) {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     ask(&engine, "done");
-    verdict(&repo, &run, "dismissed");
+    hand_over(&repo, &run);
     review_handover(&ask(&engine, "done"));
     (repo, engine, run)
 }
@@ -1897,11 +1923,11 @@ fn owner_decides(repo: &Repo, engine: &Engine, answer: &str, button: &str) -> Va
 }
 
 #[test]
-fn owner_accept_after_a_dismissed_high_passes_review_with_needs_attention() {
+fn owner_accept_of_a_handover_passes_review_with_needs_attention() {
     if adlc_conformance::test_env::in_git_isolated_child() {
         return;
     }
-    let (repo, engine, run) = dismissed_high_wait();
+    let (repo, engine, run) = owner_wait();
     let handover = review_handover(&ask(&engine, "next")).clone();
     assert_eq!(handover["options"], json!(["stop"]));
     assert!(
@@ -1948,7 +1974,7 @@ fn owner_accept_after_a_dismissed_high_passes_review_with_needs_attention() {
 
 #[test]
 fn owner_restart_runs_round_one_again_on_the_current_tree() {
-    let (repo, engine, run) = dismissed_high_wait();
+    let (repo, engine, run) = owner_wait();
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let before = adlc_review::state::load(&dir).unwrap().unwrap();
     assert_eq!(before.round, 1);
@@ -1980,7 +2006,7 @@ fn owner_restart_runs_round_one_again_on_the_current_tree() {
 
 #[test]
 fn an_agent_answer_cannot_accept_or_restart_a_review_wait() {
-    let (repo, engine, run) = dismissed_high_wait();
+    let (repo, engine, run) = owner_wait();
     for text in ["accept", "restart", " Accept "] {
         let refused = answer_review(&engine, text);
         assert_eq!(
@@ -2065,10 +2091,7 @@ fn mixed_check(ctx: &CheckCtx) -> Outcome {
 }
 
 #[test]
-fn owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer() {
-    if adlc_conformance::test_env::in_git_isolated_child() {
-        return;
-    }
+fn a_mixed_round_fixes_the_confirmed_finding_and_keeps_the_disputed_id_after_the_fix() {
     let repo = Repo::default();
     let engine = Engine::new(
         repo.top.clone(),
@@ -2098,33 +2121,24 @@ fn owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_
         &json!({"verdicts":verdicts}).to_string(),
     );
     commit(&repo);
-    let reply = ask(&engine, "done");
-    let _handover = review_handover(&reply);
-
-    // The confirmation page names the same effect of accept.
-    let prompt = serve(
-        &engine,
-        json!({"op":"confirm","session":"review-fixture","kind":"review-handover","params":{"answer":"accept"},"reason":"Synthetic owner decision"}),
-    );
-    assert_eq!(prompt["ok"], true, "{prompt}");
-    let shown = prompt["confirmPrompt"]["args"]["questions"][0]["question"]
-        .as_str()
-        .unwrap();
-    assert!(
-        shown.contains("Accept: the verifier's dismissal stands. The fixer fixes the confirmed findings that are not fixed yet, and review checks the fix before the run goes on."),
-        "{shown}"
-    );
-    assert!(!shown.contains("passes on the reviewed tree"), "{shown}");
-
-    // After the owner accepts, review dispatches the fixer instead of passing.
-    let reply = owner_decides(&repo, &engine, "accept", "Yes, accept this outcome");
-    assert_eq!(reply["ok"], true, "{reply}");
+    // No owner question: the confirmed finding goes to the fixer.
     let reply = ask(&engine, "done");
     assert_eq!(reply["dispatch"]["role"], "fixer", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    let disputed = || ask(&engine, "status")["reviewFindings"].clone();
+    let before = disputed();
+    assert_eq!(before["disputed"][0]["id"], "R1", "{before}");
+    assert_eq!(before["disputed"][0]["line"], 2, "{before}");
+    assert!(before.get("notFixed").is_none(), "{before}");
+    repo.write("src/a.rs", "fixed change\nsecond change\n");
+    commit(&repo);
+    let reply = ask(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(
         review_results(&repo, &run).last(),
-        Some(&adlc_evidence::StepResult::NeedsAttention)
+        Some(&adlc_evidence::StepResult::Pass)
     );
+    assert_eq!(disputed(), before);
 }
 
 #[test]

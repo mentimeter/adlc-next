@@ -761,7 +761,7 @@ fn review_check_that_changes_head_is_refused_before_statement() {
 }
 
 #[test]
-fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
+fn a_dismissal_writes_one_rich_pass_statement_with_no_owner_handoff() {
     let run = Run::new(finding, false);
     run.repo.write("src/a.rs", "changed\n");
     run.commit();
@@ -774,8 +774,16 @@ fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
     );
     run.commit();
     let reply = run.call("done");
-    assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    // The handoff reviewed the committed verdict reply, so HEAD matches the
+    // The run finishes with no owner question, and lists the disputed finding by its id.
+    assert!(reply["questions"].is_null(), "{reply}");
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Disputed: R1 (high) `src/a.rs:1` (review, correctness)"),
+        "{reply}"
+    );
+    // The pass reviewed the committed verdict reply, so HEAD matches the
     // reviewed snapshot and no stale-tree notice may show.
     assert!(
         !reply["notice"]
@@ -784,7 +792,7 @@ fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
             .contains("HEAD differs from the reviewed snapshot tree"),
         "{reply}"
     );
-    let statement = run.assert_rich(StepResult::NeedsAttention);
+    let statement = run.assert_rich(StepResult::Pass);
     let reviewer = statement
         .predicate
         .reviewers
@@ -792,10 +800,13 @@ fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
         .find(|r| r.id == "correctness")
         .unwrap();
     assert_eq!(reviewer.dismissed, 1);
-    assert_eq!(reviewer.needs_person, 1);
-    let before = run.reviews();
-    assert_eq!(run.call("done")["refusal"]["code"], "waiting-for-owner");
-    assert_eq!(run.reviews(), before);
+    assert_eq!(reviewer.needs_person, 0);
+    let disputed = &run.call("status")["reviewFindings"]["disputed"];
+    assert_eq!(disputed[0]["id"], "R1", "{disputed}");
+    assert_eq!(
+        disputed[0]["reason"], "Read the cited code and ran the synthetic check",
+        "{disputed}"
+    );
 }
 
 #[test]

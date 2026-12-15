@@ -991,7 +991,7 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
     }
 }
 
-/// A review state that waits for the owner after a dismissed high finding when `stop_only`,
+/// A review state that waits for the owner with only `stop` to offer when `stop_only`,
 /// or a saved state from an older core that waits at a rounds limit.
 fn review_waits(model: &Model, run: &str, stop_only: bool) {
     let head = git(&model.repo, &["rev-parse", "HEAD"]).trim().to_string();
@@ -1055,7 +1055,7 @@ fn review_accepted(model: &Model, run: &str) -> bool {
 fn a_review_handover_stays_with_a_person_under_a_grant() {
     // (name, stop-only handover)
     for (name, stop_only) in [
-        ("a dismissed high finding", true),
+        ("a stop-only handover", true),
         ("an older core's rounds limit", false),
     ] {
         let stub =

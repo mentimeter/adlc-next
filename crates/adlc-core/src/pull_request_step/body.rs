@@ -82,6 +82,14 @@ pub(crate) struct Rules {
     pub spec: Option<String>,
     /// The spec's blob URL at the certified commit, for the fix text.
     pub spec_url: Option<String>,
+    /// The stable id of each review finding that the run does not fix, such as `R2`.
+    pub finding_ids: Vec<String>,
+}
+
+/// Whether `line` names one of `ids` as a whole word.
+fn names_an_id(line: &str, ids: &[String]) -> bool {
+    line.split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|word| ids.iter().any(|id| id == word))
 }
 
 /// The problems as one line: `1. \`rule\` (line N): fix 2. …`.
@@ -627,7 +635,8 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
             }
             continue;
         }
-        if testing.is_some() {
+        // A review finding cites its path. Its line is not a list of test files.
+        if testing.is_some() && !names_an_id(line, &rules.finding_ids) {
             for found in TEST_FILE.find_iter(line) {
                 if !files.contains(&found.as_str()) {
                     files.push(found.as_str());
@@ -641,6 +650,27 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
             "test-file-list",
             first_file,
             "Replace the list of test files with what the tests prove.",
+        );
+    }
+
+    let missing: Vec<&str> = rules
+        .finding_ids
+        .iter()
+        .filter(|id| {
+            !visible
+                .iter()
+                .any(|line| names_an_id(line, std::slice::from_ref(id)))
+        })
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        report.refuse(
+            "review-findings",
+            None,
+            format!(
+                "List each review finding that the run did not fix by its id, under its group name Not fixed, Disputed or Follow-ups, outside a folded block. Missing: {}.",
+                missing.join(", ")
+            ),
         );
     }
 
@@ -814,6 +844,15 @@ mod tests {
             }),
             spec: Some(SPEC.into()),
             spec_url: Some(SPEC_URL.into()),
+            finding_ids: vec![],
+        }
+    }
+
+    /// The rules of a run with these review findings that it does not fix.
+    fn with_ids(ids: &[&str]) -> Rules {
+        Rules {
+            finding_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..rules(&[])
         }
     }
 
@@ -1007,6 +1046,41 @@ mod tests {
                 ),
                 rules(&[]),
                 &["test-file-list"],
+                &[],
+            ),
+            (
+                "review findings in their groups, under Evidence",
+                good().replace(
+                    "- CI proved that the retry keeps the draft.",
+                    "- CI proved that the retry keeps the draft.\n\n### Not fixed\n\n- R4 (medium) `src/save.ts:9`: the retry count is not logged.\n\n### Disputed\n\n- R2 (high) `save.test.ts:3`: the verifier found the timeout covered.\n\n### Follow-ups\n\n- R1 (low) `draft.test.ts:7` and S1 (low) `offline.spec.ts:2`: name the cases.",
+                ),
+                with_ids(&["R1", "R2", "R4", "S1"]),
+                &[],
+                &[],
+            ),
+            (
+                "no review finding asks for no group",
+                good(),
+                with_ids(&[]),
+                &[],
+                &[],
+            ),
+            (
+                "a review finding id is missing",
+                good().replace("- None known.", "- R1 (low) `src/a.rs:3`: rename the helper."),
+                with_ids(&["R1", "S2"]),
+                &["review-findings"],
+                &[],
+            ),
+            (
+                "a review finding id only in a fold or as part of a word",
+                good().replace(
+                    "`cargo test -p editor draft`",
+                    "`cargo test -p editor draft`\n\nR1 was fixed.",
+                )
+                .replace("- None known.", "- See R10 and xR1."),
+                with_ids(&["R1"]),
+                &["review-findings"],
                 &[],
             ),
             (

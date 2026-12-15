@@ -582,7 +582,7 @@ fn reviewer_data_and_rounds_are_validated() {
 }
 
 #[test]
-fn dismissed_high_handover_still_waits_for_the_owner() {
+fn a_dismissed_high_finding_passes_as_disputed_with_a_stable_id() {
     let repo = Repo::default();
     repo.write("src/a.rs", "change\n");
     let provider = StandIn {
@@ -591,14 +591,27 @@ fn dismissed_high_handover_still_waits_for_the_owner() {
     };
     assert_eq!(advance(&repo, &provider), Action::Continue);
     support::confirm(&repo, "dismissed");
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    assert!(
-        adlc_review::state::load(&repo.dir)
-            .unwrap()
-            .unwrap()
-            .waiting_owner()
-    );
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    let unfixed = || {
+        adlc_review::state::unfixed(&repo.dir)
+            .into_iter()
+            .map(|(step, u)| (step, u.id, u.group, u.finding.severity, u.reason))
+            .collect::<Vec<_>>()
+    };
+    let want = vec![(
+        "review",
+        "R1".to_string(),
+        adlc_review::state::Group::Disputed,
+        adlc_review::findings::Severity::High,
+        Some("Checked the synthetic behavior.".to_string()),
+    )];
+    assert_eq!(unfixed(), want);
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
+    assert!(terminal.reviewers.iter().all(|r| r.needs_person == 0));
+    // A later call keeps the id.
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    assert_eq!(unfixed(), want);
 }
 
 #[test]
@@ -876,10 +889,10 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
         provider: Some(&low),
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
-    let follow_ups: Vec<adlc_review::findings::Finding> =
-        serde_json::from_slice(&std::fs::read(repo.dir.join("review-follow-ups.json")).unwrap())
-            .unwrap();
-    assert_eq!(follow_ups.len(), 1);
+    let unfixed = adlc_review::state::unfixed(&repo.dir);
+    assert_eq!(unfixed.len(), 1);
+    assert_eq!(unfixed[0].1.id, "R1");
+    assert_eq!(unfixed[0].1.group, adlc_review::state::Group::FollowUp);
     assert!(step::dispatch(&repo.dir).unwrap().is_none());
     for answer in [
         serde_json::json!({"findings":[{"severity":"high","path":"unchanged.rs","line":1,"text":"Wrong path"}]}),

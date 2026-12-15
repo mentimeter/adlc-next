@@ -99,12 +99,12 @@ impl Engine {
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let finished = st.status == RunStatus::Finished;
         if finished
-            && let Some(follow_ups) = crate::follow_ups::sentence(
+            && let Some(findings) = crate::review_findings::sentence(
                 &state_dir,
-                " Then list these follow-ups for the owner. Review kept them as low findings and did not fix them:",
+                " Then list these review findings for the owner, by id and in their groups. The run did not fix them:",
             )
         {
-            instruction.push_str(&follow_ups);
+            instruction.push_str(&findings);
         }
         if finished
             && let Some(explained) = crate::mutation_explanations::sentence(
@@ -768,9 +768,8 @@ impl Engine {
             packet["feedback"] = crate::reopen::packet_field(round);
         }
         if finished {
-            let follow_ups = crate::follow_ups::list(&state_dir);
-            if !follow_ups.is_empty() {
-                packet["followUps"] = json!(follow_ups);
+            if let Some(findings) = crate::review_findings::groups(&state_dir) {
+                packet["reviewFindings"] = findings;
             }
             let explained = crate::mutation_explanations::list(&state_dir);
             if !explained.is_empty() {

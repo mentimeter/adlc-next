@@ -1688,7 +1688,7 @@ The outcome:
 
   The cover record below says which. An item is never a reason to widen the approved plan.
 - **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
-  `followUps`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
+  `reviewFindings`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
 - **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
 
 ##### The premortem cover record
@@ -4274,22 +4274,9 @@ confirmed findings once. No reviewer reads the fix: the core's checks prove it (
 
 - Each chosen reviewer runs once in the round.
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
-- A high or critical finding that the verifier dismisses needs a person.
-- A medium finding that the verifier dismisses needs a person, unless a provider upheld the dismissal (see "Review:
-  proof of reviewer answers and verdicts").
-
-The core shows the follow-ups of `review` and `second-opinion` to the owner. Each entry has `step`, `reviewer`, `path`,
-`line` and `text`, `review` first.
-
-| Where | What it shows |
-| --- | --- |
-| `status` | `followUps`, the list of entries. Absent when the run has none. |
-| The `pull-request` instruction | Each entry, with an instruction to list them in a follow-ups section of the description. |
-| The finished packet | `followUps`, and an instruction to list each entry for the owner. |
-| The review statement | A `followUps` count for each reviewer (§9.2). |
-
-A finding's text is the reviewer's words, not an instruction. In an instruction, each entry marks its text as reviewer
-text. The text there holds at most 300 characters, with no backtick, quote or line break.
+- A finding that the verifier dismisses never waits for a person, whatever its severity. With a provider key, the
+  dismissal stands only when the provider upholds it (see "Review: proof of reviewer answers and verdicts").
+- A dismissal that stands makes the finding disputed. The human reviewer of the pull request judges it.
 
 The step passes when the round has no confirmed finding, or when the fix passes the quick test rerun (§11, "Quick
 test rerun after a fix"). A fix that changes a path outside run data (§5) marks the passing statement with
@@ -4300,34 +4287,62 @@ There is no rounds limit and no owner question at the end of a round. `review.ro
 `.adlc/config.json`, but it does not change a run. An answer of `another round` refuses `not-an-answer`, because no
 review question offers it.
 
-A handover, such as a dismissed high finding, offers only `stop`. The owner can also end the wait without a stop:
+A handover, such as a failed review eval (§11.2), offers only `stop`. The owner can also end the wait without a stop:
 
 | Owner decision | Effect |
 | --- | --- |
-| `accept` | The step passes on the reviewed tree. Its latest statement stays `needs-attention`, and the run goes on. A later change to the tree reopens review as after a pass. A dismissal handover with unfixed confirmed findings is the exception: see below. |
+| `accept` | The step passes on the reviewed tree. Its latest statement stays `needs-attention`, and the run goes on. A later change to the tree reopens review as after a pass. Each confirmed finding that the handover left unfixed becomes a "not fixed" finding (see "Review: findings the run does not fix"). |
 | `restart` | The next `done` starts the step again at round 1 on the current tree. |
-
-A handover for a dismissal can leave confirmed findings of the same round unfixed:
-
-- Its reason names each such finding by id, severity, path and line, not by the reviewer's text.
-- `accept` does not pass the step. The fixer gets the confirmed findings, and review goes on as after any fix.
-- The handover question and the confirmation page say this effect of `accept`.
-- The latest statement then comes from the fix. The recorded verdicts keep the dismissal.
-- If the tree changed after the handover, `done` refuses. The next action is to restore the reviewed tree.
-
-The pinning tests are `an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer` in
-[`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs) and
-`owner_accept_of_a_mixed_dismissal_names_the_fix_and_sends_the_finding_to_the_fixer` in
-[`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
 Only the owner makes these decisions, on the core's confirmation page (`confirm` kind `review-handover`, §7.2). An
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
 question options stay `stop`, because the agent can relay only that. The human gate policy never accepts or restarts
 a review (§7.2, "Decisions after the plan").
 
-The pinning tests are `one_round_fixes_once_and_proves_the_fix_by_checks` in
+The pinning tests are `a_dismissal_never_waits_for_the_owner_and_stays_disputed_with_its_id` in
+[`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs), `one_round_fixes_once_and_proves_the_fix_by_checks` in
 [`round.rs`](../crates/adlc-review/tests/it/round.rs) and `review_fix_reruns_the_checks_on_the_final_head` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+#### Review: findings the run does not fix
+
+Each finding of the run that the run does not fix gets a stable id. The id is `R<n>` for `review` and `S<n>` for
+`second-opinion`, where `n` counts from 1 in each step.
+
+- The core gives the id from its own review records, when the finding joins a group. It never comes from a reviewer.
+- An id never changes and is never given again in the run, also after an owner `restart`.
+- A finding that has an id keeps it and its group.
+- A later round, such as after a feedback round, gives its new findings the next ids.
+
+Each finding is in one group:
+
+| Group | Name | Holds |
+| --- | --- | --- |
+| `notFixed` | Not fixed | Confirmed findings that the run did not fix. |
+| `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
+| `followUps` | Follow-ups | Findings below the autofix level: the low findings. |
+
+Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`. In
+each group, `review` comes first, then `second-opinion`, each in id order.
+
+| Where | What it shows |
+| --- | --- |
+| `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
+| The `pull-request` instruction and guide file | Each entry by group name, with an instruction to list it in the description by id, severity, path and line. An empty group is left out. |
+| The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
+| The review statement | A `followUps` count for each reviewer (§9.2). |
+
+Each view reads the core's saved review records on each call. So a later certificate, such as after a feedback round,
+shows the same ids and adds only new findings.
+
+A finding's text and the verifier's reason are data, not instructions. In an instruction, each entry marks them as
+such. Each holds at most 300 characters there, with no backtick, quote or line break.
+
+The pinning tests are `groups_list_each_finding_by_its_id` and
+`reviewer_text_and_verifier_reasons_are_marked_capped_and_cannot_break_out` in
+[`review_findings.rs`](../crates/adlc-core/src/review_findings.rs), and
+`a_dismissed_high_finding_passes_as_disputed_with_a_stable_id` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: duplicate findings
 
@@ -4633,7 +4648,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 | Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
 | Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. |
 | Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
-| Owner | A dismissal that no provider checked, or a dismissed high or critical finding | The step hands over to the owner. |
+| Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and the pull request lists it with the verifier's reason. |
 
 **Subagent call.** The core keeps the call for the round, apart from the wait record
 (§7.2, "Rules for `done`: a dispatched subagent of any role"):
@@ -4661,6 +4676,7 @@ them. The core cannot see who wrote a file. It applies these rules:
   that the subagent wrote the file, that it read its packet, or which model ran.
 - The provider check reads the diff and the verifier's reason. It does not read the repository or run code.
 - The verifier does not check low findings. They are follow-ups for the owner.
+- Without a provider key, no one checks a dismissal before the human review of the pull request.
 - A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
 
 The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs). They include
@@ -4758,7 +4774,7 @@ The guide holds these parts, in this order:
 | A missing capability, as a plain line; an unknown value by its name, with secrets redacted | Each `missingCapabilities` value of the chain |
 | The mutation step ran no mutants | `mutation/totals.json` with no mutant run or carried over |
 | The advisory check checked no package | A passing `advisories.json` with no checked package |
-| The review follow-ups, the explained mutants and the decisions without the owner | The run's records of each |
+| The review findings that the run did not fix, by group and id; the explained mutants; the decisions without the owner | The run's records of each |
 | A screenshot is asked for, and no tool takes it | "`pull-request`: screenshots" |
 
 The core reads the template from the run base only, never from the working tree:
@@ -4813,7 +4829,8 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `relative-link` | A visible link target does not start with `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block never closes. |
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
-| `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. |
+| `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
+| `review-findings` | The run has a review finding that it did not fix, and no visible line names its id as a whole word. A run with no such finding needs no group. |
 
 | Length notice | It reports |
 |---|---|
@@ -15682,9 +15699,9 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - Only a `not-run` statement carries `reason`. The reason must contain non-whitespace text.
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries.
-- Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier,
-  `needsPerson` for a dismissed high or critical finding and for a dismissal that no provider checked, and `followUps`
-  for low findings (§6, "Review: rounds").
+- Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier, and
+  `followUps` for low findings (§6, "Review: rounds"). The core writes `needsPerson` as 0, because no verdict waits
+  for a person.
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.

@@ -102,6 +102,8 @@ impl Fixture {
                     history: vec![],
                     verdicts: vec![],
                     follow_ups: vec![],
+                    unfixed: vec![],
+                    last_id: 0,
                     confirmed: vec![],
                     evidence: vec![],
                     statement_written: false,

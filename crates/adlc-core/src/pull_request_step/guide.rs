@@ -34,6 +34,8 @@ pub(crate) struct Facts {
     pub title_pattern: Option<String>,
     /// What the run does about a screenshot that the request or the spec asks for.
     pub screenshot: Option<super::screenshots::Screenshot>,
+    /// The stable id of each review finding that the run does not fix.
+    pub finding_ids: Vec<String>,
     pub notices: Vec<String>,
 }
 
@@ -63,6 +65,7 @@ impl Facts {
             Ok(screenshot) => facts.screenshot = Some(screenshot),
             Err(error) => facts.notices.push(error.message),
         }
+        facts.finding_ids = crate::review_findings::ids(dir);
         facts.certified = super::certified_commit(top, run);
         if let Some(certified) = &facts.certified {
             let spec = spec_path(run);
@@ -84,6 +87,7 @@ impl Facts {
                 .map(|(path, text)| (path.clone(), body::template_headings(text))),
             spec: self.spec.clone(),
             spec_url: self.spec_url.clone(),
+            finding_ids: self.finding_ids.clone(),
         }
     }
 }
@@ -205,11 +209,11 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     {
         lines.push("The advisory check checked no package.".into());
     }
-    if let Some(follow_ups) = crate::follow_ups::sentence(
+    if let Some(findings) = crate::review_findings::sentence(
         dir,
-        "Review kept these low findings as follow-ups and did not fix them:",
+        "Review did not fix these findings. List each one by its id under its group name:",
     ) {
-        lines.push(follow_ups);
+        lines.push(findings);
     }
     if let Some(explained) = crate::mutation_explanations::sentence(
         dir,
@@ -411,6 +415,17 @@ mod tests {
             r#"{"schema":"adlc.advisories/1","result":"pass","checked":[],"blocking":[],"advice":[],"accepted":[]}"#,
         )
         .unwrap();
+        crate::review_findings::tests::write_state(
+            &dir,
+            "review",
+            &[(
+                "R1",
+                "disputed",
+                "high",
+                "Overflow.",
+                Some("The value is capped."),
+            )],
+        );
         // A screenshot request without a recorded base: no tool takes it.
         std::fs::write(dir.join("request.txt"), "Attach a screenshot.").unwrap();
         let caveats = caveats(&repo, &dir, "T-1", Some("D1: CSV, by the policy"));
@@ -419,6 +434,7 @@ mod tests {
             "checked no package",
             "Decided without the owner, by the human gate policy or an away answer: D1: CSV, by the policy.",
             "declares no screenshot tool, so the run took none. A reviewer attaches it.",
+            "List each one by its id under its group name: Disputed: R1 (high) `src/lib.rs:3` (review, review), reviewer text: \"Overflow.\", verifier reason: \"The value is capped.\".",
         ] {
             assert!(
                 caveats.iter().any(|line| line.contains(wanted)),
@@ -457,6 +473,7 @@ mod tests {
             "- Spec link: https://github.com/example/project/blob/aaa/x\n",
             "is `^fix`",
             "- The mutation step ran no mutants",
+            "Disputed: R1 (high) `src/lib.rs:3`",
             "````markdown\n## Why\n\n```md\nfenced\n```\n````\n",
             "\n> Lead with the user\n",
             "the core comments `[take shots]` on the pull request",

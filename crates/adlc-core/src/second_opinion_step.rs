@@ -52,15 +52,9 @@ pub(crate) fn waiting_owner(
 
 /// The owner question of a review-like step. Review has no rounds limit, so every
 /// handover can only stop.
-pub(crate) fn handover(ctx: &CheckCtx, id: &str, text: String) -> Outcome {
-    let state = load(ctx.state_dir, id).ok().flatten();
-    let fix_after_accept = state.as_ref().is_some_and(|state| state.fix_after_accept);
+pub(crate) fn handover(id: &str, text: String) -> Outcome {
     let options = vec!["stop".into()];
-    let accept = if fix_after_accept {
-        "accept the dismissal, which sends the confirmed findings to the fixer, and the core's checks then prove the fix".to_string()
-    } else {
-        format!("accept this outcome, which passes {id} with a needs-attention statement")
-    };
+    let accept = format!("accept this outcome, which passes {id} with a needs-attention statement");
     let text = format!(
         "{text} The owner can also {accept}, or restart {id} at round 1 on the current tree. Only the owner can choose these: they confirm the `{CONFIRM_KIND}` page."
     );
@@ -147,7 +141,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::Waiting(message)) => Outcome::Waiting { message },
         Ok(Action::StaleVerdict { message, next }) => Outcome::WaitingRefusal { message, next },
         Ok(Action::Refused { message, next }) => Outcome::NotReady { message, next },
-        Ok(Action::Owner(text)) => handover(ctx, "second-opinion", text),
+        Ok(Action::Owner(text)) => handover("second-opinion", text),
         Ok(Action::NotRun)
             if ctx.answers.iter().any(|a| {
                 a.question == "not-run-second-opinion"

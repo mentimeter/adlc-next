@@ -39,13 +39,22 @@ pub struct State {
     pub verdicts: Vec<Decision>,
     pub follow_ups: Vec<Finding>,
     pub confirmed: Vec<Finding>,
+    /// Each finding of the run that the run does not fix, with its stable id, in the order
+    /// the core named them. An entry is never renumbered or removed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfixed: Vec<Unfixed>,
+    /// The number of the last stable id that this step gave. An owner restart keeps it, so
+    /// a later id never repeats an earlier one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub last_id: u32,
     pub evidence: Vec<adlc_evidence::EvidenceRef>,
     /// Read old run files, but only the core now owns statement recording.
     #[serde(default, skip_serializing)]
     pub statement_written: bool,
     pub owner_reason: Option<String>,
-    /// The owner handover left this round's confirmed findings unfixed. An
-    /// owner accept sends them to the fixer, in place of a pass.
+    /// Read old run files only: a handover that left this round's confirmed findings
+    /// unfixed. An owner accept passes the step, and they become `not-fixed` findings. A
+    /// save keeps it until that accept.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fix_after_accept: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,7 +96,65 @@ pub struct State {
 fn is_false(value: &bool) -> bool {
     !*value
 }
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+/// The group of a finding that the run does not fix (contract §6, "Review: findings the
+/// run does not fix").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Group {
+    /// A confirmed finding that the run did not fix.
+    NotFixed,
+    /// A finding that the verifier dismissed, and whose dismissal stands.
+    Disputed,
+    /// A finding below the autofix level.
+    FollowUp,
+}
+impl Group {
+    /// The groups in the order that every view lists them.
+    pub const ALL: [Group; 3] = [Group::NotFixed, Group::Disputed, Group::FollowUp];
+}
+/// One finding that the run does not fix, with its stable id: `R<n>` for `review` and
+/// `S<n>` for `second-opinion`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unfixed {
+    pub id: String,
+    pub group: Group,
+    pub finding: Finding,
+    /// The verifier's reason for a disputed finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
 impl State {
+    /// Give `finding` the next stable id of `kind` in `group`. A finding that already has an
+    /// id keeps it and its group.
+    pub fn name_unfixed(
+        &mut self,
+        kind: crate::step::Kind,
+        group: Group,
+        finding: &Finding,
+        reason: Option<String>,
+    ) {
+        if self.unfixed.iter().any(|u| u.finding.id == finding.id) {
+            return;
+        }
+        self.last_id += 1;
+        self.unfixed.push(Unfixed {
+            id: format!("{}{}", kind.id_prefix(), self.last_id),
+            group,
+            finding: finding.clone(),
+            reason,
+        });
+    }
+    /// Name each follow-up that has no stable id yet, in order. A run file from before
+    /// stable ids gets the same ids on every read, and the next `advance` saves them.
+    pub fn adopt_follow_ups(&mut self, kind: crate::step::Kind) {
+        for finding in self.follow_ups.clone() {
+            self.name_unfixed(kind, Group::FollowUp, &finding, None);
+        }
+    }
     /// The step waits for the owner and the owner has not decided yet.
     pub fn waiting_owner(&self) -> bool {
         self.phase == Phase::Owner && !self.accepted && !self.restart
@@ -163,18 +230,22 @@ pub fn save(dir: &Path, state: &State) -> Result<()> {
 pub fn save_kind(dir: &Path, state: &State, kind: crate::step::Kind) -> Result<()> {
     write(dir, &kind.file(".json"), state)
 }
-/// The follow-ups that `review` and then `second-opinion` saved in a run
-/// folder, each with its step id. A missing or unreadable file gives none.
-pub fn follow_ups(dir: &Path) -> Vec<(&'static str, Finding)> {
+/// The findings that `review` and then `second-opinion` do not fix, each with its step id,
+/// from the core's saved review states. A missing or unreadable state gives none.
+pub fn unfixed(dir: &Path) -> Vec<(&'static str, Unfixed)> {
     [crate::step::Kind::Review, crate::step::Kind::SecondOpinion]
         .into_iter()
         .flat_map(|kind| {
-            std::fs::read(dir.join(kind.file("-follow-ups.json")))
+            let mut entries = load_kind(dir, kind)
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Vec<Finding>>(&bytes).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .map(move |finding| (kind.id(), finding))
+                .flatten()
+                .map(|mut state| {
+                    state.adopt_follow_ups(kind);
+                    state.unfixed
+                })
+                .unwrap_or_default();
+            entries.sort_by_key(|entry| entry.group);
+            entries.into_iter().map(move |entry| (kind.id(), entry))
         })
         .collect()
 }
