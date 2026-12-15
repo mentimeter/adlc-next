@@ -140,6 +140,9 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::Continue) => Outcome::Continue,
         Ok(Action::Waiting(message)) => Outcome::Waiting { message },
         Ok(Action::StaleVerdict { message, next }) => Outcome::WaitingRefusal { message, next },
+        Ok(Action::WaitingForReviewers { message, next }) => {
+            Outcome::WaitingRefusal { message, next }
+        }
         Ok(Action::Refused { message, next }) => Outcome::NotReady { message, next },
         Ok(Action::Owner(text)) => handover("second-opinion", text),
         Ok(Action::NotRun)

@@ -49,6 +49,7 @@ pub(super) fn owner(v: &Value) -> Result<(), String> {
             req("pullRequests", Ty::List),
             req("reviews", Ty::List),
             req("reviewPages", Ty::List),
+            opt("samePatch", Ty::List),
         ],
         "host",
     )?;

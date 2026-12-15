@@ -182,7 +182,7 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::ExistingTestChange => &["review"],
         SignalId::OutsideDependency => &[],
         SignalId::DependencyChange => &["build", "advisory-check"],
-        // Adds the `spec-diff` reviewer; `split-offer` joins once it is built.
+        // Adds the `spec-diff` reviewer.
         SignalId::WideChange => &["premortem", "review"],
         // Adds the `correctness` and `security` reviewers, who audit each added ignore.
         SignalId::LintIgnore => &["review"],

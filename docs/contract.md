@@ -862,7 +862,7 @@ The starting list of signals:
 | `sensitive-code` | Reviewer `security`, `plan-approval`, `premortem`, `second-opinion` |
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
+| `wide-change` | `premortem`, `review` with reviewer `spec-diff` |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
@@ -1614,7 +1614,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`visual-check`, `split-offer` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
+`visual-check` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
 records its statement after `static-checks` passes, without a step of its own (§11.2, "Visual-check pack").
 
 #### `removal-check`
@@ -4668,11 +4668,31 @@ The check is `the_review_packet_names_the_visual_changes_with_links_and_no_image
 
 #### Review: routes for reviewers
 
-Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness at a time:
+Without a provider key, review dispatches every reviewer of the round through the harness at once. Each is a
+fresh-context `reviewer.<id>` subagent:
 
-1. Each reviewer reads only its prepared packet and writes a strict findings answer.
-2. The main agent commits only the answer paths, then calls `done`.
-3. The core validates the answers before the normal verifier and fixer loop.
+1. The step packet names every reviewer that has not answered in `dispatches` (§7.2, "Packet field: `dispatches`").
+   The main agent dispatches them in parallel, each with its own packet.
+2. Each reviewer reads only its prepared packet and writes a strict findings answer.
+3. The main agent commits only the answer paths, then calls `done`.
+4. The core validates the answers before the verifier and the fixer run.
+
+`done` takes the answers only when every waiting reviewer has a valid answer on disk, in any order:
+
+| Answers on disk | `done` |
+| --- | --- |
+| Every waiting reviewer, each valid | Takes them all and goes on. |
+| Some reviewers missing, every answer on disk valid | A wait: refuses with `not-ready` and takes none. The refusal names each reviewer that has not answered. |
+| An answer that is invalid, or that has no subagent call | Refuses and takes none. The refusal names each such reviewer and its answer path. |
+| An answer of a reviewer that the round does not wait for | Refuses as a file outside the reviewer answers (below). |
+
+A partial set is not an error state. The next action dispatches only the reviewers that the refusal names. When one
+reviewer has a problem, the refusal is that reviewer's own message.
+
+A wait for reviewer answers follows the bound of a wait for the verifier (§7.2, "Rules for `done`: waiting for the
+verifier"). The first 10 waits at a step add no tries and move nothing toward a handover. Each further wait refuses with
+`The reviewers have not written all their answers after many checks.` and spends a normal try. A set with an invalid or
+unproven answer is not a wait: it spends a try.
 
 With a key, reviewers run through the provider in parallel. The route stays fixed during a round. `second-opinion` and
 typed judgments have no harness route.
@@ -4696,15 +4716,18 @@ them. The core cannot see who wrote a file. It applies these rules:
 | Rule | Applies | Effect |
 | --- | --- | --- |
 | Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
-| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. |
+| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. Each reviewer role needs its own call. Parallel calls count the same as serial calls. |
 | Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
 | Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and the pull request lists it with the verifier's reason. |
 
 **Subagent call.** The core keeps the call for the round, apart from the wait record
 (§7.2, "Rules for `done`: a dispatched subagent of any role"):
 
-- The call counts for the role that the step waits for when the holder makes it: `reviewer.<id>` for the reviewer
-  whose answer is due, or `verifier`.
+- The call counts for one role that the step waits for when the holder makes it: a `reviewer.<id>` whose answer is
+  due, or `verifier`.
+- While reviewers answer, a call whose arguments name exactly one waiting reviewer's packet file counts for that
+  reviewer. Any other call counts for the first waiting reviewer, in reviewer order, that has no call yet. So each
+  reviewer needs one call, in any order.
 - Only the core writes the record, from the tool hook. It is in the run's state folder, which the path guard denies
   to every agent write (§8).
 - `done` refuses a changed answer or verdict file without that call. The next action is to dispatch the role as given.
@@ -4756,7 +4779,7 @@ The `review` packet instruction follows the phase in `review.json`:
 | --- | --- |
 | No review state | Call `done` to start the review. |
 | `reviewing` | Call `done` to run the round's reviewers. |
-| `answering` | Run the reviewer dispatch. |
+| `answering` | Run the reviewer dispatch. With more than one waiting reviewer, dispatch every entry of `dispatches` in parallel, then call `done` once. |
 | `verifying` | Run the verifier dispatch. |
 | `fixing` | Run the fixer dispatch. |
 | `owner` | Relay the owner question. |
@@ -4798,6 +4821,24 @@ HEAD and the run branch must also still name the certified commit.
 - Only the replies that name `gh pr create` or `gh pr edit` name the body file.
 - A refusal of the description names each broken rule. It tells the agent to ask the owner first when the owner wrote
   the description.
+
+#### `pull-request`: an earlier description
+
+A run for existing work can find an open pull request at the owner read (§7.2). Its authors may have written its
+description with care. So the owner decides once whether the run keeps it.
+
+- While the question is open, the instruction tells the agent to call `done` without `text` and not to edit the pull
+  request.
+- At that `done`, when the open pull request's description is not blank, the core asks the owner the question
+  `pr-description`, with the options `update` and `keep`. The recommended answer is `update`. Eval runs are not
+  asked; they update.
+- On `keep`, the instruction tells the agent not to edit the description, and the check skips the structure rules.
+  Every other check of the step stays, including the CI-skip markers and the title pattern.
+- On `update`, or when the description is blank, the step runs as for any run.
+
+The answer is in the run's answers and decision record. It is not in the ticket, and the gate does not read it,
+because the gate does not check the description. `an_earlier_pull_request_keeps_its_description_only_when_the_owner_says_so`
+in [`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pins the rule.
 
 #### `pull-request`: the guide file
 
@@ -8484,7 +8525,6 @@ The core refuses before it fetches, in this order:
 |---|---|
 | `run-closed` | The run is not open. |
 | `rebase-not-holder` | The calling session does not hold the run. |
-| `rebase-existing-work` | The run is an existing-work run. Its commits are measured against their recorded merge-base. |
 | `rebase-needs-owner` | The open step is `build`. Only the owner moves an approved run (§7.1, "Move an approved run onto a newer base: `adlc-next move`"). The core first runs the checks of `adlc-next move` and returns the first refusal among them. When they pass, the refusal names the bases and asks the owner to run `adlc-next move`. |
 | `rebase-too-late` | The open step is not `plan`, `questions`, `plan-approval` or `build`. |
 | `rebase-branch` | The checkout is not on the run's branch. |
@@ -8554,6 +8594,39 @@ The record of a move:
   `adlc-next move` adds `"by":"owner"` (§7.1).
 - The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
 - The decision record gets a `rebase` entry for each move (see "The decision record").
+
+An existing-work run:
+
+An existing-work run has commits past its recorded merge-base `B` (§7.2, "Existing work: base and moved work"). So
+`rebase` replays them instead of a reset. The same refusals apply up to `rebase-branch` and `rebase-approved`. Then the
+core runs these steps:
+
+1. It checks that the work did not move, as before `done` (`existing-work-moved`).
+2. It fetches as in step 1 above. When the branch already holds the new tip, nothing moves, and the reply has
+   `"moved":false`. The new tip must contain `B`. Otherwise the core refuses `rebase-not-forward`.
+3. A merge commit in `B..HEAD` refuses `rebase-merge-commits`.
+4. The paths between `B` and the new tip follow step 4 above (`rebase-rules-changed`).
+5. The new tip must not change a path that `B..HEAD` changes. Otherwise the core refuses `rebase-overlap` and lists
+   the paths. So the diff of the work, and the signals that it raised, stay the same.
+6. Steps 5 and 6 above apply.
+7. It replays each commit of `B..HEAD`, in order, with `cherry-pick` in a worktree of its own at the new tip. The
+   worktree is under `adlc-next/rebase/` in the Git common directory, and the core removes it on every return. The
+   replay signs when a replayed commit is signed or the owner's git signs every commit. A failed replay refuses
+   `rebase-conflict`, or `rebase-signing` when signing failed.
+8. The patch id of the new tip up to the replay of `H` must equal the recorded patch id. Otherwise the core refuses
+   `rebase-changed-work`.
+9. It runs `git reset --keep` to the replayed branch tip.
+10. It records the new tip as `B` and the replay of `H` as `H`: in the ticket's `existingWork` `base`, `head` and
+    `commits`, in `<run dir>/base`, in the run state's `signal_base` and in `signals.json`. The patch id and the
+    commit count stay the same.
+11. When the owner read already ran, the core reads the owner again for the new `H`. Approvals of the old `H` count
+    by patch id (§7.2, "Owner read: pull requests and reviews"). Intent stays as read.
+
+Each refusal before step 9 leaves the branch and the run state as they were. The reply and the `rebase` log event also
+have `head`, the new `H`. The record of a move is as above.
+
+After a signed approval, `rebase` still refuses (`rebase-approved`). The gate matches a clean rebase after the
+certificate by patch id (§10, "Existing work").
 
 The reply is
 `{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"stepsChanged":false,"steps":[…],"signals":[…],"text":"…"}`.
@@ -10056,7 +10129,8 @@ Before plan approval, every intermediate commit after `H` may touch only this ru
 `questions.json`. The exception is the config changes of the test-command question (§6).
 
 A code edit followed by a revert still refuses `existing-work-moved`. After rewriting history or changing the base,
-stop the run and start again. `rebase` refuses an existing-work run (§7.2, "Move a run onto a newer base").
+stop the run and start again. Before approval, `rebase` moves the run onto a newer default branch (§7.2, "Move a
+run onto a newer base").
 
 #### Owner read: repository and API
 
@@ -10121,8 +10195,14 @@ For each login, the core takes the latest `APPROVED`, `CHANGES_REQUESTED` or `DI
 - Login comparison ignores ASCII case.
 - It ignores bots and the pull request author.
 - Logins must have GitHub's login shape.
-- Only `APPROVED` on `H` counts as an approver.
-- An approval of another commit is stale, even after a clean rebase. It goes in `staleApprovers`.
+- `APPROVED` on `H` counts as an approver.
+- `APPROVED` on another commit `C` also counts when `C` carries the same work as `H`, for example after a clean
+  rebase. The patch id of `merge-base(C)..C` must equal the run's patch id `P`. The merge-base is taken against the
+  ref of `B`, and `C` must have exactly one.
+- The core computes that patch id from local objects only. A commit that is not in the local object store does not
+  count.
+- Each approver entry keeps the reviewed `commit`, so the record shows which commit the person approved.
+- Any other approval is stale. It goes in `staleApprovers`.
 - Latest requests for changes go in `changesRequested`. They change no requirement.
 - Comments do not replace decisive reviews.
 - Dismissal removes approval.
@@ -10142,7 +10222,8 @@ At least one approver gives owner kind `pr-approvers`. Otherwise the kind is `ru
 
 A host failure never blocks the run or creates an approver.
 
-The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`.
+The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`, or of a
+commit with the same patch id.
 
 - It does not claim authorship.
 - It does not claim that anyone read the code.
@@ -10295,6 +10376,17 @@ name.
   - When the `harness` report has `sessionModel`, the entry's reason names that model. The run state keeps the report.
   - When a `harness` report has no `sessionModel`, the entry's reason says that the run records the model as unknown.
     The core never guesses a model.
+
+#### Packet field: `dispatches`
+
+While a `review` or `second-opinion` round waits for more than one reviewer answer, the packet has `dispatches`. It
+is a list of dispatch objects, one for each waiting reviewer, in reviewer order. Otherwise the field is absent.
+
+- Each entry has the same fields and rules as `dispatch`, with its own `role`, `title`, `brief` and model.
+- `dispatch` is the first entry. The agent does not dispatch it twice.
+- The instruction tells the agent to make one subagent call for each entry, in parallel.
+- `mayWrite` lists the answer path of every waiting reviewer.
+- The adapters forward the list as they forward `dispatch`. They add no logic of their own.
 
 #### Running planners and builders
 
@@ -11577,7 +11669,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Not built yet. Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` unless the run has a split signal (§6, "One builder across steps") |
-| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
+| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents in parallel without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
@@ -13611,7 +13703,9 @@ list `protected`.
 - The core parses shell commands and patches.
 - Another reader of a patch can trim more than the core does. So the core denies a patch when a file path in a header
   holds a control, zero-width or byte-order-mark character. It also denies a patch when a line that is not a header in
-  the first column reads as a header after leading blanks and invisible characters are trimmed.
+  the first column reads as a header after leading blanks and invisible characters are trimmed. The denial tells the
+  agent to start a header in the first column. A file line that starts with `***` and a header word cannot be a
+  context line, so the agent sends it as a remove-and-add pair, or changes the file with the edit tool.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
 - The `adlc_next` tool writes nothing itself. The core checks each of its actions. So the guard never reads its
@@ -13664,7 +13758,8 @@ A denial names the step's write limit. When `mayWrite` has more than 8 entries (
 
 - It names the refused path and the closest entry. That is the entry that shares the most leading folders with the
   path. A glob wins a tie, then a shorter entry.
-- A glob shows as itself. A plain path shows as its folder, such as "files in `src/`".
+- The entry shows as written. A glob shows as the glob, such as `src/**`. A plain path shows as that path, such as
+  `src/lib.rs`.
 - It points to the step packet's write lists for the full list: `mayWrite`, and at `test-first` also
   `mayWriteTestModules`. A denial that names no path only points to the packet.
 
@@ -17154,6 +17249,7 @@ steps:
 5. Reports.
 
 A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "Bot accounts" below).
+A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exempt paths" below).
 
 | Repository mode | A required step is missing |
 |---|---|
@@ -17350,6 +17446,36 @@ The gate reads the host facts through [`Comments::pull_request`](../crates/adlc-
 cannot report them keeps the normal rules. The rule is in [`bots.rs`](../crates/adlc-gate/src/bots.rs). The
 [bot account tests](../crates/adlc-gate/tests/it/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
 another signal, a trust-root path, a commit by a person and a list in the pull request's config.
+
+#### Exempt paths
+
+`gate.exemptPaths` is a list of relative path globs, empty by default. The gate reads it like `gate.botAccounts`, from
+the trusted base config or its trusted-base policy. The policy's list replaces the config's list. A pull request's
+config cannot set it. An entry that is not a relative glob refuses verification.
+
+A pull request passes without a run when all of these hold:
+
+- Every changed path matches an entry. For a rename, the old path must match too.
+- No changed path has a `.adlc` folder in it. So run data and adlc-next configuration never qualify.
+- The signals that the gate computes from the diff hold none of `trust-root-change`, `gate-policy-change`,
+  `ownership-change` and `sensitive-code`.
+
+The verdict is `Pass`. The status comment says:
+
+```text
+Every changed path matches gate.exemptPaths of the trusted base, so the gate required no run. No run checked this change.
+```
+
+When every path matches but another check fails, the gate applies the normal rules. The status comment then says
+why:
+
+```text
+The exempt path rule (gate.exemptPaths) did not apply: <reason>. The normal rules apply.
+```
+
+The rule is in [`exempt.rs`](../crates/adlc-gate/src/exempt.rs). The
+[exempt path tests](../crates/adlc-gate/tests/it/exempt_paths.rs) cover a passing pull request, a path outside the
+globs, a trust root, adlc-next data, a list in the pull request's config and an invalid list.
 
 #### Human gate decisions
 

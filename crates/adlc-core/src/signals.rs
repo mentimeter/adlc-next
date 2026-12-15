@@ -1317,6 +1317,27 @@ pub(crate) fn move_base(
     save(dir, run, st)
 }
 
+/// Saves `run`, derived on `to` by [`rederive_at`], as the signals of an existing-work run whose
+/// commits the core replayed onto `to`. The recorded base moves to `to` and the starting commit
+/// to `head`, the replay of the recorded head.
+pub(crate) fn move_existing_work_base(
+    top: &Path,
+    dir: &Path,
+    st: &mut RunState,
+    to: &str,
+    head: &str,
+    run: &mut RunSignals,
+) -> Result<(), Refusal> {
+    adlc_packs::changes::record_base_at(top, dir, to)
+        .map_err(|e| Refusal::new("state-io", e.message, e.next))?;
+    run.start_head = Some(head.to_owned());
+    st.signal_base = Some(SignalBase {
+        base: Some(to.to_owned()),
+        start_head: Some(head.to_owned()),
+    });
+    save(dir, run, st)
+}
+
 pub(crate) fn trusted_run_base(repo: &Repo, st: &RunState) -> Result<Option<String>, Refusal> {
     recorded_run_base(
         &repo.top,

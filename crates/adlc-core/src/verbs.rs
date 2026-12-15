@@ -181,7 +181,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[],
         args: &[],
-        help: "  rebase                  move a run with no commits onto the newest default branch",
+        help: "  rebase                  move a run before approval onto the newest default branch",
     },
     Verb {
         name: "move",
