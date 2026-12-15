@@ -979,6 +979,8 @@ impl Engine {
                     }
                     if report.event == "certificate" {
                         learn_notice = unlearned;
+                        // The findings that a feedback round picked leave the groups now.
+                        crate::review_findings::mark_fixed(&dir).map_err(|e| state_io(&dir, &e))?;
                     }
                     if !st.eval
                         && report.event == "certificate"
