@@ -213,9 +213,16 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
     write_test(&repo, "checks_expected_sum");
     assert_eq!(advance(), Action::Continue);
     assert_eq!(dispatch(), "reviewer.correctness");
+    // The round names both reviewers at once.
+    assert_eq!(
+        step::reviewer_dispatches_kind(&repo.dir, step::Kind::Review)
+            .unwrap()
+            .iter()
+            .map(|h| h.role.as_str())
+            .collect::<Vec<_>>(),
+        ["reviewer.correctness", "reviewer.tests"]
+    );
     answer(2, "correctness", json!({"findings":[]}));
-    assert_eq!(advance(), Action::Continue);
-    assert_eq!(dispatch(), "reviewer.tests");
     answer(2, "tests", json!({"findings":[]}));
     assert_eq!(advance(), Action::Pass);
     assert_eq!(calls.get(), 1);

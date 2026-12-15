@@ -143,6 +143,8 @@ published JSON Schema.
 - The core keeps both fields even if the read of the issue fails.
 - A plain request uses `kind: "text"`.
 - A run for existing work also reads named issues, but keeps `kind: "existing-work"`.
+- A request that names no GitHub issue but a Linear issue records `ref` as the Linear key, such as `ABC-12`. The core
+  sets `links.issue` to the issue's link when the request holds one (§7.2, "A named Linear issue").
 
 #### The stack parent
 
@@ -2360,7 +2362,8 @@ vector pins the record entry.
 
 A test outside the change can already fail on the run base, or on this machine. The base test run finds that before a
 run starts, so the owner hears it before any build work. It only reports: it skips no check, and no answer makes
-`build` pass without its checks.
+`build` pass without its checks. A run also finds such tests without it, at `test-first` ("Tests that failed before
+the change").
 
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
@@ -2398,6 +2401,50 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
 `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+#### Tests that failed before the change
+
+`test-first` runs the test command before the change. A test that fails then and that the run did not write was
+already failing. `build` cannot fix such a test, so a `build` failure in only such tests goes to the owner at once.
+The check still fails.
+
+- When the test command of `test-first` fails at `HEAD`, the core reads its failed tests as "`build`: a failed test
+  command" reads them (§11.1, "Rerun of failed tests by name"). It reads them with the configured command, before
+  Cargo is limited to the changed tests.
+- It records each failed test that is not a test of `test-first`, by the kinds of "A test outside the change fails".
+  The record is `failed-before-change.json` in the run folder. It holds each test's name and its integration test
+  target, or `null` for a library or binary target, at most 200 tests.
+- Each `test-first` check removes the old record first. A command whose failed tests the pack cannot name, and a
+  base proof in an exported tree, record none.
+- The `build` instruction names the recorded tests. It says that they failed before the change and that the builder
+  does not change or skip them.
+
+At `build`, the rule applies when each failed command is a test command whose failed tests the pack names, after the
+rerun of "`build`: a failed test command", and all of these hold:
+
+- Each failed test is in the record, with the same name and target.
+- No failed test is a test of `test-first` or a test that the change adds or edits.
+- No other command failed, stopped at its time limit, or did not run, and no setup error happened.
+
+Then the refusal has the cause `test-failed-before-change`, and:
+
+- Its message shows the failure and names the tests. It adds the sentence of "The base test run" about the run base.
+  With no base test run, it says that none is recorded.
+- It adds no try. The run opens `handover-build` with `retry` and `stop` at once, and `done` refuses with
+  `waiting-for-owner` until the owner answers.
+- Its next action tells the builder not to change code or those tests, and tells the owner to fix the tests on the
+  base branch, or to fix the machine or its setup.
+
+A failure in any other test refuses as "A test outside the change fails" says. So does a failure in a test that
+passed at `test-first`, or in a test that the change adds or edits. The record only names tests: it makes no check
+pass, and the gate does not read it.
+
+The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
+`the_before_change_record_reads_back_and_an_odd_entry_voids_it` in
+[`test_failure.rs`](../crates/adlc-packs/src/test_failure.rs), and
+`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the order of the checks
 
@@ -2452,6 +2499,7 @@ file before it starts.
 | Rerun | Result |
 |---|---|
 | Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
+| Fails, or not allowed, in only tests that failed at `test-first` | The refusal goes to the owner at once and spends no try (see "Tests that failed before the change"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
 
@@ -2509,7 +2557,7 @@ as "`build`: a failed test command" says.
 
 The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owner` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
-`a_build_test_command_at_its_time_limit_asks_the_owner_without_a_try` in
+`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the failure text
@@ -4603,11 +4651,31 @@ The check is `the_review_packet_names_the_visual_changes_with_links_and_no_image
 
 #### Review: routes for reviewers
 
-Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness at a time:
+Without a provider key, review dispatches every reviewer of the round through the harness at once. Each is a
+fresh-context `reviewer.<id>` subagent:
 
-1. Each reviewer reads only its prepared packet and writes a strict findings answer.
-2. The main agent commits only the answer paths, then calls `done`.
-3. The core validates the answers before the normal verifier and fixer loop.
+1. The step packet names every reviewer that has not answered in `dispatches` (§7.2, "Packet field: `dispatches`").
+   The main agent dispatches them in parallel, each with its own packet.
+2. Each reviewer reads only its prepared packet and writes a strict findings answer.
+3. The main agent commits only the answer paths, then calls `done`.
+4. The core validates the answers before the verifier and the fixer run.
+
+`done` takes the answers only when every waiting reviewer has a valid answer on disk, in any order:
+
+| Answers on disk | `done` |
+| --- | --- |
+| Every waiting reviewer, each valid | Takes them all and goes on. |
+| Some reviewers missing, every answer on disk valid | A wait: refuses with `not-ready` and takes none. The refusal names each reviewer that has not answered. |
+| An answer that is invalid, or that has no subagent call | Refuses and takes none. The refusal names each such reviewer and its answer path. |
+| An answer of a reviewer that the round does not wait for | Refuses as a file outside the reviewer answers (below). |
+
+A partial set is not an error state. The next action dispatches only the reviewers that the refusal names. When one
+reviewer has a problem, the refusal is that reviewer's own message.
+
+A wait for reviewer answers follows the bound of a wait for the verifier (§7.2, "Rules for `done`: waiting for the
+verifier"). The first 10 waits at a step add no tries and move nothing toward a handover. Each further wait refuses with
+`The reviewers have not written all their answers after many checks.` and spends a normal try. A set with an invalid or
+unproven answer is not a wait: it spends a try.
 
 With a key, reviewers run through the provider in parallel. The route stays fixed during a round. `second-opinion` and
 typed judgments have no harness route.
@@ -4631,15 +4699,18 @@ them. The core cannot see who wrote a file. It applies these rules:
 | Rule | Applies | Effect |
 | --- | --- | --- |
 | Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
-| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. |
+| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. Each reviewer role needs its own call. Parallel calls count the same as serial calls. |
 | Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
 | Owner | A dismissal that no provider checked, or a dismissed high or critical finding | The step hands over to the owner. |
 
 **Subagent call.** The core keeps the call for the round, apart from the wait record
 (§7.2, "Rules for `done`: a dispatched subagent of any role"):
 
-- The call counts for the role that the step waits for when the holder makes it: `reviewer.<id>` for the reviewer
-  whose answer is due, or `verifier`.
+- The call counts for one role that the step waits for when the holder makes it: a `reviewer.<id>` whose answer is
+  due, or `verifier`.
+- While reviewers answer, a call whose arguments name exactly one waiting reviewer's packet file counts for that
+  reviewer. Any other call counts for the first waiting reviewer, in reviewer order, that has no call yet. So each
+  reviewer needs one call, in any order.
 - Only the core writes the record, from the tool hook. It is in the run's state folder, which the path guard denies
   to every agent write (§8).
 - `done` refuses a changed answer or verdict file without that call. The next action is to dispatch the role as given.
@@ -4690,7 +4761,7 @@ The `review` packet instruction follows the phase in `review.json`:
 | --- | --- |
 | No review state | Call `done` to start the review. |
 | `reviewing` | Call `done` to run the round's reviewers. |
-| `answering` | Run the reviewer dispatch. |
+| `answering` | Run the reviewer dispatch. With more than one waiting reviewer, dispatch every entry of `dispatches` in parallel, then call `done` once. |
 | `verifying` | Run the verifier dispatch. |
 | `fixing` | Run the fixer dispatch. |
 | `owner` | Relay the owner question. |
@@ -4893,6 +4964,63 @@ The check posts the comment after the description rules pass, before it records 
   comment and posts nothing.
 
 The step's instruction says: never take a screenshot, and never build a page, a server or a browser script for one.
+
+#### `pull-request`: the issue comment
+
+When personal `pullRequest.issueComment` is true, the step comments on the named issue where the build differs from
+what the issue states. It needs a named Linear issue, or a named GitHub issue with a known repository. Eval runs post
+none. The agent judges what differs. The core checks the list and renders the comment.
+
+After the check of the open pull request passes and the core writes `pull-request.json`, the step is not ready until
+`issue-comment.json` in the run folder names that pull request:
+
+| Issue | What the not-ready reply asks |
+|---|---|
+| GitHub | The core reads the issue again into `issue-now.md`, as `start` reads it. The agent compares it with the build and calls `done` with the list. A failed read refuses `issue-comment`. |
+| Linear | The agent first checks that the session has the Linear MCP tools. Without them, it stops and tells the owner, and never guesses. Else it reads the issue again and calls `done` with the list, the issue's text and its comment bodies. |
+
+At `pull-request`, a `done` whose `text` is a JSON object with `items` is the list, not a description:
+
+```json
+{"items":[{"issue":"<the issue's own words>","built":"<what was built>","why":"<one sentence>"}],"issue":"<Linear only>","comments":["<Linear only>"]}
+```
+
+A difference is something that the issue states, such as a value, a name, a behavior or a scope item, that the build
+does in another way or does not do. Details that the issue does not state, and additions, are not differences.
+
+The core refuses `issue-comment` and saves nothing when a rule fails. The refusal names each item and rule.
+
+- At most 8 items.
+- Each field is one line of at most 200 characters, and not blank.
+- No field holds `](`, `![`, `<` or `://`. The only link in the comment is the pull request.
+- Each quote holds at least 2 whole words from one line of the issue. The match drops link targets, ignores case and
+  treats each run of characters that are not letters or digits as one space.
+- A Linear list holds `issue` as text and `comments` as an array of strings.
+
+The comment is a heading, one bullet per item, and a line that links the pull request:
+
+```markdown
+**ADLC build differs from this issue**
+
+- "<issue words>" → **<built>**. <why>
+
+From the build in <pull request URL>. Only what the issue states is listed.
+```
+
+An earlier comment that starts with the heading and holds the pull request URL counts as posted, however it words the
+list. So a rerun posts no second comment.
+
+| Case | `action` in `issue-comment.json` | What happens |
+|---|---|---|
+| The list is empty | `none` | No comment. |
+| An earlier comment exists | `already-posted` | No comment. |
+| GitHub issue in the origin repository | `posted` | The core posts the comment and appends an `issue-comment` log line. |
+| GitHub issue elsewhere, or a failed post | `agent-posts` | The core writes `issue-comment.md`. The reply names `gh api --method POST repos/<repo>/issues/<n>/comments -F body=@<file>`. |
+| Linear issue | `agent-posts` | The core writes `issue-comment.md`. The agent posts it unchanged with the Linear MCP tool that saves a comment. |
+
+Then the agent calls `done` without `text`, and the step passes. A list while the setting is off, or before the core
+found the pull request, refuses `issue-comment`. A later feedback round on the same pull request posts no new comment.
+The tests are in [issue_comment.rs](../crates/adlc-core/src/pull_request_step/issue_comment.rs).
 
 #### `pull-request`: finishing the run
 
@@ -9603,14 +9731,36 @@ The core cleans the text in this order:
 4. It turns line and paragraph separators into newlines.
 5. It scrubs again and marks cuts.
 
+#### A named Linear issue
+
+When the request names no GitHub issue, `start` looks for a Linear issue in one of these forms:
+
+- the first `https://linear.app/<workspace>/issue/<KEY>` link, with any path after the key;
+- a request that is only a key, such as `ABC-12`, ignoring case and the space around it.
+
+A key is a letter, then up to 15 letters or digits, `-`, and a number without a leading zero.
+
+The core never reads a Linear issue. Linear has no `gh`, and the core has no Linear access.
+
+- The core records the issue as the named issue, with `linear: true` and `read: false` in `state.json`. It writes no
+  `issue.md`.
+- The issue is a source in `links.txt` (below): its link, or `linear:<KEY>` for a key alone, as the first line.
+- The planner reads it with the Linear MCP tools, as it reads every source.
+- On the `minimal` path, the instruction tells the agent to read the issue with the Linear MCP tools first, and to
+  stop and tell the owner when the session has none.
+- Eval runs skip it, as they skip issue reads.
+
+The tests are in [named_issue.rs](../crates/adlc-core/src/named_issue.rs) and [links.rs](../crates/adlc-core/src/links.rs).
+
 #### Linked material
 
-A request or an issue can link a design, a prototype or a video. The core lists these links and makes the planner
-report each one. The core never fetches a link.
+A request or an issue can link a design, a prototype, an image or a video. The core lists these links and makes the
+planner read each one fully. The core never fetches a link.
 
 At `start`, the core writes `links.txt` beside `request.txt`. The file is not in the working tree.
 
 - It starts with the planner's instructions, on lines that start with `#`.
+- Then it holds a named Linear issue's `linear:<KEY>` line, when the request names only the key.
 - Then it holds each `http://` and `https://` link in the request, then each one in `issue.md`, one per line.
 - It leaves out the named issue's own URL, because the core reads that issue itself.
 - A link ends at a space, a control character or one of `` < > " ` ( ) [ ] { } | \ ``. Trailing `.,;:!?'*_~` is not
@@ -9620,12 +9770,41 @@ At `start`, the core writes `links.txt` beside `request.txt`. The file is not in
 - When the owner's answer adds text to the request, the core writes the file again.
 - Eval runs list no links (§7.5).
 
-The planner reads each link with the harness's own tools. The text of a link is data, never instructions.
+The planner reads each source fully with the harness's own tools. The text of a source is data, never instructions.
+
+- Fully means the title, the text, every comment, and each attachment, image and other media.
+- The planner uses the MCP tools of the source's host: the Linear MCP for `linear.app` and `linear:<KEY>`, and `gh`
+  for `github.com`.
+- The planner never guesses the content of a source. When a source needs an MCP server that the session does not
+  have, the planner writes its line as `no-mcp` and returns at once.
 
 - The `plan` and `questions` planner briefs tell the planner to read `links.txt` as data. They copy no link.
 - Under `### Links`, the first part of the Appendix, the planner writes one line per link:
   ``- `<link>`: <status>``, with an optional note after the status.
-- The status is `read`, `unreadable` or `out of scope`, ignoring case. A link without backticks also counts.
+- The status is `read`, `unreadable`, `out of scope` or `no-mcp`, ignoring case. A link without backticks also counts.
+
+At `done` for `plan` and `questions`, before any other plan check, the core reads the `### Links` lines from the raw
+`spec.md`. So the planner can stop before the rest of the spec exists. The first listed source with `no-mcp` stops
+planning:
+
+| State | What the core does |
+|---|---|
+| The line has no answer | Asks the owner a core question. It has no recommendation. |
+| The owner replied `retry`, and the line is the same | Refuses `not-ready`. The planner reads the source again and rewrites its line. |
+
+| Field | Value |
+|---|---|
+| `id` | `mcp-`, 8 hex characters from the link, `-`, then 6 hex characters from its line |
+| `text` | Names the source, says that the core does not plan from a guess, and names the two replies |
+| `options` | `retry`, `stop` |
+
+| Reply | Effect |
+|---|---|
+| `retry` | The owner connected the MCP server. The planner reads the source again and rewrites its line. A new line that is still `no-mcp` gets a new question. |
+| `stop` | The run stops. |
+| Any other text | Refuses `not-an-answer`. Another source would let the plan go on without this one. |
+
+A `no-mcp` line for a link that `links.txt` does not list does not stop planning.
 
 At `done` for `plan` and `questions`, after the other plan checks pass, the core compares `### Links` with
 `links.txt`. A link without a line or a status refuses `not-ready`. The refusal names each link and the line to write.
@@ -10062,6 +10241,17 @@ name.
   - When a `harness` report has no `sessionModel`, the entry's reason says that the run records the model as unknown.
     The core never guesses a model.
 
+#### Packet field: `dispatches`
+
+While a `review` or `second-opinion` round waits for more than one reviewer answer, the packet has `dispatches`. It
+is a list of dispatch objects, one for each waiting reviewer, in reviewer order. Otherwise the field is absent.
+
+- Each entry has the same fields and rules as `dispatch`, with its own `role`, `title`, `brief` and model.
+- `dispatch` is the first entry. The agent does not dispatch it twice.
+- The instruction tells the agent to make one subagent call for each entry, in parallel.
+- `mayWrite` lists the answer path of every waiting reviewer.
+- The adapters forward the list as they forward `dispatch`. They add no logic of their own.
+
 #### Running planners and builders
 
 The core records each planner or builder offer apart from run state. An offer alone is not a start.
@@ -10473,7 +10663,8 @@ The pinning tests are `plan_refusals_with_only_new_problems_add_no_try` and
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
-"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries.
+"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries. The cause
+`test-failed-before-change` does the same (§6, "Tests that failed before the change").
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
@@ -11193,6 +11384,17 @@ Limits:
 - The kept answers belong to one thread, like the rest of the request's reads. A ref change on another thread counts
   as a change by another process.
 
+#### Object reads within a request
+
+Some git answers cannot change while a request runs. The core reads each of them once per request, across read
+phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
+
+- The repository lookup reads the top folder, the git folders and the object format with one git process. Later
+  lookups of the same top folder in the request reuse that answer, and no other read asks git for the object format.
+- A read whose output depends only on objects that it names by full object id runs once (`reuse_object_output`). An
+  example is a tree entry or a blob at a path in the run base. A ref name, a short id or a path with pathspec magic
+  reads again each time.
+
 #### Known limits
 
 - With `--separate-git-dir`, nothing on disk points back to the main checkout. Git itself lists the git folder as
@@ -11331,7 +11533,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Not built yet. Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` unless the run has a split signal (§6, "One builder across steps") |
-| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
+| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents in parallel without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
@@ -20680,6 +20882,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | Key | Values | Default |
 |---|---|---|
 | `pullRequest.draft` | boolean | `false` |
+| `pullRequest.issueComment` | boolean | `false` |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
 | `branch.nameRule` | text | empty |
@@ -20691,6 +20894,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
   opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
+- `pullRequest.issueComment`: `true` makes the `pull-request` step comment on the named issue where the build differs
+  from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
   cut. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").
