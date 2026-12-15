@@ -32,6 +32,15 @@ pub trait Comments {
             crate::bots::HOST_NEXT,
         ))
     }
+    /// The latest result of each CI check and commit status on `commit`, a full commit
+    /// id. A host that cannot report them fails each broad tests check (contract §10,
+    /// "Broad tests in CI at the gate").
+    fn ci_checks(&self, _commit: &str) -> Result<Vec<crate::CiCheck>, Error> {
+        Err(error(
+            "The host did not report CI checks.",
+            "Run the gate with a host that reports CI checks, then rerun the job.",
+        ))
+    }
 }
 pub fn upsert(comments: &dyn Comments, pr: u64, body: &str) -> Result<(), Error> {
     let author = comments.author()?;
@@ -176,6 +185,9 @@ impl Comments for GitHubComments {
     }
     fn pull_request(&self, pr: u64) -> Result<crate::bots::PullRequest, Error> {
         crate::bots::read_github(&self.0, pr)
+    }
+    fn ci_checks(&self, commit: &str) -> Result<Vec<crate::CiCheck>, Error> {
+        crate::broad_tests::read_github(&self.0, commit)
     }
     fn created(&self, pr: u64) -> Result<String, Error> {
         let pull = self

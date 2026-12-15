@@ -2,6 +2,7 @@
 use adlc_evidence::{HostVerifier, Secret};
 mod base_move;
 pub mod bots;
+mod broad_tests;
 mod capabilities;
 mod checks;
 pub mod cli;
@@ -17,6 +18,7 @@ pub mod stack;
 mod ticket;
 mod times;
 mod unproven;
+pub use broad_tests::{CiCheck, CiState};
 pub use comment::{Comment, Comments, GitHubComments};
 pub use git::{GitRead, SafeGit};
 pub use mode::Mode;
@@ -105,6 +107,7 @@ fn verify_scoped(
     let mut stacked = None;
     let mut bot = None;
     let mut bot_note = None;
+    let mut broad_tests = None;
     let checked = (|| {
         let merge = git::merge_base(&view.path, &view.base, &view.head)?;
         let mut diff =
@@ -150,7 +153,7 @@ fn verify_scoped(
             eval_report = Some(chain.signatures);
         }
         let clock = times::Clock::at(now.to_string(), comments, input.pr);
-        checks::check(
+        let mut checked = checks::check(
             &view,
             &id,
             &ticket,
@@ -160,7 +163,17 @@ fn verify_scoped(
             input.secret,
             git,
             &clock,
-        )
+        )?;
+        // Broad tests that CI runs need their CI checks on the certified commit (contract §10).
+        broad_tests = crate::broad_tests::check(
+            &view,
+            &id,
+            git,
+            comments,
+            input.secret,
+            &mut checked.findings,
+        );
+        Ok(checked)
     })();
     // Eval refusal fails even in warn mode.
     let refused_eval = checked
@@ -334,7 +347,12 @@ fn verify_scoped(
     if changed_checks {
         text.push_str("The Appendix checks in spec.md differ from the checks the owner approved. Build ran the current checks.\n");
     }
-    for line in flaky.iter().chain(&unproven).chain(&reviews) {
+    for line in flaky
+        .iter()
+        .chain(&unproven)
+        .chain(&reviews)
+        .chain(&broad_tests)
+    {
         text.push_str(line);
         text.push('\n');
     }

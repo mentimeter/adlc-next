@@ -49,6 +49,9 @@ impl Comments for Client {
     fn created(&self, pr: u64) -> Result<String, Error> {
         GitHubComments(self.github()?).created(pr)
     }
+    fn ci_checks(&self, commit: &str) -> Result<Vec<crate::CiCheck>, Error> {
+        GitHubComments(self.github()?).ci_checks(commit)
+    }
 }
 pub fn run(args: &[String]) -> Result<i32, String> {
     let mut base = None;

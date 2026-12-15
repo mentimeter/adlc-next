@@ -69,12 +69,13 @@ Commit the file before you start a run.
   [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
 - `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
   done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
-  the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate does
-  not check them, so make them required checks on the branch. The default, `"local"`, runs the test commands as
-  configured.
+  the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate
+  reads the names from the base branch and requires each check to pass on the certified commit. The default,
+  `"local"`, runs the test commands as configured.
   When `adlc-next init` adds `test` and finds a CI job that runs the tests on each pull request, it sets both keys.
   `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
-  [The contract](contract.md#broad-tests-in-ci) has the exact rule.
+  [The contract](contract.md#broad-tests-in-ci) and [the gate rule](contract.md#broad-tests-in-ci-at-the-gate) have
+  the exact rules.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 
