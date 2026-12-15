@@ -532,7 +532,7 @@ fn refusal(
         message.push_str(&format!("\n`{path}` holds {names}."));
     }
     let mut next = String::from(
-        "Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed. Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. One line may keep several files: Unchanged: `<a>`, `<b>`: <reason>. A test that only calls a helper which the plan reads without changing stays unchanged: keep it with its own Unchanged: entry. Then call done.",
+        "Fix spec.md in this session, or resume the planner that wrote it. A new planner dispatch is not needed. Read each file. If the plan changes what it expects, list it under ## Changed tests with a reason. Otherwise, add Unchanged: `<test file>`: <reason> under ### Test plan. For several files with one reason, write - Unchanged: <reason> with one indented - `<test file>` item per file below it. A test that only calls a helper which the plan reads without changing stays unchanged: keep it with its own Unchanged: entry. Then call done.",
     );
     if !unread.is_empty() {
         let lines = unread

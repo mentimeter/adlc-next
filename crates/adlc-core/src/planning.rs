@@ -115,7 +115,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
+Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Done-when first lines read alone. {textLimits} Appendix: one line per link, its status and one clause; Changes: files+mechanism, no code; Test plan skips ## Changed tests files. Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
@@ -133,7 +133,7 @@ spec.md:
 ### Changes
 ### Implementation choices
 ### Test plan
-<Test: `<path>` each; Unchanged: `<file>`: <reason>; CI-installed tools; filters reject `--`>
+<Test: `<path>` each; - Unchanged: <reason>, indented - `<file>` each; CI-installed tools; filters reject `--`>
 ### Checks
 Check 1: `<command>`
 End spec."#

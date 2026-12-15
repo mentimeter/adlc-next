@@ -982,7 +982,9 @@ fn instruction_names_the_guide_the_check_and_the_body_file() {
     assert!(step.instruction.contains("Call done with `text`"));
     assert!(step.instruction.contains("pull request guide"));
     assert!(step.instruction.contains("ask the owner before changing"));
-    assert!(adlc_core::steps::word_count(step.instruction) <= 300);
+    assert!(
+        adlc_core::steps::word_count(step.instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS
+    );
 }
 
 #[test]

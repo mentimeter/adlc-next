@@ -257,7 +257,10 @@ esac
         assert!(text.contains("A synthetic comment.") && text.contains(URL));
         assert!(!text.contains(&fx.secret) && !text.contains('\u{7}'));
         assert!(brief.contains(issue.canonicalize().unwrap().to_str().unwrap()));
-        assert!(adlc_core::steps::word_count(&brief) <= 300, "{brief}");
+        assert!(
+            adlc_core::steps::word_count(&brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{brief}"
+        );
         fx.check_call("example/widgets");
 
         let folder = fx.repo.0.join(format!(".adlc/changes/{run}"));
@@ -560,7 +563,10 @@ esac
                     instruction.contains(path.to_str().unwrap()),
                     "{instruction}"
                 );
-                assert!(adlc_core::steps::word_count(instruction) <= 300);
+                assert!(
+                    adlc_core::steps::word_count(instruction)
+                        <= adlc_core::steps::MAX_INSTRUCTION_WORDS
+                );
                 assert_eq!(fx.ask("next", "")["instruction"], instruction);
                 fx.check_call("example/widgets");
                 let state: Value =
@@ -659,7 +665,7 @@ fn plan_files_commit_after_init_unignores_them() {
 }
 
 /// The planner brief asks for one recommended option with a one-line reason, says checks
-/// may quote, keeps its answer and check instructions, and stays within 300 words.
+/// may quote, keeps its answer and check instructions, and stays within the brief word limit.
 #[test]
 fn planner_brief_preserves_answer_and_check_instructions() {
     let (mut model, _) = start("planning-exact-instructions");
@@ -692,7 +698,10 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     ] {
         assert!(!brief.contains(contradiction), "{contradiction}: {brief}");
     }
-    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    assert!(
+        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
 }
 
 fn option_questions(model: &mut Model, run: &str, questions: Value) {
@@ -2577,7 +2586,10 @@ fn planner_brief_alone_yields_a_valid_first_plan() {
     let (mut model, run) = start("planning-brief-alone");
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    assert!(
+        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
     let json_start = brief.find("{\"schema\"").expect("inline ticket shape");
     let mut value = serde_json::Deserializer::from_str(&brief[json_start..])
         .into_iter::<Value>()
@@ -2629,7 +2641,7 @@ fn start_dispatches_the_planner() {
         std::fs::read_to_string(named_file(brief)).unwrap(),
         "Export rows as text"
     );
-    assert!(brief.split_whitespace().count() <= 300);
+    assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
 }
 
 #[test]
@@ -2673,7 +2685,10 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
             let brief = packet["dispatch"]["brief"].as_str().unwrap();
             assert!(brief.contains(expected), "{brief}");
             assert!(!brief.contains("Use imperative verbs"), "{brief}");
-            assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
+            assert!(
+                adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+                "{brief}"
+            );
             packet["dispatch"]["brief"] = baseline["dispatch"]["brief"].clone();
             assert_eq!(packet, baseline);
         }
@@ -2683,7 +2698,10 @@ fn personal_question_levels_change_only_the_planner_brief_and_the_title_rule_nev
         )]);
         let packet = next(&mut model);
         let brief = packet["dispatch"]["brief"].as_str().unwrap();
-        assert!(adlc_core::steps::word_count(brief) <= 300, "{brief}");
+        assert!(
+            adlc_core::steps::word_count(brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{brief}"
+        );
     }
 }
 
@@ -2697,7 +2715,10 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
     let reply = model.one(Call::send_with("start", json!({"request":request})));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     let run = reply["run"].as_str().unwrap();
-    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    assert!(
+        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
     let path = named_file(brief);
     assert!(path.is_absolute(), "{brief}");
     assert_eq!(
@@ -2734,7 +2755,7 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     let reply = approval(&mut model, &run);
     assert!(reply["dispatch"].is_null(), "{reply}");
     let instruction = reply["instruction"].as_str().unwrap();
-    assert!(instruction.split_whitespace().count() <= 300);
+    assert!(instruction.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
     let reply = answer(
         &mut model,
         reply["questions"][0]["id"].as_str().unwrap(),
@@ -2752,7 +2773,7 @@ fn plan_approval_dispatches_the_planner_for_changes() {
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     assert_eq!(std::fs::read(named_file(brief)).unwrap(), change.as_bytes());
-    assert!(brief.split_whitespace().count() <= 300);
+    assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
     write(
         &mut model,
         &run,
@@ -2788,7 +2809,7 @@ fn edited_answer_after_questions_is_refused_at_approval() {
         !instruction.to_lowercase().contains("terminal"),
         "{instruction}"
     );
-    assert!(adlc_core::steps::word_count(instruction) <= 300);
+    assert!(adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
     let mut value = ticket(&model, &run);
     value["decisions"][0]["answer"] = json!("TSV");
     save_ticket(&mut model, &run, &value);

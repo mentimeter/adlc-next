@@ -419,9 +419,23 @@ Later steps, approval digests and the gate do not apply it, so existing approval
 The planner brief asks for:
 
 - an Intent shaped as an outcome sentence with the issue link, if any;
-- the reason as 2 to 4 bullets;
-- one boundary line;
-- Done-when outcomes whose first line reads alone.
+- reason bullets and a boundary line only when the outcome sentence leaves them unclear;
+- Done-when outcomes whose first line reads alone;
+- behavior choices and exclusions only where a reader would likely assume the wrong thing;
+- in the Appendix: one line per link, with its status and one clause; files and the mechanism under `### Changes`,
+  without code; no file in `### Test plan` that `## Changed tests` already lists.
+
+The spec is as long as the change needs. So the brief also gives a target for all text above `---` by the ticket's
+`size`:
+
+| `size` | Target above `---` |
+|---|---|
+| `small` | 150 words |
+| `standard` | 350 words |
+| `deep` | 600 words |
+
+These targets are guidance. Only the 600-word target has a refusal limit (see "Length of the approved text"). Tables
+and code fences, such as a diagram, do not count, as in the readability rule.
 
 Each planner brief states the targets of this table and of "Length of the approved text", not the refusal limits.
 It also states the rules against a parenthetical of three or more items and against a nested list in
@@ -444,8 +458,8 @@ refusal limit about 30% above it:
 | All text above `---`, `## Outside states` included | 600 words | 750 words |
 
 - The core counts words as in the readability rule above.
-- The limits are fixed. They do not depend on signals or on `size`. The planner can add signals, and no diff exists at
-  `plan`.
+- The refusal limits are fixed. They do not depend on signals or on `size`. The planner can add signals, and no diff
+  exists at `plan`. The brief targets by `size` above are not refused.
 - The refusal names the section or outcome, the count and the limit. It asks to aim for the target: cut text, or move
   detail below `---`.
 
@@ -685,8 +699,19 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A file can have one short note after it, with or without parentheses: ``Unchanged: `<test file>` (<note>): <reason>``
     or ``Unchanged: `<test file>` unit tests: <reason>``. A note holds no backtick, colon or parenthesis, so it never
     names a file.
+  - Several files with one reason can also be a nested list. The entry starts with `Unchanged:` and the reason, with
+    no file in backticks. Each indented list item below it names one file, with an optional note:
+
+    ```markdown
+    - Unchanged: They test other code that reads the same built-in.
+      - `tests/rows.rs`
+      - `tests/writer.rs` (parser cases)
+    ```
+
+    The planner brief and the next action ask for this form for several files.
   - An entry can wrap over several lines. A blank line, a heading, a list item, a table row, or a line that starts
-    with `Unchanged:` or `Test:` starts a new entry. Any other line continues the entry above it.
+    with `Unchanged:` or `Test:` starts a new entry. Any other line continues the entry above it. The nested files of
+    an `Unchanged:` entry are the exception.
 - The refusal names every such file, one line each, with each name that it holds.
 - The next action says to fix `spec.md` in this session, or to resume the planner that wrote it. A new planner
   dispatch is not needed.
@@ -1586,7 +1611,7 @@ Request rules also test each piece of a word:
 
 Every step has the same shape:
 
-- an instruction of at most 300 words,
+- an instruction of at most 457 words: a brief of at most 450 words and a role prompt of 7,
 - what the agent may write during the step,
 - a check that **the core runs itself** before it moves on.
 
@@ -10390,7 +10415,7 @@ Planner briefs follow these rules:
 - Every planner brief does the same for the request and for an owner's plan change. It names the file to read in
   full and copies none of its text.
 - So the brief's size does not depend on the request's length.
-- The brief stays at most 300 words.
+- The brief stays at most 450 words.
 - The planner may write only plan files.
 
 The [intent vectors](../conformance/vectors/existing-work/intent.jsonl) pin the heuristic.
@@ -10470,7 +10495,7 @@ name.
 
 - When the role is in `harness.agents`, `agent` is the role.
 - Otherwise `agent` is `defaultAgent`, and `brief` starts with `Act as the <role> for this run.`
-- The brief still fits 300 words.
+- The brief still fits 450 words.
 - An unmappable field is `null`.
 - `unmapped` lists `{field, reason, next}` for each missing `model` or `agent`. When both map, `unmapped` is `null`.
 - The agent repairs the named mapping before it dispatches. The one exception is the model entry without

@@ -619,7 +619,10 @@ fn inline_shape_is_filled_last_and_counted_before_request_truncation() {
         &shape,
     );
     assert!(brief.ends_with(&shape), "{brief}");
-    assert!(brief.split_whitespace().count() <= 293, "{brief}");
+    assert!(
+        brief.split_whitespace().count() + 7 <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
     assert!(brief.contains("other/change.txt"), "{brief}");
     assert!(brief.contains("Synthetic change"), "{brief}");
     assert!(brief.contains("change cut at"), "{brief}");

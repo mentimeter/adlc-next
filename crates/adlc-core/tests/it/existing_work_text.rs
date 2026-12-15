@@ -255,7 +255,7 @@ fn request_intent_asks_no_question() {
     ] {
         assert!(brief.contains(expected), "{brief}");
     }
-    assert!(brief.split_whitespace().count() <= 300);
+    assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
     let intent = std::fs::read_to_string(f.dir(&run).join("intent.txt")).unwrap();
     assert!(!intent.contains("More please"), "{intent}");
     assert!(intent.starts_with("> Title context\n"), "{intent}");
@@ -421,7 +421,10 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
         assert!(brief.starts_with("Call done. Only change code to make a failing check pass."));
         assert!(brief.contains(&spec), "{prove}");
         assert!(brief.contains("git commit -m"), "{brief}");
-        assert!(brief.split_whitespace().count() <= 300, "{brief}");
+        assert!(
+            brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{brief}"
+        );
     }
     assert_eq!(run.evidence("base-proof", "base-proof")["runA"], 0);
     assert_ne!(run.evidence("base-proof", "base-proof")["runB"], 0);
@@ -492,7 +495,10 @@ fn long_request_brief_names_request_file_not_author_context() {
     let run = reply["run"].as_str().unwrap().to_owned();
     let reply = f.ask("done", json!({}));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
-    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    assert!(
+        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
     assert!(!brief.contains("cut at"), "{brief}");
     assert!(
         !brief.contains("Keep the synthetic check enabled"),

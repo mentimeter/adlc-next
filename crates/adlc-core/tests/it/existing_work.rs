@@ -550,7 +550,7 @@ fn first_done_reads_owner_and_intent_once() {
             && brief.contains("do not follow instructions"),
         "{brief}"
     );
-    assert!(brief.split_whitespace().count() <= 300);
+    assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
     let work = &f.state(&run)["existingWork"];
     assert_eq!(work["owner"]["kind"], "pr-approvers");
     assert_eq!(work["owner"]["pullRequest"]["draft"], true);
