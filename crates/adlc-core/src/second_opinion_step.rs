@@ -18,6 +18,14 @@ pub(crate) fn pinned_review_route(
     let st = crate::state::load_from_dir(ctx.state_dir, ctx.run)?;
     crate::routes::review_route(ctx.run, st.routes.as_ref(), ctx.eval.is_some() || st.eval)
 }
+/// The run's `review.autofix` level, fixed at start. A run without a recorded level, such
+/// as one started before the setting existed, uses `medium`.
+pub(crate) fn run_autofix(ctx: &CheckCtx) -> adlc_review::config::Autofix {
+    crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        .ok()
+        .and_then(|st| st.review_autofix)
+        .unwrap_or_default()
+}
 pub fn load(dir: &Path, id: &str) -> adlc_review::Result<Option<adlc_review::state::State>> {
     adlc_review::state::load_kind(dir, Kind::for_step(id))
 }
@@ -135,6 +143,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 signals: signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids()),
                 config: &config,
                 provider,
+                autofix: run_autofix(ctx),
             },
             Kind::SecondOpinion,
             signals.as_ref(),

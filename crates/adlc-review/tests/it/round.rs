@@ -73,6 +73,7 @@ fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
+        autofix: Default::default(),
     })
 }
 
@@ -90,6 +91,7 @@ fn reopen(repo: &Repo, provider: &StandIn) -> Action {
             signals: vec!["behavior-change".into()],
             config: &ModelsConfig::builtin(),
             provider: Some(provider),
+            autofix: Default::default(),
         },
         step::Kind::Review,
         true,
@@ -165,6 +167,7 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: None,
+        autofix: Default::default(),
     };
     let calls = Cell::new(0);
     let advance = || {
@@ -298,6 +301,7 @@ fn rereview_with_frozen(
         signals: vec!["behavior-change".into()],
         config: &config,
         provider: Some(&provider),
+        autofix: Default::default(),
     };
     let reopen = || {
         step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| {
@@ -430,6 +434,7 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
                     signals: vec!["behavior-change".into()],
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
+                    autofix: Default::default(),
                 },
                 step::Kind::Review,
                 true,
@@ -504,6 +509,131 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
         .unwrap()
         .to_string();
     assert!(!manifest.contains("diff --git"));
+}
+/// Contract §6, "Review: rounds": the run's `review.autofix` level decides which findings
+/// the verifier checks and the fixer fixes. Findings below it become follow-ups.
+#[test]
+fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
+    use adlc_review::{config::Autofix, findings::Severity};
+    use serde_json::{Value, json};
+    let severities = |findings: &[adlc_review::findings::Finding]| {
+        findings.iter().map(|f| f.severity).collect::<Vec<_>>()
+    };
+    // (name, level, severities the verifier checks and the fixer fixes, follow-ups)
+    for (name, level, fixed, follow_ups) in [
+        (
+            "no setting: medium",
+            Autofix::default(),
+            vec![Severity::Medium],
+            vec![Severity::Low],
+        ),
+        (
+            "low",
+            Autofix::Low,
+            vec![Severity::Medium, Severity::Low],
+            vec![],
+        ),
+        (
+            "high",
+            Autofix::High,
+            vec![],
+            vec![Severity::Medium, Severity::Low],
+        ),
+    ] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "first change\n");
+        let provider = support::FixedReply(json!({"findings":[
+            {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic medium bug"},
+            {"severity":"low","path":"src/a.rs","line":1,"text":"Synthetic low nit"}
+        ]}));
+        let advance = || {
+            step::advance_with_tests(
+                &Context {
+                    top: &repo.top,
+                    run_dir: &repo.dir,
+                    run: RUN,
+                    base: &repo.base,
+                    reviewers: vec!["correctness".into()],
+                    may_write: vec!["src/**".into()],
+                    frozen: vec![],
+                    changed_checks: vec![],
+                    signals: vec!["behavior-change".into()],
+                    config: &ModelsConfig::builtin(),
+                    provider: Some(&provider),
+                    autofix: level,
+                },
+                step::Kind::Review,
+                true,
+                &|_, _| Ok(()),
+            )
+            .unwrap()
+        };
+        let handed = || -> Vec<adlc_review::findings::Finding> {
+            serde_json::from_slice(&std::fs::read(repo.dir.join("review-findings.json")).unwrap())
+                .unwrap()
+        };
+        if fixed.is_empty() {
+            assert_eq!(advance(), Action::Pass, "{name}");
+        } else {
+            assert_eq!(advance(), Action::Continue, "{name}");
+            assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
+            let checked = handed();
+            assert_eq!(severities(&checked), fixed, "{name}: verifier findings");
+            let verdicts: Vec<Value> = checked
+                .iter()
+                .map(|f| json!({"id":f.id,"verdict":"confirmed","reason":"Checked the synthetic behavior.","checked":{"paths":[f.path],"commands":[]}}))
+                .collect();
+            repo.write(
+                &format!(".adlc/changes/{RUN}/review-verdicts.json"),
+                &json!({"verdicts":verdicts}).to_string(),
+            );
+            assert_eq!(advance(), Action::Continue, "{name}");
+            assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+            assert_eq!(severities(&handed()), fixed, "{name}: fixer findings");
+            repo.write("src/a.rs", "fixed change\n");
+            assert_eq!(advance(), Action::Pass, "{name}");
+        }
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        assert_eq!(severities(&state.follow_ups), follow_ups, "{name}");
+        let statement = step::terminal(&repo.dir).unwrap().unwrap();
+        assert_eq!(statement.autofix, level, "{name}");
+        assert_eq!(
+            statement.reviewers[0].follow_ups as usize,
+            follow_ups.len(),
+            "{name}"
+        );
+    }
+    // The repository default: each level, or a refusal that names the key and its fix.
+    for (name, config, expected) in [
+        ("absent", json!({"review":{}}), Ok(None)),
+        (
+            "high",
+            json!({"review":{"autofix":"high"}}),
+            Ok(Some(Autofix::High)),
+        ),
+        (
+            "medium",
+            json!({"review":{"autofix":"medium"}}),
+            Ok(Some(Autofix::Medium)),
+        ),
+        (
+            "low",
+            json!({"review":{"autofix":"low"}}),
+            Ok(Some(Autofix::Low)),
+        ),
+        ("unknown word", json!({"review":{"autofix":"all"}}), Err(())),
+        ("upper case", json!({"review":{"autofix":"LOW"}}), Err(())),
+        ("not text", json!({"review":{"autofix":1}}), Err(())),
+    ] {
+        match (adlc_review::config::parse(&config), expected) {
+            (Ok(settings), Ok(level)) => assert_eq!(settings.autofix, level, "{name}"),
+            (Err(error), Err(())) => {
+                assert!(error.contains("review.autofix"), "{name}: {error}");
+                assert!(error.contains("Use high, medium or low"), "{name}: {error}");
+            }
+            (got, _) => panic!("{name}: {got:?}"),
+        }
+    }
 }
 #[test]
 fn injection_is_json_data_and_unchanged_path_fails_reviewer() {
@@ -627,6 +757,7 @@ fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
             signals: vec!["behavior-change".into()],
             config: &config,
             provider: Some(provider),
+            autofix: Default::default(),
         })
         .unwrap()
     };
@@ -704,6 +835,7 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
+        autofix: Default::default(),
     };
     assert!(
         step::advance(&context)
@@ -809,6 +941,7 @@ fn reviewers_overlap_and_no_partial_state_is_visible_before_join() {
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
+        autofix: Default::default(),
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     assert_eq!(
@@ -880,6 +1013,7 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&low),
+        autofix: Default::default(),
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     let follow_ups: Vec<adlc_review::findings::Finding> =
@@ -908,6 +1042,7 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
             signals: vec![],
             config: &ModelsConfig::builtin(),
             provider: Some(&provider),
+            autofix: Default::default(),
         };
         assert_eq!(step::advance(&context).unwrap(), Action::Failed);
         assert!(
@@ -943,6 +1078,7 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
+        autofix: Default::default(),
     };
     let Action::Owner(message) = step::advance(&context).unwrap() else {
         panic!("a moved change needs the owner");
@@ -968,6 +1104,7 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&clean),
+        autofix: Default::default(),
     };
     let message = step::advance(&context).unwrap_err();
     assert!(

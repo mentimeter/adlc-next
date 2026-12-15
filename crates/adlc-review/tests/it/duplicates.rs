@@ -68,6 +68,7 @@ fn advance(repo: &Repo, provider: &TwoReviewers) -> adlc_review::Result<Action> 
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
+        autofix: Default::default(),
     })
 }
 

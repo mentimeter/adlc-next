@@ -584,20 +584,63 @@ fn clean_pass_writes_exactly_one_rich_review_statement() {
 /// fixture pins no routes and reads no provider environment, so it is the harness route
 /// (contract §9.2, "Review endpoint evidence").
 #[test]
-fn a_review_statement_names_its_endpoint() {
-    let run = Run::new(clean, false);
-    let reply = run.call("done");
-    assert_eq!(reply["ok"], true, "{reply}");
-    let statement = run.assert_rich(StepResult::Pass);
-    let endpoints: Vec<_> = statement
-        .predicate
-        .evidence
-        .iter()
-        .filter(|entry| entry.name.starts_with(adlc_core::routes::ENDPOINT_EVIDENCE))
-        .collect();
-    assert_eq!(endpoints.len(), 1, "{:?}", statement.predicate.evidence);
-    assert_eq!(endpoints[0].name, "review-endpoint:harness");
-    assert!(endpoints[0].digest.starts_with("sha256:"));
+fn a_review_statement_names_its_endpoint_and_autofix_level() {
+    use adlc_review::config::Autofix;
+    // (name, check, level that start recorded, recorded autofix evidence)
+    for (name, check, recorded, autofix) in [
+        (
+            "clean, older run",
+            clean as fn(&CheckCtx) -> Outcome,
+            None,
+            "review-autofix:medium",
+        ),
+        // A medium finding below the run's level is a follow-up, so no verifier runs.
+        (
+            "medium finding at high",
+            medium_finding,
+            Some(Autofix::High),
+            "review-autofix:high",
+        ),
+    ] {
+        let run = Run::new(check, false);
+        let repo = adlc_core::git::discover(&run.repo.top).unwrap();
+        let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
+        state.review_autofix = recorded;
+        adlc_core::state::save_atomic(&run.dir(), &state).unwrap();
+        // The review takes the level that the run recorded at start.
+        let reply = run.call("done");
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+        let statement = run.assert_rich(StepResult::Pass);
+        let endpoints: Vec<_> = statement
+            .predicate
+            .evidence
+            .iter()
+            .filter(|entry| entry.name.starts_with(adlc_core::routes::ENDPOINT_EVIDENCE))
+            .collect();
+        assert_eq!(
+            endpoints.len(),
+            1,
+            "{name}: {:?}",
+            statement.predicate.evidence
+        );
+        assert_eq!(endpoints[0].name, "review-endpoint:harness");
+        assert!(endpoints[0].digest.starts_with("sha256:"));
+        let levels: Vec<_> = statement
+            .predicate
+            .evidence
+            .iter()
+            .filter(|entry| entry.name.starts_with(adlc_evidence::AUTOFIX_EVIDENCE))
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(levels, [autofix], "{name}");
+        let follow_ups: u32 = statement
+            .predicate
+            .reviewers
+            .iter()
+            .map(|r| r.follow_ups)
+            .sum();
+        assert_eq!(follow_ups > 0, recorded == Some(Autofix::High), "{name}");
+    }
 }
 
 /// Moves the modification time of `path` past the index's stat record.

@@ -117,6 +117,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 signals: signal_ids,
                 config: &config,
                 provider,
+                autofix: crate::second_opinion_step::run_autofix(ctx),
             },
             Kind::Review,
             signals.as_ref(),

@@ -101,7 +101,7 @@ impl Engine {
         if finished
             && let Some(follow_ups) = crate::follow_ups::sentence(
                 &state_dir,
-                " Then list these follow-ups for the owner. Review kept them as low findings and did not fix them:",
+                " Then list these follow-ups for the owner. Review kept them below the run's autofix level and did not fix them:",
             )
         {
             instruction.push_str(&follow_ups);

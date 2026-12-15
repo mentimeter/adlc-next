@@ -60,6 +60,14 @@ pub struct Config {
     pub pull_request: Option<PullRequest>,
     pub not_run: Option<NotRun>,
     pub signing: Option<Signing>,
+    /// The fixed `review.autofix` level of each eval run. Personal settings and the
+    /// repository default do not change it.
+    pub review: Option<Review>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Review {
+    pub autofix: adlc_review::config::Autofix,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "policy", rename_all = "kebab-case", deny_unknown_fields)]
@@ -458,6 +466,14 @@ impl EvalMode {
     }
     pub fn approves(&self) -> bool {
         matches!(self.config.plan_approval, Some(Approval::Approve {}))
+    }
+    /// The `review.autofix` level of an eval run: the `review` policy, or `medium`.
+    pub fn review_autofix(&self) -> adlc_review::config::Autofix {
+        self.config
+            .review
+            .as_ref()
+            .map(|review| review.autofix)
+            .unwrap_or_default()
     }
     pub fn holds_pull_request(&self) -> bool {
         !matches!(self.config.pull_request, Some(PullRequest::Open {}))

@@ -32,7 +32,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 15);
+    assert_eq!(settings.len(), 16);
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
@@ -126,6 +126,13 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
             "sometimes",
         ),
         ("notify.waiting", json!(false), "true", json!(true), "yes"),
+        (
+            "review.autofix",
+            json!("medium"),
+            "low",
+            json!("low"),
+            "all",
+        ),
     ] {
         let find = |listing: &Value| {
             listing["settings"]
@@ -466,18 +473,27 @@ fn approval_settings_require_personal_booleans() {
 fn eval_ignores_the_personal_approval_keys_and_repository_review_section() {
     let repo = fixture::Repo::new();
     std::fs::create_dir(repo.0.join(".adlc")).unwrap();
-    repo.commit(".adlc/config.json", r#"{"planReview":{"typo":true}}"#);
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"planReview":{"typo":true},"review":{"autofix":"high"}}"#,
+    );
     let settings = repo.0.join(".git/settings.json");
     std::fs::write(
         &settings,
-        r#"{"approval":{"express":"yes"},"planReview":false}"#,
+        r#"{"approval":{"express":"yes"},"planReview":false,"review":{"autofix":"medium"}}"#,
     )
     .unwrap();
     let outer = adlc_conformance::fixture::Scratch::temp("settings-eval");
     let eval_dir = outer.join("eval");
     std::fs::create_dir(&eval_dir).unwrap();
     let eval = eval_dir.canonicalize().unwrap().join("config.json");
-    std::fs::write(&eval, r#"{"schema":"adlc.eval/1"}"#).unwrap();
+    // Eval runs take the autofix level from their policy, not from personal or repository
+    // settings.
+    std::fs::write(
+        &eval,
+        r#"{"schema":"adlc.eval/1","review":{"autofix":"low"}}"#,
+    )
+    .unwrap();
     let output = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"))
         .current_dir(&repo.0)
         .env("ADLC_NEXT_EVAL", &eval)
@@ -489,6 +505,9 @@ fn eval_ignores_the_personal_approval_keys_and_repository_review_section() {
     let packet: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(packet["step"], "plan", "{packet}");
     assert_eq!(packet["eval"], true);
+    let git = adlc_core::git::discover(&repo.0).unwrap();
+    let run = adlc_core::state::load(&git.common_dir, packet["run"].as_str().unwrap()).unwrap();
+    assert_eq!(run.review_autofix, Some(adlc_review::config::Autofix::Low));
 }
 
 #[test]
@@ -565,6 +584,116 @@ fn team_review_combines_personal_choice_and_only_the_run_base() {
             Default::default()
         );
     }
+}
+
+/// Contract §12, "Personal settings", and §6, "Review: rounds": `review.autofix` takes the
+/// personal value over the run base's default and names its source. A run keeps the level
+/// that it started with.
+#[test]
+fn review_autofix_prefers_personal_over_repository_and_stays_fixed_for_a_run() {
+    // (name, run base level, personal level, level and source that settings shows)
+    for (name, base, personal, shown, source) in [
+        ("no setting", None, None, "medium", "default"),
+        ("repository default", Some("low"), None, "low", "repository"),
+        (
+            "personal over repository",
+            Some("low"),
+            Some("high"),
+            "high",
+            "personal",
+        ),
+        ("personal only", None, Some("low"), "low", "personal"),
+    ] {
+        let repo = fixture::Repo::new();
+        if let Some(level) = base {
+            std::fs::create_dir(repo.0.join(".adlc")).unwrap();
+            repo.commit(
+                ".adlc/config.json",
+                &json!({"review":{"autofix":level}}).to_string(),
+            );
+        }
+        if let Some(level) = personal {
+            let (code, reply) = command(&repo, &["settings", "set", "review.autofix", level]);
+            assert_eq!(code, 0, "{name}: {reply}");
+        }
+        let (code, listing) = command(&repo, &["settings"]);
+        assert_eq!(code, 0, "{name}: {listing}");
+        let entry = setting(&listing, "review.autofix");
+        assert_eq!(
+            (&entry["current"], &entry["source"]),
+            (&json!(shown), &json!(source)),
+            "{name}"
+        );
+        let (code, packet) = command(&repo, &["start", "Export rows"]);
+        assert_eq!(code, 0, "{name}: {packet}");
+        let git = adlc_core::git::discover(&repo.0).unwrap();
+        let run = packet["run"].as_str().unwrap();
+        let level = || {
+            adlc_core::state::load(&git.common_dir, run)
+                .unwrap()
+                .review_autofix
+                .map(|level| level.as_str())
+        };
+        assert_eq!(level(), Some(shown), "{name}");
+        // A later change of either setting does not change the run.
+        let other = if shown == "high" { "low" } else { "high" };
+        config(&repo, json!({"review":{"autofix":other}}));
+        let (code, reply) = command(&repo, &["settings", "set", "review.autofix", other]);
+        assert_eq!(code, 0, "{name}: {reply}");
+        assert_eq!(level(), Some(shown), "{name}");
+    }
+    // An invalid value refuses, naming the key and its fix.
+    let repo = fixture::Repo::new();
+    config(&repo, json!({"review":{"autofix":"all"}}));
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(
+        (code, &reply["refusal"]["code"]),
+        (1, &json!("config")),
+        "{reply}"
+    );
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("review.autofix") && message.contains("high, medium or low"),
+        "{reply}"
+    );
+    repo.commit(".adlc/config.json", r#"{"review":{"autofix":"all"}}"#);
+    let (code, reply) = command(&repo, &["start", "Export rows"]);
+    assert_eq!(
+        (code, &reply["refusal"]["code"]),
+        (1, &json!("config")),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("review.autofix"),
+        "{reply}"
+    );
+    let repo = fixture::Repo::new();
+    let path = repo.0.join(".git/personal/settings.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"review":{"autofix":"all"}}"#).unwrap();
+    let (code, reply) = command(&repo, &["settings"]);
+    assert_eq!(
+        (code, &reply["refusal"]["code"]),
+        (1, &json!("settings-invalid")),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("review.autofix"),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("high, medium or low for review.autofix"),
+        "{reply}"
+    );
 }
 
 #[test]

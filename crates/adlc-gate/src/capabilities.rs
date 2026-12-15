@@ -50,15 +50,27 @@ pub(crate) fn check(
 /// One line for a review statement: its step and each reviewer with its model and counts.
 /// Reviewer ids and models are untrusted text.
 fn review(statement: &Statement, secret: &Secret) -> String {
+    let step = &statement.predicate.step;
+    // The autofix level that the step used, from its evidence name. A statement written
+    // before the level existed has none. The level is untrusted text.
+    let step = match statement
+        .predicate
+        .evidence
+        .iter()
+        .find_map(|entry| entry.name.strip_prefix(adlc_evidence::AUTOFIX_EVIDENCE))
+    {
+        Some(level) => format!("{step} (autofix {})", report::name(&secret.scrub(level))),
+        None => step.clone(),
+    };
     let reviewers = &statement.predicate.reviewers;
     if reviewers.is_empty() {
-        return format!("At {}: no reviewer listed.", statement.predicate.step);
+        return format!("At {step}: no reviewer listed.");
     }
     let described: Vec<String> = reviewers
         .iter()
         .map(|reviewer| reviewer_text(reviewer, secret))
         .collect();
-    format!("At {}: {}.", statement.predicate.step, described.join(", "))
+    format!("At {step}: {}.", described.join(", "))
 }
 
 fn reviewer_text(reviewer: &Reviewer, secret: &Secret) -> String {

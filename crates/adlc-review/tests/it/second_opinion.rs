@@ -18,6 +18,7 @@ fn advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> Action {
             signals: vec!["sensitive-code".into()],
             config: &ModelsConfig::builtin(),
             provider: Some(provider),
+            autofix: Default::default(),
         },
         Kind::SecondOpinion,
     )
@@ -146,6 +147,7 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
         signals: vec![],
         config: &config,
         provider: Some(&finding),
+        autofix: Default::default(),
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Continue);
     support::confirm(&repo, "confirmed");
@@ -207,6 +209,7 @@ fn second_opinion_names_the_step_after_pass_and_during_review() {
         signals: vec![],
         config: &config,
         provider: Some(&provider),
+        autofix: Default::default(),
     };
     let error = step::advance_kind(&context, Kind::SecondOpinion).unwrap_err();
     assert!(error.contains("after second-opinion passed"), "{error}");
@@ -239,6 +242,7 @@ fn single_family_is_not_run_with_saved_reason_and_no_provider_call() {
         signals: vec![],
         config: &config,
         provider: Some(&provider),
+        autofix: Default::default(),
     };
     assert_eq!(
         step::advance_kind(&context, Kind::SecondOpinion).unwrap(),
@@ -273,6 +277,7 @@ fn second_opinion_on_a_third_virtual_alias_records_assumed_family() {
         signals: vec!["sensitive-code".into()],
         config: &config,
         provider: Some(&provider),
+        autofix: Default::default(),
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     let review = step::terminal(&repo.dir).unwrap().unwrap();

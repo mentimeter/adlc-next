@@ -137,6 +137,8 @@ pub struct Context<'a> {
     pub signals: Vec<String>,
     pub config: &'a ModelsConfig,
     pub provider: Option<&'a dyn Provider>,
+    /// The run's `review.autofix` level, fixed at run start.
+    pub autofix: crate::config::Autofix,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -170,6 +172,8 @@ pub struct Terminal {
     pub missing_capabilities: Vec<String>,
     pub reviewed_tree: String,
     pub notice: Option<String>,
+    /// The `review.autofix` level that the step used. The statement records it.
+    pub autofix: crate::config::Autofix,
 }
 pub struct Handoff {
     pub role: String,
@@ -623,6 +627,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         controls: vec![],
         rule_actions: vec![],
         review_eval: None,
+        autofix: ctx.autofix,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -1298,15 +1303,16 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
             state.rule_actions.push(action);
         }
     }
-    for finding in findings.iter().filter(|f| f.severity == Severity::Low) {
+    // Findings below the run's autofix level become follow-ups. The verifier and the fixer
+    // see only the others.
+    let (findings, below): (Vec<_>, Vec<_>) = findings
+        .into_iter()
+        .partition(|f| state.autofix.covers(f.severity));
+    for finding in below {
         if !state.follow_ups.iter().any(|f| f.id == finding.id) {
-            state.follow_ups.push(finding.clone());
+            state.follow_ups.push(finding);
         }
     }
-    let findings = findings
-        .into_iter()
-        .filter(|f| f.severity >= Severity::Medium)
-        .collect::<Vec<_>>();
     if findings.is_empty() {
         state.phase = Phase::Passed;
         return Ok(Action::Pass);
@@ -1839,6 +1845,7 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
         missing_capabilities,
         reviewed_tree: state.to,
         notice,
+        autofix: state.autofix,
     }))
 }
 

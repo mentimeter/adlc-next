@@ -83,6 +83,10 @@ pub struct State {
     /// The reviewed tree that the review eval last ran on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_eval: Option<String>,
+    /// The run's `review.autofix` level. A state written before the setting existed reads
+    /// as `medium`, the level those runs used.
+    #[serde(default)]
+    pub autofix: crate::config::Autofix,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -125,11 +129,12 @@ impl State {
             ),
         )
     }
-    /// The findings the verifier judges this round: the merged findings of medium or higher severity.
+    /// The findings the verifier judges this round: the merged findings at or above the
+    /// run's autofix level.
     pub fn verifier_findings(&self) -> Vec<Finding> {
         self.round_findings()
             .into_iter()
-            .filter(|f| f.severity >= crate::findings::Severity::Medium)
+            .filter(|f| self.autofix.covers(f.severity))
             .collect()
     }
 }

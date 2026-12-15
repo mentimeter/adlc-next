@@ -1280,6 +1280,7 @@ pub(crate) fn record(
         }
     }
     let review_pending = reviewed_pass && result != StepResult::Pass;
+    let autofix = review.as_ref().map(|review| review.autofix);
     let (reviewers, mut evidence, missing_capabilities) = review.map_or_else(
         || (vec![], vec![], vec![]),
         |review| {
@@ -1303,6 +1304,20 @@ pub(crate) fn record(
             &repo.top,
             &st.run,
             &route.evidence_name(),
+            record.to_string().as_bytes(),
+        )?);
+    }
+    // A review-like statement records the autofix level that its step used (contract §9.2,
+    // "Review autofix evidence").
+    if let Some(level) = autofix {
+        let record = serde_json::json!({
+            "schema": adlc_evidence::AUTOFIX_SCHEMA,
+            "level": level.as_str(),
+        });
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            &format!("{}{}", adlc_evidence::AUTOFIX_EVIDENCE, level.as_str()),
             record.to_string().as_bytes(),
         )?);
     }

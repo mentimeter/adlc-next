@@ -526,6 +526,15 @@ pub struct RunState {
     /// Where origin holds the run's refs. `start` sets it once (contract §9.3).
     #[serde(default, skip_serializing_if = "is_adlc_namespace")]
     pub publication: adlc_evidence::Namespace,
+    /// The `review.autofix` level that `start` fixed for the run (contract §6, "Review:
+    /// rounds"). A later change of a setting does not change it. Older runs have none and
+    /// use `medium`.
+    #[serde(
+        default,
+        rename = "reviewAutofix",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub review_autofix: Option<adlc_review::config::Autofix>,
 }
 
 fn is_adlc_namespace(namespace: &adlc_evidence::Namespace) -> bool {
@@ -1498,6 +1507,7 @@ mod tests {
             published_refs: vec![("refs/adlc/cert/synthetic".into(), "a".repeat(40))],
             branch_pushed: None,
             publication: adlc_evidence::Namespace::Adlc,
+            review_autofix: None,
         }
     }
 
