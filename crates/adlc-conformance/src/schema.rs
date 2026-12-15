@@ -2792,6 +2792,42 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/manual-checks.jsonl",
+        id_prefix: "manual-checks.",
+        fields: &[
+            // The `packs.external` entries of the base config.
+            req("external", Ty::List),
+            // Files of the base commit, by path.
+            req("base", Ty::Obj),
+            // The `scope` entries of the run's ticket.
+            req("planned", Ty::StrList),
+            // Paths that the run changed since its base.
+            req("changed", Ty::StrList),
+            req("phase", Ty::OneOf(&["plan-approval", "after-plan"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for text in v["base"].as_object().into_iter().flatten().map(|(_, t)| t) {
+                check_type(text, Ty::Str)?;
+            }
+            if v["phase"] == "plan-approval" && !v["changed"].as_array().is_some_and(Vec::is_empty)
+            {
+                return Err(
+                    "a plan-approval vector changes no path: the run has only its plan".into(),
+                );
+            }
+            check_fields(&v["expect"], &[req("checks", Ty::List)], "expect")?;
+            for check in v["expect"]["checks"].as_array().into_iter().flatten() {
+                check_fields(
+                    check,
+                    &[req("rule", Ty::NonEmptyStr), req("check", Ty::NonEmptyStr)],
+                    "expect.checks[]",
+                )?;
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "packs/external-packs.jsonl",
         id_prefix: "external-packs.",
         fields: &[
