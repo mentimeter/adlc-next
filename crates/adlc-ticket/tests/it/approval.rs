@@ -451,7 +451,7 @@ fn approval_evidence_vectors_contract() {
         assert_eq!(got, case["expect"], "{id}");
         seen += 1;
     }
-    assert_eq!(seen, 18);
+    assert_eq!(seen, 25);
 }
 
 /// Each case in the approval record vectors: the `current-approval.json` that an approval

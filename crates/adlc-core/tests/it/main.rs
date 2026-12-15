@@ -113,6 +113,7 @@ mod serve;
 mod serve_native_question;
 mod session_learnings;
 mod settings;
+mod settle_question_vectors;
 mod signals;
 mod signals_adapter;
 mod signals_harness_judge;

@@ -107,6 +107,9 @@ pub struct ApprovalEvidence<'a> {
     /// The `approval-schema` entry: the schema of the `approved-plan` digest.
     /// Approvals written before this entry existed have none.
     pub schema: Option<&'a str>,
+    /// The `settle-answer` entry: the owner's answer to the settle question, `settle-first`
+    /// or `go-on`. Only the approval that follows that question has it (contract §7.1).
+    pub settle: Option<&'a str>,
     /// The `remote-decision` digest of a remote approval: the SHA-256 of the record that
     /// holds the owner's signed decision (contract §9.3).
     pub remote: Option<&'a str>,
@@ -115,23 +118,40 @@ pub struct ApprovalEvidence<'a> {
 /// The evidence name of a remote approval's decision record.
 pub const REMOTE_DECISION_EVIDENCE: &str = "remote-decision";
 
+/// The evidence name of the owner's answer to the settle question.
+pub const SETTLE_ANSWER_EVIDENCE: &str = "settle-answer";
+
+/// The values of [`SETTLE_ANSWER_EVIDENCE`]: settle what is still open first, or go on.
+pub const SETTLE_ANSWERS: [&str; 2] = ["settle-first", "go-on"];
+
 /// Reads a plan approval's evidence. It is exactly `[approved-plan]`,
-/// `[approved-plan, approved-checks]`,
-/// `[approved-plan, approved-checks, approval-schema]` or, for a remote approval,
-/// `[approved-plan, approved-checks, approval-schema, remote-decision]`, in that order.
+/// `[approved-plan, approved-checks]` or
+/// `[approved-plan, approved-checks, approval-schema]`. After `approval-schema` come an
+/// optional `settle-answer`, then, for a remote approval, `remote-decision`, in that order.
 /// Any other shape gives none.
 pub fn approval_evidence(evidence: &[EvidenceRef]) -> Option<ApprovalEvidence<'_>> {
     let (head, remote) = match evidence {
-        [head @ .., remote] if remote.name == REMOTE_DECISION_EVIDENCE && head.len() == 3 => {
+        [head @ .., remote] if remote.name == REMOTE_DECISION_EVIDENCE && head.len() >= 3 => {
             (head, Some(remote.digest.as_str()))
         }
         _ => (evidence, None),
+    };
+    let (head, settle) = match head {
+        [head @ .., settle] if settle.name == SETTLE_ANSWER_EVIDENCE && head.len() == 3 => {
+            if !SETTLE_ANSWERS.contains(&settle.digest.as_str()) {
+                return None;
+            }
+            (head, Some(settle.digest.as_str()))
+        }
+        _ if remote.is_some() && head.len() != 3 => return None,
+        _ => (head, None),
     };
     let mut found = match head {
         [plan] if plan.name == "approved-plan" => ApprovalEvidence {
             plan: &plan.digest,
             checks: None,
             schema: None,
+            settle: None,
             remote: None,
         },
         [plan, checks] if plan.name == "approved-plan" && checks.name == "approved-checks" => {
@@ -139,6 +159,7 @@ pub fn approval_evidence(evidence: &[EvidenceRef]) -> Option<ApprovalEvidence<'_
                 plan: &plan.digest,
                 checks: Some(&checks.digest),
                 schema: None,
+                settle: None,
                 remote: None,
             }
         }
@@ -151,11 +172,13 @@ pub fn approval_evidence(evidence: &[EvidenceRef]) -> Option<ApprovalEvidence<'_
                 plan: &plan.digest,
                 checks: Some(&checks.digest),
                 schema: Some(&schema.digest),
+                settle: None,
                 remote: None,
             }
         }
         _ => return None,
     };
+    found.settle = settle;
     found.remote = remote;
     Some(found)
 }

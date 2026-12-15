@@ -232,6 +232,31 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/settle-question.jsonl",
+        id_prefix: "settle-question.",
+        fields: &[
+            // The run's chain in order: `review`, `plan-approval`, `plan-approval+settle` for an
+            // approval that records a settle answer, `base-move`, or another step, which the
+            // rule ignores.
+            req("chain", Ty::StrList),
+            // The owner's recorded answer to the settle question, if any.
+            opt("answer", Ty::OneOf(&["Settle first", "Go on"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Whether the settle question shows before the open approval request.
+                    req("ask", Ty::Bool),
+                    // The `settle-answer` evidence that the next approval records.
+                    req("records", Ty::OneOf(&["settle-first", "go-on", "none"])),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "planning/decision-links.jsonl",
         id_prefix: "decision-links.",
         fields: &[
