@@ -4782,6 +4782,24 @@ HEAD and the run branch must also still name the certified commit.
 - A refusal of the description names each broken rule. It tells the agent to ask the owner first when the owner wrote
   the description.
 
+#### `pull-request`: an earlier description
+
+A run for existing work can find an open pull request at the owner read (§7.2). Its authors may have written its
+description with care. So the owner decides once whether the run keeps it.
+
+- While the question is open, the instruction tells the agent to call `done` without `text` and not to edit the pull
+  request.
+- At that `done`, when the open pull request's description is not blank, the core asks the owner the question
+  `pr-description`, with the options `update` and `keep`. The recommended answer is `update`. Eval runs are not
+  asked; they update.
+- On `keep`, the instruction tells the agent not to edit the description, and the check skips the structure rules.
+  Every other check of the step stays, including the CI-skip markers and the title pattern.
+- On `update`, or when the description is blank, the step runs as for any run.
+
+The answer is in the run's answers and decision record. It is not in the ticket, and the gate does not read it,
+because the gate does not check the description. `an_earlier_pull_request_keeps_its_description_only_when_the_owner_says_so`
+in [`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pins the rule.
+
 #### `pull-request`: the guide file
 
 At the `pull-request` step, each packet and each nudge writes `pull-request-guide.md` in the run folder. The instruction
