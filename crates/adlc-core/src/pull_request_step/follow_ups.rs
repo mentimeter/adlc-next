@@ -283,16 +283,8 @@ pub(crate) fn sections(top: &Path, dir: &Path, certified: Option<&str>) -> Strin
             section.push_str(&entry_line(top, certified, group, entry));
             section.push('\n');
         }
-        let commit = certified
-            .map(|commit| {
-                format!(
-                    " Links point at the certified commit {}, with each line moved to match it.",
-                    commit.chars().take(7).collect::<String>()
-                )
-            })
-            .unwrap_or_default();
         section.push_str(&format!(
-            "\n<small>To act on one, ask your agent to \"fix {}\".{commit}</small>\n",
+            "\n<small>To act on one, ask your agent to \"fix {}\".</small>\n",
             first.id
         ));
         sections.push(section);
@@ -315,12 +307,13 @@ pub(crate) fn instruction(dir: &Path) -> Option<String> {
     })
 }
 
-/// `text` with the core's `sections` after it.
+/// `text` with the core's `sections` after it, set apart by one horizontal rule before the first
+/// section. A blank line before the rule keeps it from underlining the last line of `text`.
 pub(crate) fn append(text: &str, sections: &str) -> String {
     if sections.is_empty() {
         return text.to_owned();
     }
-    format!("{}\n\n{sections}", text.trim_end())
+    format!("{}\n\n---\n\n{sections}", text.trim_end())
 }
 
 #[cfg(test)]
@@ -491,10 +484,7 @@ mod tests {
 
         let base = format!("https://github.com/example/project/blob/{certified}");
         let hint = |first: &str| {
-            format!(
-                "<small>To act on one, ask your agent to \"fix {first}\". Links point at the certified commit {}, with each line moved to match it.</small>",
-                &certified[..7]
-            )
+            format!("<small>To act on one, ask your agent to \"fix {first}\".</small>")
         };
         let want = format!(
             "## ADLC: not fixed\n\n- **R3** (medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",
@@ -508,8 +498,9 @@ mod tests {
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
         let full = append(text, &sections(top, &dir, Some(&certified)));
         assert!(full.starts_with(
-            "A reader asked for retries.\n\n- Retry three times.\n\n## ADLC: not fixed\n"
+            "A reader asked for retries.\n\n- Retry three times.\n\n---\n\n## ADLC: not fixed\n"
         ));
+        assert_eq!(full.matches("\n---\n").count(), 1, "{full}");
         let rules = super::super::body::Rules {
             finding_ids: ["R1", "R2", "R3", "R4", "R5", "R6"]
                 .map(String::from)

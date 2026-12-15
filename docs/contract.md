@@ -5113,14 +5113,20 @@ Each group that is not empty gets one `##` section, in this order:
 | Disputed | `ADLC: disputed` |
 | Follow-ups | `ADLC follow-ups` |
 
+The core puts one horizontal rule, `---`, with a blank line on each side, before the first section. It does not put a
+rule between its own sections. The rule has a blank line before it, so it never underlines the last line of the agent's
+text.
+
 A section holds one list item for each finding, then a hint line:
 
 ```markdown
+---
+
 ## ADLC follow-ups
 
 - **R1** (low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
 
-<small>To act on one, ask your agent to "fix R1". Links point at the certified commit 21c92b1, with each line moved to match it.</small>
+<small>To act on one, ask your agent to "fix R1".</small>
 ```
 
 - The link is a permalink at the certified commit. The path in it is percent-encoded: every byte except a letter, a
@@ -5131,7 +5137,8 @@ A section holds one list item for each finding, then a hint line:
   `Reason:` and the check that the fix failed.
 - The text and the reason are a reviewer's. Each entry is one line of at most 300 characters. The core escapes Markdown
   and HTML in them, and writes a backtick as an apostrophe.
-- The hint names the first id of its section. The entries, not the hint, name every id.
+- The hint is exactly `<small>To act on one, ask your agent to "fix <id>".</small>`, with the first id of its section.
+  The entries, not the hint, name every id.
 - Without a certified commit or a host, an entry has no link.
 
 A finding's line is the line in the tree that the reviewers read. Fix rounds can move it. The core finds the finding's
@@ -5145,8 +5152,8 @@ file in that tree and in the certified commit, and compares them with a diff wit
 
 The review snapshot commit is local to the clone and the core does not push it, so the core never links to it.
 
-The check skips these sections for every rule but `review-findings`. A section runs from its heading to the next heading
-of its level or a higher one. So no length notice counts it, and no link rule reads it. The check of the open pull
+The check skips these sections and the rule before them for every rule but `review-findings`. A section runs from its
+heading to the next heading of its level or a higher one. So no length notice counts it, and no link rule reads it. The check of the open pull
 request skips them in the same way.
 
 #### `pull-request`: the title and commit subjects

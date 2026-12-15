@@ -480,10 +480,10 @@ fn section_budget(title: &str) -> Option<usize> {
 }
 
 /// Whether each visible line is in one of the core's follow-up sections: from the section's
-/// heading to the next heading of its level or a higher one.
+/// heading to the next heading of its level or a higher one, and the rule before the first.
 fn core_lines(visible: &[&str]) -> Vec<bool> {
     let mut inside: Option<usize> = None;
-    visible
+    let mut lines: Vec<bool> = visible
         .iter()
         .map(|line| {
             if let Some((level, title)) = heading(line) {
@@ -495,7 +495,17 @@ fn core_lines(visible: &[&str]) -> Vec<bool> {
             }
             inside.is_some()
         })
-        .collect()
+        .collect();
+    // The horizontal rule that the core puts before its first section belongs to the sections.
+    if let Some(first) = lines.iter().position(|core| *core)
+        && let Some(rule) = (0..first)
+            .rev()
+            .find(|index| !visible[*index].trim().is_empty())
+        && visible[rule].trim() == "---"
+    {
+        lines[rule] = true;
+    }
+    lines
 }
 
 /// The problem when an agent's `text` holds a section that only the core writes.
@@ -1133,7 +1143,7 @@ mod tests {
             (
                 "the core's sections skip every length and link rule and name the ids",
                 format!(
-                    "{}\n\n## ADLC: not fixed\n\n- **R1** (low) [src/a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3): {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n\n<small>To act on one, ask your agent to \"fix R1\".</small>\n\n## ADLC follow-ups\n\n- **S1** (low) src/b.rs:1: {}\n- **S2** (low) src/c.rs:1: {}\n",
+                    "{}\n\n---\n\n## ADLC: not fixed\n\n- **R1** (low) [src/a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3): {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n\n<small>To act on one, ask your agent to \"fix R1\".</small>\n\n## ADLC follow-ups\n\n- **S1** (low) src/b.rs:1: {}\n- **S2** (low) src/c.rs:1: {}\n",
                     good(),
                     words(60, "x"),
                     words(60, "y"),
