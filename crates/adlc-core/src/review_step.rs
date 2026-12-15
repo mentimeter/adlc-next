@@ -129,6 +129,9 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         Ok(Action::Continue) => Outcome::Continue,
         Ok(Action::Waiting(message)) => Outcome::Waiting { message },
         Ok(Action::StaleVerdict { message, next }) => Outcome::WaitingRefusal { message, next },
+        Ok(Action::WaitingForReviewers { message, next }) => {
+            Outcome::WaitingRefusal { message, next }
+        }
         Ok(Action::Refused { message, next }) => Outcome::NotReady { message, next },
         Ok(Action::Owner(text)) => crate::second_opinion_step::handover(ctx, "review", text),
         Ok(Action::NotRun) if ctx.answers.iter().any(|a| a.question == "not-run-review" && a.text.trim().eq_ignore_ascii_case("continue")) => Outcome::Pass,
@@ -268,6 +271,31 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
             file: handoff.file,
         }),
     })
+}
+/// Every reviewer dispatch of the round that waits for answers, for `review` or
+/// `second-opinion`. The agent dispatches them in parallel (contract §6, "Review: routes for
+/// reviewers").
+pub fn reviewer_dispatches(ctx: &CheckCtx, step_id: &str) -> Vec<Dispatch> {
+    let label = if step_id == "second-opinion" {
+        "second-opinion handoff"
+    } else {
+        "review handoff"
+    };
+    step::reviewer_dispatches_kind(ctx.state_dir, step::Kind::for_step(step_id))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|handoff| Dispatch {
+            role: handoff.role,
+            model: None,
+            effort: None,
+            brief: "{request}",
+            input: Some(DispatchInput {
+                label,
+                text: handoff.brief.replace("{run}", ctx.run),
+                file: handoff.file,
+            }),
+        })
+        .collect()
 }
 pub fn may_write(ctx: &CheckCtx) -> Vec<String> {
     step::may_write(ctx.state_dir, ctx.run).unwrap_or_default()

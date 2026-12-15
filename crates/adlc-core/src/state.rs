@@ -218,6 +218,20 @@ pub struct NamedIssue {
     pub url: Option<String>,
     #[serde(default)]
     pub read: bool,
+    /// A Linear issue. The core never reads one: the planner reads it with the Linear MCP tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linear: bool,
+}
+
+impl NamedIssue {
+    /// The line that lists a Linear issue in `links.txt`: its link, or `linear:<KEY>`.
+    pub(crate) fn linear_source(&self) -> Option<String> {
+        self.linear.then(|| {
+            self.url
+                .clone()
+                .unwrap_or_else(|| format!("linear:{}", self.reference))
+        })
+    }
 }
 
 /// The core's local close result for the recorded branch and subject.

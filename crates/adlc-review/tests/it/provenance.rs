@@ -85,7 +85,7 @@ fn a_harness_route_statement_lacks_model_proof_and_a_provider_statement_does_not
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     // Empty answers pass the step. The statement says that the core could not prove them.
     answer(&repo, 1, "correctness", json!({"findings":[]}));
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    support::waits_for(step::advance(&ctx), "tests");
     answer(&repo, 1, "tests", json!({"findings":[]}));
     assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
@@ -126,18 +126,29 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
         "reviewer.correctness"
     );
 
-    // The main agent writes the answer itself: no subagent call was seen.
+    // The main agent writes both answers itself: no subagent call was seen.
     answer(&repo, 1, "correctness", medium());
+    answer(&repo, 1, "tests", json!({"findings":[]}));
     let error = advance_with_proof(&ctx).unwrap_err();
     assert!(
         error.contains("the core saw no subagent call for reviewer.correctness")
+            && error.contains("the core saw no subagent call for reviewer.tests")
+            && error.ends_with("Dispatch only reviewer.correctness, reviewer.tests as given, commit their answers, then call done."),
+        "{error}"
+    );
+    // A call for a role that the step does not wait for does not count.
+    step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.security").unwrap();
+    step::record_dispatch_issued(&repo.dir, Kind::Review, "verifier").unwrap();
+    assert!(advance_with_proof(&ctx).is_err());
+    // A call counts for one reviewer. The other still needs its own call.
+    step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.tests").unwrap();
+    let error = advance_with_proof(&ctx).unwrap_err();
+    assert!(
+        error.contains("the core saw no subagent call for reviewer.correctness")
+            && !error.contains("reviewer.tests")
             && error.ends_with("commit it, then call done."),
         "{error}"
     );
-    // A call for another role does not count.
-    step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.tests").unwrap();
-    step::record_dispatch_issued(&repo.dir, Kind::Review, "verifier").unwrap();
-    assert!(advance_with_proof(&ctx).is_err());
     // A record that the core did not write this way never counts as present.
     let record = repo.dir.join("review-issued-r1-reviewer.correctness.json");
     for bytes in ["", "false", "not json", "{}"] {
@@ -145,13 +156,12 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
         assert!(advance_with_proof(&ctx).is_err(), "{bytes:?}");
     }
     std::fs::remove_file(&record).unwrap();
-    step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.correctness").unwrap();
-    assert_eq!(advance_with_proof(&ctx).unwrap(), Action::Continue);
-
-    // The next reviewer needs its own call.
-    answer(&repo, 1, "tests", json!({"findings":[]}));
-    assert!(advance_with_proof(&ctx).is_err());
-    step::record_dispatch_issued(&repo.dir, Kind::Review, "reviewer.tests").unwrap();
+    // A parallel call that names a reviewer's packet counts for that reviewer, in any order.
+    let call = json!({"prompt": format!(
+        "Read only `{}`.",
+        repo.dir.join("review-packet-correctness.txt").display()
+    )});
+    step::record_reviewer_call(&repo.dir, Kind::Review, &call.to_string()).unwrap();
     assert_eq!(advance_with_proof(&ctx).unwrap(), Action::Continue);
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
 
@@ -172,7 +182,8 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
     let ctx = context(&repo, &config, None);
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     answer(&repo, 1, "correctness", json!({"findings":[]}));
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
 }
 
 #[test]
@@ -308,7 +319,7 @@ fn mixed_round(repo: &Repo, ctx: &Context, dismissed: &str) -> String {
             {"severity":dismissed,"path":"src/a.rs","line":2,"text":"Synthetic dismissed bug"}
         ]}),
     );
-    assert_eq!(step::advance(ctx).unwrap(), Action::Continue);
+    support::waits_for(step::advance(ctx), "tests");
     answer(repo, 1, "tests", json!({"findings":[]}));
     assert_eq!(step::advance(ctx).unwrap(), Action::Continue);
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
@@ -392,7 +403,7 @@ fn a_dismissal_without_confirmed_findings_still_passes_on_accept() {
     let ctx = context(&repo, &config, None);
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     answer(&repo, 1, "correctness", medium());
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    support::waits_for(step::advance(&ctx), "tests");
     answer(&repo, 1, "tests", json!({"findings":[]}));
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     support::confirm(&repo, "dismissed");
@@ -404,4 +415,32 @@ fn a_dismissal_without_confirmed_findings_still_passes_on_accept() {
     assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
     assert_eq!(terminal.result, adlc_evidence::StepResult::NeedsAttention);
+}
+
+#[test]
+fn reviewer_calls_that_name_no_packet_count_once_each_in_reviewer_order() {
+    // `calls` is the number of holder calls that name no packet. `missing` is the reviewer
+    // that still has no call.
+    for (calls, missing) in [(0, Some("correctness")), (1, Some("tests")), (2, None)] {
+        let config = ModelsConfig::builtin();
+        let repo = Repo::default();
+        repo.write("src/a.rs", "first change\n");
+        let ctx = context(&repo, &config, None);
+        assert_eq!(advance_with_proof(&ctx).unwrap(), Action::Continue);
+        for _ in 0..calls {
+            step::record_reviewer_call(&repo.dir, Kind::Review, r#"{"prompt":"Review."}"#).unwrap();
+        }
+        answer(&repo, 1, "correctness", json!({"findings":[]}));
+        answer(&repo, 1, "tests", json!({"findings":[]}));
+        match missing {
+            Some(id) => {
+                let error = advance_with_proof(&ctx).unwrap_err();
+                assert!(
+                    error.contains(&format!("the core saw no subagent call for reviewer.{id}")),
+                    "{calls}: {error}"
+                );
+            }
+            None => assert_eq!(advance_with_proof(&ctx).unwrap(), Action::Pass),
+        }
+    }
 }

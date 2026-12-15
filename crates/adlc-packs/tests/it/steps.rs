@@ -2033,6 +2033,22 @@ fn a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files() {
 fn unit_flaky_scenario(label: &str, names: &[&str], alone: &str, again: &str) -> Scenario {
     let s = flaky_scenario(label, "./cargo test", "passing", "exit 0");
     let marker = s.state.join("cargo-ran");
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'-- --exact'*) {alone} ;;\nesac\nif [ -f '{marker}' ]; then {again}; fi\ntouch '{marker}'\nprintf '%s\\n' {}\nexit 101\n",
+            unit_failure_lines(names),
+            marker = marker.display(),
+        ),
+        0o755,
+    );
+    s
+}
+
+/// The quoted output lines of a fail-fast `cargo test` run whose library target failed in
+/// the tests `names`.
+#[cfg(unix)]
+fn unit_failure_lines(names: &[&str]) -> String {
     let mut lines = vec![
         "running 2 tests".to_string(),
         String::new(),
@@ -2054,16 +2070,111 @@ fn unit_flaky_scenario(label: &str, names: &[&str], alone: &str, again: &str) ->
     lines.push(String::new());
     lines.push("error: test failed, to rerun pass `-p shipping --lib`".into());
     let quoted: Vec<String> = lines.iter().map(|line| format!("'{line}'")).collect();
-    evidence_repo::write_executable(
-        &s.top.join("cargo"),
-        &format!(
-            "#!/bin/sh\ncase \"$*\" in\n  *'-- --exact'*) {alone} ;;\nesac\nif [ -f '{marker}' ]; then {again}; fi\ntouch '{marker}'\nprintf '%s\\n' {}\nexit 101\n",
-            quoted.join(" "),
-            marker = marker.display(),
+    quoted.join(" ")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner() {
+    // tests/new.rs, the test of test-first, defines `missing`. Each failed test also fails
+    // when it runs alone, so the failure is real.
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str], bool);
+    let rows: [Row; 3] = [
+        (
+            "failed before",
+            &["new_mod::tests::missing", "lock::tests::free"],
+            &["lock::tests::free"],
+            true,
         ),
-        0o755,
-    );
-    s
+        (
+            "passed at test-first",
+            &["new_mod::tests::missing"],
+            &["lock::tests::free"],
+            false,
+        ),
+        (
+            "a changed test",
+            &[
+                "new_mod::tests::missing",
+                "lock::tests::free",
+                "flaky::tests::mine",
+            ],
+            &["lock::tests::free", "flaky::tests::mine"],
+            false,
+        ),
+    ];
+    for (name, at_test_first, at_build, before) in rows {
+        let s = Scenario::new(
+            &format!("before-change-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        let cargo = |names: &[&str]| {
+            evidence_repo::write_executable(
+                &s.top.join("cargo"),
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n  *'-- --exact'*) echo 'test result: FAILED. 0 passed; 1 failed'; exit 101 ;;\nesac\nprintf '%s\\n' {}\nexit 101\n",
+                    unit_failure_lines(names)
+                ),
+                0o755,
+            );
+        };
+        cargo(at_test_first);
+        s.red();
+        let recorded = adlc_packs::test_failure::before_change(&s.state)
+            .map(|record| record.names())
+            .unwrap_or_default();
+        let expected: Vec<&str> = at_test_first
+            .iter()
+            .copied()
+            .filter(|test| *test != "new_mod::tests::missing")
+            .collect();
+        assert_eq!(recorded, expected, "{name}");
+        assert_eq!(
+            adlc_packs::test_failure::before_change_instruction(&s.state)
+                .is_some_and(|text| text.contains("`lock::tests::free`")),
+            expected.contains(&"lock::tests::free"),
+            "{name}"
+        );
+        std::fs::write(
+            s.top.join("src/flaky.rs"),
+            "// Synthetic change.\n#[test]\nfn mine() {}\n",
+        )
+        .unwrap();
+        cargo(at_build);
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        let Verdict::NotReady { message, next } = verdict else {
+            panic!("{name}: expected a refusal, got {verdict:?}");
+        };
+        assert_eq!(
+            trace.causes.contains(&steps::BEFORE_CHANGE_CAUSE),
+            before,
+            "{name}: {:?}",
+            trace.causes
+        );
+        assert_eq!(
+            message.contains(
+                "The failed tests `lock::tests::free` also failed at test-first, before the change."
+            ),
+            before,
+            "{name}: {message}"
+        );
+        assert_eq!(
+            next.contains("can still fail because of the change"),
+            !before,
+            "{name}: {next}"
+        );
+        // The check still fails, and the build record names the failure as before.
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+        assert!(
+            record
+                .tests
+                .untouched
+                .contains(&"lock::tests::free".to_string()),
+            "{name}"
+        );
+    }
 }
 
 #[cfg(unix)]

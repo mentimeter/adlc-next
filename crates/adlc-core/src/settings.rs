@@ -41,6 +41,8 @@ pub struct Settings {
     pub plan_review_team: bool,
     pub approval_express: bool,
     pub pull_request_draft: bool,
+    /// Comment on the named issue where the build differs from it, after the pull request opens.
+    pub pull_request_issue_comment: bool,
     pub pull_request_title_rule: String,
     pub pull_request_description_rule: String,
     pub branch_name_rule: String,
@@ -64,6 +66,7 @@ impl Default for Settings {
             plan_review_team: false,
             approval_express: false,
             pull_request_draft: false,
+            pull_request_issue_comment: false,
             pull_request_title_rule: String::new(),
             pull_request_description_rule: String::new(),
             branch_name_rule: String::new(),
@@ -248,6 +251,20 @@ fn definitions() -> Vec<Definition> {
                     "Leave the pull request ready for review.",
                 ),
                 option(json!(true), "Draft", "Leave the pull request as a draft."),
+            ],
+        },
+        Definition {
+            key: "pullRequest.issueComment",
+            title: "Issue comment",
+            meaning: "After the pull request opens, comment on the named GitHub or Linear issue where the build differs from what the issue states.",
+            default: json!(false),
+            options: vec![
+                option(json!(false), "Off", "Post no comment on the issue."),
+                option(
+                    json!(true),
+                    "Comment",
+                    "List on the issue what the build does differently from it.",
+                ),
             ],
         },
         text(
@@ -441,7 +458,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -711,6 +728,7 @@ impl Settings {
                     plan_review_team: boolean("planReview.team")?,
                     approval_express: boolean("approval.express")?,
                     pull_request_draft: boolean("pullRequest.draft")?,
+                    pull_request_issue_comment: boolean("pullRequest.issueComment")?,
                     pull_request_title_rule: text("pullRequest.titleRule")?,
                     pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     branch_name_rule: text("branch.nameRule")?,
