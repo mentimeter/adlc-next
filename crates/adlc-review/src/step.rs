@@ -1269,8 +1269,18 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
     if crate::scrub::evidence_text(raw) != raw {
         return Err(copied());
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    crate::findings::validate_reply_bytes(&bytes).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let finished = crate::findings::validate_harness_reply_bytes(&bytes).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    // A subagent that the harness stopped at its step limit can still leave a valid findings
+    // list, often an empty one. Only an answer that states it finished counts as a review.
+    if !finished {
+        return Err(format!(
+            "reviewer.{id} did not state that its review finished, so its subagent may have stopped at its step limit. Dispatch reviewer.{id} again to finish the review and rewrite {path} with \"complete\": true, commit it, then call done."
+        ));
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.remove("complete");
+    }
     let findings = crate::findings::parse_reply(&value, packet, id).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
     // parse_reply validates the schema and scrubs decoded text. Refuse rather
     // than silently blessing a different copy from the file in the branch.

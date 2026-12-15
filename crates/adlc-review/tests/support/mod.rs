@@ -180,3 +180,12 @@ pub fn waiting_message(result: Result<adlc_review::step::Action, String>) -> Str
         other => panic!("a partial set must wait for reviewers: {other:?}"),
     }
 }
+
+/// A harness reviewer answer that states its review finished (contract §6, "Review: proof of
+/// reviewer answers and verdicts"). A value that already has `complete` stays as given.
+pub fn finished(mut answer: Value) -> Value {
+    if let Some(object) = answer.as_object_mut() {
+        object.entry("complete").or_insert(Value::Bool(true));
+    }
+    answer
+}

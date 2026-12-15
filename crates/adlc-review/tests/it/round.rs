@@ -188,7 +188,7 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
     let answer = |round, reviewer, reply: serde_json::Value| {
         repo.write(
             &format!(".adlc/changes/{RUN}/review-r{round}-{reviewer}.json"),
-            &reply.to_string(),
+            &support::finished(reply).to_string(),
         );
     };
     assert_eq!(advance().unwrap(), Action::Continue);

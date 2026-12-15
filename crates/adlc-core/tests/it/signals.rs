@@ -3866,7 +3866,11 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     {
         // The round names every reviewer at once; they all answer before `done`.
         for path in finished["mayWrite"].as_array().unwrap() {
-            std::fs::write(r.repo.join(path.as_str().unwrap()), r#"{"findings":[]}"#).unwrap();
+            std::fs::write(
+                r.repo.join(path.as_str().unwrap()),
+                r#"{"findings":[],"complete":true}"#,
+            )
+            .unwrap();
         }
         r.commit_all();
         finished = r.call(&["done"]);
@@ -3921,7 +3925,11 @@ fn sensitive_code_added_after_build_keeps_one_test_first_and_reaches_certificate
     {
         // The round names every reviewer at once; they all answer before `done`.
         for path in reviewed["mayWrite"].as_array().unwrap() {
-            std::fs::write(r.repo.join(path.as_str().unwrap()), r#"{"findings":[]}"#).unwrap();
+            std::fs::write(
+                r.repo.join(path.as_str().unwrap()),
+                r#"{"findings":[],"complete":true}"#,
+            )
+            .unwrap();
         }
         r.commit_all();
         reviewed = r.call(&["done"]);

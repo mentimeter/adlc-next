@@ -25,6 +25,18 @@ struct ReportedFinding {
 struct Reply {
     findings: Vec<ReportedFinding>,
 }
+/// A harness reviewer's answer. A subagent that the harness stops at its step limit can end
+/// with a valid findings list, so the answer must also state that the review finished.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HarnessReply {
+    #[allow(dead_code)]
+    findings: Vec<ReportedFinding>,
+    #[serde(default)]
+    complete: Option<bool>,
+}
+/// The text a harness reviewer's answer must carry to state that its review finished.
+pub const COMPLETE_RULE: &str = "Set `complete` to true only after you have reviewed the whole packet. An answer without `\"complete\": true` is refused, also with no findings.";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
@@ -100,6 +112,16 @@ pub fn validate_reply_bytes(bytes: &[u8]) -> Result<()> {
                 .to_string()
         })
 }
+/// Check a harness reviewer's answer bytes. `Ok(true)` when the answer states that its review
+/// finished, `Ok(false)` when it has a valid findings list without `"complete": true`.
+pub fn validate_harness_reply_bytes(bytes: &[u8]) -> Result<bool> {
+    serde_json::from_slice::<HarnessReply>(bytes)
+        .map(|reply| reply.complete == Some(true))
+        .map_err(|_| {
+            "Invalid reviewer reply. Retry this reviewer with the strict findings schema."
+                .to_string()
+        })
+}
 pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec<Finding>> {
     let reply: Reply = serde_json::from_value(value.clone()).map_err(|_| {
         "Invalid reviewer reply. Retry this reviewer with the strict findings schema.".to_string()
@@ -113,4 +135,13 @@ pub fn parse_reply(value: &Value, packet: &Packet, reviewer: &str) -> Result<Vec
 }
 pub fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["findings"],"properties":{"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","path","line","text"],"properties":{"severity":{"type":"string","enum":["low","medium","high","critical"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1,"description":DELETION_RULE},"text":{"type":"string"}}}}}})
+}
+/// The schema of a harness reviewer's answer: the findings schema with a required
+/// `complete` that must be true.
+pub fn harness_schema() -> Value {
+    let mut schema = schema();
+    schema["required"] = json!(["findings", "complete"]);
+    schema["properties"]["complete"] =
+        json!({"type":"boolean","const":true,"description":COMPLETE_RULE});
+    schema
 }

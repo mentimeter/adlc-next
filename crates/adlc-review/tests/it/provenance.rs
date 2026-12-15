@@ -40,7 +40,7 @@ fn advance_with_proof(ctx: &Context) -> adlc_review::Result<Action> {
 fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
     repo.write(
         &format!(".adlc/changes/{RUN}/review-r{round}-{id}.json"),
-        &value.to_string(),
+        &support::finished(value).to_string(),
     );
 }
 

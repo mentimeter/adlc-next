@@ -4761,7 +4761,8 @@ fresh-context `reviewer.<id>` subagent:
 
 1. The step packet names every reviewer that has not answered in `dispatches` (§7.2, "Packet field: `dispatches`").
    The main agent dispatches them in parallel, each with its own packet.
-2. Each reviewer reads only its prepared packet and writes a strict findings answer.
+2. Each reviewer reads only its prepared packet and writes a strict findings answer. The answer ends with
+   `"complete": true` to state that the review finished.
 3. The main agent commits only the answer paths, then calls `done`.
 4. The core validates the answers before the verifier and the fixer run.
 
@@ -4771,7 +4772,7 @@ fresh-context `reviewer.<id>` subagent:
 | --- | --- |
 | Every waiting reviewer, each valid | Takes them all and goes on. |
 | Some reviewers missing, every answer on disk valid | A wait: refuses with `not-ready` and takes none. The refusal names each reviewer that has not answered. |
-| An answer that is invalid, or that has no subagent call | Refuses and takes none. The refusal names each such reviewer and its answer path. |
+| An answer that is invalid, that does not state that the review finished, or that has no subagent call | Refuses and takes none. The refusal names each such reviewer and its answer path. |
 | An answer of a reviewer that the round does not wait for | Refuses as a file outside the reviewer answers (below). |
 
 A partial set is not an error state. The next action dispatches only the reviewers that the refusal names. When one
@@ -4805,6 +4806,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 | --- | --- | --- |
 | Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
 | Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. Each reviewer role needs its own call. Parallel calls count the same as serial calls. |
+| Finished answer | Every harness-route reviewer answer | `done` takes a reviewer answer only when it holds `"complete": true`. An empty findings list alone is not a review. |
 | Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
 | Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and the pull request lists it with the verifier's reason. |
 
@@ -4822,6 +4824,20 @@ them. The core cannot see who wrote a file. It applies these rules:
   A record that is missing, unreadable or changed never counts as present.
 - On a harness that does not report both capabilities, `done` does not refuse.
 
+**Finished answer.** A harness can stop a subagent at its step limit. The subagent can then end with a valid findings
+list, often an empty one. No adapter reports to the core how a subagent call ended. So the answer itself must state
+that the review finished:
+
+- The harness packet's response schema requires `complete`, and its only allowed value is `true`. The packet tells
+  the reviewer to set it only after it reviewed the whole packet.
+- An answer that has a valid findings list, but no `complete` or `complete: false`, refuses with `not-ready`. The
+  refusal says that `reviewer.<id>` did not state that its review finished. The next action is to dispatch that
+  reviewer again to finish the review and rewrite its answer.
+- `complete` with another type than a boolean is an invalid answer.
+- The refusal spends a try. After the last try, the run hands over with `handover-review` (§7.2, "Rules for `done`:
+  tries and handover"). No result and no statement records that reviewer as passed.
+- The provider route has no `complete`. Its answer is the reply of one call, not a file that a subagent leaves.
+
 **Provider check.** The check is a packet-only call as `reviewer.dismissal`. `models.roles` can set that role.
 
 - Its packet holds each dismissed finding, the verifier's reason and the diff of each cited file.
@@ -4835,6 +4851,8 @@ them. The core cannot see who wrote a file. It applies these rules:
 
 - The subagent call shows that the holder dispatched a subagent while the step waited for the role. It does not show
   that the subagent wrote the file, that it read its packet, or which model ran.
+- `"complete": true` shows that the answer states the review finished. It does not prove that the reviewer read the
+  whole packet.
 - The provider check reads the diff and the verifier's reason. It does not read the repository or run code.
 - The verifier does not check findings below the autofix level. They are follow-ups for the owner.
 - Without a provider key, no one checks a dismissal before the human review of the pull request.
@@ -4842,6 +4860,10 @@ them. The core cannot see who wrote a file. It applies these rules:
 
 The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs). They include
 `keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
+[`review.rs`](../crates/adlc-core/tests/it/review.rs). The finished-answer rule is pinned by the vectors in
+[`harness-answers.jsonl`](../conformance/vectors/review/harness-answers.jsonl), run by `harness_answer_vectors_pass` in
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs), and by
+`a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean` in
 [`review.rs`](../crates/adlc-core/tests/it/review.rs).
 
 #### Review: fixes
