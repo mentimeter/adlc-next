@@ -784,18 +784,12 @@ impl EvalMode {
                         .answers
                         .iter()
                         .filter(|a| {
-                            a.by == AnswerBy::Eval
-                                && a.question == q.id
-                                && matches!(a.text.as_str(), "retry" | "another round")
+                            a.by == AnswerBy::Eval && a.question == q.id && a.text == "retry"
                         })
                         .count();
-                    let answer = (used < usize::from(retries))
-                        .then(|| {
-                            ["retry", crate::second_opinion_step::ANOTHER_ROUND]
-                                .into_iter()
-                                .find(|a| q.options.iter().any(|o| o == a))
-                        })
-                        .flatten();
+                    let answer = (used < usize::from(retries)
+                        && q.options.iter().any(|o| o == "retry"))
+                    .then_some("retry");
                     ("retry", answer)
                 }
                 _ => ("stop", None),
@@ -814,10 +808,7 @@ impl EvalMode {
     /// Names why the policy found no answer for `q`.
     fn no_answer_reason(&self, q: &Question) -> &'static str {
         if moment(q) == "handover" && matches!(self.config.handover, Some(Handover::Retry { .. })) {
-            if q.options
-                .iter()
-                .any(|o| o == "retry" || o == crate::second_opinion_step::ANOTHER_ROUND)
-            {
+            if q.options.iter().any(|o| o == "retry") {
                 "retry-budget-exhausted"
             } else {
                 "stop-only-handover"
@@ -1410,7 +1401,7 @@ mod tests {
     fn a_settled_reply_drops_owner_requests_and_reports_a_stop() {
         let mut st = settled_state();
         let rebuild = || Ok(json!({"ok":true,"step":"after","instruction":"Settled."}));
-        let owner_notice = "Review reached the configured rounds limit. Ask the owner to inspect the final fix before continuing.";
+        let owner_notice = "A verifier dismissed a high or critical finding. Ask the owner to inspect the finding and verdict before continuing.";
         let reply = settled_reply(
             "done",
             request_success(),
@@ -1421,7 +1412,7 @@ mod tests {
         );
         let text = reply["notice"].as_str().unwrap();
         assert!(
-            text.starts_with("Review reached the configured rounds limit. "),
+            text.starts_with("A verifier dismissed a high or critical finding. "),
             "{reply}"
         );
         assert!(!text.contains("Ask the owner"), "{reply}");
@@ -1453,7 +1444,7 @@ mod tests {
         assert_eq!(
             reply["notice"],
             json!(format!(
-                "Review reached the configured rounds limit. {stop}"
+                "A verifier dismissed a high or critical finding. {stop}"
             )),
             "{reply}"
         );

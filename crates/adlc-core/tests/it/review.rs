@@ -1,7 +1,7 @@
 use crate::review_support as support;
 use adlc_core::{
     engine::Engine,
-    steps::{self, CheckCtx, Outcome, Step, StepTable},
+    steps::{CheckCtx, Outcome, Step, StepTable},
 };
 use serde_json::{Value, json};
 use support::{Repo, StandIn};
@@ -639,7 +639,7 @@ fn fixer_adds_a_new_test_file_without_owner() {
     assert!(reply["questions"].is_null(), "{reply}");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
-    assert_eq!(state.round, 2);
+    assert_eq!(state.round, 1);
     assert_eq!(state.phase, adlc_review::state::Phase::Passed);
 }
 
@@ -951,18 +951,22 @@ fn a_builder_done_while_the_verifier_runs_hands_back_without_a_try() {
     assert_eq!(after.flail, state.flail);
 }
 
+/// Commit a verdict file from an earlier round before the review starts.
+fn stale_verdicts(repo: &Repo, run: &str) {
+    repo.write(
+        &format!(".adlc/changes/{run}/review-verdicts.json"),
+        "{\"verdicts\":[]}",
+    );
+    commit(repo);
+}
+
 #[test]
 fn a_stale_verdict_refuses_without_a_try() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
-    commit(&repo);
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "confirmed");
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-    repo.write("src/a.rs", "still bad\n");
-    commit(&repo);
+    stale_verdicts(&repo, &run);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
 
     let refused =
@@ -994,15 +998,12 @@ fn waits_past_the_limit_count_as_tries() {
         let engine = engine(&repo);
         let run = start(&repo, &engine);
         repo.write("src/a.rs", "changed\n");
-        commit(&repo);
-        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
         if stale {
-            verdict(&repo, &run, "confirmed");
-            assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-            repo.write("src/a.rs", "still bad\n");
+            stale_verdicts(&repo, &run);
+        } else {
             commit(&repo);
-            assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
         }
+        assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
 
         let wait_without_a_try = || {
             let reply = ask(&engine, "done");
@@ -1114,38 +1115,6 @@ fn dismissed_high_finding_waits_for_owner() {
     assert_eq!(reviewer.dismissed, 1);
     assert_eq!(reviewer.needs_person, 1);
 }
-#[test]
-fn review_stops_after_configured_rounds() {
-    let repo = Repo::default();
-    repo.write(
-        ".adlc/config.json",
-        r#"{"review":{"rounds":1},"signing":{"mode":"unsigned"}}"#,
-    );
-    let engine = engine(&repo);
-    let run = start(&repo, &engine);
-    repo.write("src/a.rs", "changed\n");
-    commit(&repo);
-    ask(&engine, "done");
-    verdict(&repo, &run, "confirmed");
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-    repo.write("src/a.rs", "fixed\n");
-    commit(&repo);
-    let reply = ask(&engine, "done");
-    assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let state: Value =
-        serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
-    assert_eq!(state["round"], 1);
-    assert_eq!(state["phase"], "owner");
-    assert_eq!(
-        steps::builtin()
-            .ids()
-            .iter()
-            .filter(|s| **s == "review")
-            .count(),
-        1
-    );
-}
 
 /// Finds a high bug in `src/a.rs` until the file holds a good fix.
 fn until_good(ctx: &CheckCtx) -> Outcome {
@@ -1157,8 +1126,19 @@ fn until_good(ctx: &CheckCtx) -> Outcome {
     };
     adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
 }
-/// One review round, then a fix that reaches the configured limit of one.
-fn review_at_rounds_limit(last_fix: &str) -> (Repo, Engine, String, Value) {
+/// Finds a medium bug in `src/a.rs` until the file holds a good fix.
+fn medium_until_good(ctx: &CheckCtx) -> Outcome {
+    let text = std::fs::read_to_string(ctx.top.join("src/a.rs")).unwrap_or_default();
+    let answer = if text.contains("good") {
+        json!({"findings":[]})
+    } else {
+        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]})
+    };
+    adlc_core::review_step::check_with_provider(ctx, Some(&support::FixedReply(answer)))
+}
+/// One review round with `check`, a confirmed finding, then a committed fix and its `done`.
+/// The config sets `review.rounds` to 1, which no longer changes a run.
+fn review_with_a_fix(check: fn(&CheckCtx) -> Outcome, fix: &str) -> (Repo, Engine, String, Value) {
     let repo = Repo::default();
     repo.write(
         ".adlc/config.json",
@@ -1167,7 +1147,7 @@ fn review_at_rounds_limit(last_fix: &str) -> (Repo, Engine, String, Value) {
     let engine = Engine::new(
         repo.top.clone(),
         StepTable::new(vec![Step {
-            check: until_good,
+            check,
             ..adlc_core::review_step::step()
         }])
         .unwrap(),
@@ -1178,21 +1158,21 @@ fn review_at_rounds_limit(last_fix: &str) -> (Repo, Engine, String, Value) {
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
     verdict(&repo, &run, "confirmed");
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-    repo.write("src/a.rs", last_fix);
+    repo.write("src/a.rs", fix);
     commit(&repo);
     let reply = ask(&engine, "done");
     (repo, engine, run, reply)
 }
-/// The wait count lasts for the whole step. A long review with honest rounds,
-/// where the agent mostly waits for each subagent, stays under the cap.
+/// The wait count lasts for the whole step. A review where the agent mostly waits for
+/// each subagent stays under the cap.
 #[test]
-fn a_long_review_with_honest_rounds_passes_without_the_owner() {
+fn a_review_with_honest_waits_passes_without_the_owner() {
     let repo = Repo::default();
     repo.write(
         ".adlc/config.json",
         r#"{"review":{"rounds":5},"signing":{"mode":"unsigned"}}"#,
     );
-    // The rounds limit is the smaller of the run base's and the working tree's.
+    // `review.rounds` stays valid, and it does not add a reviewer round.
     commit(&repo);
     let engine = Engine::new(
         repo.top.clone(),
@@ -1205,7 +1185,8 @@ fn a_long_review_with_honest_rounds_passes_without_the_owner() {
     let run = start(&repo, &engine);
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    for round in 1..=4 {
+    {
+        let round = 1;
         let reply = ask(&engine, "done");
         assert_eq!(
             reply["dispatch"]["role"], "verifier",
@@ -1236,10 +1217,9 @@ fn a_long_review_with_honest_rounds_passes_without_the_owner() {
             "fixer",
             "round {round}"
         );
-        repo.write("src/a.rs", &format!("still bad {round}\n"));
-        commit(&repo);
     }
-    repo.write("src/a.rs", "good fix\n");
+    // A fix that is still bad for a reviewer passes: no reviewer reads the fix.
+    repo.write("src/a.rs", "still bad\n");
     commit(&repo);
     let reply = ask(&engine, "done");
     // The step passed: the one-step run finished with no owner question.
@@ -1271,74 +1251,63 @@ fn review_results(repo: &Repo, run: &str) -> Vec<adlc_evidence::StepResult> {
 }
 
 #[test]
-fn rounds_limit_handover_offers_another_round_and_a_clean_round_passes() {
+fn a_confirmed_medium_finding_gets_one_fix_and_passes_without_an_owner_question() {
     if adlc_conformance::test_env::in_git_isolated_child() {
         return;
     }
-    let (repo, engine, run, reply) = review_at_rounds_limit("good fix\n");
-    let question = review_handover(&reply);
-    assert_eq!(question["options"], json!(["another round", "stop"]));
-    let text = question["text"].as_str().unwrap();
-    assert!(
-        text.starts_with("Review reached the configured rounds limit"),
-        "{text}"
-    );
-    assert_eq!(
-        review_results(&repo, &run),
-        [adlc_evidence::StepResult::NeedsAttention]
-    );
-    let reply = answer_review(&engine, "another round");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["waitingFor"], "agent", "{reply}");
-    assert!(reply["questions"].is_null(), "{reply}");
-    assert!(ask(&engine, "next")["questions"].is_null());
-    let reply = ask(&engine, "done");
+    let (repo, _engine, run, reply) = review_with_a_fix(medium_until_good, "still bad\n");
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(
         review_results(&repo, &run),
-        [
-            adlc_evidence::StepResult::NeedsAttention,
-            adlc_evidence::StepResult::Pass
-        ]
+        [adlc_evidence::StepResult::Pass]
+    );
+    let statement = adlc_evidence::read_chain(&repo.top, &run)
+        .unwrap()
+        .iter()
+        .map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).unwrap())
+        .find(|s| s.predicate.step == "review")
+        .unwrap();
+    assert!(
+        statement
+            .predicate
+            .missing_capabilities
+            .iter()
+            .any(|value| value == adlc_review::step::FIX_REVIEW)
     );
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     assert_eq!(state.phase, adlc_review::state::Phase::Passed);
-    assert_eq!((state.round, state.limit, state.granted_rounds), (2, 2, 1));
+    assert_eq!(state.round, 1);
 }
 
 #[test]
-fn one_another_round_answer_grants_exactly_one_review_round() {
-    let (repo, engine, run, reply) = review_at_rounds_limit("still bad\n");
-    review_handover(&reply);
-    assert_eq!(
-        answer_review(&engine, "another round")["waitingFor"],
-        "agent"
+fn another_round_refuses_at_a_review_handover_with_its_next_action() {
+    let repo = Repo::default();
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: until_good,
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
     );
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "confirmed");
-    assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
-    repo.write("src/a.rs", "still bad again\n");
+    let run = start(&repo, &engine);
+    repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    let reply = ask(&engine, "done");
-    assert_eq!(
-        review_handover(&reply)["options"],
-        json!(["another round", "stop"])
-    );
-    // The first answer is spent: nothing starts a third round by itself.
-    review_handover(&ask(&engine, "next"));
-    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let state = adlc_review::state::load(&dir).unwrap().unwrap();
-    assert!(state.at_rounds_limit());
-    assert_eq!((state.round, state.limit, state.granted_rounds), (2, 2, 1));
-    assert_eq!(
-        answer_review(&engine, "another round")["waitingFor"],
-        "agent"
-    );
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
-    let state = adlc_review::state::load(&dir).unwrap().unwrap();
-    assert_eq!((state.round, state.limit, state.granted_rounds), (3, 3, 2));
+    verdict(&repo, &run, "dismissed");
+    let reply = ask(&engine, "done");
+    assert_eq!(review_handover(&reply)["options"], json!(["stop"]));
+    let refused = answer_review(&engine, "another round");
+    assert_eq!(refused["refusal"]["code"], "not-an-answer", "{refused}");
+    assert!(
+        !refused["refusal"]["next"].as_str().unwrap().is_empty(),
+        "{refused}"
+    );
+    // The handover still waits for the owner.
+    review_handover(&ask(&engine, "next"));
 }
 
 fn write_decision(engine: &Engine, repo: &Repo, path: &str) -> Value {
@@ -2051,32 +2020,7 @@ fn a_review_decision_needs_a_waiting_review() {
 }
 
 #[test]
-fn owner_accept_at_the_rounds_limit_passes_without_another_round() {
-    if adlc_conformance::test_env::in_git_isolated_child() {
-        return;
-    }
-    let (repo, engine, run, reply) = review_at_rounds_limit("still bad\n");
-    assert_eq!(
-        review_handover(&reply)["options"],
-        json!(["another round", "stop"])
-    );
-    let reply = owner_decides(&repo, &engine, "accept", "Yes, accept this outcome");
-    assert_eq!(reply["ok"], true, "{reply}");
-    let reply = ask(&engine, "done");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(reply["step"].is_null(), "{reply}");
-    assert_eq!(
-        review_results(&repo, &run).last(),
-        Some(&adlc_evidence::StepResult::NeedsAttention)
-    );
-    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let state = adlc_review::state::load(&dir).unwrap().unwrap();
-    assert_eq!((state.round, state.granted_rounds), (1, 0));
-    assert!(state.accepted && !state.at_rounds_limit());
-}
-
-#[test]
-fn fix_at_the_rounds_limit_skips_the_quick_rerun_also_after_another_round() {
+fn review_rounds_does_not_skip_the_quick_rerun_of_a_fix() {
     let repo = Repo::default();
     repo.write(
         ".adlc/config.json",
@@ -2097,14 +2041,16 @@ fn fix_at_the_rounds_limit_skips_the_quick_rerun_also_after_another_round() {
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "fixer");
     repo.write("src/a.rs", "fixed\n");
     commit(&repo);
-    // The failing scope would refuse the fix if the core ran it.
+    // `review.rounds: 1` changes nothing: the failing scope refuses the fix.
     let reply = ask(&engine, "done");
-    assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    assert_eq!(review_handover(&reply)["id"], "handover-review");
-    let granted = answer_review(&engine, "another round");
-    assert_eq!(granted["ok"], true, "{granted}");
-    assert!(rerun_commands(&repo).is_empty(), "no rerun ran");
-    let _brief = ask(&engine, "next")["dispatch"]["brief"].to_string();
+    assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    assert_eq!(
+        adlc_review::state::load(&dir).unwrap().unwrap().phase,
+        adlc_review::state::Phase::Fixing
+    );
+    assert_eq!(ask(&engine, "next")["dispatch"]["role"], "fixer");
 }
 
 /// Each reviewer raises a confirmed medium finding on line 1 and a high finding on line 2.

@@ -1350,19 +1350,62 @@ fn a_missing_review_or_a_wrong_subject_fails_enforce_and_warns_in_warn() {
 }
 #[test]
 fn a_test_edit_after_test_first_passes_and_the_comment_names_it() {
-    let mut f = Fixture::standard();
-    f.head = f
-        .repo
-        .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
-    f.chain(None, None, true);
-    let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(
-        r.text
-            .contains("Tests changed after test-first: `tests/behavior.rs`."),
-        "{}",
-        r.text
-    );
+    // A test that a review fix changed is named once, by the `fix-review` mark.
+    // (name, paths in the review's fix-review evidence, the test-first line shows)
+    for (name, fixed, named) in [
+        ("a test edit without a review fix", None, true),
+        (
+            "a review fix of the test",
+            Some(vec!["tests/behavior.rs"]),
+            false,
+        ),
+        (
+            "a review fix of another file",
+            Some(vec!["src/lib.rs"]),
+            true,
+        ),
+    ] {
+        let mut f = Fixture::standard();
+        f.head = f
+            .repo
+            .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
+        let evidence = fixed.as_ref().map(|paths| {
+            let mut evidence = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                json!({"schema":adlc_evidence::FIX_REVIEW_SCHEMA,"paths":paths})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            evidence.name = adlc_evidence::FIX_REVIEW_EVIDENCE.into();
+            evidence
+        });
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "review"
+                && let Some(evidence) = &evidence
+            {
+                st.predicate.missing_capabilities = vec!["fix-review".into()];
+                st.predicate.evidence.push(evidence.clone());
+            }
+        });
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{name}: {}", r.text);
+        assert_eq!(
+            r.text
+                .contains("Tests changed after test-first: `tests/behavior.rs`."),
+            named,
+            "{name}: {}",
+            r.text
+        );
+        assert_eq!(
+            r.text.contains(CAPABILITY_LINES[5]),
+            fixed.is_some(),
+            "{name}: {}",
+            r.text
+        );
+    }
 }
 #[test]
 fn verify_executes_no_pr_file() {
@@ -4955,12 +4998,13 @@ fn unproven_tests_evidence_must_match_its_statement() {
 }
 
 /// The comment lines of the known `missingCapabilities` values.
-const CAPABILITY_LINES: [&str; 5] = [
+const CAPABILITY_LINES: [&str; 6] = [
     "A reviewer used the builder's model family, or its model is unknown.\n",
     "Reviewer independence rests on a virtual model alias that the core cannot see behind.\n",
     "The second opinion used a reviewer's model family (`acme`), so it is not independent of the reviewers.\n",
     "Second-opinion independence rests on a virtual model alias.\n",
     "A reviewer answer came through the harness route. The core cannot prove which model wrote it.\n",
+    "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.\n",
 ];
 
 const NO_MUTANTS_LINE: &str =
@@ -5071,6 +5115,17 @@ fn gate_comment_names_reviews_and_missing_capabilities_contract() {
             vec![
                 CAPABILITY_LINES[0].to_string(),
                 CAPABILITY_LINES[4].to_string(),
+            ],
+        ),
+        (
+            "fix-review on review and second-opinion shows once",
+            values(&["reviewer-model-proof", "fix-review"]),
+            values(&["fix-review"]),
+            true,
+            None,
+            vec![
+                CAPABILITY_LINES[4].to_string(),
+                CAPABILITY_LINES[5].to_string(),
             ],
         ),
         (

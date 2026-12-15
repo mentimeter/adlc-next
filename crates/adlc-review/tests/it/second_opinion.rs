@@ -41,7 +41,7 @@ fn confirm(repo: &Repo, verdict: &str) {
 }
 
 #[test]
-fn confirmed_second_opinion_dispatches_fixer_and_rereviews_only_fix_diff() {
+fn confirmed_second_opinion_fixes_once_and_passes_with_the_fix_review_mark() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
     repo.write("src/b.rs", "unrelated initial change\n");
@@ -85,17 +85,26 @@ fn confirmed_second_opinion_dispatches_fixer_and_rereviews_only_fix_diff() {
         "fixer"
     );
     repo.write("src/a.rs", "fixed change\n");
+    // The fix passes with no second reviewer round and no owner question.
     let clean = StandIn::default();
     assert_eq!(advance(&repo, &clean), Action::Pass);
-    let requests = clean.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0].system.contains("second-opinion"));
-    let packet: Value =
-        serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
-    assert_eq!(packet["round"], 2);
-    assert_eq!(packet["files"].as_array().unwrap().len(), 1);
-    assert_eq!(packet["files"][0]["path"], "src/a.rs");
-    assert!(!requests[0].packet.contains("unrelated initial change"));
+    assert!(clean.requests.lock().unwrap().is_empty());
+    let state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.round, 1);
+    // The review state is separate: the second opinion never writes it.
+    assert!(adlc_review::state::load(&repo.dir).unwrap().is_none());
+    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
+        .unwrap()
+        .unwrap();
+    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
+    assert!(
+        terminal
+            .missing_capabilities
+            .iter()
+            .any(|value| value == step::FIX_REVIEW)
+    );
 }
 
 #[test]
@@ -210,49 +219,6 @@ fn second_opinion_names_the_step_after_pass_and_during_review() {
     let error = step::advance_kind(&context, Kind::SecondOpinion).unwrap_err();
     assert!(error.contains("during second-opinion"), "{error}");
     assert!(error.contains("`confirm` action, kind `stop`"), "{error}");
-}
-
-#[test]
-fn second_opinion_owner_grant_rereviews_the_last_fix_once() {
-    let repo = Repo::default();
-    repo.write("src/a.rs", "change\n");
-    repo.write("src/b.rs", "unrelated change\n");
-    let finding = FixedReply(
-        json!({"findings":[{"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
-    );
-    assert_eq!(advance(&repo, &finding), Action::Continue);
-    confirm(&repo, "confirmed");
-    assert_eq!(advance(&repo, &finding), Action::Continue);
-    let mut state = adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    state.limit = state.round;
-    adlc_review::state::save_kind(&repo.dir, &state, Kind::SecondOpinion).unwrap();
-    repo.write("src/a.rs", "fixed change\n");
-    assert!(matches!(advance(&repo, &finding), Action::Owner(_)));
-    assert!(
-        adlc_review::state::load_kind(&repo.dir, Kind::SecondOpinion)
-            .unwrap()
-            .unwrap()
-            .at_rounds_limit()
-    );
-    // The review state is separate: a grant for one step never moves the other.
-    assert!(!step::grant_round_kind(&repo.dir, Kind::Review, 1).unwrap());
-    assert!(step::grant_round_kind(&repo.dir, Kind::SecondOpinion, 1).unwrap());
-    assert!(!step::grant_round_kind(&repo.dir, Kind::SecondOpinion, 1).unwrap());
-    let clean = StandIn::default();
-    assert_eq!(advance(&repo, &clean), Action::Pass);
-    let requests = clean.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    let packet: Value =
-        serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
-    assert_eq!(packet["round"], 2);
-    assert_eq!(packet["files"].as_array().unwrap().len(), 1, "{packet}");
-    assert_eq!(packet["files"][0]["path"], "src/a.rs");
-    let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
-        .unwrap()
-        .unwrap();
-    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
 }
 
 #[test]

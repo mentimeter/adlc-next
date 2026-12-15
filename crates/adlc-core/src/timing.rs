@@ -173,10 +173,52 @@ impl StartTiming {
 struct RunTiming {
     steps: BTreeMap<String, StepTiming>,
     start: StartTiming,
-    /// The `ts` of the first accepted `start`. `Some(None)` when that line has no `ts`.
-    started: Option<Option<u64>>,
-    /// The `ts` of the reply that finished the run, when no later reply opens a step or stops it.
-    finished: Option<Option<u64>>,
+    /// The run's open windows: from the first accepted `start`, or from a reply that opens a
+    /// step after a finish, to the next finish.
+    open: OpenTime,
+    /// How the log leaves the run.
+    state: RunState,
+}
+
+/// How a run's log leaves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// An accepted reply finished it, and no later reply opened a step or stopped it.
+    Finished,
+    /// An accepted `stop` stopped it, and no later reply opened a step.
+    Stopped,
+    /// Anything else: the run has not finished or stopped.
+    Open,
+}
+
+/// The time a run was open, without the time between a finish and the reply that reopens it.
+#[derive(Default)]
+struct OpenTime {
+    /// The start of the open window. `Some(None)` when its line has no `ts`.
+    since: Option<Option<u64>>,
+    /// The sum of the closed windows.
+    total: u64,
+    /// True when a window has an anchor without `ts`, or the run opened without a `start`.
+    unknown: bool,
+}
+
+impl OpenTime {
+    /// Opens a window, unless one is open.
+    fn open(&mut self, ts: Option<u64>) {
+        self.since.get_or_insert(ts);
+    }
+
+    /// Closes the open window, if any, at `ts`.
+    fn close(&mut self, ts: Option<u64>) {
+        if let Some(since) = self.since.take() {
+            match since.zip(ts) {
+                Some((since, until)) => {
+                    self.total = self.total.saturating_add(until.saturating_sub(since));
+                }
+                None => self.unknown = true,
+            }
+        }
+    }
 }
 
 fn step_timings(entries: &[Value]) -> BTreeMap<String, StepTiming> {
@@ -187,8 +229,10 @@ fn run_timing(entries: &[Value]) -> RunTiming {
     let mut steps = BTreeMap::<String, StepTiming>::new();
     let mut start = StartTiming::default();
     let mut current: Option<String> = None;
-    let mut started = None;
-    let mut finished = None;
+    let mut open = OpenTime::default();
+    let mut started = false;
+    let mut finished_once = false;
+    let mut state = RunState::Open;
     for entry in entries {
         let Some(op) = entry["request"]["op"].as_str() else {
             continue;
@@ -201,8 +245,9 @@ fn run_timing(entries: &[Value]) -> RunTiming {
         let accepted_step = (counted && reply["ok"] == true)
             .then(|| reply["step"].as_str())
             .flatten();
-        if op == "start" && reply["ok"] == true && started.is_none() {
-            started = Some(entry["ts"].as_u64());
+        if op == "start" && reply["ok"] == true && !started {
+            started = true;
+            open.open(entry["ts"].as_u64());
         }
         let wait = entry["phases"][MACHINE_WAIT].as_u64().unwrap_or(0);
         // A `start` that opens a step runs before the step's wall time starts, so its core
@@ -263,13 +308,22 @@ fn run_timing(entries: &[Value]) -> RunTiming {
         }
         let ts = entry["ts"].as_u64();
         if op == "stop" && reply["status"] == "stopped" {
-            finished = None;
+            state = RunState::Stopped;
+            open.close(ts);
             if let Some(previous) = current.take() {
                 steps.entry(previous).or_default().close(ts);
             }
         } else if let Some(step) = accepted_step {
             if current.as_deref() != Some(step) {
-                finished = None;
+                if open.since.is_none() {
+                    // A reply that opens a step after a finish reopens the run. Without a
+                    // finish or a `start` before it, the window has no known start.
+                    if !finished_once && !started {
+                        open.unknown = true;
+                    }
+                    open.open(ts);
+                }
+                state = RunState::Open;
                 if let Some(previous) = current.as_deref() {
                     steps.entry(previous.into()).or_default().close(ts);
                 }
@@ -293,8 +347,12 @@ fn run_timing(entries: &[Value]) -> RunTiming {
                         .as_array()
                         .is_some_and(|p| p.len() == 2 && p[0] == p[1])))
         {
-            // A later reply that repeats the finish does not move it.
-            finished.get_or_insert(ts);
+            // A later reply that repeats the finish does not move it: the window is closed.
+            open.close(ts);
+            finished_once = true;
+            if state == RunState::Open {
+                state = RunState::Finished;
+            }
             if let Some(previous) = current.take() {
                 steps.entry(previous).or_default().close(ts);
             }
@@ -303,8 +361,8 @@ fn run_timing(entries: &[Value]) -> RunTiming {
     RunTiming {
         steps,
         start,
-        started,
-        finished,
+        open,
+        state,
     }
 }
 
@@ -385,9 +443,12 @@ pub struct StepVisits {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunVisits {
     pub steps: BTreeMap<String, StepVisits>,
-    /// `None` while the run is not finished. `Some(None)` when it finished and the `start` or
-    /// the finishing line has no `ts`.
-    pub run_ms: Option<Option<u64>>,
+    /// How the log leaves the run.
+    pub state: RunState,
+    /// The time the run was open: from the first accepted `start` to a finish, and from each
+    /// reply that reopens it to the next finish. The time between a finish and a reopen counts
+    /// in no window. `None` when an anchor has no `ts`, or the run opened without a `start`.
+    pub run_ms: Option<u64>,
     /// The core time of the `start` that opened the first step, without the machine-lock wait.
     /// 0 without such a line.
     pub start_core_ms: u64,
@@ -420,12 +481,10 @@ pub fn visits(entries: &[Value]) -> RunVisits {
             (step, visits)
         })
         .collect();
-    let run_ms = run.finished.map(|finished| {
-        let (since, until) = (run.started.flatten()?, finished?);
-        Some(until.saturating_sub(since))
-    });
+    let run_ms = (!run.open.unknown).then_some(run.open.total);
     RunVisits {
         steps,
+        state: run.state,
         run_ms,
         start_core_ms: run.start.core,
         start_core_complete: !run.start.core_unknown,

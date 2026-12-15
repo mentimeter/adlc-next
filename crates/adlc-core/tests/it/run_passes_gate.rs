@@ -4368,9 +4368,9 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        // Rebuilds without a fix respect the review round limit.
+        // Rebuilds without a fix review each new diff once, with no rounds limit.
         at_review.restore(&run);
-        run.models = Stub::start((0..4).map(|_| review_reply(json!([]))).collect());
+        run.models = Stub::start((0..6).map(|_| review_reply(json!([]))).collect());
         let change = |round: usize| {
             run.repo.commit(
                 "src/lib.rs",
@@ -4383,7 +4383,7 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
         change(2);
         for step in ["static-checks", "mutation", "review"] {
             let packet = run.call(&["done"]);
-            assert_eq!(packet["step"], step, "round limit: {packet}");
+            assert_eq!(packet["step"], step, "second round: {packet}");
         }
         change(3);
         let packet = run.call(&["done"]);
@@ -4391,23 +4391,14 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
         change(4);
         for step in ["static-checks", "mutation", "review"] {
             let packet = run.call(&["done"]);
-            assert_eq!(packet["step"], step, "round limit: {packet}");
+            assert_eq!(packet["step"], step, "third round: {packet}");
         }
-        let handover = run.call(&["done"]);
-        assert_eq!(handover["waitingFor"], "owner", "{handover}");
-        assert_eq!(
-            handover["questions"][0]["id"], "handover-review",
-            "{handover}"
-        );
-        assert_eq!(
-            handover["questions"][0]["options"],
-            json!(["another round", "stop"])
-        );
-        assert!(
-            run.chain()
-                .iter()
-                .all(|(_, st)| st.predicate.step != "certificate")
-        );
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["ok"], true, "{packet}");
+        assert!(packet["step"].is_null(), "{packet}");
+        assert!(packet["questions"].is_null(), "{packet}");
+        let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
+        assert_eq!(state.round, 3);
 
         // After a passing review, build only reruns the checks: no builder is dispatched or
         // tracked, and the builder named before review is not waited on.
@@ -4571,16 +4562,14 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], next, "diff since pass: {packet}");
     }
-    let handover = run.call(&["done"]);
-    assert_eq!(handover["waitingFor"], "owner", "{handover}");
-    assert_eq!(handover["questions"][0]["id"], "handover-review");
-    let grant = run.call(&["answer", "handover-review", "another round"]);
-    assert_eq!(grant["ok"], true, "{grant}");
+    // The reopened round reviews that diff once, with no owner question.
     let packet = run.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
-    assert_eq!(state.round, 3);
+    assert_eq!(state.round, 2);
+    // The fix itself had no reviewer round, so the statement keeps the mark.
+    assert!(state.unreviewed_fix);
     assert_eq!(state.from, reviewed);
     // The finish commits the decision record on top of the reviewed head.
     let checked = record_parent(&run);
