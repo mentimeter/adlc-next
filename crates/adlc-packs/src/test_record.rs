@@ -433,12 +433,16 @@ pub fn verify_committed_metadata(
     Ok(())
 }
 
+/// A read of the test objects. A read that names its objects by full id runs once per
+/// request.
 fn frozen_git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
-    let out = frozen_git_raw(top, args)?;
-    if !out.status.success() {
-        return Err(git_failed("Cannot read the test objects", &out));
-    }
-    Ok(out.stdout)
+    adlc_evidence::reuse_object_output(top, args, || {
+        let out = frozen_git_raw(top, args)?;
+        if !out.status.success() {
+            return Err(git_failed("Cannot read the test objects", &out));
+        }
+        Ok(out.stdout)
+    })
 }
 
 /// Git with its raw exit status. Only a lookup, spawn or deadline failure is an error here.
