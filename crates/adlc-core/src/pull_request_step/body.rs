@@ -1183,6 +1183,17 @@ mod tests {
                 &[],
             ),
             (
+                "the core's stats block after its rule, with no section, counts against nothing",
+                format!(
+                    "{}\n\n---\n\n<details><summary>ADLC run stats</summary>\n\n| Phase | Wall |\n|---|---|\n| P1 Plan | {} |\n\n</details>\n",
+                    good(),
+                    words(80, "x"),
+                ),
+                with_ids(&[]),
+                &[],
+                &[],
+            ),
+            (
                 "a section that is not the core's still counts against the budgets",
                 format!(
                     "{}\n\n## ADLC notes\n\n- **R1** (low): {}\n",

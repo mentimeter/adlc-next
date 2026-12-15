@@ -24,7 +24,7 @@ fn commit_record(dir: &Path, run: &str, stats: Option<Value>, date: &str) {
     }
     std::fs::write(folder.join("decision-record.json"), record.to_string()).unwrap();
     git(dir, &["add", "-A"]);
-    let committed = std::process::Command::new("git")
+    let committed = adlc_conformance::test_env::git()
         .args(["commit", "--quiet", "-m", "Record"])
         .env("GIT_COMMITTER_DATE", date)
         .env("GIT_AUTHOR_DATE", date)
