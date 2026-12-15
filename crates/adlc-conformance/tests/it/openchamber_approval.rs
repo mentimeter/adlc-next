@@ -130,13 +130,24 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
     let question = &input["questions"][0];
     assert_eq!(question["header"], "Plan approval", "{packet}");
     let line = question["question"].as_str().unwrap();
-    assert!(
-        line.starts_with("Approve the plan above? [See spec](") && !line.contains('\n'),
-        "{line}"
-    );
+    // The question holds the plan summary and the spec link, so it stands alone when the
+    // agent does not post the reply text.
+    assert!(line.starts_with("Approve this plan?"), "{line}");
+    assert!(line.contains("Keep exported rows readable."), "{line}");
+    assert!(line.contains("Done when:\n- "), "{line}");
     let spec = packet["openSpec"]["path"].as_str().unwrap();
     assert!(spec.ends_with(&format!("{run}/spec.md")), "{packet}");
-    assert!(line.contains(spec), "{line}");
+    assert!(
+        line.contains(&format!("[See full spec]({spec})"))
+            || line.contains(&format!("[See full spec](<{spec}>)")),
+        "{line}"
+    );
+    assert!(
+        packet["approvalPrompt"]["id"]
+            .as_str()
+            .is_some_and(|id| id.ends_with("-1")),
+        "{packet}"
+    );
     // The reply text holds the plan once, the spec link and no machine ids.
     let text = packet["questions"][0]["text"].as_str().unwrap();
     assert!(text.contains("Keep exported rows readable."), "{text}");

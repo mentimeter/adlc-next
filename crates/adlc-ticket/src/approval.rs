@@ -854,6 +854,17 @@ fn request(state_dir: &Path, id: &str) -> io::Result<Covered> {
     Ok(covered)
 }
 
+/// What changed in the covered plan since the approval request with digest `digest`, as
+/// the next approval request shows it. When that request is not saved or cannot be read,
+/// the whole covered text.
+pub fn changes_since(state_dir: &Path, digest: &str, now: &Covered) -> String {
+    let now = now.normalized();
+    digest
+        .get(7..19)
+        .and_then(|suffix| request(state_dir, &format!("approval-{suffix}")).ok())
+        .map_or_else(|| now.reply_text(), |before| diff(&before, &now))
+}
+
 /// An older request may have the same chat rendering as the current request.
 /// Let the caller rule out that ambiguity without changing the covered digest.
 pub fn any_other_request(

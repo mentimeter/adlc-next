@@ -1453,13 +1453,17 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
         .top
         .join(format!(".adlc/changes/{run}/spec.md"));
     let text = question["question"].as_str().unwrap();
-    // One line: the question and the spec link. The plan is in the reply text.
+    // The first approval's question holds the plan summary, so it needs no reply text.
+    assert!(text.starts_with("Approve this plan?"), "{text}");
+    assert!(text.contains("Done when:\n- "), "{text}");
+    assert!(
+        text.ends_with(&approve::link("See full spec", &spec)),
+        "{text}"
+    );
+    // The prompt has its own id, other than the approval question's.
     assert_eq!(
-        text,
-        format!(
-            "Approve the plan above? {}",
-            approve::link("See spec", &spec)
-        )
+        prompt["id"],
+        format!("approval-{}-1", &covered.hash()[7..19])
     );
     assert_eq!(reply["openSpec"], json!({"path": spec.to_string_lossy()}));
     // The spec path in the link holds the run id; the text the person reads does not.
@@ -2405,14 +2409,25 @@ fn approval_reply_text_shows_the_plan_once_without_ids() {
     ] {
         assert!(!visible.contains(id), "{id}: {text}");
     }
-    // The plan is shown once: the prompt holds no plan text.
+    // The reply text holds the whole plan once. The prompt holds only a short summary, so it
+    // stands alone when the agent skips the reply text: no other section and no ids.
     let question = reply["approvalPrompt"]["args"]["questions"][0]["question"]
         .as_str()
         .unwrap();
     assert!(
-        !question.contains("Keep exported rows readable"),
+        question.contains("Keep exported rows readable"),
         "{question}"
     );
+    for other in [
+        "Behavior choices",
+        "Out of scope",
+        "Rows export as plain text.",
+    ] {
+        assert!(!question.contains(other), "{other}: {question}");
+    }
+    for id in [&covered.hash()[7..19], reply["forward"].as_str().unwrap()] {
+        assert!(!question.contains(id), "{id}: {question}");
+    }
     assert!(
         !cfg!(windows) || !text.contains('\\'),
         "one separator: {text}"

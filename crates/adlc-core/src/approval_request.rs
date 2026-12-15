@@ -1,0 +1,539 @@
+//! The chat approval prompt's question, and the changes file of a repeat approval.
+//!
+//! The question explains itself: the owner reads why the prompt appears without any
+//! other text. The first approval shows a short summary of the plan. A repeat approval
+//! says why it reopened and links a changes file that the core writes (contract §7.2,
+//! "Packet field: `approvalPrompt`").
+use crate::{approve, git::Repo, refusal::Refusal, signals::LateCause, state};
+use adlc_signals::{FileChange, SignalId};
+use adlc_ticket::approval::{self, Covered};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// The most changed paths that a question lists. The changes file lists all of them.
+const LISTED_PATHS: usize = 5;
+/// The most done-when checks that the first question lists.
+const LISTED_CHECKS: usize = 4;
+/// The most changed lines that the changes file shows for one file.
+const PATCH_LINES: usize = 400;
+/// The most cells of the line comparison. A larger change counts as all lines changed.
+const COMPARE_CELLS: usize = 4_000_000;
+
+/// The approval prompt of the covered plan.
+pub(crate) struct Request {
+    /// The arguments of the `question` call.
+    pub args: Value,
+    /// The prompt's own id. A repeat approval has an id other than the first approval's.
+    pub id: String,
+    /// The file that opens for the owner: the spec, or the changes file of a repeat.
+    pub open: PathBuf,
+}
+
+/// How many approvals of this run are signed already.
+fn earlier_approvals(st: &state::RunState) -> usize {
+    st.answers
+        .iter()
+        .filter(|answer| answer.question.starts_with("approval-") && answer.text == "approve")
+        .count()
+}
+
+/// Builds the prompt for the open approval question of `covered`. A repeat approval also
+/// writes its changes file.
+pub(crate) fn build(
+    repo: &Repo,
+    st: &state::RunState,
+    covered: &Covered,
+) -> Result<Request, Refusal> {
+    let spec = approve::spec_path(repo, &st.run);
+    let earlier = earlier_approvals(st);
+    let number = earlier + 1;
+    let id = format!("approval-{}-{number}", &covered.hash()[7..19]);
+    if earlier == 0 {
+        let question = first_question(repo, st, covered, &spec);
+        return Ok(Request {
+            args: approve::prompt_args(&question),
+            id,
+            open: spec,
+        });
+    }
+    let reopen = Reopen::read(repo, st, covered)?;
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let changes = dir.join(format!("approval-{number}-changes.md"));
+    write_if_changed(&changes, &reopen.file())?;
+    let question = format!(
+        "{}\n\n{} | {}",
+        reopen.question(),
+        approve::link("See changes", &changes),
+        approve::link("See full spec", &spec)
+    );
+    Ok(Request {
+        args: approve::prompt_args(&question),
+        id,
+        open: changes,
+    })
+}
+
+fn write_if_changed(path: &Path, text: &str) -> Result<(), Refusal> {
+    if std::fs::read_to_string(path).is_ok_and(|saved| saved == text) {
+        return Ok(());
+    }
+    std::fs::write(path, text).map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot write {}: {error}.", path.display()),
+            "Make the run folder writable, then call next.",
+        )
+    })
+}
+
+/// `text` on one line, cut to `limit` characters, with `…` when it was cut.
+fn clipped(text: &str, limit: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= limit {
+        return flat;
+    }
+    let mut cut: String = flat.chars().take(limit.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// The first approval's question: the title, the intent and the done-when checks, so the
+/// owner decides from the prompt alone. The core writes it, so it does not depend on the
+/// agent to post the reply text above the prompt.
+fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &Path) -> String {
+    let title = crate::planning::plan_title(&repo.top, &st.run)
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())
+        .map_or_else(
+            || "Approve this plan?".to_string(),
+            |title| format!("Approve this plan? {title}"),
+        );
+    let mut parts = vec![title];
+    let first_paragraph = covered
+        .intent
+        .trim()
+        .split("\n\n")
+        .next()
+        .unwrap_or_default();
+    let intent = clipped(first_paragraph, 300);
+    if !intent.is_empty() {
+        parts.push(intent);
+    }
+    let checks = adlc_ticket::spec::items(&covered.done_when);
+    if !checks.is_empty() {
+        let mut lines = vec!["Done when:".to_string()];
+        lines.extend(
+            checks
+                .iter()
+                .take(LISTED_CHECKS)
+                .map(|(_, text)| format!("- {}", clipped(text, 140))),
+        );
+        if checks.len() > LISTED_CHECKS {
+            lines.push(format!(
+                "- and {} more in the full spec",
+                checks.len() - LISTED_CHECKS
+            ));
+        }
+        parts.push(lines.join("\n"));
+    }
+    parts.push(approve::link("See full spec", spec));
+    parts.join("\n\n")
+}
+
+/// Why a signal asks a person again, in plain words.
+fn plain_reason(id: SignalId) -> &'static str {
+    match id {
+        SignalId::TrustRootChange => {
+            "Files that steer agents and the gate, such as those under `.adlc/`, need a person again."
+        }
+        SignalId::SensitiveCode => "Code that guards access or secrets needs a person again.",
+        SignalId::OwnershipChange => {
+            "A CODEOWNERS file decides who must review changes, so it needs a person again."
+        }
+        SignalId::GatePolicyChange => {
+            "A file that sets adlc-next's own rules needs a person again."
+        }
+        _ => "This signal needs a person again.",
+    }
+}
+
+/// One changed file: its line counts, the commit that changed it last and its diff.
+struct Edit {
+    path: String,
+    counts: String,
+    commit: Option<String>,
+    patch: String,
+}
+
+impl Edit {
+    fn read(repo: &Repo, base: Option<&str>, file: &FileChange) -> Self {
+        let (counts, patch) = if file.binary {
+            ("changed (binary file)".to_string(), String::new())
+        } else {
+            let ops = line_ops(
+                file.old.as_deref().unwrap_or_default(),
+                file.new.as_deref().unwrap_or_default(),
+            );
+            let count = |keep: fn(&Op) -> bool| ops.iter().filter(|op| keep(op)).count();
+            (
+                format!(
+                    "+{} −{}",
+                    count(|op| matches!(op, Op::Add(_))),
+                    count(|op| matches!(op, Op::Del(_)))
+                ),
+                hunks(&ops),
+            )
+        };
+        let range = base.map_or_else(|| "HEAD".to_string(), |base| format!("{base}..HEAD"));
+        let commit = crate::git::git(
+            &repo.top,
+            &["log", "-1", "--format=%h", &range, "--", &file.path],
+        )
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+        Self {
+            path: file.path.clone(),
+            counts,
+            commit,
+            patch,
+        }
+    }
+
+    fn location(&self) -> String {
+        self.commit.as_ref().map_or_else(
+            || "not committed yet".to_string(),
+            |commit| format!("in commit `{commit}`"),
+        )
+    }
+
+    fn bullet(&self) -> String {
+        format!("- `{}` {} {}", self.path, self.counts, self.location())
+    }
+}
+
+/// A signal that reopened the approval, with the files that raised it.
+struct Cause {
+    id: SignalId,
+    reason: String,
+    edits: Vec<Edit>,
+}
+
+/// Why the approval reopened, and what changed since the last approval.
+struct Reopen {
+    same_plan: bool,
+    plan_diff: Option<String>,
+    causes: Vec<Cause>,
+    lapsed: Option<String>,
+}
+
+impl Reopen {
+    fn read(repo: &Repo, st: &state::RunState, covered: &Covered) -> Result<Self, Refusal> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let last = last_approved_digest(repo, st)?;
+        let same_plan = last.as_deref() == Some(covered.hash().as_str());
+        let plan_diff = match &last {
+            Some(digest) if !same_plan => Some(approval::changes_since(&dir, digest, covered)),
+            _ => None,
+        };
+        let base = st
+            .signal_base
+            .as_ref()
+            .and_then(|base| base.base.as_deref());
+        let causes = crate::signals::late_causes(repo, st)?
+            .into_iter()
+            .map(|cause: LateCause| Cause {
+                id: cause.id,
+                reason: cause.reason,
+                edits: cause
+                    .files
+                    .iter()
+                    .map(|file| Edit::read(repo, base, file))
+                    .collect(),
+            })
+            .collect();
+        let ids: Vec<SignalId> = crate::signals::load(&dir)?
+            .map(|run| run.signals.iter().map(|signal| signal.id).collect())
+            .unwrap_or_default();
+        Ok(Self {
+            same_plan,
+            plan_diff,
+            causes,
+            lapsed: crate::human_gates::lapsed(repo, st, &ids),
+        })
+    }
+
+    fn plan_sentence(&self) -> &'static str {
+        if self.same_plan {
+            "The plan did not change."
+        } else {
+            "The plan changed since the last approval."
+        }
+    }
+
+    /// One plain sentence: what reopened the approval.
+    fn why(&self) -> &'static str {
+        if self.causes.iter().any(|cause| !cause.edits.is_empty()) {
+            "The build edited a file that the last approval did not cover."
+        } else if !self.causes.is_empty() {
+            "The build raised a signal that the last approval did not cover."
+        } else if self.lapsed.is_some() {
+            "A policy decision no longer holds, so the last approval does not count."
+        } else {
+            "The run needs a new approval."
+        }
+    }
+
+    fn approving(&self) -> &'static str {
+        if self.causes.is_empty() {
+            "Approving signs this plan again. Changing asks the planner to edit the plan."
+        } else {
+            "Approving signs this plan again and records the signals above, so the build goes on. Changing asks the planner to edit the plan."
+        }
+    }
+
+    /// The question without its links: a plain paragraph and bullets.
+    fn question(&self) -> String {
+        let mut bullets = Vec::new();
+        let edits: Vec<&Edit> = self.causes.iter().flat_map(|cause| &cause.edits).collect();
+        bullets.extend(edits.iter().take(LISTED_PATHS).map(|edit| edit.bullet()));
+        if edits.len() > LISTED_PATHS {
+            bullets.push(format!(
+                "- and {} more files, listed in the changes file",
+                edits.len() - LISTED_PATHS
+            ));
+        }
+        for cause in &self.causes {
+            bullets.push(format!(
+                "- `{}`: {}",
+                cause.id.as_str(),
+                plain_reason(cause.id)
+            ));
+        }
+        if let Some(reason) = &self.lapsed {
+            bullets.push(format!("- {reason}"));
+        }
+        bullets.push(format!("- {}", self.approving()));
+        format!(
+            "Approve again? {} {}\n\n{}",
+            self.plan_sentence(),
+            self.why(),
+            bullets.join("\n")
+        )
+    }
+
+    /// The changes file: the reason, the plan change and the diff of each raising path.
+    fn file(&self) -> String {
+        let mut text = format!(
+            "# Why the plan approval reopened\n\n{} {}\n\n{}\n\n## Plan changes since the last approval\n\n",
+            self.plan_sentence(),
+            self.why(),
+            self.approving()
+        );
+        match &self.plan_diff {
+            None => text.push_str("The plan did not change.\n"),
+            Some(diff) => {
+                text.push_str(diff.trim_end());
+                text.push('\n');
+            }
+        }
+        if let Some(reason) = &self.lapsed {
+            text.push_str(&format!(
+                "\n## A policy decision no longer holds\n\n{reason}\n"
+            ));
+        }
+        for cause in &self.causes {
+            text.push_str(&format!(
+                "\n## `{}`\n\n{}\n",
+                cause.id.as_str(),
+                plain_reason(cause.id)
+            ));
+            if cause.edits.is_empty() {
+                text.push_str(&format!("\nNo changed path is known. {}\n", cause.reason));
+            }
+            for edit in &cause.edits {
+                text.push_str(&format!(
+                    "\n### `{}` {} {}\n",
+                    edit.path,
+                    edit.counts,
+                    edit.location()
+                ));
+                if !edit.patch.is_empty() {
+                    text.push_str(&format!("\n```diff\n{}```\n", edit.patch));
+                }
+            }
+        }
+        text
+    }
+}
+
+/// The plan digest that the latest passing plan approval of the run signed.
+fn last_approved_digest(repo: &Repo, st: &state::RunState) -> Result<Option<String>, Refusal> {
+    let chain = adlc_evidence::read_chain(&repo.top, &st.run)
+        .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+    Ok(chain
+        .into_iter()
+        .rev()
+        .filter_map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(&bytes).ok())
+        .find(|statement| {
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.result == adlc_evidence::StepResult::Pass
+        })
+        .and_then(|statement| {
+            adlc_evidence::approval_evidence(&statement.predicate.evidence)
+                .map(|evidence| evidence.plan.to_string())
+        }))
+}
+
+/// One line of a file comparison.
+#[derive(Debug, PartialEq, Eq)]
+enum Op<'a> {
+    Same(&'a str),
+    Del(&'a str),
+    Add(&'a str),
+}
+
+/// The lines that `old` and `new` share, and the lines that only one holds. It trims the
+/// common start and end, then finds the longest common run of lines in the middle.
+fn line_ops<'a>(old: &'a str, new: &'a str) -> Vec<Op<'a>> {
+    let before: Vec<&str> = old.lines().collect();
+    let after: Vec<&str> = new.lines().collect();
+    let start = before
+        .iter()
+        .zip(&after)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let end = before[start..]
+        .iter()
+        .rev()
+        .zip(after[start..].iter().rev())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut ops: Vec<Op> = before[..start].iter().map(|line| Op::Same(line)).collect();
+    ops.extend(middle_ops(
+        &before[start..before.len() - end],
+        &after[start..after.len() - end],
+    ));
+    ops.extend(
+        before[before.len() - end..]
+            .iter()
+            .map(|line| Op::Same(line)),
+    );
+    ops
+}
+
+fn middle_ops<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<Op<'a>> {
+    let (rows, columns) = (before.len(), after.len());
+    if rows * columns > COMPARE_CELLS {
+        return before
+            .iter()
+            .map(|line| Op::Del(line))
+            .chain(after.iter().map(|line| Op::Add(line)))
+            .collect();
+    }
+    // `run[cell(i, j)]` is the length of the longest common run of before[i..] and after[j..].
+    let cell = |row: usize, column: usize| row * (columns + 1) + column;
+    let mut run = vec![0u32; (rows + 1) * (columns + 1)];
+    for row in (0..rows).rev() {
+        for column in (0..columns).rev() {
+            run[cell(row, column)] = if before[row] == after[column] {
+                run[cell(row + 1, column + 1)] + 1
+            } else {
+                run[cell(row + 1, column)].max(run[cell(row, column + 1)])
+            };
+        }
+    }
+    let (mut row, mut column) = (0, 0);
+    let mut ops = Vec::new();
+    while row < rows && column < columns {
+        if before[row] == after[column] {
+            ops.push(Op::Same(before[row]));
+            row += 1;
+            column += 1;
+        } else if run[cell(row + 1, column)] >= run[cell(row, column + 1)] {
+            ops.push(Op::Del(before[row]));
+            row += 1;
+        } else {
+            ops.push(Op::Add(after[column]));
+            column += 1;
+        }
+    }
+    ops.extend(before[row..].iter().map(|line| Op::Del(line)));
+    ops.extend(after[column..].iter().map(|line| Op::Add(line)));
+    ops
+}
+
+/// The comparison as hunks with three lines of context, in unified diff form. Every line
+/// ends with a line break. It stops after [`PATCH_LINES`] changed lines.
+fn hunks(ops: &[Op]) -> String {
+    const CONTEXT: usize = 3;
+    let mut keep = vec![false; ops.len()];
+    for (index, op) in ops.iter().enumerate() {
+        if !matches!(op, Op::Same(_)) {
+            let from = index.saturating_sub(CONTEXT);
+            let to = (index + CONTEXT + 1).min(ops.len());
+            keep[from..to].fill(true);
+        }
+    }
+    let mut text = String::new();
+    let (mut old_line, mut new_line, mut shown) = (1, 1, 0);
+    let mut open = false;
+    for (index, op) in ops.iter().enumerate() {
+        if keep[index] {
+            if !open {
+                text.push_str(&format!("@@ -{old_line} +{new_line} @@\n"));
+                open = true;
+            }
+            if !matches!(op, Op::Same(_)) {
+                shown += 1;
+                if shown > PATCH_LINES {
+                    let more = ops[index..]
+                        .iter()
+                        .filter(|op| !matches!(op, Op::Same(_)))
+                        .count();
+                    text.push_str(&format!("… {more} more changed lines\n"));
+                    return text;
+                }
+            }
+            match op {
+                Op::Same(line) => text.push_str(&format!(" {line}\n")),
+                Op::Del(line) => text.push_str(&format!("-{line}\n")),
+                Op::Add(line) => text.push_str(&format!("+{line}\n")),
+            }
+        } else {
+            open = false;
+        }
+        match op {
+            Op::Same(_) => {
+                old_line += 1;
+                new_line += 1;
+            }
+            Op::Del(_) => old_line += 1,
+            Op::Add(_) => new_line += 1,
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_line_comparison_counts_only_the_changed_lines() {
+        let old: String = (0..600).map(|n| format!("line {n}\n")).collect();
+        let new = old
+            .replace("line 121\n", "")
+            .replace("line 410\n", "line 410 changed\nextra\n");
+        let ops = line_ops(&old, &new);
+        let count = |keep: fn(&Op) -> bool| ops.iter().filter(|op| keep(op)).count();
+        assert_eq!(count(|op| matches!(op, Op::Add(_))), 2);
+        assert_eq!(count(|op| matches!(op, Op::Del(_))), 2);
+        let text = hunks(&ops);
+        assert!(
+            text.contains("-line 121\n") && text.contains("+extra\n"),
+            "{text}"
+        );
+        assert!(!text.contains(" line 300\n"), "{text}");
+    }
+}

@@ -467,7 +467,7 @@ function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonce
           nonces.push(r.forward);
           if (nonces.length > 64) nonces.shift();
         }
-        if (typeof r.openSpec?.path === "string") void openSpec(r.openSpec.path, r.questions?.[0]?.id).catch(() => {});
+        if (typeof r.openSpec?.path === "string") void openSpec(r.openSpec.path, r.approvalPrompt?.id ?? r.questions?.[0]?.id).catch(() => {});
         if ((action === "start" || resume) && r.ok === true) {
           startedRun = r.run;
           undo.started(sessionID, resume ? { startMessage: true } : captured, r.run);
@@ -574,9 +574,9 @@ export function observe(ctx, signal, wake, reportTurn, undo) {
   })().catch(() => {});
 }
 
-// Opens the spec that the plan approval links, once per approval request, best effort. With
-// OpenChamber's own tool, the agent opens it with `file.open`. Otherwise the system opener runs,
-// but never under CI or over SSH, where no person sees it. A failure is ignored, never retried.
+// Opens the file that the plan approval links, once per approval prompt, best effort. A repeat approval has its own
+// prompt id and opens its changes file. With OpenChamber's own tool, the agent opens it with `file.open`. Otherwise
+// the system opener runs, but never under CI or over SSH, where no person sees it. A failure is ignored, never retried.
 export function specOpener(ctx, env = process.env, platform = process.platform, run = spawn) {
   const opened = new Set();
   return async (path, approval) => {

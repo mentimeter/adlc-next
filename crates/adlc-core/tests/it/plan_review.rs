@@ -108,13 +108,9 @@ fn chat_with_env<'a>(
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let run = packet["run"].as_str().unwrap();
-    let spec = model
-        .repo
-        .canonicalize()
-        .unwrap()
-        .join(format!(".adlc/changes/{run}/spec.md"));
-    let input = adlc_core::approve::prompt(&spec);
+    // The answered arguments are the ones that the core issued in the packet.
+    let input = packet["approvalPrompt"]["args"].clone();
+    assert!(input.is_object(), "{packet}");
     child
         .stdin
         .take()
@@ -279,7 +275,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
     let offered = model.one(Call::send("next"));
     assert!(offered["forward"].is_string(), "{offered}");
     host.respond_path(REVIEWS, 200, json!([]));
-    let refused = chat(&model, &host, &packet);
+    let refused = chat(&model, &host, &offered);
     assert_eq!(
         refused["refusal"]["code"], "team-review-pending",
         "{refused}"
@@ -326,7 +322,7 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
         ]),
     );
     assert_eq!(
-        chat(&model, &host, &packet)["refusal"]["code"],
+        chat(&model, &host, &offered)["refusal"]["code"],
         "team-review-pending"
     );
     host.respond_path(REVIEWS, 503, json!({}));
@@ -661,7 +657,7 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
     let next = model.one(Call::send("next"));
     assert_eq!(next["planReview"]["state"], "skipped", "{next}");
     assert!(next["approvalPrompt"].is_object(), "{next}");
-    let approval = chat(&model, &host, &packet);
+    let approval = chat(&model, &host, &next);
     assert!(
         approval["text"]
             .as_str()
@@ -1051,10 +1047,11 @@ fn off_keeps_the_approval_packet() {
               "label": "Change"
             }
           ],
-          "question": "Approve the plan above? [See spec](<repo>/.adlc/changes/<run>/spec.md)"
+          "question": "Approve this plan? Export rows\n\nKeep exported rows readable.\n\nDone when:\n- Rows are exported.\n- Empty input works.\n\n[See full spec](<repo>/.adlc/changes/<run>/spec.md)"
         }
       ]
     },
+    "id": "approval-c349c7af728e-1",
     "tool": "question"
   },
   "dispatch": null,

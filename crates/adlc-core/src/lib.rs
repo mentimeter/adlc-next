@@ -5,6 +5,7 @@ mod advisories;
 mod advisory_step;
 mod affected_tests;
 mod answer_choice;
+mod approval_request;
 pub mod approve;
 pub mod away;
 pub mod base_move;

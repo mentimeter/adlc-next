@@ -2787,6 +2787,10 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
             .0
             .join(format!(".adlc/changes/{}/ticket.json", run.id));
         let original = std::fs::read(&ticket).unwrap();
+        // The adapter of this run shows the approval in the harness prompt.
+        let mut state = run.state();
+        state["capabilities"]["approvalPrompt"] = json!(true);
+        std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
         let late = run.call(&["done"]);
         // The earlier approval did not cover the trust-root change, so it reopens.
         assert_eq!(late["step"], "plan-approval", "{label}: {late}");
@@ -2796,6 +2800,38 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
                 && question.contains("`trust-root-change`: `.github/workflows/README.md`"),
             "{label}: {late}"
         );
+        // The prompt explains the repeat itself, links its changes file and has its own id.
+        let prompt = late["approvalPrompt"]["args"]["questions"][0]["question"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: {late}"));
+        for part in [
+            "Approve again? The plan did not change. The build edited a file that the last approval did not cover.",
+            "- `.github/workflows/README.md` +1 −0 in commit `",
+            "- `trust-root-change`: Files that steer agents and the gate",
+            "- Approving signs this plan again and records the signals above",
+            "[See changes](",
+            ") | [See full spec](",
+        ] {
+            assert!(prompt.contains(part), "{label}: {part}: {prompt}");
+        }
+        let changes = late["openSpec"]["path"].as_str().unwrap();
+        assert!(
+            changes.ends_with("approval-2-changes.md"),
+            "{label}: {late}"
+        );
+        assert!(prompt.contains(changes), "{label}: {prompt}");
+        let file = std::fs::read_to_string(changes).unwrap();
+        for part in [
+            "The plan did not change.",
+            "## `trust-root-change`",
+            "### `.github/workflows/README.md` +1 −0 in commit `",
+            "+# Synthetic workflow documentation",
+        ] {
+            assert!(file.contains(part), "{label}: {part}: {file}");
+        }
+        let id = late["approvalPrompt"]["id"].as_str().unwrap();
+        assert!(id.ends_with("-2"), "{label}: {id}");
+        assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
         assert_eq!(
             std::fs::read(&ticket).unwrap(),
             original,

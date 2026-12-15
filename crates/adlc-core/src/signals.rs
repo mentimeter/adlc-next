@@ -2660,16 +2660,26 @@ pub(crate) fn late_signals(
     }))
 }
 
-/// The approval notice for signals raised after the latest plan approval. It
-/// names each signal and the changed paths that raised it.
-pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
+/// A signal raised after the latest plan approval, with the changed paths that raised it.
+/// `reason` is the signal's own reason, which names the cause when no path does.
+pub(crate) struct LateCause {
+    pub id: SignalId,
+    pub paths: Vec<String>,
+    /// The changed files at `paths`, as the run's diff holds them.
+    pub files: Vec<adlc_signals::FileChange>,
+    pub reason: String,
+}
+
+/// The signals raised after the latest plan approval and the changed paths that raised
+/// each one. Empty when the latest approval covers every signal of the run.
+pub(crate) fn late_causes(repo: &Repo, st: &RunState) -> Result<Vec<LateCause>, Refusal> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let Some(run) = load(&dir)? else {
-        return Ok(String::new());
+        return Ok(vec![]);
     };
     let late = late_signals(repo, st, &run)?;
     if late.is_empty() {
-        return Ok(String::new());
+        return Ok(vec![]);
     }
     let base = st
         .signal_base
@@ -2688,26 +2698,58 @@ pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, R
                 .ok()
                 .map(|()| diff)
         });
-    let lines: Vec<String> = late
-        .iter()
+    Ok(late
+        .into_iter()
         .map(|id| {
             let paths = match (&diff, &rules) {
-                (Some(diff), Some(rules)) => adlc_signals::paths_raising(diff, rules, *id),
+                (Some(diff), Some(rules)) => adlc_signals::paths_raising(diff, rules, id),
                 _ => vec![],
             };
-            let cause = if paths.is_empty() {
-                run.signals
+            let files = diff
+                .iter()
+                .flat_map(|diff| &diff.files)
+                .filter(|file| {
+                    paths
+                        .iter()
+                        .any(|path| *path == file.path || file.status.renamed_from() == Some(path))
+                })
+                .cloned()
+                .collect();
+            LateCause {
+                id,
+                paths,
+                files,
+                reason: run
+                    .signals
                     .iter()
-                    .find(|signal| signal.id == *id)
-                    .map_or_else(String::new, |signal| signal.reason.clone())
+                    .find(|signal| signal.id == id)
+                    .map_or_else(String::new, |signal| signal.reason.clone()),
+            }
+        })
+        .collect())
+}
+
+/// The approval notice for signals raised after the latest plan approval. It
+/// names each signal and the changed paths that raised it.
+pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, Refusal> {
+    let causes = late_causes(repo, st)?;
+    if causes.is_empty() {
+        return Ok(String::new());
+    }
+    let lines: Vec<String> = causes
+        .iter()
+        .map(|cause| {
+            let detail = if cause.paths.is_empty() {
+                cause.reason.clone()
             } else {
-                paths
+                cause
+                    .paths
                     .iter()
                     .map(|path| format!("`{path}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            format!("- `{}`: {cause}", id.as_str())
+            format!("- `{}`: {detail}", cause.id.as_str())
         })
         .collect();
     Ok(format!(
