@@ -48,6 +48,9 @@ pub enum Role {
     /// The packet-only model approver of the human gate policy. It answers `approve` or
     /// `escalate`, and never shares the planner's model family.
     Approver,
+    /// The read-only subagent that writes the architecture tour of a pull request. It
+    /// reads the repository and writes no file.
+    Tour,
     /// Process-owned eval role. Deliberately absent from `parse`.
     EvalOwner,
 }
@@ -63,6 +66,7 @@ impl Role {
             "second-opinion" => Ok(Self::SecondOpinion),
             "premortem" => Ok(Self::Premortem),
             "approver" => Ok(Self::Approver),
+            "tour" => Ok(Self::Tour),
             _ => {
                 if let Some(id) = text.strip_prefix("reviewer.")
                     && !id.is_empty()
@@ -72,7 +76,7 @@ impl Role {
                 {
                     return Ok(Self::Reviewer(id.into()));
                 }
-                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion, premortem or approver.".into())
+                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion, premortem, approver or tour.".into())
             }
         }
     }
@@ -88,6 +92,7 @@ impl Role {
             Self::SecondOpinion => "second-opinion".into(),
             Self::Premortem => "premortem".into(),
             Self::Approver => "approver".into(),
+            Self::Tour => "tour".into(),
             Self::EvalOwner => "eval-owner".into(),
         }
     }
@@ -103,7 +108,7 @@ impl Role {
     pub fn reads_repo(&self) -> bool {
         matches!(
             self,
-            Self::Planner | Self::Builder | Self::Verifier | Self::Fixer
+            Self::Planner | Self::Builder | Self::Verifier | Self::Fixer | Self::Tour
         )
     }
 }

@@ -169,6 +169,8 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 - A **verifier** checks each review finding against the code, so that invented findings do not reach the fixer.
 - A **fixer** fixes the confirmed findings once. The core's checks prove the fix. A fix that still fails them is
   reverted, and its findings go to the pull request as not fixed.
+- The **tour** writer explains how a change alters the structure of the code, when pull request artifacts are on. It
+  writes no file. The core checks its answer against the diff and draws the page.
 - The **main agent** talks to the owner and to the core. It writes code only on the `minimal` path.
 
 **Roles that only judge** get a packet of text from the core and return a verdict:

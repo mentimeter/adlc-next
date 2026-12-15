@@ -131,6 +131,16 @@ pub(crate) fn publish_all(
             Some(commit),
         ));
     }
+    if let Some(html) = super::tour::render_for(top, dir, commit) {
+        records.push(publish(
+            dir,
+            host,
+            pull,
+            super::tour::NAME,
+            &html,
+            Some(commit),
+        ));
+    }
     records
 }
 
