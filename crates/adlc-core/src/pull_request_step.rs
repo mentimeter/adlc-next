@@ -14,6 +14,7 @@ use std::path::Path;
 pub(crate) mod body;
 mod feedback_host;
 pub(crate) mod guide;
+pub(crate) mod issue_comment;
 mod planning_host;
 pub(crate) mod screenshots;
 mod team_host;
@@ -550,6 +551,48 @@ fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
+/// Settle the issue comment with the list that the agent sent on `done` at `pull-request`.
+/// Returns the notice for the reply.
+pub(crate) fn submit_issue_comment(
+    top: &Path,
+    dir: &Path,
+    eval: bool,
+    issue: Option<&crate::state::NamedIssue>,
+    input: &Value,
+) -> Result<String, Refusal> {
+    let refuse = |message: &str, next: &str| Refusal::new("issue-comment", message, next);
+    let settings = Settings::load_for_run(eval)?;
+    let Some(issue) = issue_comment::applies(settings.pull_request_issue_comment, eval, issue)
+    else {
+        return Err(refuse(
+            "This run posts no issue comment: pullRequest.issueComment is off, or the run names no issue.",
+            "Call done with `text` set to the description, or without `text` to check the open pull request.",
+        ));
+    };
+    let pull: Value = std::fs::read(dir.join("pull-request.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| {
+            refuse(
+                "The core has not found the open pull request yet.",
+                "Call done without `text`, so the core checks the pull request, then send the list.",
+            )
+        })?;
+    let pull = PullRequest {
+        number: pull["number"].as_u64().unwrap_or_default(),
+        url: pull["url"].as_str().unwrap_or_default().into(),
+        head_ref: pull["headRef"].as_str().unwrap_or_default().into(),
+        head_sha: pull["headSha"].as_str().unwrap_or_default().into(),
+        state: "open".into(),
+        merged: false,
+        title: String::new(),
+        body: String::new(),
+    };
+    let host = GitHubPullRequests::from_env(top)?;
+    let origin = host.0.repository().to_owned();
+    issue_comment::submit(dir, issue, &pull, input, &host, Some(&origin))
+}
+
 pub fn step() -> Step {
     Step {
         id: "pull-request",
@@ -917,6 +960,21 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             format!("{record}\n"),
         )
         .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+        // The owner's opt-in comment on the named issue comes after the pull request opens,
+        // so it can link to it (contract §6, "`pull-request`: the issue comment").
+        let named: Option<crate::state::NamedIssue> =
+            serde_json::from_value(state["namedIssue"].clone()).ok();
+        if let Some(issue) = issue_comment::applies(
+            settings.pull_request_issue_comment,
+            ctx.eval.is_some(),
+            named.as_ref(),
+        ) && !issue_comment::recorded(ctx.state_dir, &pr.url)
+        {
+            let (message, next) = issue_comment::ask(ctx.state_dir, issue, |issue| {
+                crate::named_issue::reread(ctx.top, issue)
+            })?;
+            return Ok(not_ready(message, next));
+        }
         Ok(Outcome::Pass)
     }();
     match result {
@@ -1389,6 +1447,49 @@ mod tests {
                 Outcome::Refused(ref refusal) if refusal.code == "config"
                     && refusal.message.contains("pullRequest.titlePattern")),
         );
+    }
+
+    #[test]
+    fn the_issue_comment_waits_for_the_list_only_when_the_owner_turned_it_on() {
+        let pull = PullRun::new(None, "{}", "Update", "Synthetic change");
+        std::fs::write(
+            pull.dir.join("state.json"),
+            r#"{"branch":"main","namedIssue":{"ref":"ABC-123","url":null,"read":false,"linear":true}}"#,
+        )
+        .unwrap();
+        let check = |settings: &Settings| {
+            check_with(
+                &CheckCtx {
+                    eval: None,
+                    top: &pull.repo,
+                    run: PullRun::RUN,
+                    state_dir: &pull.dir,
+                    answers: &[],
+                    on_done: true,
+                },
+                &host(&pull.server),
+                settings,
+            )
+        };
+        assert_eq!(check(&Settings::default()), Outcome::Pass);
+        let on = Settings {
+            pull_request_issue_comment: true,
+            ..Settings::default()
+        };
+        let Outcome::NotReady { message, next } = check(&on) else {
+            panic!("expected the issue comment to wait");
+        };
+        assert!(message.contains("ABC-123"), "{message}");
+        assert!(
+            next.contains("Linear MCP") && next.contains("never guess"),
+            "{next}"
+        );
+        std::fs::write(
+            pull.dir.join(issue_comment::RECORD_FILE),
+            r#"{"pullRequest":"https://github.com/example/project/pull/7","action":"none"}"#,
+        )
+        .unwrap();
+        assert_eq!(check(&on), Outcome::Pass);
     }
 
     #[test]
