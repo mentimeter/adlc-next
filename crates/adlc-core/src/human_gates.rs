@@ -280,7 +280,7 @@ impl Policy {
 
 /// The plan's change list: the `scope` entries of the run's ticket in the working tree.
 /// Empty when the ticket is missing or unreadable.
-fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
+pub(crate) fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
     std::fs::read(
         repo.top
             .join(format!(".adlc/changes/{}/ticket.json", st.run)),
@@ -310,7 +310,7 @@ fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
 /// when it may be a folder that holds a matching path: it then counts as the glob
 /// `<entry>/**`, and `.` as the whole repository. For a glob, the literal parts before
 /// the first wildcard must not part ways, so any doubt counts as a match.
-fn may_overlap(pattern: &str, planned: &str) -> bool {
+pub(crate) fn may_overlap(pattern: &str, planned: &str) -> bool {
     const WILD: &[char] = &['*', '?', '[', '{'];
     let literal =
         |glob: &str| -> String { glob[..glob.find(WILD).unwrap_or(glob.len())].to_lowercase() };

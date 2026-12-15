@@ -10856,6 +10856,37 @@ While `state` is `waiting` or `failed`, `approvalPrompt` and `openSpec` are abse
 - to call `next` to check again;
 - that the owner can confirm `skip-team-review` in chat to continue without it.
 
+#### Packet field: `manualChecks`
+
+`manualChecks` lists the manual rule checks that the change needs. A manual rule check is a `manual` rule of an
+active external pack (§11.2, "External rule packs"). A person, not the core, checks it.
+
+- Each entry is `{"rule", "check"}`. `rule` is the rule id. `check` is the text of the prose heading that the rule's
+  `anchor` names, scrubbed like team rules.
+- The entries are sorted by rule id. A rule appears once.
+- The field is absent when no manual rule applies, in an eval run and in a stopped run.
+
+A rule applies when its pack applies to one of these paths:
+
+| Path | Match |
+|---|---|
+| An entry of the plan's change list: the `scope` of the run's ticket | A pack glob may match a path under the entry, as for `humanGates` `paths` (§12) |
+| A path that the run changed since its base, outside `.adlc/` | A pack glob matches the path |
+
+The core reads the packs and the config from the run base only. When it cannot read them, the field is absent.
+
+| Packet | Entries |
+|---|---|
+| `plan-approval` | Every rule that applies |
+| A later packet that waits for the owner, and the finished packet | Only the rules that the run's changes added: rules that apply now but not to the plan's change list alone |
+
+- The instruction names each entry as `` `<rule>`: <check> `` under the heading `Manual checks`. At `plan-approval`
+  it asks the agent to show the list after the approval request.
+- The list is not part of the approval reply text or the covered plan text. So it never changes the approval digest.
+
+The cases are in [`manual-checks.jsonl`](../conformance/vectors/packs/manual-checks.jsonl). The selection is in
+[`manual_checks.rs`](../crates/adlc-core/src/manual_checks.rs).
+
 #### Packet field: `approveElsewhere`
 
 `approveElsewhere` is present only in `plan-approval`, in a real open run that waits for the owner's approval, when
@@ -20189,7 +20220,7 @@ Each rule has exactly these keys:
 |---|---|
 | `id` | `<pack id>/<rule>`. The rule part has `a-z`, `0-9` and `-`. Each id appears once. |
 | `level` | `error` or `advice`. |
-| `verify` | `lint-json`, `test` or `manual`. `browser` is reserved, and the core refuses it. A `lint-json` rule needs `check`. |
+| `verify` | `lint-json`, `test` or `manual`. `browser` is reserved, and the core refuses it. A `lint-json` rule needs `check`. A `manual` rule is a check for a person: the owner sees it from `plan-approval` on (§7.2, "Packet field: `manualChecks`"). |
 | `anchor` | `<role>#<heading>`. The heading is the slug of a Markdown heading in the prose of that role. |
 
 - A prose file is UTF-8 text, is not empty and holds at most 16 KB.

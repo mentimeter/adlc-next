@@ -289,7 +289,20 @@ pub fn slug(heading: &str) -> String {
 
 /// The heading slugs of Markdown text, outside fenced code blocks.
 pub fn heading_slugs(text: &str) -> BTreeSet<String> {
-    let mut slugs = BTreeSet::new();
+    headings(text).iter().map(|heading| slug(heading)).collect()
+}
+
+/// The text of the first Markdown heading in `text` whose slug is `wanted`.
+pub fn heading_text(text: &str, wanted: &str) -> Option<String> {
+    headings(text)
+        .into_iter()
+        .find(|heading| slug(heading) == wanted)
+        .map(|heading| heading.trim().to_owned())
+}
+
+/// The headings of Markdown text, outside fenced code blocks, without their `#` marks.
+fn headings(text: &str) -> Vec<String> {
+    let mut headings = Vec::new();
     let mut fence: Option<&str> = None;
     for line in text.lines() {
         let trimmed = line.trim_start();
@@ -305,10 +318,40 @@ pub fn heading_slugs(text: &str) -> BTreeSet<String> {
         }
         let hashes = trimmed.chars().take_while(|c| *c == '#').count();
         if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
-            slugs.insert(slug(trimmed[hashes..].trim_end_matches('#')));
+            headings.push(trimmed[hashes..].trim_end_matches('#').trim().to_owned());
         }
     }
-    slugs
+    headings
+}
+
+/// A `manual` rule of a pack and the one line that names what a person checks: the text of
+/// the heading that the rule's anchor names (contract §7.2, "Packet field: `manualChecks`").
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ManualCheck {
+    pub rule: String,
+    pub check: String,
+}
+
+impl ExternalPack {
+    /// The `manual` rules of the pack, each with the heading text of its anchor.
+    pub fn manual_checks(&self) -> Vec<ManualCheck> {
+        self.rules
+            .iter()
+            .filter(|rule| rule.verify == Verify::Manual)
+            .map(|rule| {
+                let (role, wanted) = rule.anchor.split_once('#').unwrap_or_default();
+                let check = self
+                    .prose
+                    .get(role)
+                    .and_then(|(_, text)| heading_text(text, wanted))
+                    .unwrap_or_else(|| rule.anchor.clone());
+                ManualCheck {
+                    rule: rule.id.clone(),
+                    check,
+                }
+            })
+            .collect()
+    }
 }
 
 fn only_keys(object: &Map<String, Value>, keys: &[&str], at: &str) -> Result<(), String> {

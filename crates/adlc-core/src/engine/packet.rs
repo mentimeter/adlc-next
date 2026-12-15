@@ -1068,6 +1068,24 @@ impl Engine {
             }
             packet["instruction"] = json!(instruction);
         }
+        // The manual rule checks of the change, for the owner. They are outside the signed
+        // plan text (contract §7.2, "Packet field: `manualChecks`").
+        let at_approval = step == "plan-approval";
+        let for_owner = at_approval
+            || ((st.waiting_for == WaitingFor::Owner || finished)
+                && st
+                    .answers
+                    .iter()
+                    .any(|a| a.question.starts_with("approval-")));
+        if for_owner
+            && !st.eval
+            && st.stopped.is_none()
+            && let Some((checks, text)) = crate::manual_checks::packet(repo, st, at_approval)
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!("{instruction}{text}"));
+            packet["manualChecks"] = checks;
+        }
         Ok(packet)
     }
 }
