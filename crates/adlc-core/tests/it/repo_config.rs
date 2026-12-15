@@ -268,9 +268,9 @@ fn repository_config_is_accepted_by_every_reader() {
         BTreeSet::from(["anthropic".into(), "openai".into()])
     );
     let builder = resolve(&models, &Role::Builder);
-    assert_eq!(builder.model.as_str(), "openai/gpt-6.2-sol");
+    assert_eq!(builder.model.as_str(), "anthropic/claude-sonnet-5.5");
     let reviewer = resolve_reviewer(&models, &Role::Reviewer("correctness".into()), &builder);
-    assert_eq!(reviewer.family, "anthropic");
+    assert_eq!(reviewer.family, "openai");
     assert!(!reviewer.same_family);
 
     adlc_review::config::parse(&value).unwrap();
