@@ -1,5 +1,6 @@
 //! Core-owned boundaries and planning context for work already on a branch.
 pub mod entry;
+pub(crate) mod github_approval;
 pub mod intent;
 pub(crate) mod local;
 pub(crate) mod merged;

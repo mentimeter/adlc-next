@@ -69,6 +69,9 @@ Say what is proven and what is open:
 - Put a command that CI does not run in a folded "Test commands" block, for a person who wants to run it again.
 - Under Unknowns, write only what a reviewer must do, decide or watch, and each caveat in "Caveats this run recorded".
   Write each caveat in plain words, outside a folded block. When there is nothing, write "None known."
+- When the caveats name review findings that the run did not fix, list each one outside a folded block, under its
+  group name: Not fixed, Disputed or Follow-ups. Give its id, severity, path and line, and for a disputed finding the
+  verifier's reason. Leave out an empty group. A reviewer can then name a finding by its id.
 
 ## Artifacts
 
@@ -113,7 +116,8 @@ These rules refuse the description:
 | `relative-link` | A visible link that is not `https:`, `http:`, `mailto:` or `#`. |
 | `unclosed-details` | A `<details>` block that never closes. |
 | `test-command` | A visible test command. |
-| `test-file-list` | More than two test file names under Testing or Evidence. |
+| `test-file-list` | More than two test file names under Testing or Evidence. A line with a review finding id does not count. |
+| `review-findings` | A review finding that the run did not fix, whose id no visible line names. |
 
 These rules give a notice only:
 

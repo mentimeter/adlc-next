@@ -22,18 +22,22 @@ impl Fixture {
     }
 
     fn with_command(label: &str, message: &str, configured: bool) -> Self {
-        let scratch = support::scratch_repo(label);
-        let repo = scratch.path.clone();
-        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
-        std::fs::write(
-            repo.join(".adlc/config.json"),
+        Self::with_config(
+            label,
+            message,
             if configured {
                 r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#
             } else {
                 r#"{"signing":{"mode":"unsigned"}}"#
             },
         )
-        .unwrap();
+    }
+
+    fn with_config(label: &str, message: &str, config: &str) -> Self {
+        let scratch = support::scratch_repo(label);
+        let repo = scratch.path.clone();
+        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+        std::fs::write(repo.join(".adlc/config.json"), config).unwrap();
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-m", "Base"]);
         let base = git(&repo, &["rev-parse", "HEAD"]);
@@ -81,6 +85,9 @@ impl Fixture {
         serde_json::from_slice(&std::fs::read(self.dir(run).join("state.json")).unwrap()).unwrap()
     }
     fn host(&mut self, server: &pull_server::Server) {
+        self.host_with(server, &[]);
+    }
+    fn host_with(&mut self, server: &pull_server::Server, env: &[(&str, &str)]) {
         git(
             &self.repo,
             &[
@@ -94,9 +101,13 @@ impl Fixture {
             Path::new(support::BIN),
             &self.repo,
             &[
-                ("GH_TOKEN", "synthetic-read-value"),
-                ("GITHUB_API_URL", &server.url),
-            ],
+                &[
+                    ("GH_TOKEN", "synthetic-read-value"),
+                    ("GITHUB_API_URL", server.url.as_str()),
+                ][..],
+                env,
+            ]
+            .concat(),
         )
         .unwrap();
     }
@@ -753,6 +764,104 @@ fn existing_work_always_needs_plan_approval() {
         ),
         "person-approval-required",
     );
+}
+
+#[test]
+fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_allows_it() {
+    // (label, config keys beside signing and test, whether the GitHub approval settles it)
+    let rows = [
+        ("existing-github-default", json!({}), true),
+        (
+            "existing-github-person",
+            json!({"humanGates":{"gates":{"planApproval.existing-work":"person"}}}),
+            false,
+        ),
+        (
+            "existing-github-sensitive",
+            json!({"signals":{"sensitive-code":{"paths":["README.md"]}}}),
+            false,
+        ),
+    ];
+    for (label, extra, settles) in rows {
+        let mut config =
+            json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}});
+        for (key, value) in extra.as_object().unwrap() {
+            config[key] = value.clone();
+        }
+        let mut f = Fixture::with_config(label, "Add CSV export for invoices", &config.to_string());
+        let server = pull_server::Server::new();
+        // A judge that finds the request clear, so existing work is the only approval signal.
+        let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
+            200,
+            json!({
+                "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
+                "choices":[{"message":{"content":json!({"verdicts":[
+                    {"signal":"behavior-change","verdict":"none","reason":"synthetic diff"},
+                    {"signal":"unclear-request","verdict":"none","reason":"clear request"}
+                ]}).to_string()}}]
+            }),
+        )]);
+        f.host_with(
+            &server,
+            &[
+                (adlc_models::GatewayProvider::BASE_ENV, &models.url()),
+                (adlc_models::ApiKey::ENV, "synthetic-model-value"),
+            ],
+        );
+        server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Add CSV export for invoices","title":"Export invoices","draft":false,"user":{"login":"writer"}}]));
+        server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200,
+            json!([{"id":101,"user":{"login":"reader","type":"User"},"state":"APPROVED","commit_id":f.head,"submitted_at":"2026-01-01T10:00:00Z"}]));
+        let run = f.start();
+        assert_eq!(
+            f.ask("done", json!({}))["dispatch"]["role"],
+            "planner",
+            "{label}"
+        );
+        f.write_plan(&run);
+        let mut reply = f.done_plan();
+        while reply["step"] == "questions" {
+            reply = f.done_plan();
+        }
+        let reference = format!("refs/adlc/cert/{run}");
+        let actors = if support::git(&f.repo, &["for-each-ref", &reference]).is_empty() {
+            String::new()
+        } else {
+            support::git(&f.repo, &["log", "--format=%B", &reference])
+        };
+        if settles {
+            assert_eq!(reply["waitingFor"], "agent", "{label}: {reply}");
+            // The owner read is done: publish the evidence to a local remote from now on.
+            let origin = f.repo.join(".git/synthetic-origin.git");
+            support::git(&f.repo, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+            support::git(
+                &f.repo,
+                &["remote", "set-url", "origin", origin.to_str().unwrap()],
+            );
+            let reply = f.done_plan();
+            assert_eq!(reply["step"], "base-proof", "{label}: {reply}");
+            assert!(
+                actors.contains("Adlc-Actor: policy") && actors.contains("Adlc-Approver: github"),
+                "{label}: {actors}"
+            );
+            let log = std::fs::read_to_string(f.dir(&run).join("log.jsonl")).unwrap();
+            assert!(
+                log.lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .any(|event| event["event"] == "plan-approved"
+                        && event["source"] == "github"
+                        && event["approvers"] == json!(["reader"])
+                        && event["pullRequest"] == 12),
+                "{label}: {log}"
+            );
+        } else {
+            assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+            assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
+            assert!(
+                !actors.contains("Adlc-Approver: github"),
+                "{label}: {actors}"
+            );
+        }
+    }
 }
 
 #[test]

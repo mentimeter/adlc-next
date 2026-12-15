@@ -4712,6 +4712,82 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         format!("{rerun_head}\n{final_head}\n"),
     );
     assert!(!names_reused_rerun(&run));
+
+    // A fix that passes the scoped rerun but keeps failing the full test command is reverted
+    // after the last try. The run passes on the reviewed tree with no owner question, and the
+    // review statement records the revert.
+    at_review.restore(&run);
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
+    review_verdict(&run, "confirmed");
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
+    let reviewed = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 40 + 2 }\n");
+    assert_eq!(run.call(&["done"])["step"], "build");
+    let mut packet = Value::Null;
+    for _ in 0..3 {
+        packet = run.call(&["done"]);
+        assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
+    }
+    let message = "Revert the review fix that failed its checks";
+    assert_eq!(
+        packet["refusal"]["next"],
+        format!("Run `git commit -m \"{message}\" -- src/lib.rs`, then call done."),
+        "{packet}"
+    );
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            message,
+            "--",
+            "src/lib.rs",
+        ],
+    );
+    assert_eq!(git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]), reviewed);
+    for next in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "after the revert: {packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    let review = &chain
+        .iter()
+        .rfind(|(_, statement)| statement.predicate.step == "review")
+        .unwrap()
+        .1;
+    let missing = &review.predicate.missing_capabilities;
+    assert!(
+        missing.iter().any(|value| value == "fix-reverted"),
+        "{missing:?}"
+    );
+    assert!(
+        !missing.iter().any(|value| value == "fix-review"),
+        "{missing:?}"
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("the core reverted it"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]
@@ -5251,7 +5327,33 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     assert_eq!(certificates(&run), 1, "a refused reopen writes nothing");
 
-    let reply = reopen(&run, &certified, &["review-comment-61", "comment-72"], true).unwrap();
+    // The review records hold a disputed and a follow-up finding that the run did not fix.
+    let review_file = run.dir().join("review.json");
+    let mut review: Value = serde_json::from_slice(&std::fs::read(&review_file).unwrap()).unwrap();
+    let last = review["last_id"].as_u64().unwrap_or(0);
+    let (disputed, follow_up) = (format!("R{}", last + 1), format!("R{}", last + 2));
+    let finding = |id: &str, severity: &str, text: &str| json!({"id":id,"reviewer":"security","severity":severity,"path":"src/lib.rs","line":1,"text":text});
+    let mut entries = review["unfixed"].as_array().cloned().unwrap_or_default();
+    entries.push(json!({"id":disputed,"group":"disputed","finding":finding("F-disputed","high","ANSWER is a magic number."),"reason":"The constant is named."}));
+    entries.push(json!({"id":follow_up,"group":"follow-up","finding":finding("F-low","low","Document answer().")}));
+    review["unfixed"] = json!(entries);
+    review["last_id"] = json!(last + 2);
+    std::fs::write(&review_file, review.to_string()).unwrap();
+    let findings = |run: &Run| run.call(&["status"])["reviewFindings"].clone();
+    let before = findings(&run);
+    assert_eq!(before["disputed"][0]["id"], disputed.as_str(), "{before}");
+    assert_eq!(before["followUps"][0]["id"], follow_up.as_str(), "{before}");
+    // A finding id that the records do not hold is not an item.
+    let unknown = reopen(&run, &certified, &[&format!("R{}", last + 9)], true).unwrap_err();
+    assert_eq!(unknown.code, "unknown-feedback-item");
+
+    let reply = reopen(
+        &run,
+        &certified,
+        &["review-comment-61", "comment-72", &disputed],
+        true,
+    )
+    .unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["round"], 1);
     assert_eq!(reply["steps"][0], "build", "{reply}");
@@ -5267,6 +5369,8 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     assert_eq!(record["schema"], "adlc.feedback-round/1");
     assert_eq!(record["untrusted"], true);
     assert_eq!(record["items"][1]["text"], INJECTION);
+    assert_eq!(record["items"][2]["kind"], "finding");
+    assert_eq!(record["items"][2]["state"], "disputed");
 
     // The build packet dispatches the builder; item text stays out of the instruction.
     let packet = run.call(&["next"]);
@@ -5286,7 +5390,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         .iter()
         .map(|item| item["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["review-comment-61", "comment-72"]);
+    assert_eq!(ids, ["review-comment-61", "comment-72", disputed.as_str()]);
     assert!(
         packet["feedback"]["items"]
             .as_array()
@@ -5325,6 +5429,20 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     assert_eq!(seen, ["static-checks", "mutation", "review"], "{packet}");
     assert_eq!(certificates(&run), 2);
+    // The owner's pick was the verdict: no verifier judged the disputed finding again. It
+    // left the groups at the round's certificate, and the other id is unchanged.
+    let review: Value = serde_json::from_slice(&std::fs::read(&review_file).unwrap()).unwrap();
+    assert!(
+        review["verdicts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|verdict| verdict["id"] != "F-disputed"),
+        "{review}"
+    );
+    let after = findings(&run);
+    assert!(after.get("disputed").is_none(), "{after}");
+    assert_eq!(after["followUps"], before["followUps"], "{after}");
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, "certificate");

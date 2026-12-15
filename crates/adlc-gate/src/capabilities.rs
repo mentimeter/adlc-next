@@ -118,6 +118,7 @@ fn capability(value: &str, statement: &Statement, secret: &Secret) -> String {
         }
         "reviewer-model-proof" => "A reviewer answer came through the harness route. The core cannot prove which model wrote it.".into(),
         "fix-review" => "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.".into(),
+        "fix-reverted" => "A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed.".into(),
         other => format!(
             "Missing capability {}: this gate does not know it. A newer core may have recorded it.",
             report::name(&secret.scrub(other))

@@ -2,9 +2,9 @@
 
 use super::{
     DISPATCH_DESCRIPTION, DISPATCH_DISCOVERY_BUDGET, EVAL_ANSWERED, EVAL_APPROVED, Engine,
-    HANDOVER_PREFIX, NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED, POLICY_APPROVED,
-    QUESTION_SURFACE, adapter, approval_prompt, approval_text, now_millis, question_page,
-    question_prompt, team_rules_line,
+    GITHUB_APPROVED, HANDOVER_PREFIX, NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED,
+    POLICY_APPROVED, QUESTION_SURFACE, adapter, approval_prompt, approval_text, now_millis,
+    question_page, question_prompt, team_rules_line,
 };
 use crate::git::Repo;
 use crate::refusal::Refusal;
@@ -99,12 +99,12 @@ impl Engine {
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let finished = st.status == RunStatus::Finished;
         if finished
-            && let Some(follow_ups) = crate::follow_ups::sentence(
+            && let Some(findings) = crate::review_findings::sentence(
                 &state_dir,
-                " Then list these follow-ups for the owner. Review kept them below the run's autofix level and did not fix them:",
+                " Then list these review findings for the owner, by id and in their groups. The run did not fix them:",
             )
         {
-            instruction.push_str(&follow_ups);
+            instruction.push_str(&findings);
         }
         if finished
             && let Some(explained) = crate::mutation_explanations::sentence(
@@ -358,7 +358,13 @@ impl Engine {
                 .iter()
                 .any(|a| a.by == AnswerBy::Policy && a.question.starts_with("approval-"));
         if policy_approved {
-            instruction = POLICY_APPROVED.into();
+            // The policy never approves existing work: only a GitHub approval does.
+            instruction = if st.existing_work.is_some() {
+                GITHUB_APPROVED
+            } else {
+                POLICY_APPROVED
+            }
+            .into();
         }
         let test_command_question = crate::test_command::pending(st);
         if test_command_question {
@@ -812,9 +818,8 @@ impl Engine {
             packet["feedback"] = crate::reopen::packet_field(round);
         }
         if finished {
-            let follow_ups = crate::follow_ups::list(&state_dir);
-            if !follow_ups.is_empty() {
-                packet["followUps"] = json!(follow_ups);
+            if let Some(findings) = crate::review_findings::groups(&state_dir) {
+                packet["reviewFindings"] = findings;
             }
             let explained = crate::mutation_explanations::list(&state_dir);
             if !explained.is_empty() {

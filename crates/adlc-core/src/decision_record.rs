@@ -317,8 +317,11 @@ pub(crate) fn check_unwritten(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(unreadable(&path, error)),
     }
-    let born = read(top, &["rev-parse", "--verify", "-q", "HEAD^{tree}"])?;
-    if !born.status.success() {
+    let born = adlc_evidence::batched_rev(top, "HEAD^{tree}").is_some()
+        || read(top, &["rev-parse", "--verify", "-q", "HEAD^{tree}"])?
+            .status
+            .success();
+    if !born {
         return Ok(());
     }
     let listed = read_text(top, &["ls-tree", "-z", "HEAD", "--", &path])?;

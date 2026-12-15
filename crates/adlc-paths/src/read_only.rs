@@ -123,7 +123,7 @@ fn parse(command: &str, build: bool) -> Option<Parser> {
         and_separator: false,
         substitution: None,
     };
-    parser.list(Stop::End).ok().map(|()| parser)
+    parser.list(Stop::End).ok().map(|_| parser)
 }
 
 type Proof<T> = Result<T, ()>;
@@ -176,8 +176,10 @@ enum Redirect {
     Write,
     /// `>&`: the next word is written unless it names a descriptor.
     Duplicate,
-    /// Nothing is written.
+    /// Nothing is written. The next word names a file that is opened for reading.
     Read,
+    /// `<<<`: the next word is a value for standard input. No file is opened.
+    HereString,
 }
 
 #[derive(Debug)]
@@ -258,18 +260,23 @@ impl Parser {
         self.pending = Some(token);
     }
 
-    /// Commands up to `stop`, which is consumed.
-    fn list(&mut self, stop: Stop) -> Proof<()> {
+    /// Commands up to `stop`, which is consumed. Returns whether the list held at least
+    /// one pipeline.
+    fn list(&mut self, stop: Stop) -> Proof<bool> {
+        let mut parsed = false;
         loop {
             match self.token()? {
                 Token::Newline => continue,
-                Token::End if stop == Stop::End => return Ok(()),
-                Token::Close if stop == Stop::Close => return Ok(()),
-                Token::Word(word) if stop == Stop::Do && word.keyword("do") => return Ok(()),
-                Token::Word(word) if stop == Stop::Done && word.keyword("done") => return Ok(()),
+                Token::End if stop == Stop::End => return Ok(parsed),
+                Token::Close if stop == Stop::Close => return Ok(parsed),
+                Token::Word(word) if stop == Stop::Do && word.keyword("do") => return Ok(parsed),
+                Token::Word(word) if stop == Stop::Done && word.keyword("done") => {
+                    return Ok(parsed);
+                }
                 token => self.push_back(token),
             }
             self.pipeline()?;
+            parsed = true;
             match self.token()? {
                 Token::Next if self.and_separator => {}
                 Token::Next | Token::Newline => {
@@ -370,11 +377,10 @@ impl Parser {
             return Err(());
         }
         self.nest()?;
-        match self.token()? {
-            Token::Word(word) if word.keyword("do") => return Err(()),
-            token => self.push_back(token),
+        // An empty condition, also one split from `do` by newlines, is refused.
+        if !self.list(Stop::Do)? {
+            return Err(());
         }
-        self.list(Stop::Do)?;
         self.list(Stop::Done)?;
         self.depth -= 1;
         loop {
@@ -604,7 +610,7 @@ impl Parser {
                         // A here-document.
                         return Err(());
                     }
-                    Redirect::Read
+                    Redirect::HereString
                 } else if self.take_if('>') {
                     // `<>` opens the file for writing too.
                     Redirect::Write
@@ -812,8 +818,15 @@ fn assignable(text: &str) -> bool {
 fn safe_redirect(kind: Redirect, target: &Word) -> bool {
     let discard = target.literal() && DISCARDS.contains(&target.text.as_str());
     match kind {
-        // Bash opens these paths as a network connection.
-        Redirect::Read => !crate::shell::network_device(&target.text),
+        // Bash opens these paths as a network connection. A target with an expansion is
+        // refused, because its value is not known here and can name such a path. A
+        // process substitution names a pipe, and its commands pass the same proof.
+        Redirect::Read => {
+            (target.literal() && !crate::shell::network_device(&target.text))
+                || process_pipe(target)
+        }
+        // A here-string opens no file, so its value may hold an expansion.
+        Redirect::HereString => !crate::shell::network_device(&target.text),
         Redirect::Write => discard,
         Redirect::Duplicate => {
             discard
@@ -823,6 +836,11 @@ fn safe_redirect(kind: Redirect, target: &Word) -> bool {
                             && target.text.bytes().all(|b| b.is_ascii_digit()))))
         }
     }
+}
+
+/// Whether `word` is one `<(LIST)` word, as [`Parser::process_substitution`] reads it.
+fn process_pipe(word: &Word) -> bool {
+    word.dollar && !word.glob && !word.tilde && word.text == "<(…)"
 }
 
 /// Whether `test` or `[` may read a variable name: `test -v NAME` evaluates the array
@@ -1060,6 +1078,11 @@ mod tests {
             "for x in <(ls); do cat $x; done",
             "echo \"$(diff <(ls a) <(ls b))\"",
             "awk -F: 'NR>1 {print $1}' a.txt | head",
+            "cat < input.txt",
+            "wc -l < 'a b.txt'",
+            "grep x <<< \"$v\"",
+            "cat <<< $x",
+            "head -1 <<< \"${v}\"",
         ] {
             assert!(proven(command), "should be proven read-only: {command}");
         }
@@ -1111,6 +1134,14 @@ mod tests {
             "find . -delete $(ls)",
             "./ls $(pwd)",
             "\"ls\"x $(pwd)",
+            "cat < \"$f\"",
+            "cat < $f",
+            "cat < \"${dev}\"",
+            "d=/dev/tcp/example.invalid/80; cat < $d",
+            "cat < \"$(echo /dev/tcp/example.invalid/80)\"",
+            "cat < ~/a.txt",
+            "cat < a*.txt",
+            "cat < /dev/tcp/example.invalid/80",
             "",
         ] {
             assert!(!proven(command), "should be refused: {command}");
@@ -1250,6 +1281,9 @@ mod tests {
             "until test -s a && test -s b; do sleep 1 2; done | head",
             "while test -e lock; do until test -s a; do sleep 1; done; done",
             "until [ -s \"$(ls out)\" ]; do sleep 1; done",
+            "while test -e lock\ndo sleep 1; done",
+            "until\ntest -s a\ndo\nsleep 1\ndone",
+            "until test -s a; do sleep 1; done < /dev/null",
             "sleep 5",
         ] {
             assert!(proven_in_build(command), "{command}");
@@ -1271,6 +1305,10 @@ mod tests {
             "until test -s a; do sleep '5'; done",
             "until test -s a; do sleep; done",
             "until do sleep 1; done",
+            "while\ndo sleep 1; done",
+            "until\ndo sleep 1; done",
+            "while\n\ndo\nsleep 1\ndone",
+            "cat < $f; until test -s a; do sleep 1; done",
             "until test -s a; sleep 1; done",
             "until test -s a; do sleep 1",
             "while read l; do $l; done < cmds",

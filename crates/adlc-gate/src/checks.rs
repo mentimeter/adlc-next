@@ -373,11 +373,44 @@ pub(crate) fn check(
         );
     }
     let scope = grant.as_ref().map(|(_, grant)| grant);
+    // The approver of each policy plan approval: reviewers on GitHub for existing work, or
+    // the rules and the model approver of the human gate policy.
+    let mut policy_approvers = Vec::new();
+    for (statement, (sha, _)) in statements.iter().zip(&entries) {
+        if statement.predicate.step == "plan-approval"
+            && !statement.predicate.eval
+            && adlc_evidence::actor(top, sha)? == "policy"
+        {
+            policy_approvers.push(adlc_evidence::approver(top, sha)?);
+        }
+    }
+    let by_github = policy_approvers.contains(&Some(adlc_evidence::Approver::Github));
+    let by_rules = policy_approvers
+        .iter()
+        .any(|approver| *approver != Some(adlc_evidence::Approver::Github));
+    // A GitHub approval counts only when the host confirms it (contract §10).
+    let github = (by_github && !eval).then(|| {
+        crate::github_approval::check(
+            top,
+            adlc_evidence::Change { base, run: id },
+            ticket,
+            policy.human_gates.as_ref(),
+            &approval_gates,
+            &changed,
+            &clock.host(),
+        )
+    });
+    let github_confirmed = github.as_ref().is_some_and(Result::is_ok);
+    let rules_allow = policy
+        .human_gates
+        .as_ref()
+        .is_some_and(|table| table.allows_approval_with(&approval_gates, &changed, scope));
     let allow_policy = !eval
-        && policy
-            .human_gates
-            .as_ref()
-            .is_some_and(|table| table.allows_approval_with(&approval_gates, &changed, scope));
+        && if by_github {
+            github_confirmed && (!by_rules || rules_allow)
+        } else {
+            rules_allow
+        };
     // A policy waiver passes the signature check only when a person's grant opens a
     // waiver gate, and also `trustRoot` in a run that changes the trust root. `waivers`
     // then checks each one against the gate-record.
@@ -452,7 +485,13 @@ pub(crate) fn check(
         .collect::<Result<Vec<_>, _>>()?
         .iter()
         .any(|actor| actor == "policy");
-    if policy_approved && !allow_policy {
+    if let Some(Err(reason)) = &github {
+        violations.push(format!(
+            "GitHub reviewers approved the plan of existing work, but {}; a person must approve the plan in a new run.",
+            report_name(reason)
+        ));
+    }
+    if policy_approved && !allow_policy && (!by_github || github_confirmed) {
         let capped = policy.human_gates.as_ref().and_then(|table| {
             approval_gates
                 .iter()
@@ -515,6 +554,7 @@ pub(crate) fn check(
         &changed,
         &ids,
         policy_approved,
+        github_confirmed,
         grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
         &report_name,
         &mut violations,
@@ -1666,6 +1706,7 @@ fn human_gate_record(
     changed: &[String],
     signals: &[SignalId],
     policy_approved: bool,
+    github_confirmed: bool,
     grant: Option<(&str, &adlc_signals::grants::Grant)>,
     report_name: &dyn Fn(&str) -> String,
     violations: &mut Vec<String>,
@@ -1761,11 +1802,27 @@ fn human_gate_record(
         }
         if adlc_evidence::Approver::parse(&decision.approver).is_none() {
             violations.push(format!(
-                "The gate-record decides {} for {} with the approver {}, but the approver must be `rules` or `model`; a person must decide in a new run.",
+                "The gate-record decides {} for {} with the approver {}, but the approver must be `rules`, `model` or `github`; a person must decide in a new run.",
                 report_name(&decision.gate),
                 report_name(&decision.question),
                 report_name(&decision.approver)
             ));
+            continue;
+        }
+        // A GitHub approval settles only the plan approval of existing work, and only
+        // when the host confirms it.
+        if decision.approver == adlc_evidence::Approver::Github.as_str() {
+            if !(github_confirmed
+                && decision.gate == adlc_signals::gates::EXISTING_WORK
+                && decision.question.starts_with("approval-")
+                && decision.answer == "approve")
+            {
+                violations.push(format!(
+                    "The gate-record decides {} for {} with a GitHub approval, but a GitHub approval settles only the plan approval of existing work that the host confirms; a person must decide in a new run.",
+                    report_name(&decision.gate),
+                    report_name(&decision.question)
+                ));
+            }
             continue;
         }
         // A decision after the plan (a waiver or a review decision) needs a

@@ -35,6 +35,48 @@ impl Comments for NoComments {
     }
 }
 
+/// The host's reviews of the pull request. `None` is a host that cannot report them.
+struct ReviewHost(Option<Vec<github_approval::Review>>);
+impl Comments for ReviewHost {
+    fn author(&self) -> Result<Option<String>, Error> {
+        Ok(Some("synthetic-bot".into()))
+    }
+    fn list(&self, _: u64) -> Result<Vec<Comment>, Error> {
+        Ok(vec![])
+    }
+    fn create(&self, _: u64, _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    fn edit(&self, _: u64, _: &str) -> Result<(), Error> {
+        Ok(())
+    }
+    fn pull_request(&self, _: u64) -> Result<bots::PullRequest, Error> {
+        Ok(bots::PullRequest {
+            author: bots::Account {
+                login: "writer".into(),
+                bot: false,
+            },
+            head: String::new(),
+            commits: vec![],
+        })
+    }
+    fn reviews(&self, _: u64) -> Result<Vec<github_approval::Review>, Error> {
+        self.0.clone().ok_or_else(|| Error {
+            message: "Synthetic host without reviews.".into(),
+            next: "Synthetic.".into(),
+        })
+    }
+}
+
+fn review(login: &str, state: &str, commit: &str) -> github_approval::Review {
+    github_approval::Review {
+        login: login.into(),
+        bot: false,
+        state: state.into(),
+        commit: commit.into(),
+    }
+}
+
 struct Fixture {
     repo: Repo,
     base: String,
@@ -42,16 +84,18 @@ struct Fixture {
     proof: String,
     head: String,
     ticket: Value,
+    /// The approver of a policy plan approval; `None` signs a person's approval.
+    approver: Option<Approver>,
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_config(r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#)
+    }
+    fn with_config(config: &str) -> Self {
         let repo = Repo::new();
         std::fs::create_dir_all(repo.0.join(format!(".adlc/changes/{ID}"))).unwrap();
         std::fs::create_dir_all(repo.0.join("tests")).unwrap();
-        let base = repo.commit(
-            ".adlc/config.json",
-            r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#,
-        );
+        let base = repo.commit(".adlc/config.json", config);
         repo.commit(
             "tests/behavior.rs",
             "#[test] fn answer() { assert_eq!(42, 42); }\n",
@@ -78,6 +122,7 @@ impl Fixture {
             head: proof.clone(),
             proof,
             ticket,
+            approver: None,
         }
     }
     fn save(&mut self) {
@@ -156,7 +201,12 @@ impl Fixture {
             }
             edit(&mut st);
             let commit = if *step == "plan-approval" {
-                append_person(&self.repo.0, ID, st, &Signer::Unsigned)
+                match self.approver {
+                    Some(approver) => {
+                        append_policy(&self.repo.0, ID, st, &Signer::Unsigned, approver)
+                    }
+                    None => append_person(&self.repo.0, ID, st, &Signer::Unsigned),
+                }
             } else {
                 append(&self.repo.0, ID, st, &Signer::Unsigned)
             }
@@ -166,6 +216,9 @@ impl Fixture {
         }
     }
     fn report(&self) -> Report {
+        self.report_with(&NoComments)
+    }
+    fn report_with(&self, comments: &dyn Comments) -> Report {
         verify(
             Input {
                 base: &self.base,
@@ -176,7 +229,7 @@ impl Fixture {
             },
             &SafeGit(self.repo.0.clone()),
             &Host("author@example.org"),
-            &NoComments,
+            comments,
         )
     }
     fn fails(&self, finding: &str) {
@@ -819,4 +872,79 @@ fn rebased_existing_work_with_pruned_head_requires_base_branch_ancestry() {
             .success()
     );
     f.fails("Existing-work base");
+}
+
+#[test]
+fn a_github_approval_of_existing_work_counts_only_when_the_host_confirms_it() {
+    const KEPT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"gates":{"planApproval.existing-work":"person"}}}"#;
+    // (config, the host's reviews of the recorded approver, the expected finding)
+    type Row<'a> = (
+        Option<&'a str>,
+        Option<Vec<(&'a str, &'a str)>>,
+        Option<&'a str>,
+    );
+    let rows: [Row; 6] = [
+        (None, Some(vec![("APPROVED", "head")]), None),
+        (None, None, Some("the host did not report the reviews")),
+        (
+            None,
+            Some(vec![("APPROVED", "head"), ("CHANGES_REQUESTED", "head")]),
+            Some("reader requested changes"),
+        ),
+        (
+            None,
+            Some(vec![("APPROVED", "head"), ("DISMISSED", "head")]),
+            Some("the latest review of reader is not an approval"),
+        ),
+        (
+            None,
+            Some(vec![("APPROVED", "base")]),
+            Some("reader approved a commit with another patch than the run's"),
+        ),
+        (
+            Some(KEPT),
+            Some(vec![("APPROVED", "head")]),
+            Some("the trusted base keeps planApproval.existing-work with a person"),
+        ),
+    ];
+    for (config, reviews, finding) in rows {
+        let mut f = config.map_or_else(Fixture::new, Fixture::with_config);
+        f.approver = Some(Approver::Github);
+        f.ticket["existingWork"]["owner"] = json!({"kind":"pr-approvers","head":f.recorded,"readAt":"2026-11-12T00:00:00Z","pullRequest":{"number":7,"url":"https://github.com/example/project/pull/7","headSha":f.recorded,"draft":false},"approvers":[{"login":"reader","reviewId":1,"commit":f.recorded}],"approverCount":1,"staleApprovers":[],"staleApproverCount":0,"changesRequested":[],"changesRequestedCount":0});
+        f.save();
+        let record = json!({"schema":"adlc.gate-record/1","counts":{"person":0,"policy":1},"decisions":[{"gate":"planApproval.existing-work","question":"approval-0123456789ab","answer":"approve","approver":"github"}]});
+        let mut entry = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+        entry.name = "gate-record".into();
+        f.chain(STEPS, |st| {
+            if st.predicate.step == "certificate" {
+                st.predicate.evidence.push(entry.clone());
+            }
+        });
+        let reviews = reviews.map(|reviews| {
+            reviews
+                .into_iter()
+                .map(|(state, at)| {
+                    review(
+                        "reader",
+                        state,
+                        if at == "head" { &f.recorded } else { &f.base },
+                    )
+                })
+                .collect()
+        });
+        let report = f.report_with(&ReviewHost(reviews));
+        match finding {
+            None => assert_eq!(report.verdict, Verdict::Pass, "{}", report.text),
+            Some(finding) => {
+                assert_ne!(report.verdict, Verdict::Pass, "{finding}: {}", report.text);
+                assert!(report.text.contains(finding), "{finding}: {}", report.text);
+            }
+        }
+    }
 }

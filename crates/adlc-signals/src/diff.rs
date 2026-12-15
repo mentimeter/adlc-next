@@ -17,6 +17,11 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
 
 /// One git read of committed objects for [`diff_between_matching`].
 fn read_committed(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    if let ["rev-parse", "--verify", "--end-of-options", name] = args
+        && let Some(oid) = adlc_evidence::batched_rev(top, name)
+    {
+        return Ok(format!("{oid}\n").into_bytes());
+    }
     let out = adlc_evidence::git_output(
         adlc_evidence::git_read_command(top)
             .map_err(io::Error::other)?

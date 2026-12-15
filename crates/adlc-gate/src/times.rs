@@ -28,6 +28,14 @@ impl<'a> Clock<'a> {
         &self.now
     }
 
+    /// The host's pull request API and the gated pull request.
+    pub(crate) fn host(&self) -> crate::github_approval::Host<'a> {
+        crate::github_approval::Host {
+            comments: self.comments,
+            pr: self.pr,
+        }
+    }
+
     /// A clock that reads `now` as the gate's time, `YYYY-MM-DDTHH:MM:SSZ`.
     pub(crate) fn at(now: String, comments: &'a dyn Comments, pr: u64) -> Self {
         Self {

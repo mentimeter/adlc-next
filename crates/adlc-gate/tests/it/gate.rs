@@ -4433,7 +4433,7 @@ fn a_bad_gate_record_decision_gets_its_own_reason() {
     let cases = [
         (
             json!({"gate":"questions","question":"D1","answer":"CSV","approver":"person"}),
-            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules` or `model`; a person must decide in a new run.\n",
+            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules`, `model` or `github`; a person must decide in a new run.\n",
         ),
         (
             json!({"gate":"unknownGate","question":"D1","answer":"CSV","approver":"rules"}),
@@ -4998,13 +4998,14 @@ fn unproven_tests_evidence_must_match_its_statement() {
 }
 
 /// The comment lines of the known `missingCapabilities` values.
-const CAPABILITY_LINES: [&str; 6] = [
+const CAPABILITY_LINES: [&str; 7] = [
     "A reviewer used the builder's model family, or its model is unknown.\n",
     "Reviewer independence rests on a virtual model alias that the core cannot see behind.\n",
     "The second opinion used a reviewer's model family (`acme`), so it is not independent of the reviewers.\n",
     "Second-opinion independence rests on a virtual model alias.\n",
     "A reviewer answer came through the harness route. The core cannot prove which model wrote it.\n",
     "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it.\n",
+    "A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed.\n",
 ];
 
 const NO_MUTANTS_LINE: &str =
@@ -5141,6 +5142,17 @@ fn gate_comment_names_reviews_and_missing_capabilities_contract() {
             vec![
                 CAPABILITY_LINES[4].to_string(),
                 CAPABILITY_LINES[5].to_string(),
+            ],
+        ),
+        (
+            "fix-reverted beside fix-review",
+            values(&["fix-review", "fix-reverted"]),
+            none.clone(),
+            true,
+            None,
+            vec![
+                CAPABILITY_LINES[5].to_string(),
+                CAPABILITY_LINES[6].to_string(),
             ],
         ),
         (
