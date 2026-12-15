@@ -1002,6 +1002,8 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("host", Ty::Obj),
             req("recordedHead", Ty::NonEmptyStr),
+            // The run's own finding groups, from its review records, as `status` shows them.
+            opt("findings", Ty::Obj),
             req("expect", Ty::Obj),
         ],
         check: |v| {
