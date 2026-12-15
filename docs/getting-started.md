@@ -276,10 +276,20 @@ After the checks pass, the core signs a certificate and pushes the branch. The a
 The pull request gate checks the certificate of a pull request. `adlc-next init --verify-ci` adds a workflow that runs
 it on each pull request: `.github/workflows/adlc-verify.yml`. Init never overwrites the file when it is there.
 
+Init pins the newest published release that has the Linux archive
+`adlc-next-<version>-x86_64-unknown-linux-musl.tar.gz` and `SHA256SUMS`. It lists the releases with your GitHub token
+(`GH_TOKEN`, `GITHUB_TOKEN` or `gh auth login`). When no release has both files, init writes nothing and tells you to
+publish a release first.
+
+**The job installs `adlc-next` from a public release.** It downloads the release with the repository's own
+`GITHUB_TOKEN`, and that token can read a release of another repository only when the release is public. For a private
+release, replace the install step with another way to put the binary in `$RUNNER_TEMP/adlc-bin`. `adlc-next doctor`
+prints a `verify-ci` line that warns when the pinned release does not have the archive.
+
 The workflow does these steps:
 
-1. It downloads the `adlc-next` release that your binary pins, with `SHA256SUMS` from the same release. It checks the
-   archive against `SHA256SUMS` before it runs anything.
+1. It downloads the pinned `adlc-next` release, with `SHA256SUMS` from the same release. It checks the archive against
+   `SHA256SUMS` before it runs anything.
 2. It checks out the base commit of the pull request and fetches the head commit. It never runs a file from the head.
 3. It runs `adlc-next verify` and posts one status comment on the pull request.
 
@@ -307,7 +317,7 @@ To make the check block a merge:
 6. Set `"gate": {"mode": "enforce"}` in `.adlc/config.json` on the default branch.
 
 To update the pinned release, change `ADLC_NEXT_VERSION` in the workflow, or remove the file and run
-`adlc-next init --verify-ci` with the new binary. You can also set `ADLC_NEXT_SHA256` to the archive's SHA-256, so that
+`adlc-next init --verify-ci` again. You can also set `ADLC_NEXT_SHA256` to the archive's SHA-256, so that
 the job checks the archive against that value as well.
 
 To run the gate yourself, use the binary built from your base branch, in a clone with the full history:

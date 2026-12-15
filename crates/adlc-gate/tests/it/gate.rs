@@ -1542,6 +1542,75 @@ fn organisation_mode_overrides_repository_and_cli() {
 }
 
 #[test]
+fn the_base_config_mode_overrides_the_cli_and_the_head_config() {
+    // (base gate config, head gate config, CLI mode, verdict). The change has no ticket.
+    let rows = [
+        (
+            r#"{"gate":{"mode":"enforce"}}"#,
+            r#"{"gate":{"mode":"off"}}"#,
+            Some(Mode::Off),
+            Verdict::Fail,
+        ),
+        (
+            r#"{"gate":{"mode":"warn"}}"#,
+            r#"{"gate":{"mode":"enforce"}}"#,
+            Some(Mode::Enforce),
+            Verdict::Warn,
+        ),
+        (
+            r#"{"gate":{"mode":"off"}}"#,
+            r#"{"gate":{"mode":"enforce"}}"#,
+            Some(Mode::Enforce),
+            Verdict::Off,
+        ),
+        (
+            r#"{}"#,
+            r#"{"gate":{"mode":"off"}}"#,
+            Some(Mode::Enforce),
+            Verdict::Fail,
+        ),
+        (
+            r#"{}"#,
+            r#"{"gate":{"mode":"enforce"}}"#,
+            Some(Mode::Warn),
+            Verdict::Warn,
+        ),
+        (
+            r#"{}"#,
+            r#"{"gate":{"mode":"enforce"}}"#,
+            None,
+            Verdict::Warn,
+        ),
+    ];
+    for (base_config, head_config, cli, expected) in rows {
+        let repo = Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+        let base = repo.commit(".adlc/config.json", base_config);
+        repo.commit("source.rs", "fn changed() {}\n");
+        let head = repo.commit(".adlc/config.json", head_config);
+        let comments = FakeComments::default();
+        let secret = Secret::new(String::new());
+        let r = verify(
+            Input {
+                base: &base,
+                head: &head,
+                pr: 7,
+                mode: cli,
+                secret: &secret,
+            },
+            &SafeGit(repo.0.clone()),
+            &Host("author@example.org"),
+            &comments,
+        );
+        assert_eq!(
+            r.verdict, expected,
+            "{base_config} {head_config} {cli:?}: {}",
+            r.text
+        );
+    }
+}
+
+#[test]
 fn missing_base_policy_refuses_even_in_warn() {
     let f = Fixture::new(r#"{"policy":".adlc/missing.json"}"#);
     let r = f.report(Mode::Warn);
