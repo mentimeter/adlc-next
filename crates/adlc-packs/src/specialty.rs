@@ -164,7 +164,7 @@ pub fn parse(
     }
     if let Some(key) = fields
         .keys()
-        .find(|key| !["description", "hosts", "words", "brief"].contains(&key.as_str()))
+        .find(|key| !["description", "hosts", "words", "guide"].contains(&key.as_str()))
     {
         return Err(format!("pack.json has unknown key `specialty.{key}`."));
     }
@@ -184,10 +184,10 @@ pub fn parse(
         })?;
     let hosts = list(fields, "hosts")?;
     let words = list(fields, "words")?;
-    let file = fields.get("brief").and_then(Value::as_str).ok_or_else(|| {
-        "specialty.brief must name the guide file of the specialist planner.".to_string()
+    let file = fields.get("guide").and_then(Value::as_str).ok_or_else(|| {
+        "specialty.guide must name the guide file of the specialist planner.".to_string()
     })?;
-    let text = prose_file(file, "specialty.brief")?;
+    let text = prose_file(file, "specialty.guide")?;
     Ok(Specialty {
         description: description.to_owned(),
         hosts,
@@ -210,17 +210,19 @@ pub fn url_hosts(text: &str) -> Vec<String> {
         let Some(after) = after else {
             continue;
         };
-        let end = after
+        // The authority ends at the path, query, fragment or the end of the URL text.
+        let authority_end = after
             .find(|c: char| {
-                c.is_whitespace()
-                    || ['/', '?', '#', ':', '@', '<', '>', '"', '\'', ')', ']'].contains(&c)
+                c.is_whitespace() || ['/', '?', '#', '<', '>', '"', '\'', ')', ']'].contains(&c)
             })
             .unwrap_or(after.len());
-        // A user part before `@` is not the host: skip such URLs rather than guess.
-        if after[end..].starts_with('@') {
+        let authority = &after[..authority_end];
+        // A URL with a user part, with or without a password, is skipped rather than guessed.
+        if authority.contains('@') {
             continue;
         }
-        let host = after[..end].trim_end_matches('.');
+        let end = authority.find(':').unwrap_or(authority.len());
+        let host = authority[..end].trim_end_matches('.');
         if host_valid(host) && !hosts.iter().any(|done| done == host) {
             hosts.push(host.to_owned());
         }
@@ -299,54 +301,54 @@ mod tests {
 
     #[test]
     fn a_block_is_checked_as_a_whole() {
-        let ok = json!({"description": "UI work from a design file.", "hosts": ["figma.com"], "words": ["mockup"], "brief": "brief.md"});
+        let ok = json!({"description": "UI work from a design file.", "hosts": ["figma.com"], "words": ["mockup"], "guide": "guide.md"});
         assert_eq!(parse(&ok, &guide).unwrap().hosts, ["figma.com"]);
         for (name, block, needle) in [
             (
                 "builder reserved",
-                json!({"description": "d", "brief": "b.md", "builder": true}),
+                json!({"description": "d", "guide": "g.md", "builder": true}),
                 "reserved",
             ),
             (
                 "unknown key",
-                json!({"description": "d", "brief": "b.md", "model": "a/b"}),
+                json!({"description": "d", "guide": "g.md", "model": "a/b"}),
                 "unknown key `specialty.model`",
             ),
-            ("no description", json!({"brief": "b.md"}), "description"),
+            ("no description", json!({"guide": "g.md"}), "description"),
             (
                 "two lines",
-                json!({"description": "a\nb", "brief": "b.md"}),
+                json!({"description": "a\nb", "guide": "g.md"}),
                 "description",
             ),
-            ("no brief", json!({"description": "d"}), "specialty.brief"),
+            ("no guide", json!({"description": "d"}), "specialty.guide"),
             (
                 "host with scheme",
-                json!({"description": "d", "brief": "b.md", "hosts": ["https://figma.com"]}),
+                json!({"description": "d", "guide": "g.md", "hosts": ["https://figma.com"]}),
                 "host name",
             ),
             (
                 "upper host",
-                json!({"description": "d", "brief": "b.md", "hosts": ["Figma.com"]}),
+                json!({"description": "d", "guide": "g.md", "hosts": ["Figma.com"]}),
                 "host name",
             ),
             (
                 "bare host",
-                json!({"description": "d", "brief": "b.md", "hosts": ["localhost"]}),
+                json!({"description": "d", "guide": "g.md", "hosts": ["localhost"]}),
                 "host name",
             ),
             (
                 "repeated word",
-                json!({"description": "d", "brief": "b.md", "words": ["mock", "Mock"]}),
+                json!({"description": "d", "guide": "g.md", "words": ["mock", "Mock"]}),
                 "more than once",
             ),
             (
                 "word with dot",
-                json!({"description": "d", "brief": "b.md", "words": ["a.b"]}),
+                json!({"description": "d", "guide": "g.md", "words": ["a.b"]}),
                 "letters",
             ),
             (
                 "too many",
-                json!({"description": "d", "brief": "b.md", "words": (0..17).map(|i| format!("w{i}")).collect::<Vec<_>>()}),
+                json!({"description": "d", "guide": "g.md", "words": (0..17).map(|i| format!("w{i}")).collect::<Vec<_>>()}),
                 "at most 16",
             ),
         ] {

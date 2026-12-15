@@ -6,6 +6,6 @@
     "description": "UI work built from a design: a design file, a mock, a wireframe or a screenshot of the target screen.",
     "hosts": ["figma.com"],
     "words": ["mockup", "mock-up", "wireframe", "design file", "design mock"],
-    "brief": "guide.md"
+    "guide": "guide.md"
   }
 }

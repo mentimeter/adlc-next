@@ -923,6 +923,8 @@ impl Engine {
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
                 Self::save_links(&st, &dir)?;
             }
+            // A legacy adapter takes at most one unmarked work frame at start.
+            let work_frame = std::cell::Cell::new(issue_budget || relation_work_frame);
             let base_notice = crate::signals::start(
                 repo,
                 &mut st,
@@ -939,6 +941,7 @@ impl Engine {
                     } else if !(issue_budget || relation_work_frame)
                         || !matches!(budget, ReplyBudget::Work(_))
                     {
+                        work_frame.set(work_frame.get() || matches!(budget, ReplyBudget::Work(_)));
                         announce(budget);
                     }
                 },
@@ -956,17 +959,17 @@ impl Engine {
                     .is_some_and(|run| run.derived.steps.iter().any(|step| step == "plan"));
             let specialty_notice =
                 crate::specialty::start(&repo.top, &dir, &st.request, plans, &mut |budget| {
-                    if phased {
-                        match budget {
-                            ReplyBudget::Work(limit) => {
-                                announce(ReplyBudget::Staged(limit, "judge"))
-                            }
-                            other => announce(other),
+                    match budget {
+                        ReplyBudget::Work(limit) if phased => {
+                            announce(ReplyBudget::Staged(limit, "judge"));
+                            true
                         }
-                    } else if !(issue_budget || relation_work_frame)
-                        || !matches!(budget, ReplyBudget::Work(_))
-                    {
-                        announce(budget);
+                        ReplyBudget::Work(_) if work_frame.get() => false,
+                        other => {
+                            work_frame.set(true);
+                            announce(other);
+                            true
+                        }
                     }
                 })?;
             check_start_git_deadline(phased)?;

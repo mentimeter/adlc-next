@@ -493,7 +493,8 @@ impl Engine {
         let matches_dispatch = |flight: &crate::dispatch_state::InFlight| {
             dispatch.as_ref().is_some_and(|d| {
                 crate::dispatch_state::tracked(&d.role)
-                    && d.role == flight.role
+                    && crate::dispatch_state::family(&d.role)
+                        == crate::dispatch_state::family(&flight.role)
                     && step.as_str() == Some(flight.step.as_str())
             })
         };
@@ -507,6 +508,13 @@ impl Engine {
             })
             .flatten();
         let dispatch = if in_flight.is_some() { None } else { dispatch };
+        // A specialist planner writes only its brief (contract 11.2, "Specialties").
+        if dispatch
+            .as_ref()
+            .is_some_and(|d| d.role.starts_with("planner."))
+        {
+            instruction = crate::specialty::INSTRUCTION.replace("{run}", &st.run);
+        }
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
             && st.builder.as_deref().is_some_and(|b| b != st.session)
@@ -564,18 +572,15 @@ impl Engine {
                 } else {
                     template.into_owned()
                 };
-                let links = if matches!(step.as_str(), Some("plan" | "questions"))
-                    && d.role == "planner"
-                    && !st.eval
-                {
-                    crate::links::brief_context(&state_dir)
-                } else {
-                    String::new()
-                };
-                let brief = if step.as_str() == Some("plan")
-                    && d.role == "planner"
-                    && st.named_issue.is_some()
-                {
+                // A specialist planner reads the same issue and links as the main planner.
+                let plans = crate::dispatch_state::tracked(&d.role) && d.role != "builder";
+                let links =
+                    if matches!(step.as_str(), Some("plan" | "questions")) && plans && !st.eval {
+                        crate::links::brief_context(&state_dir)
+                    } else {
+                        String::new()
+                    };
+                let brief = if step.as_str() == Some("plan") && plans && st.named_issue.is_some() {
                     crate::planning::issue_brief_with_links(
                         d,
                         &st.run,
@@ -588,10 +593,9 @@ impl Engine {
                             rules: &team_rules,
                         },
                     )
-                } else if let Some(reference) =
-                    (step.as_str() == Some("plan") && d.role == "planner" && st.eval)
-                        .then(|| crate::named_issue::first(&st.request))
-                        .flatten()
+                } else if let Some(reference) = (step.as_str() == Some("plan") && plans && st.eval)
+                    .then(|| crate::named_issue::first(&st.request))
+                    .flatten()
                 {
                     crate::planning::brief_with_issue_context(
                         d,
@@ -726,13 +730,6 @@ impl Engine {
                 round: crate::reopen::round_number(&state_dir, st.open),
             };
             dispatch["title"] = json!(crate::session_title::dispatch_title(step, role, marks));
-        }
-        if dispatch
-            .as_ref()
-            .and_then(|d| d["role"].as_str())
-            .is_some_and(|role| role.starts_with("planner."))
-        {
-            instruction = crate::specialty::INSTRUCTION.replace("{run}", &st.run);
         }
         if let Some(dispatch) = &dispatch
             && let Some(id) = dispatch["role"]

@@ -14,7 +14,7 @@ fn specialty_vectors_pass() {
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let mut block = v["specialty"].clone();
         block["description"] = json!("Synthetic specialty.");
-        block["brief"] = json!("guide.md");
+        block["guide"] = json!("guide.md");
         let specialty = parse(&block, &|_, _| Ok("# Guide\n".into()))
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let actual = match specialty.rule_match(v["request"].as_str().unwrap()) {

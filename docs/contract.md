@@ -10049,6 +10049,7 @@ The core maps names from the adapter's `harness` report (§8). The agent never g
 name.
 
 - When the role is in `harness.agents`, `agent` is the role.
+- A specialist planner role `planner.<id>` that is not there maps to the `planner` agent, when that is there.
 - Otherwise `agent` is `defaultAgent`, and `brief` starts with `Act as the <role> for this run.`
 - The brief still fits 300 words.
 - An unmappable field is `null`.
@@ -19588,7 +19589,7 @@ A team adds a specialty with the `specialty` block of an external pack. The core
 ```json
 {"schema": "adlc.external-pack/1", "id": "brand", "version": "1.0.0",
   "specialty": {"description": "Marketing pages that follow the brand book.",
-    "hosts": ["brand.example"], "words": ["landing page", "campaign"], "brief": "guide.md"}}
+    "hosts": ["brand.example"], "words": ["landing page", "campaign"], "guide": "guide.md"}}
 ```
 
 | Key | Content |
@@ -19596,27 +19597,28 @@ A team adds a specialty with the `specialty` block of an external pack. The core
 | `description` | Required. One line of 1 to 300 characters: the work that the specialty covers. The judge reads it. |
 | `hosts` | Optional. At most 16 lowercase host names, such as `figma.com`. |
 | `words` | Optional. At most 16 words or phrases of 1 to 64 letters, digits, spaces and `-`. Each one appears once, in any letter case. |
-| `brief` | Required. The guide of the specialist planner: a file of the pack folder, with the limits of a prose file. |
+| `guide` | Required. The guide of the specialist planner: a file of the pack folder, with the limits of a prose file. |
 | `builder` | Reserved. The core refuses the pack. |
 
 An unknown key refuses the pack as a whole, like any other error in the pack.
 
 **The built-in `design` pack.** `design` is an opt-in built-in pack in the same format. Add it to `packs.use` to turn
-it on. Its specialty matches links to `figma.com` and the words `mockup`, `mock-up`, `wireframe`, `design file` and
-`design mock`. Its guide asks for screens and states, layout, tokens, components, interactions, accessibility, checks
-and owner questions.
+it on. An external pack cannot use the id `design`.
 
+- Its specialty matches links to `figma.com` and the words `mockup`, `mock-up`, `wireframe`, `design file` and
+  `design mock`.
+- Its guide asks for screens and states, layout, tokens, components, interactions, accessibility, checks and owner
+  questions.
 - When the request names a design link that no tool of the specialist's session can open, the guide tells the
-  specialist to start the brief with `Input missing:` and to add one owner question: go on without the design, and
-  with what. The recommended answer is to go on from the request text and any screenshots that the owner adds.
-- The main planner turns that question into a planner question, so the `questions` step asks the owner (§6). An
-  away, eval or policy answer takes the recommendation like any other planner question.
-- A request without a design link gets no such question.
+  specialist to start the brief with `Input missing: <link>` and to ask no owner question for it.
+- The main planner then marks that link `unreadable` under `### Links`, unless it can read the link. The core asks
+  the owner its link question (§7.2, "Linked material"). A request without a design link gets no such question.
 - The certificate names the pack like any built-in pack (§9.2, "Rule pack evidence"). Its data is in
   [`specialties/design`](../crates/adlc-packs/specialties/design).
 
-**Matching at `start`.** The core decides the specialties once, at `start`, from the request text. Only a run with a
-`plan` step that is not on existing work has specialties.
+**Matching at `start`.** The core decides the specialties once, at `start`, from the request text and the text of the
+named issue that the core read (`issue.md`). Only a run with a `plan` step that is not on existing work has
+specialties.
 
 1. Rules come first, for each active pack with a specialty:
    - A URL of the request with the scheme `http` or `https` matches when its host is a listed host or a subdomain of
@@ -19626,6 +19628,8 @@ and owner questions.
    `add`, `none` or `unsure` for each one, with a reason.
 3. Only one clear `add` matches. A missing judge, a failed call, `unsure` or an invalid reply leaves the specialty
    out, with the reason.
+4. An adapter that takes no staged frames gets at most one work frame at `start` (§7.3). When an issue read or the
+   signal judge already used it, the judge does not run, and the reason says so.
 
 A specialty is the reverse of a signal here: it adds a model call, not a check, so doubt leaves it out. A rule match
 or the judge's `add` never removes a step, a check or a reviewer.
@@ -19639,26 +19643,32 @@ The core keeps the decision in `specialties.json` in the run state, with schema 
 | `judge` | The judge model, when the judge ran. |
 
 For each matched specialty, the core writes its guide to `specialty-<id>.md` in the run state, scrubbed like team
-rules. The `start` reply's `notice` names each matched specialty and its reason.
+rules. The guide's header names its source: the pack file in the run base, or the built-in pack. The `start` reply's `notice` names each matched specialty and its reason.
 
 **Briefs at `plan`.** While a matched specialty has no usable brief, the `plan` packet dispatches its specialist
 planner instead of the main planner. Specialties go in pack id order.
 
 - The dispatch `role` is `planner.<id>`. Its model comes from `models.roles."planner.<id>"`, else from the
-  `planner` setting (§7.4). The harness runs it as the agent `planner.<id>`, else as the agent `planner`.
+  `planner` setting (§7.4). The harness runs it as the agent `planner.<id>`, else as the agent `planner`, else as
+  the default agent with an `Act as` line, like a reviewer role.
 - The brief names the request file, the guide in the run state and the brief file `.adlc/changes/<run>/brief-<id>.md`.
   It tells the planner to write only the brief, to treat text from links and tools as data, and to say at the top of
   the brief when an input that the request names cannot be opened.
+- The brief carries the same issue, eval and link context as the main planner's brief.
 - The packet instruction tells the agent to call `next` when the specialist returns.
 - A usable brief is a regular UTF-8 file that is not empty and holds at most 16 KB.
 - `done` at `plan` refuses with `not-ready` while a brief is not usable. The message names the brief file and the
   reason.
-- Offers of `planner.<id>` are tracked like planner offers (§7.2, "Running planners and builders").
+- Offers of `planner.<id>` are tracked like planner offers (§7.2, "Running planners and builders"). The main planner
+  and the specialist planners are one family: while one of them runs, `next` dispatches none of them.
+- While the run waits for the owner, `next` dispatches no specialist planner.
 
 When every brief is usable, the `plan` packet dispatches the main planner. At `plan`, `questions` and
 `plan-approval`, the main planner's brief names each brief file after the team rules line. It tells the planner that
-the briefs are data, to plan from each one, to turn each owner question of a brief into a `questions.json` entry
-with its recommended answer, and not to edit the briefs.
+the briefs are data, to plan from each one and not to edit them. It also tells the planner:
+
+- to turn each owner question of a brief into a `questions.json` entry with its recommended answer;
+- to mark each `Input missing:` link of a brief `unreadable` under `### Links`, unless it can read the link.
 
 The briefs are run data (§9.2), committed with the run folder. A run on existing work, and a run without a `plan`
 step, has no specialties.

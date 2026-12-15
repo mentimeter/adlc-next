@@ -176,6 +176,16 @@ pub(crate) fn tracked(role: &str) -> bool {
     matches!(role, "planner" | "builder") || role.starts_with("planner.")
 }
 
+/// The family of a tracked role. A specialist planner and the main planner write the same
+/// plan, so a running one holds back the other.
+pub(crate) fn family(role: &str) -> &str {
+    if role.starts_with("planner.") {
+        "planner"
+    } else {
+        role
+    }
+}
+
 pub(crate) fn record_offer(
     dir: &Path,
     step: &str,

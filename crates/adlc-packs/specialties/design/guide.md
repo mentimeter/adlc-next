@@ -14,11 +14,10 @@ that it can turn into Done-when checks.
 Do this only when the request names a design link, such as a Figma URL, and no tool of your session can open it.
 
 1. Start the brief with the line `Input missing: <the link>, because <the reason>.`
-2. Add one owner question under `## Owner questions`. Ask whether to go on without the design, and with what.
-   Recommend this answer: go on from the request text and any screenshots that the owner adds.
-3. Write the rest of the brief from the request text alone, and mark each guess as a guess.
+2. Write the rest of the brief from the request text alone, and mark each guess as a guess.
 
-When the request names no design link, do not ask this question.
+Do not add an owner question for the link. The main planner marks the link `unreadable`, and the core then asks the
+owner whether to try again, go on without it or use another source.
 
 ## What to write
 

@@ -196,7 +196,7 @@ Add your own specialty with the `specialty` block of an [external rule pack](con
 ```json
 {"schema": "adlc.external-pack/1", "id": "brand", "version": "1.0.0",
   "specialty": {"description": "Marketing pages that follow the brand book.",
-    "hosts": ["brand.example"], "words": ["landing page"], "brief": "guide.md"}}
+    "hosts": ["brand.example"], "words": ["landing page"], "guide": "guide.md"}}
 ```
 
 - `hosts` and `words` match the request. Requests that no rule matches go to the judge with `description`.

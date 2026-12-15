@@ -33,6 +33,21 @@ fn builder(_: &CheckCtx) -> Option<Dispatch> {
     })
 }
 
+/// A specialist planner until its brief exists, then the main planner.
+fn specialist(ctx: &CheckCtx) -> Option<Dispatch> {
+    Some(Dispatch {
+        role: if ctx.top.join("brief").exists() {
+            "planner".into()
+        } else {
+            "planner.ui".into()
+        },
+        model: None,
+        effort: None,
+        brief: "Write the brief.",
+        input: None,
+    })
+}
+
 fn check(ctx: &CheckCtx) -> Outcome {
     if ctx.top.join("ready").exists() {
         Outcome::Pass
@@ -71,6 +86,7 @@ impl Fixture {
         let (step, dispatch): (_, Option<DispatchFn>) = match role {
             "planner" => ("draft", Some(planner)),
             "builder" => ("build", Some(builder)),
+            "planner.ui" => ("draft", Some(specialist)),
             _ => ("build", None),
         };
         let table = StepTable::new(vec![
@@ -215,6 +231,20 @@ fn offered_then_started_waits_until_child_ends_for_both_roles() {
         assert_eq!(reply["step"], "after", "{reply}");
         assert!(!f.dir.join("dispatch.json").exists());
     }
+}
+
+#[test]
+fn a_running_specialist_holds_back_the_main_planner() {
+    let (f, start) = Fixture::new("planner.ui");
+    assert_eq!(start["dispatch"]["role"], "planner.ui", "{start}");
+    f.tool("holder", None, "subagent");
+    f.tool("child", Some("holder"), "read");
+    // A partial brief turns the dispatch into the main planner while the specialist runs.
+    fs::write(f.path.join("brief"), "partial").unwrap();
+    f.waiting(&f.ask("holder", "next", json!({})), "planner.ui");
+    f.ask("child", "turn-ended", json!({}));
+    let reply = f.ask("holder", "next", json!({}));
+    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
 }
 
 #[test]
