@@ -1430,7 +1430,10 @@ mod tests {
         ] {
             assert!(text.contains(required), "missing {required}: {text}");
         }
-        assert!(crate::steps::word_count(&text) <= 300, "{text}");
+        assert!(
+            crate::steps::word_count(&text) <= crate::steps::MAX_INSTRUCTION_WORDS,
+            "{text}"
+        );
     }
 
     #[test]
