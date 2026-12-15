@@ -35,7 +35,20 @@ impl PendingRestore {
     /// written without quotes, globs or options, or `add` or `commit` names a
     /// path that is not listed.
     pub fn command(&self) -> Option<String> {
+        self.command_with_message(MESSAGE)
+    }
+
+    /// The same command line as [`Self::command`], with `message` as the commit message.
+    /// `message` must hold no quote, backslash, dollar sign or backtick.
+    pub fn command_with_message(&self, message: &str) -> Option<String> {
         let paths = &self.paths;
+        if message.is_empty()
+            || message
+                .chars()
+                .any(|ch| matches!(ch, '"' | '\\' | '$' | '`') || ch.is_control())
+        {
+            return None;
+        }
         if !crate::object_id::object_id(&self.source) || paths.is_empty() || paths.len() > MAX_PATHS
         {
             return None;
@@ -72,7 +85,7 @@ impl PendingRestore {
         ));
         if !self.commit.is_empty() {
             line.push(format!(
-                "git commit -m \"{MESSAGE}\" -- {}",
+                "git commit -m \"{message}\" -- {}",
                 words(&self.commit)
             ));
         }

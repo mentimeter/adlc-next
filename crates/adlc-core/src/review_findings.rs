@@ -82,7 +82,8 @@ fn grouped(dir: &Path) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> {
 }
 
 /// The groups as `{notFixed, disputed, followUps}`, each a list of
-/// `{id, step, severity, reviewer, path, line, text}`, with `reason` on a disputed entry.
+/// `{id, step, severity, reviewer, path, line, text}`, with `reason` on a disputed entry and
+/// on a not-fixed entry whose fix the core reverted.
 /// An empty group is absent. `None` when the run has no such finding.
 pub(crate) fn groups(dir: &Path) -> Option<Value> {
     let groups = grouped(dir);
@@ -165,12 +166,16 @@ pub(crate) fn sentence(dir: &Path, lead: &str) -> Option<String> {
                         .ok()
                         .and_then(|value| value.as_str().map(str::to_owned))
                         .unwrap_or_default();
+                    // A not-fixed finding's reason is the core's: its fix failed a check.
+                    let label = if group == Group::Disputed {
+                        "verifier reason"
+                    } else {
+                        "reason"
+                    };
                     let reason = entry
                         .reason
                         .as_deref()
-                        .map(|reason| {
-                            format!(", verifier reason: \"{}\"", clean(reason, MAX_TEXT_CHARS))
-                        })
+                        .map(|reason| format!(", {label}: \"{}\"", clean(reason, MAX_TEXT_CHARS)))
                         .unwrap_or_default();
                     format!(
                         "{} ({severity}) `{}:{}` ({step}, {}), reviewer text: \"{}\"{reason}",

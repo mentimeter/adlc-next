@@ -8,6 +8,7 @@ pub mod external;
 pub mod findings;
 pub mod fix;
 pub mod packet;
+pub mod revert;
 pub mod reviewers;
 pub mod rules;
 pub mod run;

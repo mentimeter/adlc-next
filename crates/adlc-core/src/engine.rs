@@ -977,6 +977,17 @@ impl Engine {
                 && Self::free_plan_refusal(st, step, &message)
                 || adlc_packs::trace::noted(crate::affected_tests::HINT_CAUSE)
                     && Self::free_hint_refusal(st, step, &message));
+        // The last try of a review fix that still fails its checks: the core reverts the fix
+        // instead of a handover (contract §6, "Review: a fix that fails its checks").
+        let last_try = !free
+            && next != crate::statements::OUT_OF_SCOPE_NEXT
+            && st.flail.get(step).copied().unwrap_or(0) + 1 >= FLAIL_LIMIT;
+        if last_try
+            && let Some(reverted) =
+                crate::review_revert::on_last_try(repo, st, &self.table, step, &message)
+        {
+            return Self::reverted(st, step, code, message, reverted);
+        }
         let failure = state::CountedRefusal {
             step: step.into(),
             message: message.clone(),
@@ -988,6 +999,60 @@ impl Engine {
         });
         let next = handover.map_or(next, |(id, text)| handover::agent_next(&id, &text));
         Refusal::new(code, message, next)
+    }
+
+    /// The refusal after the core reverted a review fix, or the owner question when it could
+    /// not. A revert clears the step's tries, so the agent commits the restore and calls done.
+    fn reverted(
+        st: &mut RunState,
+        step: &str,
+        code: &'static str,
+        message: String,
+        reverted: crate::review_revert::Reverted,
+    ) -> Refusal {
+        use adlc_review::revert::Revert;
+        let crate::review_revert::Reverted {
+            review,
+            check,
+            revert,
+        } = reverted;
+        st.nudges.remove(step);
+        match revert {
+            Revert::Restored { ids, paths, commit } => {
+                st.flail.remove(step);
+                st.counted_refusal = None;
+                let findings = if ids.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Findings {} are now Not fixed.", ids.join(", "))
+                };
+                Refusal::new(
+                    code,
+                    format!(
+                        "{message}\nThe fix of step `{review}` still failed {} after {FLAIL_LIMIT} tries, so the core restored the reviewed tree in {}.{findings}",
+                        check.name(),
+                        paths.join(", ")
+                    ),
+                    match commit {
+                        Some(commit) => format!("Run `{commit}`, then call done."),
+                        None => "Call done.".into(),
+                    },
+                )
+            }
+            Revert::Blocked { reason, action } => {
+                let text = handover::owner_text(
+                    &format!(
+                        "The fix of step `{review}` still failed {} after {FLAIL_LIMIT} tries, and the core cannot revert it. {reason}",
+                        check.name()
+                    ),
+                    &message,
+                    &action,
+                    &format!("give the agent {FLAIL_LIMIT} more tries."),
+                );
+                let (id, text) = Self::open_handover(st, step, text);
+                Refusal::new(code, message, handover::agent_next(&id, &text))
+            }
+        }
     }
 
     /// The owner question for a refusal that needs an immediate decision.

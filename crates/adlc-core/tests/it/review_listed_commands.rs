@@ -121,6 +121,9 @@ impl Fixture {
                     rule_actions: vec![],
                     review_eval: None,
                     autofix: Default::default(),
+                    pending_fix: None,
+                    reverted: vec![],
+                    restate: false,
                 },
                 Kind::for_step(step),
             )

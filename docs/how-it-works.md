@@ -163,7 +163,8 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 - The **planner** writes the ticket and the spec.
 - The **builder** writes tests and code.
 - A **verifier** checks each review finding against the code, so that invented findings do not reach the fixer.
-- A **fixer** fixes the confirmed findings once. The core's checks prove the fix.
+- A **fixer** fixes the confirmed findings once. The core's checks prove the fix. A fix that still fails them is
+  reverted, and its findings go to the pull request as not fixed.
 - The **main agent** talks to the owner and to the core. It writes code only on the `minimal` path.
 
 **Roles that only judge** get a packet of text from the core and return a verdict:
@@ -217,7 +218,8 @@ The core runs every check itself and reads the exit code. The agent cannot repor
   [the contract](contract.md#mutation-switched-build).
 - **Review.** AI reviewers, each with one focus. A verifier filters their findings, and a fixer fixes the
   confirmed ones once. No reviewer reads the fix: build, the static checks and mutation check it again, and the
-  statement records that the fix had no reviewer.
+  statement records that the fix had no reviewer. When a fix still fails these checks after the last try, the core
+  restores the reviewed tree and the run goes on. See [the contract](contract.md#review-a-fix-that-fails-its-checks).
 
 ## Evidence: statements and the certificate
 
