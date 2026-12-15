@@ -88,6 +88,11 @@ impl Review {
             .is_some_and(|id| self.digest.get(7..19) == Some(id))
     }
 
+    /// The number and URL of the pull request that team review opened or commented on.
+    pub(crate) fn pull(&self) -> Option<(u64, String)> {
+        Some((self.number?, self.url.clone()?))
+    }
+
     pub(crate) fn blocks_approval(&self) -> bool {
         matches!(self.state, State::Waiting | State::Failed)
     }

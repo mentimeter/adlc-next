@@ -242,7 +242,7 @@ fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
         .lines()
         .filter(|line| line.starts_with("model "))
         .collect();
-    assert_eq!(lines.len(), 9, "{text}");
+    assert_eq!(lines.len(), 10, "{text}");
     for role in [
         "planner",
         "builder",
@@ -250,6 +250,7 @@ fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
         "fixer",
         "second-opinion",
         "judge",
+        "tour",
         "reviewer",
         "reviewer.tests",
         "reviewer.security",

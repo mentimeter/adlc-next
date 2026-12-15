@@ -11,6 +11,7 @@ fn roles_round_trip_and_use_contract_strengths() {
         ("judge", Strength::Cheap, false),
         ("second-opinion", Strength::Frontier, false),
         ("approver", Strength::Mid, false),
+        ("tour", Strength::Mid, true),
     ] {
         let role = Role::parse(name).unwrap();
         assert_eq!(role.as_str(), name);

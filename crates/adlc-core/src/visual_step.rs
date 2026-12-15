@@ -165,6 +165,14 @@ pub(crate) fn record(ctx: &CheckCtx) -> Result<(), Refusal> {
         ctx.state_dir,
         &json!({"event": visual_check::STEP, "rung": rung.name(), "result": summary["result"], "findings": findings, "flaky": record.flaky().count()}),
     );
+    // A pull request that is already open shows the visual diff now, best effort (contract
+    // §6, "`pull-request`: artifacts").
+    crate::pull_request_step::artifacts::publish_visual_early(
+        ctx.top,
+        ctx.state_dir,
+        ctx.run,
+        ctx.eval.is_some(),
+    );
     Ok(())
 }
 
@@ -460,6 +468,24 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
                 format!("https://github.com/example/project/blob/{commit}/sha256/{hex}?raw=true");
             assert!(sentence.contains(&url), "{sentence}");
         }
+        // The visual diff artifact inlines both images of the changed shot, read back from
+        // the evidence ref, and leaves out the shot that is the same.
+        let page = crate::pull_request_step::visual_report::VisualPage::read(
+            &repo,
+            &run_dir(&repo, &run),
+            &run,
+        )
+        .unwrap();
+        assert_eq!(page.same, 1);
+        let shots: Vec<_> = page
+            .shots
+            .iter()
+            .map(|s| (s.name.as_str(), s.base.clone(), s.head.clone()))
+            .collect();
+        assert_eq!(
+            shots,
+            [("home", Some(png([0, 0, 0])), Some(png([200, 0, 0])))]
+        );
         let instruction = crate::pull_request_step::instruction(
             &run_dir(&repo, &run),
             "Open the pull request.".into(),

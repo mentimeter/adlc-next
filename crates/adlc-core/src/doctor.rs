@@ -2316,6 +2316,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         ("fixer".into(), Role::Fixer),
         ("second-opinion".into(), Role::SecondOpinion),
         ("judge".into(), Role::Judge),
+        ("tour".into(), Role::Tour),
         ("reviewer".into(), Role::Reviewer(String::new())),
     ];
     roles.extend(

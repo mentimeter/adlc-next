@@ -21,6 +21,8 @@ mod planning_host;
 pub(crate) mod run_report;
 pub(crate) mod screenshots;
 mod team_host;
+pub(crate) mod tour;
+pub(crate) mod visual_report;
 pub(crate) use team_host::{PlanPull, team_host_error};
 
 /// The line that each planner and builder brief, and the build and `minimal` instructions,
@@ -56,6 +58,9 @@ pub(crate) fn tail(
         crate::path_text::run_path(&path).display(),
         crate::path_text::run_path(&dir.join(guide::BODY_FILE)).display()
     );
+    if let Some(tour) = tour::sentence(top, dir, run, false) {
+        text.push_str(&tour);
+    }
     if !settings.pull_request_title_rule.is_empty() {
         text.push_str(&format!(
             "\nTitle rule: {}",
@@ -649,7 +654,7 @@ pub fn step() -> Step {
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
-        dispatch: None,
+        dispatch: Some(tour::dispatch),
     }
 }
 fn not_ready(message: impl Into<String>, next: impl Into<String>) -> Outcome {
@@ -1041,7 +1046,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             settings.pull_request_artifacts,
             ctx.eval.is_some(),
         )? {
-            record["artifacts"] = json!(artifacts::publish_run_report(
+            record["artifacts"] = json!(artifacts::publish_all(
                 ctx.top,
                 ctx.state_dir,
                 ctx.run,
@@ -1745,6 +1750,71 @@ mod tests {
             assert_eq!(check(), Outcome::Pass, "{name}");
             assert_eq!(put_count(), if published { 1 } else { 2 }, "{name}");
         }
+    }
+
+    #[test]
+    fn a_checked_tour_is_kept_by_tree_and_published_with_the_pull_request() {
+        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-architecture-tour";
+        let graph = |path: &str| {
+            json!({"schema": tour::SCHEMA, "summary": "Config only.",
+                "modules": [{"id": "config", "label": "Config", "paths": [path], "change": "modified"}],
+                "flows": [], "couplingNotes": [],
+                "stops": [{"title": "Read", "path": path, "startLine": 1, "endLine": 1, "why": "The key."}]})
+        };
+        // A refused answer asks again; the second refusal lets the run go on.
+        let pull = PullRun::new(Some("{}"), "{}", "Update", "Synthetic change");
+        let first = tour::submit(&pull.repo, &pull.dir, PullRun::RUN, &graph("src/none.rs"));
+        assert_eq!(first.unwrap_err().code, "architecture-tour");
+        let second =
+            tour::submit(&pull.repo, &pull.dir, PullRun::RUN, &graph("src/none.rs")).unwrap();
+        assert!(second.contains("goes on without it"), "{second}");
+
+        let pull = PullRun::new(Some("{}"), "{}", "Update", "Synthetic change");
+        let accepted = tour::submit(
+            &pull.repo,
+            &pull.dir,
+            PullRun::RUN,
+            &graph(".adlc/config.json"),
+        )
+        .unwrap();
+        assert!(accepted.contains("accepted"), "{accepted}");
+        pull.server.respond_path(TOUR, 201, json!({"number": 5}));
+        let settings = Settings {
+            pull_request_artifacts: Some(true),
+            ..Settings::default()
+        };
+        let outcome = check_with(
+            &CheckCtx {
+                eval: None,
+                top: &pull.repo,
+                run: PullRun::RUN,
+                state_dir: &pull.dir,
+                answers: &[],
+                on_done: true,
+            },
+            &host(&pull.server),
+            &settings,
+        );
+        assert_eq!(outcome, Outcome::Pass);
+        let names: Vec<String> = artifacts::recorded(&pull.dir)
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(names, ["adlc-run-report", "adlc-architecture-tour"]);
+        let body = pull
+            .server
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|b| {
+                b["body"]
+                    .as_str()
+                    .is_some_and(|h| h.contains("Architecture tour"))
+            })
+            .cloned()
+            .expect("the tour page");
+        assert!(body["body"].as_str().unwrap().contains("did not verify"));
     }
 
     #[test]
