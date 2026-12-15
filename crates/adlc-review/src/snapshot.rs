@@ -67,8 +67,13 @@ pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
     }
     Ok(output.stdout)
 }
+/// An object read with [`command`]. A read whose output depends only on objects that it
+/// names by full id runs once per request.
+pub(crate) fn read(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    adlc_evidence::reuse_object_output(top, args, || output(command(top)?.args(args)))
+}
 pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String> {
-    String::from_utf8(output(command(top)?.args(args))?)
+    String::from_utf8(read(top, args)?)
         .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
 pub(crate) fn object(id: &str) -> Result<()> {
