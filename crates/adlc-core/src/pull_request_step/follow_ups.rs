@@ -284,7 +284,7 @@ pub(crate) fn sections(top: &Path, dir: &Path, certified: Option<&str>) -> Strin
             section.push('\n');
         }
         section.push_str(&format!(
-            "\n<small>To act on one, ask your agent to \"fix {}\".</small>\n",
+            "\n<small>To act on a follow-up, ask your agent to \"fix {}\".</small>\n",
             first.id
         ));
         sections.push(section);
@@ -484,7 +484,7 @@ mod tests {
 
         let base = format!("https://github.com/example/project/blob/{certified}");
         let hint = |first: &str| {
-            format!("<small>To act on one, ask your agent to \"fix {first}\".</small>")
+            format!("<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>")
         };
         let want = format!(
             "## ADLC: not fixed\n\n- **R3** (medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",

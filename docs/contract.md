@@ -5126,7 +5126,7 @@ A section holds one list item for each finding, then a hint line:
 
 - **R1** (low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
 
-<small>To act on one, ask your agent to "fix R1".</small>
+<small>To act on a follow-up, ask your agent to "fix R1".</small>
 ```
 
 - The link is a permalink at the certified commit. The path in it is percent-encoded: every byte except a letter, a
@@ -5137,7 +5137,7 @@ A section holds one list item for each finding, then a hint line:
   `Reason:` and the check that the fix failed.
 - The text and the reason are a reviewer's. Each entry is one line of at most 300 characters. The core escapes Markdown
   and HTML in them, and writes a backtick as an apostrophe.
-- The hint is exactly `<small>To act on one, ask your agent to "fix <id>".</small>`, with the first id of its section.
+- The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
   The entries, not the hint, name every id.
 - Without a certified commit or a host, an entry has no link.
 
