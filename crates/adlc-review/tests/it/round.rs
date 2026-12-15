@@ -519,30 +519,33 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
     let severities = |findings: &[adlc_review::findings::Finding]| {
         findings.iter().map(|f| f.severity).collect::<Vec<_>>()
     };
-    // (name, level, severities the verifier checks and the fixer fixes, follow-ups)
+    // (name, level, severities the verifier checks and the fixer fixes, follow-ups). After
+    // the fix passes, the core reverts it: the fixed findings become Not fixed at every level,
+    // and only the follow-ups stay Follow-ups.
     for (name, level, fixed, follow_ups) in [
         (
             "no setting: medium",
             Autofix::default(),
-            vec![Severity::Medium],
+            vec![Severity::High, Severity::Medium],
             vec![Severity::Low],
         ),
         (
             "low",
             Autofix::Low,
-            vec![Severity::Medium, Severity::Low],
+            vec![Severity::High, Severity::Medium, Severity::Low],
             vec![],
         ),
         (
             "high",
             Autofix::High,
-            vec![],
+            vec![Severity::High],
             vec![Severity::Medium, Severity::Low],
         ),
     ] {
         let repo = Repo::default();
         repo.write("src/a.rs", "first change\n");
         let provider = support::FixedReply(json!({"findings":[
+            {"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic high bug"},
             {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic medium bug"},
             {"severity":"low","path":"src/a.rs","line":1,"text":"Synthetic low nit"}
         ]}));
@@ -601,6 +604,37 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
             statement.reviewers[0].follow_ups as usize,
             follow_ups.len(),
             "{name}"
+        );
+        // The fix then fails a later check, and the core reverts it.
+        let reverted = adlc_review::revert::revert(
+            &repo.top,
+            &repo.dir,
+            RUN,
+            step::Kind::Review,
+            adlc_review::revert::Check::TestCommand,
+            adlc_review::revert::At::Proof,
+        )
+        .unwrap();
+        assert!(
+            matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
+            "{name}: {reverted:?}"
+        );
+        let group = |group| {
+            adlc_review::state::unfixed(&repo.dir)
+                .into_iter()
+                .filter(|(_, u)| u.group == group)
+                .map(|(_, u)| u.finding.severity)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            group(adlc_review::state::Group::NotFixed),
+            fixed,
+            "{name}: a reverted fix's findings are not fixed"
+        );
+        assert_eq!(
+            group(adlc_review::state::Group::FollowUp),
+            follow_ups,
+            "{name}: the level never moves them to follow-ups"
         );
     }
     // The repository default: each level, or a refusal that names the key and its fix.

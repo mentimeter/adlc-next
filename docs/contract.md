@@ -4825,7 +4825,7 @@ The revert:
    action is the exact commit: `git commit -m "Revert the review fix that failed its checks" -- <paths>`, then
    `done`.
 4. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
-   the run does not fix").
+   the run does not fix"). This holds at every autofix level: a reverted finding never becomes a follow-up.
 5. The step passes on the restored tree. A review step that passed with the fix passes once more, before the run
    goes on, so its statement records `fix-reverted` (§9.2). The `fix-review` mark and paths of the reverted fix go.
 
@@ -4840,8 +4840,10 @@ Then the run hands over to the owner with `handover-<step>`, as before. The ques
 the exact restore line: `git add`, `git restore --source=<snapshot>` and `git commit`, with the message above.
 
 The pinning tests are `a_fix_that_fails_its_checks_is_reverted` in
-[`review.rs`](../crates/adlc-core/tests/it/review.rs) and `review_fix_reruns_the_checks_on_the_final_head` in
-[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+[`review.rs`](../crates/adlc-core/tests/it/review.rs), `review_fix_reruns_the_checks_on_the_final_head` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs), and
+`autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs) for each autofix level.
 
 #### Review: the packet instruction
 
