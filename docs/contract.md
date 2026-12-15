@@ -1469,6 +1469,8 @@ derived steps in run state, and the last core-sealed `tests.required`. A planner
 - `tests.required` may change from `false` to `true`, never from `true` to `false`.
 - A rejected write leaves the ticket unchanged and names the next action.
 - Late signals add requirements and may trigger re-approval. They never refresh the locked planning ticket.
+- At the second plan change after the run's first review, the core asks the settle question before the approval
+  request (§7.1, "The settle question").
 
 #### The signal files
 
@@ -7246,6 +7248,37 @@ A re-plan after the owner chooses `change` can add a planner question to `questi
 - No path records a plan approval while `questions.json` lists a planner question without an answer. This holds for
   the terminal, the chat, the prompt, a remote approval, express approval, eval and the human gate policy. The agent
   calls `done`, so the core asks the question first.
+
+#### The settle question
+
+After review, each plan change costs a new approval, new code and another review round. So at the second plan change
+after the run's first `review` statement, the core asks the owner one question before the approval request: settle
+what is still undecided first, or go on.
+
+A **plan change** is a new approval request after a passing `plan-approval` statement, such as one that a late signal
+or the owner's `change` opens. The core counts them in the run's chain:
+
+- Each passing `plan-approval` after the first `review` statement is one plan change.
+- The first `plan-approval` after a `base-move` statement is not a plan change. A move onto a newer base (§7.1) waits
+  on an outside change. The plan stays the same.
+- The open approval request is a plan change too, unless the latest `base-move` statement has no `plan-approval` after
+  it.
+- The question shows when the open request is a plan change and the chain already holds at least one plan change.
+
+The question:
+
+- Its id is `settle-first`. Its options are `Settle first` and `Go on`. `Settle first` is the recommended answer, with
+  a one-line reason.
+- It shows at most once per run. An answer in run state, or an approval that records one, ends it.
+- The approval request waits until the owner answers. Away mode, express approval and the human gate policy do not
+  answer it. Eval runs never see it.
+- After `Settle first`, the approval request has a `Settle first` notice. It tells the owner to choose `change` and to
+  name every open point in that one change.
+- The next passing `plan-approval` records the answer as its `settle-answer` evidence (§9.3). Later approvals do not.
+
+The first plan change after review asks for approval with no extra question. The
+[settle question vectors](../conformance/vectors/planning/settle-question.jsonl) pin these rules. The check is
+`settle_question_vectors_pass` in [`settle_question_vectors.rs`](../crates/adlc-core/tests/it/settle_question_vectors.rs).
 
 #### Approval source
 
@@ -16910,7 +16943,10 @@ records.
 - The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
   over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
   is prefixed with its length.
-- An approval from a remote decision has a fourth entry, `{name: "remote-decision", digest: <record digest>}`. The
+- The first approval after the owner answers the settle question (§7.1, "The settle question") has one more entry
+  after `approval-schema`: `{name: "settle-answer", digest: "settle-first"}` or `{..., digest: "go-on"}`. Its
+  `digest` field holds the answer, not a hash. Any other value is not a plan approval.
+- An approval from a remote decision has a last entry, `{name: "remote-decision", digest: <record digest>}`. The
   record is strict JSON in the run's evidence ref: `schema` `adlc.remote-record/1`, the decision's `id`, and the
   decision file and its signature as text in `decision` and `signature`.
 - An approval written before `approved-checks` existed has only `approved-plan`. An approval written before
@@ -17798,7 +17834,8 @@ terminal grant.
 A plan approval with `Adlc-Approval-Source: remote` counts as an owner approval only when its remote decision holds
 against the trusted base. The gate checks each such approval:
 
-- Its evidence is exactly `approved-plan`, `approved-checks`, `approval-schema` and `remote-decision`. An approval that has one of the
+- Its evidence is exactly `approved-plan`, `approved-checks`, `approval-schema`, an optional `settle-answer` and
+  `remote-decision`. An approval that has one of the
   source and the `remote-decision` entry without the other does not hold.
 - The record in the run's evidence ref has the digest of its entry, the schema `adlc.remote-record/1`, and the id of
   its decision file.

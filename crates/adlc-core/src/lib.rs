@@ -93,6 +93,7 @@ pub mod serve_orphans;
 pub mod session_learnings;
 mod session_title;
 pub mod settings;
+pub mod settle_question;
 pub mod signing;
 mod stale_core;
 pub mod state;

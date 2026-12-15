@@ -1646,7 +1646,10 @@ impl Engine {
 
     fn apply_questions(&self, st: &mut RunState, questions: Vec<Question>) {
         for question in questions {
-            if question.recommended.is_some() && question.id != crate::test_command::QUESTION {
+            if question.recommended.is_some()
+                && question.id != crate::test_command::QUESTION
+                && question.id != crate::settle_question::QUESTION
+            {
                 st.planning_questions
                     .entry(question.id.clone())
                     .or_insert_with(|| question.clone());
