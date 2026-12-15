@@ -1,0 +1,167 @@
+//! `adlc-next stats --records`: the run stats of the committed decision records (contract §7.1).
+use crate::support::{git, scratch_repo};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn step(name: &str, phase: u8, wall: u64, entries: Value) -> Value {
+    json!({"step": name, "phase": phase, "wallMs": wall, "ownerWaitMs": 100, "agentMs": 0, "coreMs": 50,
+        "refusals": {"plan-rules": 1}, "rounds": [{"startedAt": 1, "wallMs": wall}], "usage": entries})
+}
+
+fn usage(alias: &str, input: u64, cost: Option<f64>) -> Value {
+    json!({"role": "builder", "source": "harness", "model": {"alias": alias, "resolved": null},
+        "tokens": {"input": input, "output": 10, "reasoning": 0, "cacheRead": 90, "cacheWrite": 0},
+        "tokensComplete": true, "costUsd": {"value": cost, "complete": cost.is_some()}})
+}
+
+/// Commits a record for `run` on the current branch at `date`.
+fn commit_record(dir: &Path, run: &str, stats: Option<Value>, date: &str) {
+    let folder = dir.join(".adlc/changes").join(run);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut record = json!({"schema": "adlc.decision-record/2", "run": run, "decisions": []});
+    if let Some(stats) = stats {
+        record["stats"] = stats;
+    }
+    std::fs::write(folder.join("decision-record.json"), record.to_string()).unwrap();
+    git(dir, &["add", "-A"]);
+    let committed = std::process::Command::new("git")
+        .args(["commit", "--quiet", "-m", "Record"])
+        .env("GIT_COMMITTER_DATE", date)
+        .env("GIT_AUTHOR_DATE", date)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(committed.success());
+}
+
+fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = adlc_conformance::core::clean_command(env!("CARGO_BIN_EXE_adlc-next"))
+        .arg("stats")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn stats_over_two_commits_groups_by_step_model_and_month() {
+    let dir = scratch_repo("record-stats");
+    let dir = &dir.path;
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    let section = |build_wall, cost| {
+        json!({"coveredUntil": "finish", "usageStatus": "recorded", "reapprovals": [], "steps": [
+            step("plan", 1, 1000, json!([usage("team/frontier", 10, Some(1.5))])),
+            step("build", 4, build_wall, json!([usage("team/mid", 100, cost)])),
+        ]})
+    };
+    commit_record(
+        dir,
+        "T-1",
+        Some(section(2000, Some(0.5))),
+        "2026-11-20T10:00:00Z",
+    );
+    // A record without stats and a run without a record add nothing.
+    commit_record(dir, "T-2", None, "2026-11-25T10:00:00Z");
+    // The same run again: the newest record with stats counts, once.
+    commit_record(
+        dir,
+        "T-3",
+        Some(section(4000, None)),
+        "2026-12-02T10:00:00Z",
+    );
+    commit_record(
+        dir,
+        "T-3",
+        Some(section(4500, None)),
+        "2026-12-03T10:00:00Z",
+    );
+
+    let rows = |args: &[&str]| -> Value {
+        let (code, out, err) = stats(dir, args);
+        assert_eq!(code, 0, "{err}");
+        serde_json::from_str(&out).unwrap()
+    };
+    let by_step = rows(&["--records", "--json"]);
+    assert_eq!(by_step["by"], "step");
+    assert_eq!(
+        (&by_step["runs"], &by_step["records"]),
+        (&json!(2), &json!(3))
+    );
+    let plan = &by_step["rows"][0];
+    assert_eq!(plan["key"], "plan");
+    assert_eq!(
+        (&plan["runs"], &plan["rounds"], &plan["wallMs"]),
+        (&json!(2), &json!(2), &json!(2000))
+    );
+    assert_eq!(plan["inputTokens"], 200);
+    assert_eq!(plan["costComplete"], true);
+    // T-3 has the newest section, with 4500 ms, and no price for the build call.
+    let build = &by_step["rows"][1];
+    assert_eq!(
+        (&build["key"], &build["wallMs"], &build["costUsd"]),
+        (&json!("build"), &json!(6500), &json!(0.5))
+    );
+    assert_eq!(
+        (
+            &build["costComplete"],
+            &build["ownerWaitMs"],
+            &build["refusals"]
+        ),
+        (&json!(false), &json!(200), &json!(2))
+    );
+
+    let by_model = rows(&["--records", "--by", "model", "--json"]);
+    let keys: Vec<&str> = by_model["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, ["team/frontier", "team/mid"]);
+    assert!(by_model["rows"][0]["wallMs"].is_null());
+
+    let by_month = rows(&["--records", "--by", "month", "--json"]);
+    let months: Vec<&str> = by_month["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(months, ["2026-11", "2026-12"]);
+    assert_eq!(by_month["rows"][1]["runs"], 1);
+
+    let (code, text, _) = stats(dir, &["--records"]);
+    assert_eq!(code, 0);
+    assert!(text.starts_with("step"), "{text}");
+    assert!(
+        text.contains("2 runs with stats, of 3 runs with a record."),
+        "{text}"
+    );
+    assert!(text.contains("+ Some values are unknown."), "{text}");
+}
+
+#[test]
+fn stats_records_reads_nothing_and_refuses_bad_flags() {
+    let dir = scratch_repo("record-stats-empty");
+    let dir = &dir.path;
+    std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "--quiet", "-m", "Base"]);
+    let (code, text, _) = stats(dir, &["--records"]);
+    assert_eq!((code, text.as_str()), (0, "no record has stats\n"));
+    for args in [
+        &["--by", "step"][..],
+        &["--records", "--by"],
+        &["--records", "--by", "week"],
+        &["--records", "--records"],
+    ] {
+        assert_eq!(stats(dir, args).0, 2, "{args:?}");
+    }
+}

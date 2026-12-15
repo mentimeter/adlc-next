@@ -69,7 +69,7 @@ fn safe_path(path: &str) -> bool {
 
 /// Untrusted reviewer text on one line: control characters and white space become one space, a
 /// backtick becomes an apostrophe, and the text is cut to `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(crate) fn one_line(text: &str, max: usize) -> String {
     let words = text
         .chars()
         .map(|ch| match ch {
@@ -88,7 +88,7 @@ fn one_line(text: &str, max: usize) -> String {
 }
 
 /// `text` as plain Markdown text: no link, emphasis, table cell or HTML.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars() {
         match ch {

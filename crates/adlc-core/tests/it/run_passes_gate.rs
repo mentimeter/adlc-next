@@ -2920,6 +2920,12 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
         assert_eq!(std::fs::read(&ticket).unwrap(), original);
         assert_eq!(git(&run.repo.0, &["status", "--porcelain"]), "");
         assert_eq!(run.chain().last().unwrap().1.predicate.step, "certificate");
+        // The record names the repeat approval with its cause and the path that raised it.
+        assert_eq!(
+            committed_record(&run)["stats"]["reapprovals"],
+            json!([{"cause": "trust-root-change", "paths": [".github/workflows/README.md"]}]),
+            "{label}"
+        );
         let output = run.verify();
         assert!(
             output.status.success(),
@@ -2982,6 +2988,18 @@ fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
 
 /// Checks that HEAD is the core's decision record commit, which changes only the record, and
 /// returns its parent: the head that the run's checks covered.
+/// The decision record that `HEAD` holds.
+fn committed_record(run: &Run) -> Value {
+    serde_json::from_str(&git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!("HEAD:{}", adlc_core::decision_record::path(&run.id)),
+        ],
+    ))
+    .unwrap()
+}
+
 fn record_parent(run: &Run) -> String {
     assert_eq!(
         git(&run.repo.0, &["log", "-1", "--format=%s", "HEAD"]),
@@ -5413,6 +5431,29 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     // the pull request hold that commit.
     assert_eq!(record_parent(&run), certified);
     let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    // The record holds the run's stats up to the finish. The certificate names the record commit.
+    let first_stats = committed_record(&run)["stats"].clone();
+    assert_eq!(first_stats["coveredUntil"], "finish", "{first_stats}");
+    let phases: Vec<_> = first_stats["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            (
+                step["step"].as_str().unwrap(),
+                step["phase"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        phases.contains(&("build", 4)) && phases.contains(&("review", 5)),
+        "{phases:?}"
+    );
+    assert!(phases.iter().all(|(_, phase)| *phase <= 5), "{phases:?}");
+    assert_eq!(
+        run.chain().last().unwrap().1.subject[0].digest.git_commit,
+        certified
+    );
     std::fs::write(
         run.dir().join("pull-request.json"),
         json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"main","headSha":certified}).to_string(),
@@ -5578,14 +5619,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         tip.subject[0].digest.git_commit,
         git(&run.repo.0, &["rev-parse", "HEAD"])
     );
-    let committed: Value = serde_json::from_str(&git(
-        &run.repo.0,
-        &[
-            "show",
-            &format!("HEAD:{}", adlc_core::decision_record::path(&run.id)),
-        ],
-    ))
-    .unwrap();
+    let committed = committed_record(&run);
+    // The round's finish keeps the stats of the first finish: they cover the steps up to it.
+    assert_eq!(committed["stats"], first_stats);
     let kept: Vec<_> = committed["followUps"]
         .as_array()
         .unwrap()

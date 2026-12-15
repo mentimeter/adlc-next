@@ -1068,6 +1068,15 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
         engine.handle(&json!({"session":"sections","op":"start","request":"Synthetic change"}));
     let run = start["run"].as_str().unwrap();
     let dir = state::run_dir(&discover(&repo.0).unwrap().common_dir, run);
+    // The record that the finish committed holds the run's stats.
+    let stats = json!({"coveredUntil": "finish", "usageStatus": "not-recorded", "reapprovals": [], "steps": [
+        {"step": "plan", "phase": 1, "wallMs": 2000, "ownerWaitMs": 0, "agentMs": 1950, "coreMs": 50, "refusals": {}, "rounds": [], "usage": []},
+    ]});
+    commit_file(
+        &repo,
+        &adlc_core::decision_record::path(run),
+        &json!({"schema": adlc_core::decision_record::SCHEMA, "run": run, "decisions": [], "stats": stats}).to_string(),
+    );
     let finding = |id: &str, severity: &str| json!({"id": id, "reviewer": "review", "severity": severity, "path": "src/lib.rs", "line": 3, "text": "Name the <limit>."});
     let review = json!({
         "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
@@ -1093,14 +1102,31 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
             .contains("The core added the sections"),
         "{saved}"
     );
+    // The folded stats block comes last. It is the only difference to the sections alone.
+    let block = adlc_core::run_stats::block(&stats);
+    assert!(
+        block.starts_with("<details><summary>ADLC run stats</summary>"),
+        "{block}"
+    );
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n---\n\n## ADLC: disputed\n\n- **R2** (high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC follow-ups\n\n- **R1** (low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n",
+            "{}\n\n---\n\n## ADLC: disputed\n\n- **R2** (high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC follow-ups\n\n- **R1** (low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n{block}",
             text.trim_end()
         )
     );
-    // The agent does not write a section of the core.
+    // The agent does not write a section or the stats block of the core.
+    let forged = done(&format!(
+        "{text}\n{}",
+        block.replace("ADLC run stats", "adlc  run stats")
+    ));
+    assert!(
+        forged["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`core-sections` (line 5)"),
+        "{forged}"
+    );
     let own = done("## Why\n\nSynthetic change for a reader.\n\n## ADLC follow-ups\n\n- R1\n");
     assert_eq!(own["refusal"]["code"], "pull-request-description", "{own}");
     assert!(

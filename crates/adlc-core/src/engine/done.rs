@@ -71,6 +71,7 @@ impl Engine {
             return Ok(None);
         }
         crate::decision_record::refresh_follow_ups(st, dir, true);
+        crate::run_stats::refresh(st, dir);
         if !crate::decision_record::has_entries(st) {
             return Ok(None);
         }

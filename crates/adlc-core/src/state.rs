@@ -465,6 +465,10 @@ pub struct RunState {
     /// `followUps`. The core refreshes them before it writes the record (contract 7.2).
     #[serde(default, rename = "followUps", skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<Value>,
+    /// The run's measurements up to its finish, as the decision record keeps them in `stats`.
+    /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<Value>,
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
@@ -1490,6 +1494,7 @@ mod tests {
             stopped_step: None,
             decision_record: None,
             follow_ups: Vec::new(),
+            stats: None,
             team_review_skip: None,
             rebases: Vec::new(),
             base_move: None,

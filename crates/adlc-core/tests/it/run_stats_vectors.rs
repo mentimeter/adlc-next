@@ -1,0 +1,61 @@
+//! The run stats section and its description block, checked against the conformance vectors.
+
+use adlc_conformance::{fixture::Scratch, schema, vectors};
+use adlc_core::{run_stats, run_usage, state::RunState};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fs;
+
+fn state() -> RunState {
+    serde_json::from_value(json!({"run":"T-1","request":"sample","branch":null,"session":"holder","open":0,"status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]})).unwrap()
+}
+
+/// A usage report whose dispatch names its brief as text gets that brief's digest.
+fn with_digest(mut report: Value) -> Value {
+    if let Some(brief) = report["dispatch"]["brief"].as_str().map(str::to_owned) {
+        report["dispatch"]["briefSha256"] =
+            json!(adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes())));
+        report["dispatch"].as_object_mut().unwrap().remove("brief");
+    }
+    report
+}
+
+#[test]
+fn run_stats_vectors_pass() {
+    let file = "run-state/run-stats.jsonl";
+    let cases = vectors::load(file).unwrap();
+    assert!(!cases.is_empty(), "add vectors to {file}");
+    for case in &cases {
+        schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let dir = Scratch::temp("run-stats-vector");
+        for report in case.value["usage"].as_array().into_iter().flatten() {
+            run_usage::record(&dir, &with_digest(report.clone()))
+                .unwrap_or_else(|e| panic!("{}: {}", case.at(), e.message));
+        }
+        if let Some(lines) = case.value["spend"].as_array() {
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            fs::write(dir.join("spend.jsonl"), text).unwrap();
+        }
+        let log = case.value["log"].as_array().unwrap();
+        let got = run_stats::build(&dir, log, &state(), case.value["now"].as_u64().unwrap());
+        // An empty `expect` stands for a run with no step of P1 to P5.
+        let want = Some(case.value["expect"].clone()).filter(|want| want != &json!({}));
+        assert_eq!(got, want, "{}", case.at());
+    }
+}
+
+#[test]
+fn run_stats_block_vectors_pass() {
+    let file = "run-state/run-stats-block.jsonl";
+    let cases = vectors::load(file).unwrap();
+    assert!(!cases.is_empty(), "add vectors to {file}");
+    for case in &cases {
+        schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        assert_eq!(
+            run_stats::block(&case.value["stats"]),
+            case.value["expect"].as_str().unwrap(),
+            "{}",
+            case.at()
+        );
+    }
+}

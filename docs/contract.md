@@ -950,6 +950,9 @@ General rules:
 - The reopened approval request names each such signal and the changed paths that raised it, under
   `Raised after the last approval`. The owner approves again. The new approval records the signal. The approval prompt
   says why the request reopened and links a changes file (§7.2, "Packet field: `approvalPrompt`").
+- Each reopening adds one `approval-reopened` line to the run log for each such signal, with `cause` and `paths`. A
+  reopening for a lapsed policy decision has the cause `gate-lapsed`. The run stats read these lines (§7.2, "Run
+  stats").
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
@@ -5099,13 +5102,13 @@ The agent calls `done` with `text` set to the whole description, at most 65536 b
 
 1. checks the text with the rules of "`pull-request`: the description check";
 2. refuses `pull-request-description` when a structure rule fails, names each one, and saves nothing;
-3. else writes the text, with the core's follow-up sections after it, to `pull-request-body.md` in the run folder, and
+3. else writes the text, with the core's follow-up sections and run stats block after it, to `pull-request-body.md` in the run folder, and
    replies with the step's packet and a `notice`. The notice names the path, the length notices and the command to run
    next.
 
-The core checks the text with its sections added, so the check reads the whole body file. A text that holds a section
-of the core refuses `pull-request-description` with the rule `core-sections`. A body of more than 65536 bytes with the
-sections added refuses with `description-size`.
+The core checks the text with its sections and its stats block added, so the check reads the whole body file. A text
+that holds a section of the core, or a folded block titled `ADLC run stats`, refuses `pull-request-description` with the
+rule `core-sections`. A body of more than 65536 bytes with these parts added refuses with `description-size`.
 
 This `done` adds no try and does not read the host. The agent then runs
 `gh pr create --head <branch> --title "…" --body-file <path>`, or `gh pr edit N --body-file <path>` for an open pull
@@ -5137,7 +5140,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
 | `review-findings` | The run has a review finding that it did not fix, and no visible line names its id as a whole word. The core's sections satisfy it. A run with no such finding needs no group. |
-| `core-sections` | The agent's `text` holds a section that has the title of one of the core's follow-up sections. Only `done` with `text` runs this rule. |
+| `core-sections` | The agent's `text` holds a section that has the title of one of the core's follow-up sections, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 
 | Length notice | It reports |
 |---|---|
@@ -5207,6 +5210,36 @@ The review snapshot commit is local to the clone and the core does not push it, 
 The check skips these sections and the rule before them for every rule but `review-findings`. A section runs from its
 heading to the next heading of its level or a higher one. So no length notice counts it, and no link rule reads it. The check of the open pull
 request skips them in the same way.
+
+#### `pull-request`: the run stats block
+
+The core also writes the run's stats (§7.2, "Run stats") into the description. It reads `stats` from the decision record
+at `HEAD` and adds a folded block after the follow-up sections, each time `done` saves the body file. A run whose record
+has no `stats` gets no block.
+
+```markdown
+<details><summary>ADLC run stats</summary>
+
+| Phase | Wall | Owner wait | Core | Models | Tokens in / out | Cost |
+|---|---|---|---|---|---|---|
+| P1 Plan | 7m 17s | 5s | <1s | team/frontier | 2.6M / 12.5k | $1.51 |
+
+The table covers the steps up to the finish of the run. …
+</details>
+```
+
+- The table has one row for each phase of P1 to P5 that the section lists, in phase order, and no row for the total.
+  There is no total of the cost.
+- A row sums the steps of its phase. The wall time includes the owner wait and the core time.
+- `In` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
+- `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
+- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
+  `2.7M`.
+- `≥` before a value marks a partial value: a part of it is unknown, so the real value is at least this much. `–` marks
+  a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
+  phase with no entry shows `–`.
+- The note under the table says that the pull-request step and later fix rounds are not in it.
+- A block is a closed `<details>` block, so the description check does not count it against a length rule.
 
 #### `pull-request`: the title and commit subjects
 
@@ -7092,6 +7125,43 @@ Refusals exit 1:
   `log.jsonl`.
 
 A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin the rows and the refusals.
+
+##### Run stats from the records
+
+`adlc-next stats --records [--by step|model|month] [--json]` shows the run stats that the committed decision records
+hold (§7.2, "Run stats"). It reads the git history, not the run folders, so it counts runs from any machine. It writes
+nothing, calls no model and sends nothing off the machine. It takes the other flags of `stats`, but not `--session` or
+`--run`. `--by` without `--records` is a usage error.
+
+It reads every commit that any ref reaches. For each path `.adlc/changes/<run>/decision-record.json` it takes the
+newest record that holds a `stats` section, with the trusted git reader. A run counts once. A record without `stats`,
+a record that is not valid JSON and a record of more than 4 MiB count in no row. It reads at most 20000 records.
+
+| `--by` | A row is | `runs` counts | Time columns |
+|---|---|---|---|
+| `step` (default) | A step id, in the order of the built-in step table, then other ids by name | Runs with a round of the step | Sums over the step's rounds |
+| `month` | A month `YYYY-MM`, from the committer date of the record's commit, oldest first | Runs whose record is in the month | Sums over all steps of those runs |
+| `model` | A model alias, or `unknown`, sorted by name | Runs with a usage entry of the alias | `null`: a model has no time |
+
+Each row has these fields:
+
+| Field | Value |
+|---|---|
+| `key` | The step, month or model |
+| `runs` | See the table above |
+| `rounds` | The rounds of the step or steps. `null` for a model |
+| `wallMs`, `ownerWaitMs`, `coreMs` | The sums, in milliseconds. `null` for a model |
+| `timeComplete` | False when a sum holds an unknown value. `null` for a model |
+| `refusals` | The refusals, summed over all causes. `null` for a model |
+| `inputTokens`, `outputTokens` | The sums, as the block of the description counts them |
+| `tokensComplete` | False when an entry has an unknown count |
+| `costUsd`, `costComplete` | The sum of the known costs, and whether every cost is known |
+
+- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`) and `rows`.
+- The text form is a table with the columns `runs`, `rounds`, `wall`, `owner_wait`, `core`, `refused`, `tokens_in`,
+  `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The last line gives `runs` and `records`.
+  Without a record that holds `stats`, it prints `no record has stats`.
+- A bad flag exits 2. A clone that git cannot read refuses with its git refusal and exits 1.
 
 #### The chat command
 
@@ -9945,7 +10015,8 @@ writes it, from the answers in run state.
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"schema":"adlc.decision-record/2","run":"<run>","decisions":[…]}`, with `followUps` when
-the run has findings that it does not fix (see "Follow-ups in the record"). It has one entry for each recorded answer,
+the run has findings that it does not fix (see "Follow-ups in the record"), and `stats` once the run has finished (see
+"Run stats"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. Each entry
 has these fields:
@@ -9982,12 +10053,90 @@ Follow-ups in the record:
 - The core refreshes the list from its review records each time it writes the record. At a finish, it leaves out the
   findings that the run's pending feedback round picked, as that round's certificate does. So the committed record
   names only the findings that are still open at the certified commit.
-- The record has the key `schema`. Version 2 adds `schema` and `followUps`. A later section joins the record as one more
-  optional key and does not change the version, unless an older reader would read it wrongly. A reader skips a key that
-  it does not know.
-- A run with findings but no decision still gets a record. A run with neither gets none.
+- The record has the key `schema`. Version 2 adds `schema` and `followUps`. `stats` joined it as one more optional key,
+  and the version stayed 2. A later section can join in the same way, unless an older reader would read it wrongly. A
+  reader skips a key that it does not know.
+- A run with findings but no decision still gets a record. A run that has finished also gets one, for its `stats`. A
+  run with none of these, such as a stopped run with no answer, gets none.
 - `adlc-next feedback` and `reopen` list the findings of a run whose folder holds no review records from the
   `followUps` of the record at `HEAD`.
+
+Run stats:
+
+`stats` holds the run's measurements up to its finish, so a clone with no run folder can still count them. The core
+builds it from the run folder, with the code that `status` uses for `timing` and `usage` (§7.1). It holds no session id
+and no person's name.
+
+```json
+"stats": {
+  "coveredUntil": "finish",
+  "usageStatus": "recorded",
+  "steps": [
+    {
+      "step": "plan", "phase": 1,
+      "wallMs": 377139, "ownerWaitMs": 0, "agentMs": 352698, "coreMs": 24441,
+      "refusals": {"plan-rules": 1},
+      "rounds": [{"startedAt": 1797352639529, "wallMs": 377139}],
+      "usage": [{
+        "role": "planner", "source": "harness",
+        "model": {"alias": "team/frontier", "resolved": null},
+        "tokens": {"input": 48, "output": 7733, "reasoning": 4796, "cacheRead": 2486398, "cacheWrite": 152879},
+        "tokensComplete": true,
+        "costUsd": {"value": 1.51, "complete": true}
+      }]
+    }
+  ],
+  "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}]
+}
+```
+
+- `coveredUntil` is `finish`. The section covers the steps from the start of the run to the moment of the finish. A step
+  that is open at the finish runs to that moment. The `pull-request` step and the rounds of a later feedback round are
+  not in it. Only steps of P1 to P5 are listed, in the order of their first round.
+- Each step has `step`, its `phase`, `wallMs`, `ownerWaitMs`, `agentMs`, `coreMs`, `refusals`, `rounds` and `usage`.
+  - `wallMs` is the sum of the step's rounds. A round starts at the first accepted packet that names the step. It ends
+    at the first accepted reply that names another step, or that finishes or stops the run. `wallMs` includes the owner
+    wait and the core time. `null` means that a round has no known length.
+  - `ownerWaitMs` is the time that the run waited for the owner during the step. A wait starts at the accepted reply
+    that waits for the owner, and ends at the first later accepted reply that waits for the agent, or that stops the
+    run. The wait counts for the step that the first reply names.
+  - `agentMs` is `wallMs` less `ownerWaitMs` and `coreMs`, or `null` when either is unknown. It is the time that the
+    agent and its subagents had.
+  - `coreMs` is the core time of the step, as in "`status`: timing". `null` means that a log line has no `ms`.
+  - `refusals` counts the refusals while the step was open, by cause. `unknown` counts the refusals whose line names no
+    cause.
+  - `rounds` lists each round, with `startedAt` in Unix milliseconds and its `wallMs`. A step that the run repeats has
+    more than one round, and the step totals above sum them.
+  - `usage` lists the step's model use, or is `null` when the usage files cannot be read. A role of the harness has one
+    entry, with `source` `harness`. A role and model of the core's own model calls have one entry, with `source`
+    `core`. A judgment check that a harness subagent answered is only in the harness entry. An entry has `role`,
+    `source`, `model`, `tokens`, `tokensComplete` and `costUsd`.
+- `model.alias` is the model name that the dispatch or the call used. It is `null` when the totals cannot name one:
+  the main session, or a role with more than one alias in the step. `model.resolved` is `null`. The usage files do not
+  name a resolved model.
+- `tokens` holds the raw counts: `input`, `output`, `reasoning`, `cacheRead` and `cacheWrite`. A count that the source
+  does not report is `null`. A core call reports `input` and `output` only. `tokensComplete` is false when a count is
+  unknown.
+- `costUsd` is the cost that the harness or the provider reported, with the raw tokens beside it. It is not repriced.
+  `complete` is false when a message has no known cost, and then `value` is the sum of the known costs. A missing
+  price gives `complete: false`.
+- `usageStatus` is `recorded`, `not-recorded` (the run has no `usage.jsonl`, so the harness usage is unknown) or
+  `unreadable` (the usage files cannot be read; each step has `usage: null`).
+- `reapprovals` lists each repeat plan approval, in order. It has `cause`, a signal id such as `trust-root-change` or
+  `gate-lapsed`, and `paths`, the changed paths that raised the signal. It holds at most 20 paths for each approval.
+  The core logs one `approval-reopened` line for each cause when a signal that the last approval does not record
+  reopens `plan-approval`. The section reads these lines.
+
+How the core takes the section:
+
+- The core takes `stats` once, in the `done` that finishes the run, before it writes the record. After a feedback round
+  finishes the run again, the record keeps the first section: it covers the steps up to the first finish. When the core
+  takes a record commit back (see "When the core writes the record"), the next finish takes the section again.
+- A stop does not take `stats`. A stopped run that finished earlier keeps its section.
+- An eval run writes no record, so it has no section. A run with no step of P1 to P5 in its log has no section.
+- The section is part of the record's bytes, so `decisionRecord.sha256` covers it, and so does the certificate's
+  subject, which is the record commit.
+- Runs that finished before the section existed have none. The core does not fill it in later.
 
 Run state keeps what the record folds in:
 
@@ -10018,10 +10167,10 @@ When the core writes the record:
 
 | Moment | What the core does |
 |---|---|
-| The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
+| The run finishes | At `done` for the closing step, after the step's check and clean-tree check and before the certificate, the core takes the run's `stats` and commits the record. So the certificate's subject and the pushed branch hold it. The checked statements keep the commit before it, with the same patch id. |
 | The owner or the policy stops the run | After the core saves the stopped state, it commits the record with the stop entry and saves the state again. It does this only when the run branch already holds a file in the run folder and its tip is not a certified commit (see "Answers after certification"). |
 
-- An eval run never writes the record. A finished run with no entries writes none either.
+- An eval run never writes the record. A finished run writes it, as its `stats` count as an entry.
 - A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
   branch. The run log gets a `decision-record` event with `outcome: skipped`.
 - The core writes the record only on the run's own branch. A run with no branch, as on a detached HEAD, gets no record

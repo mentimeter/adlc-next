@@ -453,6 +453,47 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/run-stats.jsonl",
+        id_prefix: "run-stats.",
+        fields: &[
+            // The run's `log.jsonl`, one object for each line.
+            req("log", Ty::List),
+            // `usage` reports, in order. A dispatch may give `brief` as text instead of
+            // `briefSha256`: the test then sets the digest of that text.
+            opt("usage", Ty::List),
+            // The lines of the run's `spend.jsonl`, one object for each line.
+            opt("spend", Ty::List),
+            // The time of the finish, in Unix milliseconds. An open step runs to it.
+            req("now", Ty::Count),
+            // The `stats` section, or `{}` when the log holds no step of P1 to P5.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for field in ["log", "usage", "spend"] {
+                if !v[field]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .all(Value::is_object)
+                {
+                    return Err(format!("each entry of `{field}` is an object"));
+                }
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "run-state/run-stats-block.jsonl",
+        id_prefix: "run-stats-block.",
+        fields: &[
+            // A `stats` section, as the record holds it.
+            req("stats", Ty::Obj),
+            // The folded block for the description, or the empty text when the section has no step.
+            req("expect", Ty::Str),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "run-state/stats.jsonl",
         id_prefix: "stats.",
         fields: &[
@@ -650,6 +691,9 @@ pub const SPECS: &[Spec] = &[
             opt("decisionRecord", Ty::Obj),
             // The review findings that the run does not fix, as run state keeps them for the record.
             opt("followUps", Ty::List),
+            // The run's `stats` section, as run state keeps it for the record. The record holds
+            // it as it is, and the vector's `sha256` pins the bytes with it.
+            opt("stats", Ty::Obj),
             // The record's `decisions` list.
             req("expect", Ty::List),
             // The record's `followUps` list. Absent when the record has no `followUps` key.

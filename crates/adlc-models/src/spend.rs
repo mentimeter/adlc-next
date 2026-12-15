@@ -106,33 +106,71 @@ pub(crate) fn record_with_model(
     file.sync_all()
 }
 
-pub fn summary(path: &Path) -> io::Result<SpendSummary> {
+/// The usage of one spend line, or an error for a line that is not valid spend evidence.
+fn usage_of(entry: &Value) -> io::Result<Usage> {
+    let cost_usd = match entry.get("cost_usd") {
+        Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_f64()
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .ok_or_else(invalid)?,
+        ),
+        None => return Err(invalid()),
+    };
+    Ok(Usage {
+        tokens_in: entry["tokens_in"].as_u64().ok_or_else(invalid)?,
+        tokens_out: entry["tokens_out"].as_u64().ok_or_else(invalid)?,
+        cost_usd,
+    })
+}
+
+/// Calls the closure for each valid spend line. A missing file has no line.
+fn each_line(
+    path: &Path,
+    mut f: impl FnMut(&Value, &str, &Usage) -> io::Result<()>,
+) -> io::Result<()> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SpendSummary::default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e),
     };
-    let mut result = SpendSummary::default();
     for line in io::BufReader::new(file).lines() {
         let entry: Value = serde_json::from_str(&line?).map_err(|_| invalid())?;
         let step = entry["step"].as_str().ok_or_else(invalid)?;
-        let cost_usd = match entry.get("cost_usd") {
-            Some(Value::Null) => None,
-            Some(v) => Some(
-                v.as_f64()
-                    .filter(|n| n.is_finite() && *n >= 0.0)
-                    .ok_or_else(invalid)?,
-            ),
-            None => return Err(invalid()),
-        };
-        let usage = Usage {
-            tokens_in: entry["tokens_in"].as_u64().ok_or_else(invalid)?,
-            tokens_out: entry["tokens_out"].as_u64().ok_or_else(invalid)?,
-            cost_usd,
-        };
-        result.run.add(&usage)?;
-        result.by_step.entry(step.into()).or_default().add(&usage)?;
+        let usage = usage_of(&entry)?;
+        f(&entry, step, &usage)?;
     }
+    Ok(())
+}
+
+pub fn summary(path: &Path) -> io::Result<SpendSummary> {
+    let mut result = SpendSummary::default();
+    each_line(path, |_, step, usage| {
+        result.run.add(usage)?;
+        result.by_step.entry(step.into()).or_default().add(usage)
+    })?;
+    Ok(result)
+}
+
+/// A billed call's key in [`by_call`]: its step, role and model.
+pub type CallKey = (String, String, String);
+
+/// The totals per step, role and model. A line with no `role` or `model` counts under an empty
+/// name. A line whose model is `harness` is a judgment check that a harness subagent answered:
+/// the core saw no model call, so it counts nowhere.
+pub fn by_call(path: &Path) -> io::Result<BTreeMap<CallKey, Totals>> {
+    let mut result = BTreeMap::<CallKey, Totals>::new();
+    each_line(path, |entry, step, usage| {
+        let model = entry["model"].as_str().unwrap_or_default();
+        if model == "harness" {
+            return Ok(());
+        }
+        let role = entry["role"].as_str().unwrap_or_default();
+        result
+            .entry((step.into(), role.into(), model.into()))
+            .or_default()
+            .add(usage)
+    })?;
     Ok(result)
 }
 
