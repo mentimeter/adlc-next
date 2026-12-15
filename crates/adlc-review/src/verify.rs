@@ -60,12 +60,6 @@ pub struct ProviderCheck {
     pub upheld: bool,
     pub reason: String,
 }
-impl Decision {
-    /// A dismissal that still stands and that no provider upheld.
-    pub fn unchecked_dismissal(&self) -> bool {
-        self.verdict == Verdict::Dismissed && self.provider_check.is_none()
-    }
-}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyDecision {

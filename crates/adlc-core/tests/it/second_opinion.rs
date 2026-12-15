@@ -220,7 +220,14 @@ fn second_opinion_fixes_once_and_passes_without_an_owner_question() {
 fn another_round_refuses_at_a_second_opinion_handover() {
     let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "dismissed");
+    // Hand over to the owner, as a failed review eval does. A dismissal no longer does.
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let kind = adlc_review::step::Kind::SecondOpinion;
+    let mut state = adlc_review::state::load_kind(&dir, kind).unwrap().unwrap();
+    state.phase = adlc_review::state::Phase::Owner;
+    state.owner_reason = Some("Synthetic handover. Ask the owner to inspect it.".into());
+    state.to = adlc_review::snapshot::tree(&repo.top).unwrap();
+    adlc_review::state::save_kind(&dir, &state, kind).unwrap();
     let reply = done(&engine);
     assert_eq!(handover_question(&reply)["options"], json!(["stop"]));
     let refused = answer(&engine, "Another Round");

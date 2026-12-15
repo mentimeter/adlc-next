@@ -337,10 +337,12 @@ pub fn release_tag(text: &str) -> bool {
     })
 }
 
-/// Whether `id` has the shape of a pull request feedback item id: `check-`, `status-`,
-/// `review-comment-`, `review-` or `comment-` and 1 to 20 digits.
+/// Whether `id` has the shape of a feedback item id: `check-`, `status-`,
+/// `review-comment-`, `review-` or `comment-` and 1 to 20 digits, or a run's review finding
+/// id, `R` or `S` and 1 to 20 digits that do not start with `0`.
 pub fn item_id(id: &str) -> bool {
-    [
+    let digits = |n: &str| !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit());
+    let pulled = [
         "check-",
         "status-",
         "review-comment-",
@@ -349,7 +351,12 @@ pub fn item_id(id: &str) -> bool {
     ]
     .iter()
     .find_map(|prefix| id.strip_prefix(prefix))
-    .is_some_and(|n| !n.is_empty() && n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()))
+    .is_some_and(digits);
+    let finding = ["R", "S"]
+        .iter()
+        .find_map(|prefix| id.strip_prefix(prefix))
+        .is_some_and(|n| digits(n) && !n.starts_with('0'));
+    pulled || finding
 }
 
 /// The key type of a run's signer key.

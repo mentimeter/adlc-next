@@ -1,4 +1,4 @@
-# Decision: review runs one pass and the core's checks prove a fix
+# Decision: review runs one pass, the core's checks prove a fix, and review never blocks the run
 
 ## Context
 
@@ -45,9 +45,82 @@ The exact rules are in [the contract](../contract.md#review-rounds).
   the human pull request review can catch. The `fix-review` mark tells that reader where to look.
 - A run is faster: a fix costs one quick test rerun and one pass of build, the static checks and mutation, not
   another AI round.
-- The owner no longer decides at a rounds limit. Dismissal handovers still ask the owner.
+- The owner no longer decides at a rounds limit.
 - The human gate policy and the eval policy no longer answer `another round`. The `reviewDecision` gate stays a valid
   name, but no decision uses it.
+
+## Decision: findings that the run does not fix go to the pull request
+
+Review never stops a run to ask the owner about a finding. The human reviewer of the pull request judges what is left.
+
+- A dismissed finding of any severity no longer hands over to the owner.
+- With a provider key, the provider still checks each dismissal. A dismissal that it does not uphold goes to the fixer.
+- Each finding that the run does not fix gets a stable id from the core's records: `R<n>` for `review`, `S<n>` for
+  `second-opinion`. An id never changes and is never given again in the run.
+- The pull request description, `status` and the finished packet list these findings by id in three groups:
+
+| Group | Holds |
+| --- | --- |
+| Not fixed | Confirmed findings that the run did not fix. |
+| Disputed | Findings that the verifier dismissed, with the verifier's reason. |
+| Follow-ups | Findings below the autofix level. |
+
+- The description check refuses a description that leaves out an id. A run with no such finding needs no group.
+- The finding text stays reviewer text, marked as data, with the same limits as before.
+
+The exact rules are in [the contract](../contract.md#review-findings-the-run-does-not-fix).
+
+The studies above support this design. More rounds of LLM review add false positives, and LLMs lose track of a
+defect's state across rounds. So the run does not reopen a round to settle a disputed finding. It hands the finding,
+with the verifier's reason, to one human review of the whole pull request.
+
+## Consequences of this decision
+
+- Accepted risk: without a provider key, no one checks a dismissal before the pull request review. A wrong
+  dismissal of a high finding can reach the pull request. The Disputed group names it there, with the verifier's
+  reason, so the reviewer can find it.
+- A run no longer waits mid-review for the owner. The owner's time moves to the pull request review.
+- The `needsPerson` count of a review statement is always 0.
+- A person can name a finding by its id, for example to ask for a fix in a later feedback round. The ids stay the
+  same across later certificates of the run, so such a request keeps its meaning.
+- The Not fixed group has a place for findings that a later rule leaves unfixed, such as a fix that the run reverts.
+
+## Decision: the owner reopens a run for its own review findings
+
+A person who reads the pull request may want a listed finding fixed. A feedback round is the way to change code
+after the certificate, so the round takes the run's findings as items.
+
+- `adlc-next feedback` lists each Not fixed, Disputed and Follow-up finding as an item of kind `finding`, in group
+  `run`. The item has the finding's id, severity, path, line and text.
+- The source is the core's review records only, never the pull request description. An edited description cannot
+  add, change or hide a finding.
+- The finding text stays untrusted reviewer text, with the same scrub and limits as other items. A `finding` item has
+  no reply draft and no post command.
+- The owner picks ids, such as "fix R3 and S1", in chat, on the core's confirmation page or with `adlc-next reopen`.
+- The owner's pick is the verdict. The picked finding goes to the round's builder without the verifier, also when the
+  verifier dismissed it or it is below the autofix level.
+- The fix goes through build, the run's checks and one review pass of the new diff.
+- A fixed finding leaves its group at the round's certificate. Its id is never given again.
+- The `pullRequest.feedbackRounds` limit and the head-moved and closed pull request refusals apply unchanged.
+
+The exact rules are in [the contract](../contract.md#pull-request-a-feedback-round).
+
+The studies above support this design:
+
+- More review rounds add false positives ([More Rounds, More Noise](https://arxiv.org/abs/2603.16244)). So a person,
+  not another verifier pass, decides that a disputed finding needs a fix.
+- LLMs often lose track of a defect's state across review rounds ([MCR-Bench](https://arxiv.org/abs/2608.27442)). So
+  the core's records, not a reviewer or the description, keep each finding's id and group.
+- The [cubic report](https://www.cubic.dev/blog/learnings-from-building-ai-agents) puts the fix for false positives in
+  the review design, not in more rounds. So the round reviews its new diff once.
+
+## Consequences of reopening for findings
+
+- Accepted risk: the owner can pick a finding that the verifier rightly dismissed. The builder then changes code for a
+  false claim. The round's checks and its review of the new diff still run, and the human pull request review reads
+  the change.
+- A finding gets fixed without a new run, and keeps its id in the run's history.
+- A run's own findings use the same round, limits and refusals as GitHub feedback. No new route or setting exists.
 
 ## Decision: the `review.autofix` level
 
@@ -70,8 +143,8 @@ another round.
 
 - A setting `review.autofix` names the lowest severity that the verifier checks and the fixer fixes: `high`, `medium`
   (default) or `low`. Findings below it become follow-ups.
-- At `low`, the verifier also checks low findings. A dismissed low finding follows the medium rule: it needs a person
-  unless a provider upheld the dismissal.
+- At `low`, the verifier also checks low findings. A dismissed low finding follows the rule for every dismissal: it
+  is disputed, and no person is asked mid-run.
 - The repository's `.adlc/config.json` sets the team default. The personal settings file overrides it. `settings`
   shows the value with its source.
 - `start` fixes the level for the run and records it. A run reads the repository default from the run base, so a
@@ -90,3 +163,33 @@ The exact rules are in [the contract](../contract.md#review-rounds).
 - The level is a personal choice with a team default. An organisation lock on `review.autofix` only advises
   `settings`, as other locks do: runs do not read it. The gate accepts any level.
 - Runs from an older core record no level. They use `medium`, the behavior that they had.
+
+## Decision: the core reverts a fix that fails its checks
+
+A fix can still fail the test command, the static checks or mutation after the fixer's last try. The core then
+reverts the fix. The run does not stop to ask the owner.
+
+- The core restores the reviewed tree, the tree before the fix, from its own snapshot commit.
+- It restores only the paths that differ from the reviewed tree, outside run data. It never touches run data.
+- Each confirmed finding of the fix becomes Not fixed, with the failing check as its reason.
+- The step passes on the restored tree. The review statement records the revert with the `missingCapabilities` value
+  `fix-reverted`, and the gate comment names it.
+- When the core cannot restore, for example because a changed path is protected, the run hands over to the owner.
+  The question holds the exact restore line.
+
+The exact rules are in [the contract](../contract.md#review-a-fix-that-fails-its-checks).
+
+The studies above support this design too. Another AI round on a failing fix is a later round, and later rounds add
+false positives and lose track of a defect's state. The run does not try again. It keeps the reviewed tree, which
+already passed every check, and hands the finding to one human review of the pull request.
+
+## Consequences of the revert
+
+- With single-pass review, a failing fix was the last mid-run stop. A run now reaches the pull request with no owner
+  question in review, unless a restore cannot happen.
+- Accepted risk: a confirmed finding stays in the code. The Not fixed group names it, with the failed check, so the
+  pull request reviewer decides.
+- The revert costs one more pass of the checks after it: the failing step and the steps after it run again on the
+  reviewed tree, and the review step passes once more to record the revert.
+- The agent commits the restore with the exact commit line from the refusal. The core does not commit for it, so the
+  clone's own signing and hooks still apply.

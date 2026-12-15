@@ -102,6 +102,8 @@ impl Fixture {
                     history: vec![],
                     verdicts: vec![],
                     follow_ups: vec![],
+                    unfixed: vec![],
+                    last_id: 0,
                     confirmed: vec![],
                     evidence: vec![],
                     statement_written: false,
@@ -119,6 +121,9 @@ impl Fixture {
                     rule_actions: vec![],
                     review_eval: None,
                     autofix: Default::default(),
+                    pending_fix: None,
+                    reverted: vec![],
+                    restate: false,
                 },
                 Kind::for_step(step),
             )

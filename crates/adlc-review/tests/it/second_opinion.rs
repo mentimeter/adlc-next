@@ -109,7 +109,7 @@ fn confirmed_second_opinion_fixes_once_and_passes_with_the_fix_review_mark() {
 }
 
 #[test]
-fn dismissed_high_and_critical_second_opinion_need_owner() {
+fn dismissed_high_and_critical_second_opinion_pass_as_disputed_s_ids() {
     for severity in ["high", "critical"] {
         let repo = Repo::default();
         repo.write("src/a.rs", "change\n");
@@ -118,11 +118,16 @@ fn dismissed_high_and_critical_second_opinion_need_owner() {
         );
         assert_eq!(advance(&repo, &finding), Action::Continue);
         confirm(&repo, "dismissed");
-        assert!(matches!(advance(&repo, &finding), Action::Owner(_)));
+        assert_eq!(advance(&repo, &finding), Action::Pass, "{severity}");
         let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
             .unwrap()
             .unwrap();
-        assert_eq!(terminal.reviewers[0].needs_person, 1);
+        assert_eq!(terminal.reviewers[0].needs_person, 0);
+        let unfixed = adlc_review::state::unfixed(&repo.dir);
+        assert_eq!(unfixed.len(), 1, "{severity}");
+        assert_eq!(unfixed[0].0, "second-opinion");
+        assert_eq!(unfixed[0].1.id, "S1");
+        assert_eq!(unfixed[0].1.group, adlc_review::state::Group::Disputed);
     }
 }
 

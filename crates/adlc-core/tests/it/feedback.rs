@@ -27,7 +27,11 @@ fn feedback_vectors_pass() {
     assert!(!all.is_empty());
     for v in all {
         let id = &v["id"];
-        let result = feedback::collect(&v["host"], v["recordedHead"].as_str().unwrap());
+        let result = feedback::collect(
+            &v["host"],
+            v["recordedHead"].as_str().unwrap(),
+            &v["findings"],
+        );
         let expect = &v["expect"];
         if let Some(error) = expect.get("error") {
             assert_eq!(result.err().as_deref(), error.as_str(), "{id}");
@@ -90,7 +94,9 @@ fn item_text_and_drafts_go_through_the_evidence_scrubber() {
         "statuses": [],
         "incomplete": [],
     });
-    let reply = feedback::collect(&host, &"a".repeat(40)).unwrap();
+    // A run's own finding is reviewer text: the same scrub applies to its text and path.
+    let findings = json!({"notFixed": [{"id":"R1","step":"review","severity":"high","reviewer":"security","path":format!("src/{secret}.rs"),"line":1,"text":format!("Remove {secret}.")}]});
+    let reply = feedback::collect(&host, &"a".repeat(40), &findings).unwrap();
     let text = reply.to_string();
     assert!(!text.contains(&secret), "{text}");
     assert!(text.contains("[redacted]"), "{text}");
@@ -243,7 +249,7 @@ fn lists_feedback_from_the_stub_host_and_changes_nothing() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["run"], fx.run.as_str());
     assert_eq!(reply["pullRequest"]["headMoved"], false);
-    assert_eq!(reply["counts"], json!({"ci":1,"review":2,"bot":1}));
+    assert_eq!(reply["counts"], json!({"ci":1,"review":2,"bot":1,"run":0}));
     let ids: Vec<_> = reply["items"]
         .as_array()
         .unwrap()

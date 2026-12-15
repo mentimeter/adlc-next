@@ -1,7 +1,7 @@
 //! The review state machine. Only explicit `advance` calls perform work.
 use crate::{
     Result,
-    findings::{Finding, Severity},
+    findings::Finding,
     packet::Packet,
     run::{self, Status},
     state::{self, Phase, State},
@@ -18,6 +18,9 @@ use std::{
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
 /// The `missingCapabilities` value of a statement whose fix no reviewer read.
 pub const FIX_REVIEW: &str = "fix-review";
+/// The `missingCapabilities` value of a statement whose step had a fix that failed its
+/// checks, which the core reverted.
+pub const FIX_REVERTED: &str = "fix-reverted";
 
 #[cfg(test)]
 mod run_data_tests {
@@ -94,6 +97,14 @@ impl Kind {
     }
     pub fn file(self, suffix: &str) -> String {
         format!("{}{suffix}", self.id())
+    }
+    /// The letter of this step's stable finding ids: `R` for `review`, `S` for
+    /// `second-opinion`.
+    pub fn id_prefix(self) -> &'static str {
+        match self {
+            Self::Review => "R",
+            Self::SecondOpinion => "S",
+        }
     }
     pub fn for_step(id: &str) -> Self {
         if id == "second-opinion" {
@@ -502,14 +513,17 @@ pub fn advance_with_dispatch_proof(
 fn advance_inner(ctx: &StepContext) -> Result<Action> {
     let mut state = match state::load_kind(ctx.run_dir, ctx.kind)? {
         // An owner restart starts again at round 1 on the current tree.
+        // The stable ids go on from the last one, so no id repeats in the run.
         Some(old) if old.restart => {
             let mut state = fresh(ctx)?;
             state.snapshot_commit = old.snapshot_commit;
+            state.last_id = old.last_id.max(old.unfixed.len() as u32);
             state
         }
         Some(state) => state,
         None => fresh(ctx)?,
     };
+    state.adopt_follow_ups(ctx.kind);
     // New mandatory freezes can strengthen a saved run, never widen its writes.
     for path in &ctx.frozen {
         if !state.frozen.contains(path) {
@@ -518,24 +532,15 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     }
     let action = match state.phase {
         Phase::Passed => passed(ctx, &mut state)?,
-        // An accepted handover that left confirmed findings unfixed goes on to
-        // the fixer with them. The tree must still be the reviewed tree.
-        Phase::Owner if state.accepted && state.fix_after_accept => {
-            if crate::snapshot::tree(ctx.top)? != state.to {
-                return Err(format!(
-                    "The change moved after the owner's decision on {}. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).",
-                    ctx.kind.id()
-                ));
-            }
-            state.accepted = false;
-            state.fix_after_accept = false;
-            state.owner_reason = None;
-            state.phase = Phase::Fixing;
-            Action::Continue
-        }
         // An accepted handover passes on the reviewed tree. A later change
         // reopens review like a passed step, and the acceptance ends.
         Phase::Owner if state.accepted => {
+            // A saved handover that left confirmed findings unfixed: they stay unfixed.
+            if std::mem::take(&mut state.fix_after_accept) {
+                for finding in state.confirmed.clone() {
+                    state.name_unfixed(ctx.kind, state::Group::NotFixed, &finding, None);
+                }
+            }
             state.accepted = false;
             let action = passed(ctx, &mut state)?;
             state.accepted = matches!(action, Action::Pass);
@@ -557,11 +562,6 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
     } else {
         action
     };
-    state::write(
-        ctx.run_dir,
-        &ctx.kind.file("-follow-ups.json"),
-        &state.follow_ups,
-    )?;
     // Reviewer threads never write state: one update after all joins and checks.
     state::save_kind(ctx.run_dir, &state, ctx.kind)?;
     Ok(action)
@@ -612,6 +612,8 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         verdicts: vec![],
         follow_ups: vec![],
         confirmed: vec![],
+        unfixed: vec![],
+        last_id: 0,
         evidence: vec![],
         statement_written: false,
         owner_reason: None,
@@ -628,11 +630,15 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         rule_actions: vec![],
         review_eval: None,
         autofix: ctx.autofix,
+        pending_fix: None,
+        reverted: vec![],
+        restate: false,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let tree = crate::snapshot::tree(ctx.top)?;
     if tree == state.to {
+        state.restate = false;
         return Ok(Action::Pass);
     }
     if !ctx.reopen {
@@ -646,6 +652,7 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     {
         pin_snapshot(ctx, state, &tree)?;
         state.to = tree;
+        state.restate = false;
         return Ok(Action::Pass);
     }
     // A reopened round checks a new change once, not the previously confirmed findings.
@@ -1025,7 +1032,7 @@ fn outside_answers(
 /// The restore of `paths` to `source`, with its command line. Git names a path
 /// only where it knows it, so the line stages paths that only the working tree
 /// holds and commits only paths in `HEAD` or in the source.
-fn restore_for(
+pub(crate) fn restore_for(
     top: &Path,
     source: &str,
     paths: &[String],
@@ -1309,6 +1316,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .into_iter()
         .partition(|f| state.autofix.covers(f.severity));
     for finding in below {
+        state.name_unfixed(ctx.kind, state::Group::FollowUp, &finding, None);
         if !state.follow_ups.iter().any(|f| f.id == finding.id) {
             state.follow_ups.push(finding);
         }
@@ -1415,7 +1423,6 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             decision.provider_check = Some(check);
         }
     }
-    let unchecked_dismissal = decisions.iter().any(verify::Decision::unchecked_dismissal);
     state.confirmed = findings
         .iter()
         .filter(|f| {
@@ -1425,12 +1432,20 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
         })
         .cloned()
         .collect();
-    let dismissed_high = findings.iter().any(|f| {
-        f.severity >= Severity::High
-            && decisions
-                .iter()
-                .any(|d| d.id == f.id && d.verdict == Verdict::Dismissed)
-    });
+    // A dismissal that stands never waits for a person. The finding is disputed, with the
+    // verifier's reason, for the human review of the pull request.
+    for decision in decisions.iter().filter(|d| d.verdict == Verdict::Dismissed) {
+        let finding = findings
+            .iter()
+            .find(|f| f.id == decision.id)
+            .expect("checked id");
+        state.name_unfixed(
+            ctx.kind,
+            state::Group::Disputed,
+            finding,
+            Some(decision.reason.clone()),
+        );
+    }
     // Record the verdict for each merged source too, so each reviewer's own
     // finding id keeps its verdict.
     let copies = decisions
@@ -1461,33 +1476,6 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // The verifier's committed reply is part of the reviewed tree. Record it
     // before any outcome, so the statement compares HEAD with this tree.
     state.to = after.clone();
-    let handover = if dismissed_high {
-        Some(
-            "A verifier dismissed a high or critical finding. Ask the owner to inspect the finding and verdict before continuing.",
-        )
-    } else if unchecked_dismissal {
-        Some(
-            "A verifier dismissed a finding, and no provider checked the dismissal. Ask the owner to inspect the finding and verdict before continuing.",
-        )
-    } else {
-        None
-    };
-    if let Some(reason) = handover {
-        if state.confirmed.is_empty() {
-            return owner(ctx, state, reason);
-        }
-        // The confirmed findings of this round still go to the fixer. The owner
-        // decides on the dismissal first, and an accept continues to the fix.
-        state::write(
-            ctx.run_dir,
-            &ctx.kind.file("-findings.json"),
-            &state.confirmed,
-        )?;
-        clear_rerun_failure(ctx.run_dir, ctx.kind)?;
-        state.fix_after_accept = true;
-        let reason = format!("{reason} {}", unfixed_findings(&state.confirmed));
-        return owner(ctx, state, &reason);
-    }
     if state.confirmed.is_empty() {
         state.phase = Phase::Passed;
         pin_snapshot(ctx, state, &after)?;
@@ -1528,6 +1516,22 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
             return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
         }
     }
+    // Until the core's checks prove the fix, the core can revert it to the reviewed tree.
+    state.pending_fix = state
+        .snapshot_commit
+        .clone()
+        .map(|snapshot| state::PendingFix {
+            reviewed: state.to.clone(),
+            snapshot,
+            findings: state.confirmed.clone(),
+            fixed_paths: state.fixed_paths.clone(),
+            unreviewed_fix: state.unreviewed_fix,
+            fix_evidence: state
+                .evidence
+                .iter()
+                .find(|e| e.name == adlc_evidence::FIX_REVIEW_EVIDENCE)
+                .cloned(),
+        });
     // No reviewer reads the fix. Build, the static checks and mutation prove it later, on
     // the final tree. A fix that changed only run data leaves no mark.
     if adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &after)
@@ -1566,7 +1570,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
 fn rerun_file(kind: Kind) -> String {
     kind.file("-test-rerun.json")
 }
-fn rerun_failure(dir: &Path, kind: Kind) -> Result<Option<String>> {
+pub(crate) fn rerun_failure(dir: &Path, kind: Kind) -> Result<Option<String>> {
     let name = rerun_file(kind);
     match std::fs::read(dir.join(&name)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -1578,7 +1582,7 @@ fn rerun_failure(dir: &Path, kind: Kind) -> Result<Option<String>> {
         )),
     }
 }
-fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
+pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
     match std::fs::remove_file(dir.join(rerun_file(kind))) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
             "Cannot remove {}. Make the run folder writable, then call done.",
@@ -1597,6 +1601,7 @@ fn reopen_round(state: &mut State, kind: Kind, tree: String) {
 }
 
 fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
+    state.pending_fix = None;
     state.from = std::mem::replace(&mut state.to, tree);
     state.round += 1;
     state.reviewers = reviewers;
@@ -1607,7 +1612,6 @@ fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerDecision {
     /// Pass the step on the reviewed tree. The statement keeps `needs-attention`.
-    /// A dismissal handover that left confirmed findings unfixed goes on to the fixer instead.
     Accept,
     /// Start the review again at round 1 on the current tree.
     Restart,
@@ -1643,31 +1647,6 @@ pub fn decide_kind(dir: &Path, kind: Kind, decision: OwnerDecision) -> Result<()
         OwnerDecision::Restart => state.restart = true,
     }
     state::save_kind(dir, &state, kind)
-}
-/// The owner reason's note on confirmed findings that no fixer has fixed yet. It names each
-/// finding by id, severity and place, not by the reviewer's text.
-fn unfixed_findings(confirmed: &[Finding]) -> String {
-    let names = confirmed
-        .iter()
-        .map(|f| {
-            let severity = match f.severity {
-                Severity::Low => "low",
-                Severity::Medium => "medium",
-                Severity::High => "high",
-                Severity::Critical => "critical",
-            };
-            format!(
-                "{} ({severity}, {}:{})",
-                f.id,
-                f.path.escape_debug(),
-                f.line
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "The verifier also confirmed findings that are not fixed yet: {names}. If the owner accepts, the fixer fixes them next, and the core's checks prove the fix."
-    )
 }
 fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
     state.phase = Phase::Owner;
@@ -1788,16 +1767,9 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
                 model: all.iter().rev().find(|r| r.id == id).unwrap().model.clone(),
                 confirmed: count(Verdict::Confirmed),
                 dismissed: count(Verdict::Dismissed),
-                needs_person: findings
-                    .iter()
-                    .filter(|f| {
-                        state.verdicts.iter().any(|d| {
-                            d.id == f.id
-                                && d.verdict == Verdict::Dismissed
-                                && (f.severity >= Severity::High || d.provider_check.is_none())
-                        })
-                    })
-                    .count() as u32,
+                // No verdict waits for a person: a dismissal that stands is a disputed
+                // finding for the pull request's reviewer.
+                needs_person: 0,
                 follow_ups: state
                     .follow_ups
                     .iter()
@@ -1837,6 +1809,10 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     if state.unreviewed_fix {
         missing_capabilities.push(FIX_REVIEW.into());
     }
+    // A fix that failed its checks was reverted. Its findings are not fixed.
+    if !state.reverted.is_empty() {
+        missing_capabilities.push(FIX_REVERTED.into());
+    }
     let notice = state.notice();
     Ok(Some(Terminal {
         result,
@@ -1853,22 +1829,27 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
 /// A local retention ref keeps the chain even when closing a run moves the
 /// reviewed ref to the branch head. Evidence still contains no diff.
 fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<String> {
-    if ctx.run.is_empty()
-        || !ctx
-            .run
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+    pin_tree(ctx.top, ctx.run, ctx.base, ctx.kind, state, tree)
+}
+pub(crate) fn pin_tree(
+    top: &Path,
+    run: &str,
+    base: &str,
+    kind: Kind,
+    state: &mut State,
+    tree: &str,
+) -> Result<String> {
+    if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err("The ticket is not a safe ref component. Use the ticket id returned by start, then retry done.".into());
     }
     if let Some(commit) = &state.snapshot_commit {
         let previous_tree =
-            crate::snapshot::text(ctx.top, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+            crate::snapshot::text(top, &["rev-parse", &format!("{commit}^{{tree}}")])?;
         if previous_tree.trim() == tree {
             return Ok(commit.clone());
         }
     }
-    let mut command = crate::snapshot::write_command(ctx.top)?;
+    let mut command = crate::snapshot::write_command(top)?;
     command.args([
         "-c",
         "commit.gpgsign=false",
@@ -1879,8 +1860,8 @@ fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<Stri
     ]);
     if let Some(parent) = &state.snapshot_commit {
         command.args(["-p", parent]);
-    } else if crate::snapshot::text(ctx.top, &["cat-file", "-t", ctx.base])?.trim() == "commit" {
-        command.args(["-p", ctx.base]);
+    } else if crate::snapshot::text(top, &["cat-file", "-t", base])?.trim() == "commit" {
+        command.args(["-p", base]);
     }
     let commit = String::from_utf8(crate::snapshot::output(&mut command)?)
         .map_err(|_| "Cannot read snapshot commit. Check git and retry done.".to_string())?;
@@ -1889,9 +1870,9 @@ fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<Stri
     // certificate's reviewed ref. Only the core pins the final reviewed HEAD;
     // publishing synthetic snapshot commits there would make that push diverge.
     // Publication of this local retention ref is not implicit.
-    crate::snapshot::output(crate::snapshot::write_command(ctx.top)?.args([
+    crate::snapshot::output(crate::snapshot::write_command(top)?.args([
         "update-ref",
-        &format!("refs/adlc/{}-snapshots/{}", ctx.kind.id(), ctx.run),
+        &format!("refs/adlc/{}-snapshots/{}", kind.id(), run),
         &commit,
     ]))?;
     state.snapshot_commit = Some(commit.clone());

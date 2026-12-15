@@ -519,33 +519,47 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
     let severities = |findings: &[adlc_review::findings::Finding]| {
         findings.iter().map(|f| f.severity).collect::<Vec<_>>()
     };
-    // (name, level, severities the verifier checks and the fixer fixes, follow-ups)
-    for (name, level, fixed, follow_ups) in [
+    let high = json!({"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic high bug"});
+    let medium =
+        json!({"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic medium bug"});
+    let low = json!({"severity":"low","path":"src/a.rs","line":1,"text":"Synthetic low nit"});
+    // (name, level, reviewer findings, severities the verifier checks and the fixer fixes,
+    // follow-ups). A row with a fix passes the fix's checks first. The test then makes a later
+    // check fail, and the core reverts the fix: the fixed findings become Not fixed at every
+    // level, and only the follow-ups stay Follow-ups.
+    for (name, level, reported, fixed, follow_ups) in [
         (
             "no setting: medium",
             Autofix::default(),
-            vec![Severity::Medium],
+            vec![high.clone(), medium.clone(), low.clone()],
+            vec![Severity::High, Severity::Medium],
             vec![Severity::Low],
         ),
         (
             "low",
             Autofix::Low,
-            vec![Severity::Medium, Severity::Low],
+            vec![high.clone(), medium.clone(), low.clone()],
+            vec![Severity::High, Severity::Medium, Severity::Low],
             vec![],
         ),
         (
             "high",
             Autofix::High,
+            vec![high.clone(), medium.clone(), low.clone()],
+            vec![Severity::High],
+            vec![Severity::Medium, Severity::Low],
+        ),
+        (
+            "high, nothing at or above the level",
+            Autofix::High,
+            vec![medium.clone(), low.clone()],
             vec![],
             vec![Severity::Medium, Severity::Low],
         ),
     ] {
         let repo = Repo::default();
         repo.write("src/a.rs", "first change\n");
-        let provider = support::FixedReply(json!({"findings":[
-            {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic medium bug"},
-            {"severity":"low","path":"src/a.rs","line":1,"text":"Synthetic low nit"}
-        ]}));
+        let provider = support::FixedReply(json!({ "findings": reported }));
         let advance = || {
             step::advance_with_tests(
                 &Context {
@@ -595,12 +609,60 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
         }
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         assert_eq!(severities(&state.follow_ups), follow_ups, "{name}");
+        let unfixed = adlc_review::state::unfixed(&repo.dir);
+        assert_eq!(
+            unfixed
+                .iter()
+                .map(|(_, entry)| entry.finding.severity)
+                .collect::<Vec<_>>(),
+            follow_ups,
+            "{name}"
+        );
+        for (index, (_, entry)) in unfixed.iter().enumerate() {
+            assert_eq!(entry.group, adlc_review::state::Group::FollowUp, "{name}");
+            assert_eq!(entry.id, format!("R{}", index + 1), "{name}");
+        }
         let statement = step::terminal(&repo.dir).unwrap().unwrap();
         assert_eq!(statement.autofix, level, "{name}");
         assert_eq!(
             statement.reviewers[0].follow_ups as usize,
             follow_ups.len(),
             "{name}"
+        );
+        if fixed.is_empty() {
+            // No fix ran, so there is nothing to revert.
+            continue;
+        }
+        // The fix then fails a later check, and the core reverts it.
+        let reverted = adlc_review::revert::revert(
+            &repo.top,
+            &repo.dir,
+            RUN,
+            step::Kind::Review,
+            adlc_review::revert::Check::TestCommand,
+            adlc_review::revert::At::Proof,
+        )
+        .unwrap();
+        assert!(
+            matches!(reverted, Some(adlc_review::revert::Revert::Restored { .. })),
+            "{name}: {reverted:?}"
+        );
+        let group = |group| {
+            adlc_review::state::unfixed(&repo.dir)
+                .into_iter()
+                .filter(|(_, u)| u.group == group)
+                .map(|(_, u)| u.finding.severity)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            group(adlc_review::state::Group::NotFixed),
+            fixed,
+            "{name}: a reverted fix's findings are not fixed"
+        );
+        assert_eq!(
+            group(adlc_review::state::Group::FollowUp),
+            follow_ups,
+            "{name}: the level never moves them to follow-ups"
         );
     }
     // The repository default: each level, or a refusal that names the key and its fix.
@@ -718,7 +780,7 @@ fn reviewer_data_and_rounds_are_validated() {
 }
 
 #[test]
-fn dismissed_high_handover_still_waits_for_the_owner() {
+fn a_dismissed_high_finding_passes_as_disputed_with_a_stable_id() {
     let repo = Repo::default();
     repo.write("src/a.rs", "change\n");
     let provider = StandIn {
@@ -727,14 +789,27 @@ fn dismissed_high_handover_still_waits_for_the_owner() {
     };
     assert_eq!(advance(&repo, &provider), Action::Continue);
     support::confirm(&repo, "dismissed");
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
-    assert!(
-        adlc_review::state::load(&repo.dir)
-            .unwrap()
-            .unwrap()
-            .waiting_owner()
-    );
-    assert!(matches!(advance(&repo, &provider), Action::Owner(_)));
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    let unfixed = || {
+        adlc_review::state::unfixed(&repo.dir)
+            .into_iter()
+            .map(|(step, u)| (step, u.id, u.group, u.finding.severity, u.reason))
+            .collect::<Vec<_>>()
+    };
+    let want = vec![(
+        "review",
+        "R1".to_string(),
+        adlc_review::state::Group::Disputed,
+        adlc_review::findings::Severity::High,
+        Some("Checked the synthetic behavior.".to_string()),
+    )];
+    assert_eq!(unfixed(), want);
+    let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
+    assert!(terminal.reviewers.iter().all(|r| r.needs_person == 0));
+    // A later call keeps the id.
+    assert_eq!(advance(&repo, &provider), Action::Pass);
+    assert_eq!(unfixed(), want);
 }
 
 #[test]
@@ -1016,10 +1091,10 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
         autofix: Default::default(),
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
-    let follow_ups: Vec<adlc_review::findings::Finding> =
-        serde_json::from_slice(&std::fs::read(repo.dir.join("review-follow-ups.json")).unwrap())
-            .unwrap();
-    assert_eq!(follow_ups.len(), 1);
+    let unfixed = adlc_review::state::unfixed(&repo.dir);
+    assert_eq!(unfixed.len(), 1);
+    assert_eq!(unfixed[0].1.id, "R1");
+    assert_eq!(unfixed[0].1.group, adlc_review::state::Group::FollowUp);
     assert!(step::dispatch(&repo.dir).unwrap().is_none());
     for answer in [
         serde_json::json!({"findings":[{"severity":"high","path":"unchanged.rs","line":1,"text":"Wrong path"}]}),
