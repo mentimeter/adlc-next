@@ -779,6 +779,13 @@ const VIRTUAL: &str = r#"{"models":{"strengths":{"cheap":"virt/frontier","mid":"
 
 #[test]
 fn keyless_review_records_the_family_of_each_harness_model() {
+    // A real model of another family than the default builder, whatever the default order is.
+    let defaults = ModelsConfig::from_config_json(None).unwrap();
+    let builder = adlc_models::resolve(&defaults, &adlc_models::Role::Builder).family;
+    let other = ["anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol"]
+        .into_iter()
+        .find(|model| defaults.family_of(model) != builder)
+        .unwrap();
     // `missing` is the family mark; every harness-route statement also lacks model proof.
     for (name, config, mapped, missing) in [
         (
@@ -799,12 +806,7 @@ fn keyless_review_records_the_family_of_each_harness_model() {
             None,
             Some("reviewer-other-family"),
         ),
-        (
-            "real family",
-            None,
-            Some("anthropic/claude-sonnet-5.5"),
-            None,
-        ),
+        ("real family", None, Some(other), None),
     ] {
         let repo = Repo::default();
         repo.write("src/a.rs", "changed\n");

@@ -18537,12 +18537,19 @@ one `--test <name>` per target. It does this only when all of these hold:
 - That crate's `Cargo.toml` names its package and has no `[[test]]` table and no `autotests` key.
 - The command selects that package: with `-p` or `--package`, with `--workspace` or `--all`, or as the root package.
 
+The command may select a package that owns no covered test file. That package may lack the target, or have a target of
+the same name. So the core then replaces the package selection with one `-p <package>` for each package that owns a
+covered test file, at the place of the first package option. For example, `cargo test --offline -p base -p demo` gets
+`cargo test --offline -p demo --test it -- worktree::`. The core does this only when no word of the command has a
+quote, a backslash or `$`. Otherwise the command runs as configured.
+
 A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for which all of these hold:
 
 - `<crate>/tests/<name>/main.rs` exists and declares the module with a plain `mod <module>;` line at the start of a
   line. An attribute on that line or on the line above, such as `#[path]` or `#[cfg]`, means no.
-- No other Rust file of the target names the module as `<module>::`, `crate::<module>` or `super::<module>`. Such a
-  module is a shared support module.
+- No other Rust file of the target names the module as `<module>::` at the start of a path, or as `crate::<module>`,
+  `super::<module>` or `self::<module>`. Such a module is a shared support module. A path segment after another name,
+  such as `demo::<module>::item`, names a module of another crate and does not count.
 
 A file in a deeper folder, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of a target.
 
