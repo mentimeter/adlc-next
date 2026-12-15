@@ -2905,7 +2905,9 @@ fn skip_current_reviews(
         let Some(review) = crate::second_opinion_step::load(dir, step).map_err(failure)? else {
             break;
         };
-        if review.phase != adlc_review::state::Phase::Passed {
+        // A review whose fix the core reverted passes once more, so that its statement
+        // records the revert.
+        if review.phase != adlc_review::state::Phase::Passed || review.restate {
             break;
         }
         if current.is_none() {

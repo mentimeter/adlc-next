@@ -84,3 +84,33 @@ with the verifier's reason, to one human review of the whole pull request.
 - A person can name a finding by its id, for example to ask for a fix in a later feedback round. The ids stay the
   same across later certificates of the run, so such a request keeps its meaning.
 - The Not fixed group has a place for findings that a later rule leaves unfixed, such as a fix that the run reverts.
+
+## Decision: the core reverts a fix that fails its checks
+
+A fix can still fail the test command, the static checks or mutation after the fixer's last try. The core then
+reverts the fix. The run does not stop to ask the owner.
+
+- The core restores the reviewed tree, the tree before the fix, from its own snapshot commit.
+- It restores only the paths that differ from the reviewed tree, outside run data. It never touches run data.
+- Each confirmed finding of the fix becomes Not fixed, with the failing check as its reason.
+- The step passes on the restored tree. The review statement records the revert with the `missingCapabilities` value
+  `fix-reverted`, and the gate comment names it.
+- When the core cannot restore, for example because a changed path is protected, the run hands over to the owner.
+  The question holds the exact restore line.
+
+The exact rules are in [the contract](../contract.md#review-a-fix-that-fails-its-checks).
+
+The studies above support this design too. Another AI round on a failing fix is a later round, and later rounds add
+false positives and lose track of a defect's state. The run does not try again. It keeps the reviewed tree, which
+already passed every check, and hands the finding to one human review of the pull request.
+
+## Consequences of the revert
+
+- With single-pass review, a failing fix was the last mid-run stop. A run now reaches the pull request with no owner
+  question in review, unless a restore cannot happen.
+- Accepted risk: a confirmed finding stays in the code. The Not fixed group names it, with the failed check, so the
+  pull request reviewer decides.
+- The revert costs one more pass of the checks after it: the failing step and the steps after it run again on the
+  reviewed tree, and the review step passes once more to record the revert.
+- The agent commits the restore with the exact commit line from the refusal. The core does not commit for it, so the
+  clone's own signing and hooks still apply.

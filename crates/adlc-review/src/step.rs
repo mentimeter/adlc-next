@@ -18,6 +18,9 @@ use std::{
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
 /// The `missingCapabilities` value of a statement whose fix no reviewer read.
 pub const FIX_REVIEW: &str = "fix-review";
+/// The `missingCapabilities` value of a statement whose step had a fix that failed its
+/// checks, which the core reverted.
+pub const FIX_REVERTED: &str = "fix-reverted";
 
 #[cfg(test)]
 mod run_data_tests {
@@ -571,11 +574,15 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         controls: vec![],
         rule_actions: vec![],
         review_eval: None,
+        pending_fix: None,
+        reverted: vec![],
+        restate: false,
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let tree = crate::snapshot::tree(ctx.top)?;
     if tree == state.to {
+        state.restate = false;
         return Ok(Action::Pass);
     }
     if !ctx.reopen {
@@ -589,6 +596,7 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     {
         pin_snapshot(ctx, state, &tree)?;
         state.to = tree;
+        state.restate = false;
         return Ok(Action::Pass);
     }
     // A reopened round checks a new change once, not the previously confirmed findings.
@@ -971,7 +979,7 @@ fn outside_answers(
 /// The restore of `paths` to `source`, with its command line. Git names a path
 /// only where it knows it, so the line stages paths that only the working tree
 /// holds and commits only paths in `HEAD` or in the source.
-fn restore_for(
+pub(crate) fn restore_for(
     top: &Path,
     source: &str,
     paths: &[String],
@@ -1368,6 +1376,22 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
             return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
         }
     }
+    // Until the core's checks prove the fix, the core can revert it to the reviewed tree.
+    state.pending_fix = state
+        .snapshot_commit
+        .clone()
+        .map(|snapshot| state::PendingFix {
+            reviewed: state.to.clone(),
+            snapshot,
+            findings: state.confirmed.clone(),
+            fixed_paths: state.fixed_paths.clone(),
+            unreviewed_fix: state.unreviewed_fix,
+            fix_evidence: state
+                .evidence
+                .iter()
+                .find(|e| e.name == adlc_evidence::FIX_REVIEW_EVIDENCE)
+                .cloned(),
+        });
     // No reviewer reads the fix. Build, the static checks and mutation prove it later, on
     // the final tree. A fix that changed only run data leaves no mark.
     if adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &after)
@@ -1406,7 +1430,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
 fn rerun_file(kind: Kind) -> String {
     kind.file("-test-rerun.json")
 }
-fn rerun_failure(dir: &Path, kind: Kind) -> Result<Option<String>> {
+pub(crate) fn rerun_failure(dir: &Path, kind: Kind) -> Result<Option<String>> {
     let name = rerun_file(kind);
     match std::fs::read(dir.join(&name)) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -1418,7 +1442,7 @@ fn rerun_failure(dir: &Path, kind: Kind) -> Result<Option<String>> {
         )),
     }
 }
-fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
+pub(crate) fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
     match std::fs::remove_file(dir.join(rerun_file(kind))) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
             "Cannot remove {}. Make the run folder writable, then call done.",
@@ -1437,6 +1461,7 @@ fn reopen_round(state: &mut State, kind: Kind, tree: String) {
 }
 
 fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
+    state.pending_fix = None;
     state.from = std::mem::replace(&mut state.to, tree);
     state.round += 1;
     state.reviewers = reviewers;
@@ -1644,6 +1669,10 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     if state.unreviewed_fix {
         missing_capabilities.push(FIX_REVIEW.into());
     }
+    // A fix that failed its checks was reverted. Its findings are not fixed.
+    if !state.reverted.is_empty() {
+        missing_capabilities.push(FIX_REVERTED.into());
+    }
     let notice = state.notice();
     Ok(Some(Terminal {
         result,
@@ -1659,22 +1688,27 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
 /// A local retention ref keeps the chain even when closing a run moves the
 /// reviewed ref to the branch head. Evidence still contains no diff.
 fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<String> {
-    if ctx.run.is_empty()
-        || !ctx
-            .run
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    {
+    pin_tree(ctx.top, ctx.run, ctx.base, ctx.kind, state, tree)
+}
+pub(crate) fn pin_tree(
+    top: &Path,
+    run: &str,
+    base: &str,
+    kind: Kind,
+    state: &mut State,
+    tree: &str,
+) -> Result<String> {
+    if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return Err("The ticket is not a safe ref component. Use the ticket id returned by start, then retry done.".into());
     }
     if let Some(commit) = &state.snapshot_commit {
         let previous_tree =
-            crate::snapshot::text(ctx.top, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+            crate::snapshot::text(top, &["rev-parse", &format!("{commit}^{{tree}}")])?;
         if previous_tree.trim() == tree {
             return Ok(commit.clone());
         }
     }
-    let mut command = crate::snapshot::write_command(ctx.top)?;
+    let mut command = crate::snapshot::write_command(top)?;
     command.args([
         "-c",
         "commit.gpgsign=false",
@@ -1685,8 +1719,8 @@ fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<Stri
     ]);
     if let Some(parent) = &state.snapshot_commit {
         command.args(["-p", parent]);
-    } else if crate::snapshot::text(ctx.top, &["cat-file", "-t", ctx.base])?.trim() == "commit" {
-        command.args(["-p", ctx.base]);
+    } else if crate::snapshot::text(top, &["cat-file", "-t", base])?.trim() == "commit" {
+        command.args(["-p", base]);
     }
     let commit = String::from_utf8(crate::snapshot::output(&mut command)?)
         .map_err(|_| "Cannot read snapshot commit. Check git and retry done.".to_string())?;
@@ -1695,9 +1729,9 @@ fn pin_snapshot(ctx: &StepContext, state: &mut State, tree: &str) -> Result<Stri
     // certificate's reviewed ref. Only the core pins the final reviewed HEAD;
     // publishing synthetic snapshot commits there would make that push diverge.
     // Publication of this local retention ref is not implicit.
-    crate::snapshot::output(crate::snapshot::write_command(ctx.top)?.args([
+    crate::snapshot::output(crate::snapshot::write_command(top)?.args([
         "update-ref",
-        &format!("refs/adlc/{}-snapshots/{}", ctx.kind.id(), ctx.run),
+        &format!("refs/adlc/{}-snapshots/{}", kind.id(), run),
         &commit,
     ]))?;
     state.snapshot_commit = Some(commit.clone());

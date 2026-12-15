@@ -4705,6 +4705,82 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         format!("{rerun_head}\n{final_head}\n"),
     );
     assert!(!names_reused_rerun(&run));
+
+    // A fix that passes the scoped rerun but keeps failing the full test command is reverted
+    // after the last try. The run passes on the reviewed tree with no owner question, and the
+    // review statement records the revert.
+    at_review.restore(&run);
+    run.models = Stub::start(vec![
+        review_finding(),
+        review_finding(),
+        review_reply(json!([])),
+        review_reply(json!([])),
+    ]);
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "verifier");
+    review_verdict(&run, "confirmed");
+    assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");
+    let reviewed = git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]);
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 40 + 2 }\n");
+    assert_eq!(run.call(&["done"])["step"], "build");
+    let mut packet = Value::Null;
+    for _ in 0..3 {
+        packet = run.call(&["done"]);
+        assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
+    }
+    let message = "Revert the review fix that failed its checks";
+    assert_eq!(
+        packet["refusal"]["next"],
+        format!("Run `git commit -m \"{message}\" -- src/lib.rs`, then call done."),
+        "{packet}"
+    );
+    git(
+        &run.repo.0,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            message,
+            "--",
+            "src/lib.rs",
+        ],
+    );
+    assert_eq!(git(&run.repo.0, &["rev-parse", "HEAD^{tree}"]), reviewed);
+    for next in ["static-checks", "mutation", "review"] {
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["step"], next, "after the revert: {packet}");
+    }
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert!(packet["step"].is_null(), "{packet}");
+    let chain = run.chain();
+    let review = &chain
+        .iter()
+        .rfind(|(_, statement)| statement.predicate.step == "review")
+        .unwrap()
+        .1;
+    let missing = &review.predicate.missing_capabilities;
+    assert!(
+        missing.iter().any(|value| value == "fix-reverted"),
+        "{missing:?}"
+    );
+    assert!(
+        !missing.iter().any(|value| value == "fix-review"),
+        "{missing:?}"
+    );
+    let output = run.verify();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("the core reverted it"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]

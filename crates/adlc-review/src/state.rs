@@ -92,6 +92,48 @@ pub struct State {
     /// The reviewed tree that the review eval last ran on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_eval: Option<String>,
+    /// The last fix of this step, while it can still be reverted: the core's checks after
+    /// it may still fail. A new round clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_fix: Option<PendingFix>,
+    /// Each fix that failed its checks after the last try, and that the core reverted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverted: Vec<RevertedFix>,
+    /// The core reverted a fix after this step passed. The step must pass once more, so
+    /// that its statement records the revert.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restate: bool,
+}
+/// A fix that the core can still revert, with what the state held before it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingFix {
+    /// The reviewed tree before the fix.
+    pub reviewed: String,
+    /// The core's snapshot commit of that tree.
+    pub snapshot: String,
+    /// The confirmed findings that the fix was for.
+    pub findings: Vec<Finding>,
+    /// `fixed_paths` before the fix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed_paths: Vec<String>,
+    /// `unreviewed_fix` before the fix.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unreviewed_fix: bool,
+    /// The `fix-review` evidence before the fix, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix_evidence: Option<adlc_evidence::EvidenceRef>,
+}
+/// A fix that the core reverted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevertedFix {
+    /// The check that the fix failed: `test-command`, `static-checks` or `mutation`.
+    pub check: String,
+    /// The paths that the core restored.
+    pub paths: Vec<String>,
+    /// The stable ids of the findings that the fix was for. They are now not fixed.
+    pub ids: Vec<String>,
 }
 fn is_false(value: &bool) -> bool {
     !*value
@@ -123,7 +165,8 @@ pub struct Unfixed {
     pub id: String,
     pub group: Group,
     pub finding: Finding,
-    /// The verifier's reason for a disputed finding.
+    /// The verifier's reason for a disputed finding, or the core's reason for a finding
+    /// whose fix the core reverted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

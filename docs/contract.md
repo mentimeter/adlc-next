@@ -4280,7 +4280,8 @@ confirmed findings once. No reviewer reads the fix: the core's checks prove it (
 
 The step passes when the round has no confirmed finding, or when the fix passes the quick test rerun (§11, "Quick
 test rerun after a fix"). A fix that changes a path outside run data (§5) marks the passing statement with
-`missingCapabilities` value `fix-review` (§9.2). A step that ran no fix has no mark. These rules hold for `review` and
+`missingCapabilities` value `fix-review` (§9.2). A step that ran no fix has no mark. A fix that still fails its
+checks after the last try is reverted (see "Review: a fix that fails its checks"). These rules hold for `review` and
 `second-opinion`.
 
 There is no rounds limit and no owner question at the end of a round. `review.rounds` stays a valid key in
@@ -4322,8 +4323,9 @@ Each finding is in one group:
 | `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
 | `followUps` | Follow-ups | Findings below the autofix level: the low findings. |
 
-Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`. In
-each group, `review` comes first, then `second-opinion`, each in id order.
+Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
+verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
+"Review: a fix that fails its checks"). In each group, `review` comes first, then `second-opinion`, each in id order.
 
 | Where | What it shows |
 | --- | --- |
@@ -4697,6 +4699,50 @@ after a quick test rerun that ran it. See "Build after the quick test rerun".
 
 Review reopens only for code that changes after the step passed, such as a feedback round. It reviews only that new
 diff, once, by the same rules. A change after the review passed stays on the same pull request.
+
+#### Review: a fix that fails its checks
+
+A fix can still fail a check after the last try (§7.2, "Rules for `done`: tries and handover"). Then the core reverts
+the fix, and the run goes on with no owner question.
+
+| The fix fails | At step | The check |
+|---|---|---|
+| The quick test rerun | `review` or `second-opinion`, while the fixer works | `test-command` |
+| The test command | `build` after the review step | `test-command` |
+| The static checks | `build`, `static-checks` or `mutation` after the review step | `static-checks` |
+| Mutation | `mutation` after the review step | `mutation` |
+
+A step after the review step proves its fix only when every step between them is `build`, `static-checks`,
+`removal-check`, `advisory-check` or `mutation`. The core reads the failed check from the causes that the checks
+note. A refusal with another cause keeps the usual count and handover.
+
+The revert:
+
+1. The reviewed tree is the tree before the fix. The core's snapshot commit holds it.
+2. The core restores each path that differs between the reviewed tree and the working tree, outside run data. It
+   stages a path that only the working tree holds, then restores the index and the working tree from the snapshot.
+   It never touches run data.
+3. The step's tries reset. The refusal keeps the failure and names the restored paths and the finding ids. Its next
+   action is the exact commit: `git commit -m "Revert the review fix that failed its checks" -- <paths>`, then
+   `done`.
+4. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
+   the run does not fix").
+5. The step passes on the restored tree. A review step that passed with the fix passes once more, before the run
+   goes on, so its statement records `fix-reverted` (§9.2). The `fix-review` mark and paths of the reverted fix go.
+
+The core cannot restore in these cases:
+
+- A changed path is protected: a frozen run file, such as `.adlc/config.json`, `spec.md` or `ticket.json`, or a path
+  under `.git`.
+- The paths do not fit in one restore line (§8, "Restores that a review refusal asks for").
+- Git fails, or a restored path still differs from the reviewed tree.
+
+Then the run hands over to the owner with `handover-<step>`, as before. The question names the reason, and its fix is
+the exact restore line: `git add`, `git restore --source=<snapshot>` and `git commit`, with the message above.
+
+The pinning tests are `a_fix_that_fails_its_checks_is_reverted` in
+[`review.rs`](../crates/adlc-core/tests/it/review.rs) and `review_fix_reruns_the_checks_on_the_final_head` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### Review: the packet instruction
 
@@ -10489,6 +10535,10 @@ The pinning tests are `plan_refusals_with_only_new_problems_add_no_try` and
 `free_plan_refusals_stop_at_three_and_retry_resets_them` in [`planning.rs`](../crates/adlc-core/tests/it/planning.rs),
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
+A review fix that fails its checks at its last try does not hand over. The core reverts the fix, and the step's
+tries reset (§6, "Review: a fix that fails its checks"). Only a revert that cannot happen hands over, with the exact
+restore action.
+
 A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
 "`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries.
 
@@ -15733,6 +15783,16 @@ A statement with `fix-review` has one evidence entry named `fix-review`: `{"sche
 [...]}`. `paths` lists, sorted, each path outside run data that a fix of the step changed. The gate reads it (§10,
 "Tests of test-first at the gate").
 
+A `review` or `second-opinion` statement can also hold `fix-reverted`, after `fix-review`:
+
+| Value | When |
+|---|---|
+| `fix-reverted` | A fix of the step failed its checks after the last try, and the core reverted it (§6, "Review: a fix that fails its checks") |
+
+A statement with `fix-reverted` has one evidence entry named `fix-reverted`: `{"schema": "adlc.fix-reverted/1",
+"reverted": [...]}`. Each entry of `reverted` has `check` (`test-command`, `static-checks` or `mutation`), `paths`
+(the restored paths) and `ids` (the stable ids of the fix's findings).
+
 #### Stored bytes and the chain
 
 - Stored statements use compact JSON in the field order shown, followed by exactly one newline.
@@ -17011,6 +17071,7 @@ once, even when several statements record the value.
 | `second-opinion-family-proof` | Second-opinion independence rests on a virtual model alias. |
 | `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it. |
 | `fix-review` | A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it. |
+| `fix-reverted` | A review fix failed its checks after the last try, and the core reverted it. The pull request lists its findings as not fixed. |
 | Any other value | Missing capability `<value>`: this gate does not know it. A newer core may have recorded it. |
 
 - `<family>` is the text before the first `/` of each model in the statement's reviewer list. The gate does not know
