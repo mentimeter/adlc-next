@@ -2,9 +2,9 @@
 
 use super::{
     DISPATCH_DESCRIPTION, DISPATCH_DISCOVERY_BUDGET, EVAL_ANSWERED, EVAL_APPROVED, Engine,
-    HANDOVER_PREFIX, NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED, POLICY_APPROVED,
-    QUESTION_SURFACE, adapter, approval_prompt, approval_text, now_millis, question_page,
-    question_prompt, team_rules_line,
+    GITHUB_APPROVED, HANDOVER_PREFIX, NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED,
+    POLICY_APPROVED, QUESTION_SURFACE, adapter, approval_prompt, approval_text, now_millis,
+    question_page, question_prompt, team_rules_line,
 };
 use crate::git::Repo;
 use crate::refusal::Refusal;
@@ -358,7 +358,13 @@ impl Engine {
                 .iter()
                 .any(|a| a.by == AnswerBy::Policy && a.question.starts_with("approval-"));
         if policy_approved {
-            instruction = POLICY_APPROVED.into();
+            // The policy never approves existing work: only a GitHub approval does.
+            instruction = if st.existing_work.is_some() {
+                GITHUB_APPROVED
+            } else {
+                POLICY_APPROVED
+            }
+            .into();
         }
         let test_command_question = crate::test_command::pending(st);
         if test_command_question {

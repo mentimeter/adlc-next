@@ -1780,6 +1780,9 @@ On an existing-work run, a commit may touch the config before approval only when
 Three settings change who settles `plan-approval`: team review, the express lane and the human gate policy. All are
 off by default. Eval runs ignore all three (§7.5).
 
+For existing work, the reviewers' approval of the head on GitHub can also settle `plan-approval`. This is on by
+default. See "`plan-approval`: GitHub approval of existing work" below.
+
 With both off, the approval request, the packet, the chat prompt, the statement and the gate are the same as without
 these settings. `off_keeps_the_approval_packet` in [`plan_review.rs`](../crates/adlc-core/tests/it/plan_review.rs) pins
 the packet byte for byte.
@@ -1878,6 +1881,33 @@ The statement is the statement of a person's approval. The run's signer signs it
 `plan-approved` event (`source: "policy"`, with its `gates` and `approver`) and `status` record `by: policy`. So nobody
 reads it as a person's approval. When the grant opened a gate, the event also has `grant`.
 
+#### `plan-approval`: GitHub approval of existing work
+
+The owner read of existing work (§10, "Existing work") can find people who approved the head on GitHub. Their
+approval then settles `plan-approval`, and no person approves the plan in the run. The core settles it after the
+request that opens the approval. The reply then says that GitHub reviewers approved the head, and the agent calls
+`done`.
+
+The core settles the approval this way only when all of these hold:
+
+- The owner record has the kind `pr-approvers`, at least one approver and no `changesRequested` entry.
+- `planApproval.existing-work` is the only plan-approval gate of the run's signals. Any other signal that adds
+  `plan-approval`, such as `sensitive-code` or `unclear-request`, keeps a person's approval.
+- The base policy allows it for the paths that the run changes (§12, "GitHub approval of existing work").
+- Team review is off and not open, and the run is not an eval run.
+- The plan and decision checks that a person's approval runs all pass.
+
+Otherwise the request opens for a person as usual.
+
+The reviewers approved the code, not the spec. No person approved the spec. The reply and the "Decided without you"
+notice say so.
+
+The statement is the statement of a person's approval. The run's signer signs it with `Adlc-Actor: policy` and
+`Adlc-Approver: github` (§9.3). The answer records `by: policy`. The run log has `policy-decision` with
+`approver: "github"`, then `plan-approved` with `source: "github"`, `approver`, `gates`, `pullRequest` and
+`approvers`. The closing statement's `gate-record` lists the decision with the approver `github`. The gate checks the
+approvers on the host again (§10, "GitHub approval of existing work").
+
 #### Changes to existing tests
 
 Before each checked step, the core records any `existing-test-change`. This includes fixes checked at
@@ -1914,7 +1944,9 @@ split signal. The builder still hands back before review.
 #### Existing work
 
 In a run for existing work, the first `done` of `plan` reads owner and intent once (§7.2). It does this before it
-dispatches the planner. The planner may change only this run's plan files. Plan approval is always required.
+dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. A
+person approves the plan, or the reviewers' approval of the head on GitHub settles it (§6, "`plan-approval`: GitHub
+approval of existing work").
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
 tests join the changed tests that the core proves against the base. `build` then makes them pass.
@@ -7110,6 +7142,7 @@ log's `plan-approved` event uses the same name.
 | `express` | Express approval, which the owner's settings turn on |
 | `policy` | The rules of the human gate policy (§12) |
 | `grant` | The model approver, for a gate that the owner's grant opens (§12) |
+| `github` | The reviewers' approval of the head of existing work on GitHub (§6) |
 | `eval` | The simulated owner of an eval run (§7.5) |
 
 The agent may not see the reply of the approval. For example, a page tool call can come back `aborted` after the
@@ -7120,7 +7153,7 @@ or prompt tool call ended without a result.`
 
 - The core then marks the record as `told`. Later replies do not repeat the notice.
 - A refusal does not carry the notice. The next reply that is not a refusal carries it.
-- A `policy`, `grant` or `eval` approval gets no such notice. Its own notice already names it.
+- A `policy`, `grant`, `github` or `eval` approval gets no such notice. Its own notice already names it.
 - [The approval record vectors](../conformance/vectors/run-state/approval-record.jsonl) pin the record. The check is
   `approval_record_vectors_pass` in [`approval.rs`](../crates/adlc-ticket/tests/it/approval.rs). The behaviour check
   is `chat_approval_names_its_source_in_the_next_packet` in
@@ -16760,16 +16793,18 @@ A `base-move` statement (§7.1, "Move an approved run onto a newer base: `adlc-n
 `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it. The core refuses to write one
 with any other actor. One with another actor is evidence only (`base-move-not-by-person`).
 
-A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules` or `Adlc-Approver: model`, before
+A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules`, `model` or `github`, before
 `Adlc-Signer`. It has no approval source. The run's signer signs it.
 
 - `rules`: the rules settled every gate. `model`: the model approver approved after the rules, because the run's
-  grant opened a gate (§7.2, "The model approver").
+  grant opened a gate (§7.2, "The model approver"). `github`: the reviewers' approval of the head of existing work on
+  GitHub settled `planApproval.existing-work` (§6, "`plan-approval`: GitHub approval of existing work").
 - A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
   when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
-  it (§10, "Human gate decisions").
+  it (§10, "Human gate decisions"). The gate allows a `github` approval only when the host confirms it (§10, "GitHub
+  approval of existing work").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
@@ -17481,12 +17516,15 @@ The gate checks each decision of the human gate policy (§12) against the effect
 - A plan approval with `Adlc-Actor: policy` counts as an owner approval only when every plan-approval gate of the
   gate's signals has the value `policy`, or the value `grant` and the run's valid grant names it ("Run grants at
   the gate" below). `gate-policy-change` maps to `policyChange`, which is always `person`.
-- The approval must name the approver `rules` or `model` (`Adlc-Approver`). A `model` approval also needs a
-  plan-approval gate that the run's valid grant opens.
+- The approval must name the approver `rules`, `model` or `github` (`Adlc-Approver`). A `model` approval also needs
+  a plan-approval gate that the run's valid grant opens. A `github` approval follows "GitHub approval of existing
+  work" below instead of the table rules.
 - The closing statement must carry a `gate-record` when the policy approved the plan, or when a ticket decision is
   `by: policy`. The record must list the approval and each such decision.
-- Each decision in the record must have the approver `rules` or `model`, and a gate whose value is `policy`. A
-  decision of a `grant` gate must name the run's valid grant, and the grant must name the gate.
+- Each decision in the record must have the approver `rules`, `model` or `github`. A `rules` decision needs a gate
+  whose value is `policy`. A decision of a `grant` gate must name the run's valid grant, and the grant must name the
+  gate. A `github` decision must be `approve` on `planApproval.existing-work` for an `approval-` question, and the
+  host must confirm the GitHub approval.
 - The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
   that the rules settle alone.
 - A decision on `waiver`, `waiverNotBuilt` or `reviewDecision` needs the approver `model`, the run's valid
@@ -17521,7 +17559,36 @@ end with `, <n> under grant <id>` before that, and the decision's line names its
 the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A decision with a `reason` adds
 ``. Reason: `<reason>` `` to its line. When the policy decided after the plan in a change with
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
-run's grant let the policy decide after the plan."
+run's grant let the policy decide after the plan." With a `github` decision, the comment adds: "GitHub reviewers
+approved the code of this existing work. No person approved the spec."
+
+#### GitHub approval of existing work
+
+A plan approval with `Adlc-Approver: github` (§6, "`plan-approval`: GitHub approval of existing work") counts only
+when all of these hold:
+
+- The run is not an eval run.
+- `planApproval.existing-work` is the only plan-approval gate of the gate's signals.
+- The effective table of the trusted base allows the GitHub approval for the changed paths (§12, "GitHub approval of
+  existing work").
+- The ticket's `existingWork.owner` has the kind `pr-approvers`, and its `pullRequest.number` is the pull request
+  that the gate checks.
+- The host reports the pull request's reviews. The gate reads each person's latest `APPROVED`,
+  `CHANGES_REQUESTED` or `DISMISSED` review. It skips bots and the pull request's author.
+- No such latest review is `CHANGES_REQUESTED`.
+- Each approver that the owner record names has a latest review `APPROVED`. That review is on the recorded head, or
+  on a commit whose own patch from its merge-base with the trusted base has the run's patch id.
+
+Any doubt fails closed. The finding names the reason and ends with "a person must approve the plan in a new run":
+
+```text
+GitHub reviewers approved the plan of existing work, but the host did not report the reviews (<message>); a person must approve the plan in a new run.
+```
+
+The check is in [`github_approval.rs`](../crates/adlc-gate/src/github_approval.rs). The
+[existing-work gate tests](../crates/adlc-gate/tests/it/existing_work.rs) cover a confirmed approval, a host without
+reviews, a later request for changes, a dismissed approval, an approval of another patch and a base that keeps the
+gate with a person.
 
 #### Statement times
 
@@ -18016,7 +18083,7 @@ plan, owner approval, base proof and the normal checks its signals require. It d
 from an earlier process.
 
 The gate re-derives the merge-base, diff, signals and patch id from its trusted view. Either of these requires
-`base-proof`, an owner plan approval and `review` with `spec-diff`:
+`base-proof`, a plan approval by the owner or by GitHub reviewers (§6), and `review` with `spec-diff`:
 
 - a ticket `existingWork` object.
 - `existing-work` in the ticket or in any statement.
@@ -20726,6 +20793,21 @@ Runs and the gate read the section from `.adlc/config.json`, at the run's base a
 effective table of the run's base only: `.adlc/config.json` and the policy file that it names. Its `max` caps those
 decisions. The organisation policy's own `floorPaths` keep decisions after the plan with a person (§7.2). Not built
 yet: they do not raise `gate-policy-change`. `doctor` and `settings` show the table (§7.1).
+
+#### GitHub approval of existing work
+
+The reviewers' approval of the head of existing work on GitHub can settle `planApproval.existing-work` (§6,
+"`plan-approval`: GitHub approval of existing work"). This needs no `humanGates` section, and no value of the gate
+opens it. It is on unless one of these holds in the effective table of the run's base:
+
+- A file names `planApproval.existing-work` with the value `person`.
+- `max` keeps the gate at `person`: `strict` or `standard` in either file.
+- A `paths` entry with the gate `person` matches a changed path.
+
+A level preset that leaves the gate at `person` does not turn it off. So a repository turns it off with
+`{"humanGates": {"gates": {"planApproval.existing-work": "person"}}}`. The rule is `github_approval` in
+[`gates.rs`](../crates/adlc-signals/src/gates.rs). The `gates.github-approval-*` vectors in
+[`gates.jsonl`](../conformance/vectors/signals/gates.jsonl) pin each case.
 
 #### Run grants
 

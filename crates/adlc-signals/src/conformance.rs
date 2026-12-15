@@ -252,6 +252,10 @@ pub fn gates_reply(v: &Value) -> Value {
         "remoteApprovalRequired": table.remote_approval_required,
         "ownerCountersignRequired": table.owner_countersign_required,
         "chatApprovalAllowed": table.chat_approval_allowed,
+        "githubApproval": gates::github_approval(
+            table.configured.then_some(&table),
+            &strings(&v["changed"]),
+        ),
     })
 }
 /// Which human gate a grant opens (contract §12, "Run grants"). Without `grant`, the run

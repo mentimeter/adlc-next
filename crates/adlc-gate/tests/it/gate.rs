@@ -4433,7 +4433,7 @@ fn a_bad_gate_record_decision_gets_its_own_reason() {
     let cases = [
         (
             json!({"gate":"questions","question":"D1","answer":"CSV","approver":"person"}),
-            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules` or `model`; a person must decide in a new run.\n",
+            "- The gate-record decides `questions` for `D1` with the approver `person`, but the approver must be `rules`, `model` or `github`; a person must decide in a new run.\n",
         ),
         (
             json!({"gate":"unknownGate","question":"D1","answer":"CSV","approver":"rules"}),
