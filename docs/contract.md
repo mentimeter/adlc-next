@@ -933,7 +933,8 @@ General rules:
 - A policy decision that a capped or floor path, changed since, no longer allows also reopens `plan-approval` (§7.2,
   "Policy answers").
 - The reopened approval request names each such signal and the changed paths that raised it, under
-  `Raised after the last approval`. The owner approves again. The new approval records the signal.
+  `Raised after the last approval`. The owner approves again. The new approval records the signal. The approval prompt
+  says why the request reopened and links a changes file (§7.2, "Packet field: `approvalPrompt`").
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
 - A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
@@ -7373,12 +7374,13 @@ The owner sees the plan approval in three parts:
 
 1. The approval reply text: the agent posts the approval question's `text` once, as written, and adds nothing (§7.2,
    "The approval reply text").
-2. The spec opens, best effort (§7.2, "Packet field: `openSpec`").
-3. The one-line approval prompt: when the adapter reports `approvalPrompt` (§8), the packet carries the harness's
-   question form (§7.2). Only the owner's client answers it.
+2. The spec opens, best effort (§7.2, "Packet field: `openSpec`"). For a repeat approval, the changes file opens.
+3. The approval prompt: when the adapter reports `approvalPrompt` (§8), the packet carries the harness's
+   question form (§7.2). The question explains itself, so the owner can decide when the agent did not post the reply
+   text. Only the owner's client answers it.
 
 The core shows no approval page. No text that the owner sees holds an approval id, a digest, a nonce or a run id, apart
-from the path in the spec link.
+from the path in a link.
 
 The owner answers in the chat that holds the run, or in an ancestor of it. An ancestor is the chat that started the
 subagent that holds the run.
@@ -7439,18 +7441,20 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
   later reply cannot carry that reply's nonce.
 - It forwards the nonces only on stdin.
 
-For an approval prompt, the core stores the nonce's hash with the approval question id and the covered digest. The
-binding is hidden: the prompt shows only its one line.
+For an approval prompt, the core stores the nonce's hash with the approval question id, the covered digest and a hash
+of the `question` arguments that it issued. The binding is hidden: the prompt shows no id, digest or nonce.
 
 **When it signs.** `approve --chat` signs only when all of these are true:
 
 - The session holds the run or is an ancestor of the holder, within the same depth limit as the tool guard. A sibling
   or an unrelated session signs nothing.
 - The run's approval question for the current covered plan is open.
-- The `question` arguments are exactly the packet's `approvalPrompt` arguments: one question, the header
-  `Plan approval`, the one-line question and the two options. A changed question, header or option, or a second
-  question, signs nothing. Its text asks the agent to call the `question` tool with the `approvalPrompt` arguments
-  unchanged, and says that this overrides harness advice to draw a page.
+- The `question` arguments are exactly the `approvalPrompt` arguments that the core issued last: one question, the
+  header `Plan approval`, the question text and the two options. The core compares a hash of the arguments with the
+  hash stored with the nonce. It does not build the question again, because the text of a repeat approval depends on
+  the run's diff. A changed question, header or option, or a second question, signs nothing, and so does an answer to a
+  prompt that a later `next` replaced. Its text asks the agent to call the `question` tool with the `approvalPrompt`
+  arguments unchanged, and says that this overrides harness advice to draw a page.
 - The owner picks `Approve` or gives a typed approval inside that prompt.
 - A forwarded nonce matches the stored hash for the current prompt.
 - The stored nonce names the covered digest of the plan that is covered now. A changed plan has a new digest, so an
@@ -10796,13 +10800,38 @@ approval through the prompt.
 - the run is not an eval;
 - the checks before the prompt pass (§7.1, "Checks before the prompt").
 
-Its shape is `{"tool": "question", "args": {"questions": [{"question", "header", "options"}]}}`.
+Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{"question", "header", "options"}]}}`.
 
 - The header is `Plan approval`.
-- The question is one line: `Approve the plan above? [See spec](<path>)`. The path is the absolute path of the run's
-  `spec.md`.
+- The question explains itself. The core writes it, so the owner can decide when the agent did not post the reply
+  text. It has blank lines between its parts, and its bullets start with `- `, so it reads well as plain text and as
+  Markdown. The `question` tool accepts a multi-line text with no length limit.
+- The first approval's question has these parts, in order:
+  1. `Approve this plan?` and the ticket title.
+  2. The first paragraph of the spec's `Intent`, cut at 300 characters.
+  3. `Done when:` and up to four checks, each cut at 140 characters, with a last bullet that counts the rest.
+  4. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+- The question of a repeat approval has a plain paragraph, bullets and links. It starts with
+  `Approve again?`, then `The plan did not change.` when the covered digest equals the digest of the latest passing
+  plan approval, or `The plan changed since the last approval.`, then one sentence that says why it reopened, such as
+  `The build edited a file that the last approval did not cover.` The bullets are, in order:
+  - each changed path that raised a signal, with `+N −M` and `in commit` and the short commit that changed it last, or
+    `not committed yet`; at most five paths, then a bullet that counts the rest;
+  - each signal id with a plain reason, such as that files that steer agents and the gate need a person again;
+  - the policy decision that no longer holds, when that reopened the approval;
+  - what approving does: it signs this plan again and records the signals, and `Change` asks the planner to edit the
+    plan.
+  The links follow: `[See changes](<run dir>/approval-<n>-changes.md) | [See full spec](<path>)`.
+- A repeat approval is the approval after any earlier signed approval of the run. `<n>` is the number of the approval:
+  `2` for the second.
+- The core writes the changes file in the run folder, before it returns the packet, and writes it again when its
+  content changes. It holds, in order: why the approval reopened and what approving does; the plan changes since the
+  last approval, or `The plan did not change.`; and, for each signal, its plain reason and each changed path with its
+  counts, its commit and its diff.
+- `id` is the prompt's own id: `approval-<12 hex digits of the digest>-<n>`. A repeat approval has an id other than the
+  first approval's. The approval question's own id does not change.
 - The options are `Approve` and `Change`. Each has a description of what happens next.
-- It holds no plan text, no run id, no approval id, no digest and no nonce.
+- It holds no run id, no approval id, no digest and no nonce, apart from the path in a link.
 
 The agent calls the tool once with `args` exactly. It never rewords it and never answers it itself. If the owner
 approves in chat, the agent calls `approve` with the open approval question id and the owner's words. If the owner asks
@@ -10810,11 +10839,12 @@ for changes, it uses the change flow.
 
 #### Packet field: `openSpec`
 
-`openSpec` is present with `approvalPrompt`. It holds `{"path": "<absolute path of the run's spec.md>"}`.
+`openSpec` is present with `approvalPrompt`. It holds `{"path": "<absolute path>"}`: the run's `spec.md`, or, for a
+repeat approval, the changes file that the prompt links.
 
 - When an `openchamber` tool exists, the instruction asks the agent to call it with the action `file.open` and
   `openSpec.path` as `parameters.path`. This action is read-only (§8, "Session discovery").
-- Otherwise the adapter opens the file once per approval request with the system opener: `cursor`, then `code`, then
+- Otherwise the adapter opens the file once per approval prompt, by prompt id and path, with the system opener: `cursor`, then `code`, then
   `open`, `explorer.exe` or `xdg-open`. It opens nothing under CI or SSH, nothing for a relative path, and nothing when
   its `openSpec` option is `false`.
 - A failure is ignored and not tried again. Signing never depends on the file being open.

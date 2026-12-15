@@ -2018,19 +2018,22 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         .then_some(page)
 }
 
-/// The chat approval prompt, for an adapter that reports `approvalPrompt`, while the
-/// approval question of the current covered plan is open and every signing check that does
-/// not need the owner passes (contract 7.2).
-pub(crate) fn approval_prompt(st: &RunState, repo: &Repo, step: Option<&str>) -> Option<Value> {
+/// The covered plan of the chat approval prompt, for an adapter that reports
+/// `approvalPrompt`, while the approval question of the current covered plan is open
+/// (contract 7.2). The caller runs every signing check that does not need the owner, then
+/// builds the prompt with [`crate::approval_request::build`].
+pub(crate) fn approval_prompt(
+    st: &RunState,
+    repo: &Repo,
+    step: Option<&str>,
+) -> Option<adlc_ticket::approval::Covered> {
     if st.eval
         || step != Some("plan-approval")
         || st.capabilities.get("approvalPrompt") != Some(&true)
     {
         return None;
     }
-    open_covered_plan(st, repo)?;
-    let spec = crate::approve::spec_path(repo, &st.run);
-    Some(json!({"tool": "question", "args": crate::approve::prompt(&spec)}))
+    open_covered_plan(st, repo)
 }
 
 /// Whether a `question` call looks like a plan approval: an entry with the approval header,
@@ -2070,13 +2073,13 @@ fn approval_question_denial<'a>(
     let run = runs.iter().find(|run| {
         open_step(run) == Some("plan-approval") && open_covered_plan(run, repo).is_some()
     })?;
-    let prompt = approval_prompt(run, repo, Some("plan-approval"));
-    if prompt
-        .as_ref()
-        .is_some_and(|prompt| prompt["args"] == *args)
-    {
+    // The question changes with the run, so the core compares the arguments with the hash
+    // that it stored when it issued the prompt.
+    let dir = state::run_dir(&repo.common_dir, &run.run);
+    if crate::forward::shows(&dir, args) == Some(true) {
         return None;
     }
+    let prompt = approval_prompt(run, repo, Some("plan-approval"));
     let mut reason =
         "This question is not the core's approval prompt, so the owner's answer could not sign the plan."
             .to_string();

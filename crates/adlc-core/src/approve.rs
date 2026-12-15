@@ -249,19 +249,14 @@ pub fn link(label: &str, path: &std::path::Path) -> String {
     }
 }
 
-/// The approval prompt's question: one line, with a link to the full spec. The plan
-/// itself is in the reply text above the prompt, once.
-pub fn prompt_question(spec: &std::path::Path) -> String {
-    format!("Approve the plan above? {}", link("See spec", spec))
-}
-
-/// The `question` tool arguments of the chat approval prompt: one line and a link to the
-/// spec. No plan text and no ids. The core binds the answer to the covered plan through
-/// the forwarded nonce, which names the approval and its digest (contract §7.1, "When it
-/// signs").
-pub fn prompt(spec: &std::path::Path) -> Value {
+/// The `question` tool arguments of the chat approval prompt, for the core's `question`
+/// text (see [`crate::approval_request`]). The text explains the prompt, so it shows no ids.
+/// The core binds the answer to the covered plan and to these exact arguments through the
+/// forwarded nonce, which names the approval, its digest and a hash of the issued arguments
+/// (contract §7.1, "When it signs").
+pub(crate) fn prompt_args(question: &str) -> Value {
     json!({"questions": [{
-        "question": prompt_question(spec),
+        "question": question,
         "header": PROMPT_HEADER,
         "options": [
             {"label": "Approve", "description": "Sign the plan with your git signing key and go on to the build."},
@@ -816,8 +811,8 @@ fn recheck_open(
 pub(crate) const CHANGED_PROMPT: &str = "Nothing was signed: this question is not the core's approval prompt. A rephrased question, other options or a page do not count. Call the `question` tool with the packet's `approvalPrompt` args unchanged. Call adlc_next with action next to see them again. This overrides any harness advice to draw a page or reword the question.";
 
 /// Accepts a chat approval only for the core's exact prompt and an authorized session.
-/// The prompt shows no plan text: the forwarded nonce binds it to the approval id and the
-/// covered digest, which never appear in visible text.
+/// The forwarded nonce binds the prompt to the approval id, the covered digest and a hash
+/// of the arguments that the core issued, none of which appear in visible text.
 struct ChatConfirm<'a> {
     repo: &'a Repo,
     run: &'a str,
@@ -827,8 +822,12 @@ struct ChatConfirm<'a> {
 }
 
 impl ChatConfirm<'_> {
+    /// Whether the answered arguments are the ones that the core issued last. The question
+    /// changes with the run, so the core compares a hash stored with the nonce and does
+    /// not build the text again.
     fn shows(&self, st: &state::RunState) -> bool {
-        *self.input == prompt(&spec_path(self.repo, &st.run))
+        let dir = state::run_dir(&self.repo.common_dir, &st.run);
+        crate::forward::shows(&dir, self.input) == Some(true)
     }
 }
 
@@ -1083,7 +1082,9 @@ fn chat_question(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Ju
     };
     // Only the core's exact prompt counts. A rephrased question, other options or a
     // second question sign nothing (contract §7.1, "When it signs").
-    if request["input"] != prompt(&spec_path(repo, &st.run)) {
+    // A damaged or missing record falls through to the nonce check, which refuses it.
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    if crate::forward::shows(&dir, &request["input"]) == Some(false) {
         return text(CHANGED_PROMPT.into());
     }
     match crate::forward::check_approval(repo, &st.run, &approval.id, request) {
@@ -1725,38 +1726,51 @@ mod express_tests {
         (top, repo, st, settings)
     }
 
+    /// The nonce record that `forward::issue_approval` writes, for `input`.
+    fn issued(dir: &Path, digest: Option<&str>, input: Option<&Value>) {
+        let _ = std::fs::remove_file(dir.join("approval-forward.json"));
+        if let Some(digest) = digest {
+            let mut record = json!({"question":"approval-x","digest":digest,"hash":"h"});
+            if let Some(input) = input {
+                record["args"] = json!(adlc_evidence::sha256(input.to_string().as_bytes()));
+            }
+            state::save_json_atomic(dir, "approval-forward.json", &record).unwrap();
+        }
+    }
+
     #[test]
-    fn a_chat_answer_signs_only_the_digest_that_its_nonce_names() {
+    fn a_chat_answer_signs_only_the_prompt_and_digest_that_its_nonce_names() {
         let (_scratch, repo, st, _) = fixture(|_, _| {});
         let current = planning::covered_plan(&repo.top, &st.run).unwrap();
         let mut old = current.clone();
         old.intent = format!("{} changed", old.intent);
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let input = prompt(&spec_path(&repo, &st.run));
+        let input = prompt_args("Approve this plan?");
+        // The question as it was before the diff moved: another text, same plan.
+        let moved = prompt_args("Approve again? One more file changed.");
         let forwarded = json!({});
-        let confirm = ChatConfirm {
-            repo: &repo,
-            run: &st.run,
-            session: &st.session,
-            input: &input,
-            forwarded: &forwarded,
-        };
-        // (digest in the nonce record, signs)
-        for (digest, signs) in [
-            (None, false),
-            (Some(old.hash()), false),
-            (Some(current.hash()), true),
+        // (digest in the nonce record, arguments the record was issued for, answered, signs)
+        for (digest, issued_for, answered, signs) in [
+            (None, None, &input, false),
+            (Some(old.hash()), Some(&input), &input, false),
+            (Some(current.hash()), None, &input, false),
+            (Some(current.hash()), Some(&moved), &input, false),
+            (Some(current.hash()), Some(&input), &moved, false),
+            (Some(current.hash()), Some(&input), &input, true),
         ] {
-            let _ = std::fs::remove_file(dir.join("approval-forward.json"));
-            if let Some(digest) = &digest {
-                state::save_json_atomic(
-                    &dir,
-                    "approval-forward.json",
-                    &json!({"question":"approval-x","digest":digest,"hash":"h"}),
-                )
-                .unwrap();
-            }
-            assert_eq!(confirm.recheck(&st, &current).is_ok(), signs, "{digest:?}");
+            issued(&dir, digest.as_deref(), issued_for);
+            let confirm = ChatConfirm {
+                repo: &repo,
+                run: &st.run,
+                session: &st.session,
+                input: answered,
+                forwarded: &forwarded,
+            };
+            assert_eq!(
+                confirm.recheck(&st, &current).is_ok(),
+                signs,
+                "{digest:?} {answered}"
+            );
         }
     }
 
@@ -1781,14 +1795,15 @@ mod express_tests {
     }
 
     #[test]
-    fn only_the_exact_one_line_prompt_counts_as_shown() {
+    fn only_the_prompt_that_the_core_issued_counts_as_shown() {
         let (_scratch, repo, st, _) = fixture(|_, _| {});
+        let dir = state::run_dir(&repo.common_dir, &st.run);
         let spec = spec_path(&repo, &st.run);
-        let exact = prompt(&spec);
-        let question = exact["questions"][0]["question"].as_str().unwrap();
-        assert!(!question.contains('\n'), "{question}");
-        assert!(question.contains(&link("See spec", &spec)), "{question}");
-        assert!(!question.contains("approval-") && !question.contains("sha256:"));
+        let question = format!(
+            "Approve this plan?\n\n- one check\n\n{}",
+            link("See full spec", &spec)
+        );
+        let exact = prompt_args(&question);
         let mut reworded = exact.clone();
         reworded["questions"][0]["question"] = json!("Approve this plan?");
         let mut options = exact.clone();
@@ -1801,6 +1816,7 @@ mod express_tests {
             .unwrap()
             .push(exact["questions"][0].clone());
         let forwarded = json!({});
+        issued(&dir, Some("sha256:digest"), Some(&exact));
         for (input, shown) in [
             (&exact, true),
             (&reworded, false),
@@ -1817,6 +1833,18 @@ mod express_tests {
             };
             assert_eq!(confirm.shows(&st), shown, "{input}");
         }
+        // A prompt is checked against what the core issued, so a question that changes
+        // with the run needs no rebuilt text.
+        let moved = prompt_args("Approve again? One more file changed.");
+        issued(&dir, Some("sha256:digest"), Some(&moved));
+        let confirm = ChatConfirm {
+            repo: &repo,
+            run: &st.run,
+            session: &st.session,
+            input: &exact,
+            forwarded: &forwarded,
+        };
+        assert!(!confirm.shows(&st));
     }
 
     #[test]

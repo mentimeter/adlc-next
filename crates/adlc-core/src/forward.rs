@@ -96,20 +96,42 @@ pub(crate) fn issue_approval(repo: &Repo, reply: &Value, hash: &str) -> Result<(
     {
         return Err(io_error("approval changed"));
     }
-    // The prompt shows no ids: the record binds its nonce to the approval and to the
-    // covered digest, so a changed plan cannot take an answer to the old prompt.
+    // The prompt shows no ids: the record binds its nonce to the approval, to the covered
+    // digest and to a hash of the issued arguments, so a changed plan or a changed question
+    // cannot take an answer to the old prompt.
     let digest = crate::planning::covered_plan(&repo.top, run)
         .map_err(|error| io_error(error.message))?
         .hash();
     if format!("approval-{}", &digest[7..19]) != id {
         return Err(io_error("approval changed"));
     }
+    let args = &reply["approvalPrompt"]["args"];
     state::save_json_atomic(
         &dir,
         FILE,
-        &json!({"question":id,"digest":digest,"hash":hash}),
+        &json!({
+            "question": id,
+            "digest": digest,
+            "hash": hash,
+            "args": args_hash(args),
+            "prompt": reply["approvalPrompt"]["id"],
+        }),
     )
     .map_err(io_error)
+}
+
+/// The hash of the arguments of an approval prompt. Object keys are sorted, so the same
+/// arguments always give the same hash.
+fn args_hash(args: &Value) -> String {
+    adlc_evidence::sha256(args.to_string().as_bytes())
+}
+
+/// Whether `input` is the prompt that the stored record was issued for. `None` when the
+/// record is missing, unreadable or holds no arguments hash.
+pub(crate) fn shows(dir: &std::path::Path, input: &Value) -> Option<bool> {
+    let record: Value = serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()?;
+    let stored = record["args"].as_str()?;
+    Some(stored == args_hash(input))
 }
 
 /// Whether the stored nonce record was issued for the covered digest `digest`.

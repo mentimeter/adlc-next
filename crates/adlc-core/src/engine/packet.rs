@@ -854,17 +854,19 @@ impl Engine {
                 "Tell the owner: {} Then follow this instruction: {}",
                 refusal.message, refusal.next
             ));
-        } else if let Some(prompt) = approval_prompt(st, repo, step.as_str()) {
+        } else if let Some(covered) = approval_prompt(st, repo, step.as_str()) {
             // Every signing check that does not need the owner runs first, so a plan that
             // would fail signing gets no prompt (contract §7.1, "Checks before the prompt").
-            match crate::approve::preflight(repo, st) {
-                Ok(()) => {
-                    packet["approvalPrompt"] = prompt;
+            match crate::approve::preflight(repo, st)
+                .and_then(|()| crate::approval_request::build(repo, st, &covered))
+            {
+                Ok(request) => {
+                    packet["approvalPrompt"] =
+                        json!({"tool": "question", "args": request.args, "id": request.id});
                     // The reply text leaves out the Appendix and the tests, so the spec opens
-                    // for the owner, best effort (contract §7.2, "Packet field: `openSpec`").
-                    packet["openSpec"] = json!({
-                        "path": crate::approve::spec_path(repo, &st.run).to_string_lossy()
-                    });
+                    // for the owner, or the changes file of a repeat approval, best effort
+                    // (contract §7.2, "Packet field: `openSpec`").
+                    packet["openSpec"] = json!({"path": request.open.to_string_lossy()});
                 }
                 Err(refusal) => {
                     packet["instruction"] = json!(format!(

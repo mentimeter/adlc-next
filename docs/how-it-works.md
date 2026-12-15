@@ -115,7 +115,7 @@ The core still checks the diff, and new signals can add steps.
 |---|---|---|
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
 | `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
-| `plan-approval` | Shows the plan once in the chat and asks a one-line approval question. | The owner's signature covers the exact plan text. No build step runs before it. |
+| `plan-approval` | Shows the plan once in the chat and asks an approval question that explains itself. | The owner's signature covers the exact plan text. No build step runs before it. |
 | `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. |
 | `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
 | `build` | Changes the code, and may fix a test that `test-first` wrote. | The tests and every current Appendix check pass. |
