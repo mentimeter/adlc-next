@@ -6694,17 +6694,21 @@ sorted by id.
 - After the table, a line says how many step runs have an unknown total, when any have. Another line says that the
   core time is a lower bound, when it is.
 - With no visit in any log, it prints `no step has run` in place of the table.
-- A run line follows: the number of finished runs, of the runs with a log, and the median and the 90th percentile of
-  the time from `start` to finish.
+- A run line follows: the number of finished runs, of the runs with a log, then the stopped and the open runs. Then
+  the median and the 90th percentile of the run time of the finished runs.
 - When a run has a log, the run line ends with `start core` and the total core time of those `start` lines, without
   the `machine-wait` phase of older logs. A `+` marks a lower bound: such a line has no `ms`.
-- A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. Its time
-  runs from the first accepted `start` to the first such reply. A stopped run is not finished.
-- The run line counts a finished run whose `start` or finishing line has no `ts` as unknown. It counts in no
-  percentile.
+- A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. A run is
+  stopped when an accepted `stop` stops it and no later reply opens a step. Any other run is open.
+- The run time is the time the run was open. A window opens at the first accepted `start`. It closes at the first
+  accepted reply that finishes or stops the run. A reply that opens a step after a finish, as in a feedback round,
+  opens a new window. The time between a finish and that reply counts in no window.
+- The run line counts a finished run as unknown when a line that opens or closes a window has no `ts`, or when a
+  window opens without a `start` or a finish before it. It counts in no percentile.
 - `--json` adds `steps` and `runTime`. Each step has `step`, `runs`, `visits`, `wallP50Ms`, `wallP90Ms`,
   `wallUnknown`, `coreMs`, `coreComplete`, `refused`, `causes` (each cause and its count) and `causesUnknown`.
-  `runTime` has `runs`, `finished`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and `startCoreComplete`. A percentile
+  `runTime` has `runs`, `finished`, `stopped`, `open`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and
+  `startCoreComplete`. A percentile
   without a known value is `null`, not 0.
 
 | Field | Value |
