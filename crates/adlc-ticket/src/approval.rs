@@ -221,12 +221,14 @@ pub enum Origin {
     Policy,
     /// The model approver, for a gate that the owner's grant opens.
     Grant,
+    /// The reviewers' approval of the head of existing work on GitHub.
+    Github,
     /// The simulated owner of an eval run.
     Eval,
 }
 
 impl Origin {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Terminal,
         Self::Chat,
         Self::ChatTyped,
@@ -236,6 +238,7 @@ impl Origin {
         Self::Express,
         Self::Policy,
         Self::Grant,
+        Self::Github,
         Self::Eval,
     ];
 
@@ -250,6 +253,7 @@ impl Origin {
             Self::Express => "express",
             Self::Policy => "policy",
             Self::Grant => "grant",
+            Self::Github => "github",
             Self::Eval => "eval",
         }
     }

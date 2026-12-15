@@ -1870,6 +1870,10 @@ const POLICY_ANSWERED: &str = "The human gate policy answered the planner questi
 /// The `plan-approval` instruction after the human gate policy approved the plan.
 const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";
 
+/// The `plan-approval` instruction after reviewers' approval of existing work on GitHub
+/// settled the plan approval.
+const GITHUB_APPROVED: &str = "Reviewers approved the head of this existing work on GitHub, and their approval settled the plan approval; no person approved the spec. Do not ask a person and do not dispatch the planner. Call done.";
+
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never
 /// do. A surface keeps the turn open, so the away wake could not fire; with away

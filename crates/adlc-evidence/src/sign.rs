@@ -89,13 +89,17 @@ impl ApprovalSource {
     }
 }
 
-/// Who decided for a `policy` actor (contract §9.3): the rules, or the model approver after them.
+/// Who decided for a `policy` actor (contract §9.3): the rules, the model approver after
+/// them, or the reviewers who approved existing work on GitHub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approver {
     /// The rules of the human gate policy.
     Rules,
     /// The model approver, after the rules, for a gate that a person's grant opens.
     Model,
+    /// The reviewers' approval of the head of existing work on GitHub. It settles only
+    /// the plan approval of existing work, and the gate checks it against the host.
+    Github,
 }
 
 impl Approver {
@@ -103,11 +107,12 @@ impl Approver {
         match self {
             Self::Rules => "rules",
             Self::Model => "model",
+            Self::Github => "github",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Rules, Self::Model]
+        [Self::Rules, Self::Model, Self::Github]
             .into_iter()
             .find(|approver| approver.as_str() == text)
     }

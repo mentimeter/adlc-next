@@ -93,6 +93,7 @@ pub fn chain_report_entries(
         let mut signals: Vec<adlc_signals::SignalId> = Vec::new();
         let mut approvals = Vec::new();
         let mut approved_at = None;
+        let mut by_github = false;
         for (commit, bytes) in entries {
             let Ok(statement) = serde_json::from_slice::<Statement>(bytes) else {
                 continue;
@@ -108,7 +109,12 @@ pub fn chain_report_entries(
                 }
             }
             if !statement.predicate.eval && statement.predicate.step == "plan-approval" {
-                approvals.push(adlc_evidence::actor(&repo.top, commit).map_err(failure)?);
+                let actor = adlc_evidence::actor(&repo.top, commit).map_err(failure)?;
+                if actor == "policy" {
+                    by_github |= adlc_evidence::approver(&repo.top, commit).map_err(failure)?
+                        == Some(adlc_evidence::Approver::Github);
+                }
+                approvals.push(actor);
                 approved_at = Some(statement.predicate.time.clone());
             }
         }
@@ -123,18 +129,33 @@ pub fn chain_report_entries(
                             .map_err(|e| Refusal::new("config", e.message, e.next))?;
                         allow_express = policy.allow_express;
                         // Without a readable diff, the `paths` caps are unknown: fail closed.
-                        if let Some(table) = &policy.human_gates
-                            && let Ok(diff) = adlc_signals::diff_between(&repo.top, &base, "HEAD")
+                        let changed = adlc_signals::diff_between(&repo.top, &base, "HEAD")
+                            .ok()
+                            .map(|diff| {
+                                diff.files
+                                    .into_iter()
+                                    .map(|f| f.path)
+                                    .collect::<Vec<String>>()
+                            });
+                        // A GitHub approval of existing work holds only as the plan's one
+                        // approval gate. The gate also checks the approvers on the host.
+                        if by_github && let Some(changed) = &changed {
+                            allow_policy = adlc_signals::gates::approval_gates(&signals)
+                                == [adlc_signals::gates::EXISTING_WORK]
+                                && adlc_signals::gates::github_approval(
+                                    policy.human_gates.as_ref(),
+                                    changed,
+                                );
+                        } else if let Some(table) = &policy.human_gates
+                            && let Some(changed) = &changed
                         {
-                            let changed: Vec<String> =
-                                diff.files.into_iter().map(|f| f.path).collect();
                             // A grant that held at the approval opens its `grant` gates.
                             let grant = approved_at
                                 .as_deref()
                                 .and_then(|at| crate::grant::held_at(repo, &st, at));
                             allow_policy = table.allows_approval_with(
                                 &adlc_signals::gates::approval_gates(&signals),
-                                &changed,
+                                changed,
                                 grant.as_ref().map(|held| &held.grant),
                             );
                         }

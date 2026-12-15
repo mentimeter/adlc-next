@@ -102,7 +102,7 @@ fn approved_by(origin: approval::Origin) -> Option<(&'static str, &'static str)>
         Origin::Remote => ("the owner", "a signed remote decision"),
         Origin::Prompt => ("the owner", "the harness's question prompt"),
         Origin::Express => ("express approval", "the owner's settings"),
-        Origin::Policy | Origin::Grant | Origin::Eval => return None,
+        Origin::Policy | Origin::Grant | Origin::Github | Origin::Eval => return None,
     })
 }
 
@@ -1453,10 +1453,63 @@ pub(crate) fn policy_approvable(
     table: &crate::steps::StepTable,
     policy: &crate::human_gates::Policy,
 ) -> Result<Option<(Covered, Vec<String>)>, Refusal> {
+    if st.existing_work.is_some() {
+        return Ok(None);
+    }
+    let Some((covered, gates, signals)) = approvable_plan(repo, st, table)? else {
+        return Ok(None);
+    };
+    if !policy.allows_approval(&gates) || covered.existing_work.is_some() {
+        return Ok(None);
+    }
+    // An approval that reopened because a policy decision no longer holds goes to a person.
+    let ids: Vec<_> = signals
+        .iter()
+        .filter_map(|signal| adlc_signals::SignalId::parse(signal))
+        .collect();
+    if crate::human_gates::lapsed(repo, st, &ids).is_some() {
+        return Ok(None);
+    }
+    Ok(Some((covered, gates)))
+}
+
+/// The covered plan of existing work that a GitHub approval of the head may approve
+/// (contract §6, "Who settles `plan-approval`"). `planApproval.existing-work` must be the
+/// only approval gate, and the plan and decision checks of a person's approval must
+/// pass. The caller checks the owner record and the base policy.
+pub(crate) fn github_approvable(
+    repo: &Repo,
+    st: &state::RunState,
+    table: &crate::steps::StepTable,
+) -> Result<Option<Covered>, Refusal> {
+    if st.existing_work.is_none() {
+        return Ok(None);
+    }
+    let Some((covered, gates, _)) = approvable_plan(repo, st, table)? else {
+        return Ok(None);
+    };
+    Ok(
+        (gates == [adlc_signals::gates::EXISTING_WORK] && covered.existing_work.is_some())
+            .then_some(covered),
+    )
+}
+
+/// A covered plan, its approval gates and the run's signals.
+type ApprovablePlan = (Covered, Vec<String>, Vec<String>);
+
+/// The covered plan that a decision other than a person's may approve: the one open
+/// question is its approval question, no team review is open or on, and the plan and
+/// decision checks of a person's approval pass. Returns the plan, its approval gates and
+/// the run's signals.
+fn approvable_plan(
+    repo: &Repo,
+    st: &state::RunState,
+    table: &crate::steps::StepTable,
+) -> Result<Option<ApprovablePlan>, Refusal> {
     let [question] = st.questions.as_slice() else {
         return Ok(None);
     };
-    if st.eval || !question.id.starts_with("approval-") || st.existing_work.is_some() {
+    if st.eval || !question.id.starts_with("approval-") {
         return Ok(None);
     }
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -1480,27 +1533,13 @@ pub(crate) fn policy_approvable(
     let Some(gates) = approval_gates(&signals) else {
         return Ok(None);
     };
-    if !policy.allows_approval(&gates) {
-        return Ok(None);
-    }
-    // An approval that reopened because a policy decision no longer holds goes to a person.
-    let ids: Vec<_> = signals
-        .iter()
-        .filter_map(|signal| adlc_signals::SignalId::parse(signal))
-        .collect();
-    if crate::human_gates::lapsed(repo, st, &ids).is_some() {
-        return Ok(None);
-    }
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
-    if covered.existing_work.is_some() {
-        return Ok(None);
-    }
     let settings = crate::settings::Settings::load()?;
     if settings.team_review(repo, st)?.team {
         return Ok(None);
     }
     let id = format!("approval-{}", &covered.hash()[7..19]);
-    Ok((question.id == id).then_some((covered, gates)))
+    Ok((question.id == id).then_some((covered, gates, signals)))
 }
 
 /// Logs a policy plan approval with its gates before the statement is signed.
@@ -1533,15 +1572,44 @@ pub(crate) fn approve_policy(
             "Ask the owner to approve the plan.",
         ));
     };
+    let grant = policy.grant_for(&gates).map(str::to_owned);
+    let origin = if grant.is_some() {
+        approval::Origin::Grant
+    } else {
+        approval::Origin::Policy
+    };
+    let logged =
+        json!({"source":"policy","approver":approver.as_str(),"gates":gates,"grant":grant});
+    sign_for_policy(
+        repo, st, &covered, &gates, approver, origin, logged, at, intent, signed,
+    )?;
+    Ok(gates)
+}
+
+/// Signs the plan approval of `covered` with `Adlc-Actor: policy`, records the answer
+/// and the approval, and logs `plan-approved` with the fields of `logged`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sign_for_policy(
+    repo: &Repo,
+    st: &mut state::RunState,
+    covered: &Covered,
+    gates: &[String],
+    approver: adlc_evidence::Approver,
+    origin: approval::Origin,
+    mut logged: Value,
+    at: u64,
+    intent: &mut PolicyIntent<'_>,
+    signed: &mut bool,
+) -> Result<(), Refusal> {
     let run = &st.run;
     let dir = state::run_dir(&repo.common_dir, run);
     let digest = covered.hash();
     let id = format!("approval-{}", &digest[7..19]);
     // `build` reads the Appendix checks at this commit (contract §4).
     let plan_commit = crate::statements::head(repo)?;
-    let statement = planning::approval_statement(&repo.top, run, &covered)?;
+    let statement = planning::approval_statement(&repo.top, run, covered)?;
     let signer = signing::for_run(repo, st, None)?.signer;
-    intent(st, &gates)?;
+    intent(st, gates)?;
     let commit = adlc_evidence::append_policy(&repo.top, run, statement, &signer, approver)
         .map_err(signing::evidence_error)?;
     *signed = true;
@@ -1554,23 +1622,26 @@ pub(crate) fn approve_policy(
     });
     st.questions.clear();
     st.waiting_for = WaitingFor::Agent;
-    let origin = if policy.grant_for(&gates).is_some() {
-        approval::Origin::Grant
-    } else {
-        approval::Origin::Policy
-    };
-    approval::record_approval(&dir, &covered, origin).map_err(|_| {
+    approval::record_approval(&dir, covered, origin).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the policy approval phase.",
             "Make the run folder writable and retry done.",
         )
     })?;
-    state::append_log(
-        &dir,
-        &json!({"ts":at,"event":"plan-approved","source":"policy","approver":approver.as_str(),"gates":gates,"grant":policy.grant_for(&gates),"commit":commit,"planCommit":plan_commit,"digest":digest}),
-    ).map_err(|_| Refusal::new("state-io", "Cannot log the policy approval.", "Make the run folder writable and retry done."))?;
-    Ok(gates)
+    logged["ts"] = json!(at);
+    logged["event"] = json!("plan-approved");
+    logged["commit"] = json!(commit);
+    logged["planCommit"] = json!(plan_commit);
+    logged["digest"] = json!(digest);
+    state::append_log(&dir, &logged).map_err(|_| {
+        Refusal::new(
+            "state-io",
+            "Cannot log the policy approval.",
+            "Make the run folder writable and retry done.",
+        )
+    })?;
+    Ok(())
 }
 
 fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Plan, Refusal> {

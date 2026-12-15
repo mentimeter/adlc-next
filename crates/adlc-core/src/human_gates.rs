@@ -552,6 +552,8 @@ fn logged_approvers(event: &Value) -> Vec<&'static str> {
     let named = |value: &Value| {
         if value == crate::approver::MODEL {
             crate::approver::MODEL
+        } else if value == crate::existing_work::github_approval::APPROVER {
+            crate::existing_work::github_approval::APPROVER
         } else {
             APPROVER
         }
@@ -620,6 +622,14 @@ fn base_has_section(repo: &Repo, st: &RunState) -> bool {
         .is_some_and(|policy| policy.human_gates.is_some())
 }
 
+/// How a reply names a plan approval that reviewers gave on GitHub. No person approved
+/// the spec.
+const GITHUB_WORDS: &str = "GitHub reviewers approved the code; no person approved the spec";
+
+fn by_github(decision: &Value) -> bool {
+    decision["approver"] == crate::existing_work::github_approval::APPROVER
+}
+
 /// One line per policy decision, for a notice or the finished reply.
 pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
     let items: Vec<String> = decisions(repo, st)
@@ -629,9 +639,11 @@ pub(crate) fn summary(repo: &Repo, st: &RunState) -> Option<String> {
                 "{} ({}{}): {}",
                 decision["question"].as_str().unwrap_or_default(),
                 decision["gate"].as_str().unwrap_or("unknown gate"),
-                decision["grant"]
-                    .as_str()
-                    .map_or_else(String::new, |grant| format!(", grant {grant}")),
+                match decision["grant"].as_str() {
+                    Some(grant) => format!(", grant {grant}"),
+                    None if by_github(decision) => format!(", {GITHUB_WORDS}"),
+                    None => String::new(),
+                },
                 decision["answer"].as_str().unwrap_or_default()
             )
         })
@@ -659,9 +671,11 @@ pub(crate) fn without_you(repo: &Repo, st: &RunState) -> Option<String> {
                         "{} ({}, {}): {}",
                         answer.question,
                         decision["gate"].as_str().unwrap_or("unknown gate"),
-                        decision["grant"]
-                            .as_str()
-                            .map_or_else(|| "policy".to_string(), |grant| format!("grant {grant}")),
+                        match decision["grant"].as_str() {
+                            Some(grant) => format!("grant {grant}"),
+                            None if by_github(decision) => GITHUB_WORDS.to_string(),
+                            None => "policy".to_string(),
+                        },
                         answer.text
                     )
                 })
@@ -1132,6 +1146,11 @@ impl Engine {
     ) -> Result<bool, Refusal> {
         if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
             return Ok(false);
+        }
+        // The reviewers' approval of existing work on GitHub settles its plan approval,
+        // with or without a `humanGates` section (contract §6).
+        if crate::existing_work::github_approval::settle(self, repo, st)? {
+            return Ok(true);
         }
         let Some(policy) = Policy::of_run(repo, st) else {
             return Ok(false);

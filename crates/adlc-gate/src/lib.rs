@@ -11,6 +11,7 @@ mod exempt;
 mod existing_work;
 mod flaky;
 pub mod git;
+pub mod github_approval;
 mod mode;
 pub mod policy;
 mod report;
@@ -319,6 +320,15 @@ fn verify_scoped(
                 report::name(&decision.question),
                 report::quoted(&input.secret.scrub(&decision.answer), 80)
             ));
+        }
+        if record
+            .decisions
+            .iter()
+            .any(|decision| decision.approver == adlc_evidence::Approver::Github.as_str())
+        {
+            text.push_str(
+                "GitHub reviewers approved the code of this existing work. No person approved the spec.\n",
+            );
         }
     }
     if trust_root_opened {
