@@ -5391,18 +5391,31 @@ Unplanned files come first, and the totals show how many there are. So growth be
 The page is one self-contained HTML document. The core scrubs and escapes every value. The page loads nothing from
 outside: it has no `src` attribute, no stylesheet link and no `url(`.
 
-The core publishes it with `PUT /repos/<repo>/pulls/<number>/artifacts/adlc-run-report`, type `embedded_html`:
+The core also publishes `adlc-visual-diff` when the run's `visual-check` statement (§11.2) has a shot that is not
+`same`. The page shows each such shot, findings first and then flaky shots:
+
+- its outcome, its changed pixels and its masks;
+- its first base and head image, to compare with a slider, side by side or as an overlay.
+
+The core reads the record and the images only from the run's evidence ref, and checks each digest. It inlines the
+images as `data:` URIs. A page inlines at most 3 MiB of PNG files. Over that budget, the page leaves out the images of
+the later shots and names their evidence links instead. A run where every shot is `same` publishes no visual diff.
+
+The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifacts/<name>`, type `embedded_html`:
 
 - At `pull-request`, after the pull request check passes, tied to the certified commit. Each certified head publishes
-  once. A feedback round has a new head, so it updates the artifact.
-- At `plan-approval`, when team review opens or comments on its pull request, tied to the plan commit.
+  once. A feedback round has a new head, so it updates the artifacts.
+- At `plan-approval`, when team review opens or comments on its pull request: the run report, tied to the plan commit.
+- Right after the visual check, when a pull request is already open on the run's branch: the visual diff. That pull
+  request is the one that team review opened or commented on, or the one of existing work. The commit may not be on
+  the host yet, so this version is tied to no commit.
 
 Publishing is best effort, and a refused call never blocks a step:
 
-1. The core first keeps the page in the run folder, as `artifacts/adlc-run-report.html`.
+1. The core first keeps the page in the run folder, as `artifacts/<name>.html`.
 2. When GitHub refuses the call, the record names the cause in plain words, such as the preview being off for the
    token's account. It also names the command that publishes the page by hand:
-   `gh pr-artifact publish <pull request url> --name adlc-run-report --commit <commit> <file>`.
+   `gh pr-artifact publish <pull request url> --name <name> --commit <commit> <file>`.
 3. A later `done` on the same head tries again.
 
 `pull-request.json` keeps one record per artifact under `artifacts`: `name`, `commit`, `file`, `status` (`published` or
@@ -5411,7 +5424,9 @@ attempt. The finished reply tells the owner each URL, or each reason and command
 
 The core never edits the pull request description for an artifact. The tests are in
 [pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs),
-[run_report.rs](../crates/adlc-core/src/pull_request_step/run_report.rs) and
+[run_report.rs](../crates/adlc-core/src/pull_request_step/run_report.rs),
+[visual_report.rs](../crates/adlc-core/src/pull_request_step/visual_report.rs),
+[visual_step.rs](../crates/adlc-core/src/visual_step.rs) and
 [plan_review.rs](../crates/adlc-core/tests/it/plan_review.rs).
 
 #### `pull-request`: finishing the run
@@ -20498,6 +20513,8 @@ The evidence:
 - A reader checks that the SHA-256 of the bytes is `<hex>`.
 - The `pull-request` instruction asks for a folded "Visual changes" block. It lists each shot that is not `same`, with
   its outcome and its links. After `not-run`, it asks to state the reason in the check details.
+- With `pullRequest.artifacts` on, the core also publishes the shots as the `adlc-visual-diff` pull request artifact
+  (§6, "`pull-request`: artifacts").
 
 The capture scenarios of each rung are in [`visual_step.rs`](../crates/adlc-core/src/visual_step.rs). The compare and
 ladder cases are in [`visual-check.jsonl`](../conformance/vectors/packs/visual-check.jsonl). They

@@ -60,15 +60,15 @@ fn reason_for(message: &str) -> String {
 }
 
 /// Keep `html` in the run folder as `<name>.html`, then publish it as artifact `name` on
-/// pull request `number`, tied to `commit`. Returns the record of the attempt, which never
-/// fails the caller: `status` is `published` or `saved`.
+/// pull request `number`, tied to `commit` when one is given. Returns the record of the
+/// attempt, which never fails the caller: `status` is `published` or `saved`.
 pub(crate) fn publish(
     dir: &Path,
     host: &dyn PullRequests,
     pull: (u64, &str),
     name: &str,
     html: &str,
-    commit: &str,
+    commit: Option<&str>,
 ) -> Value {
     let (number, url) = pull;
     let folder = dir.join(DIR);
@@ -78,7 +78,10 @@ pub(crate) fn publish(
         .is_ok();
     let shown = crate::path_text::run_path(&file).display().to_string();
     let mut record = json!({"name": name, "commit": commit, "file": shown});
-    let body = json!({"type": HTML, "body": html, "commit_oid": commit});
+    let mut body = json!({"type": HTML, "body": html});
+    if let Some(commit) = commit {
+        body["commit_oid"] = json!(commit);
+    }
     match host.put_artifact(number, name, &body) {
         Ok(answer) => {
             record["status"] = json!("published");
@@ -91,8 +94,10 @@ pub(crate) fn publish(
             record["status"] = json!("saved");
             record["reason"] = json!(reason_for(&error.message));
             if saved {
+                let commit =
+                    commit.map_or_else(|| "--commit ''".into(), |c| format!("--commit {c}"));
                 record["command"] = json!(format!(
-                    "gh pr-artifact publish {url} --name {name} --commit {commit} {shown}"
+                    "gh pr-artifact publish {url} --name {name} {commit} {shown}"
                 ));
             }
         }
@@ -104,9 +109,10 @@ pub(crate) fn publish(
     record
 }
 
-/// Publish the run report of the run in `dir` at `commit` on pull request `pull`, when the
-/// run publishes artifacts. Returns the record of each attempt.
-pub(crate) fn publish_run_report(
+/// Publish each artifact of the run in `dir` at `commit` on pull request `pull`: the run
+/// report, and the visual diff when the run's visual check found a shot that is not `same`.
+/// Returns the record of each attempt.
+pub(crate) fn publish_all(
     top: &Path,
     dir: &Path,
     run: &str,
@@ -114,15 +120,78 @@ pub(crate) fn publish_run_report(
     pull: (u64, &str),
     commit: &str,
 ) -> Vec<Value> {
+    let mut records = vec![publish_run_report(top, dir, run, host, pull, commit)];
+    if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
+        records.push(publish(
+            dir,
+            host,
+            pull,
+            super::visual_report::NAME,
+            &page.render(),
+            Some(commit),
+        ));
+    }
+    records
+}
+
+/// Publish the run report of the run in `dir` at `commit` on pull request `pull`.
+pub(crate) fn publish_run_report(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    host: &dyn PullRequests,
+    pull: (u64, &str),
+    commit: &str,
+) -> Value {
     let html = super::run_report::Report::read(top, dir, run, commit).render();
-    vec![publish(
+    publish(
         dir,
         host,
         pull,
         super::run_report::NAME,
         &html,
-        commit,
-    )]
+        Some(commit),
+    )
+}
+
+/// The pull request that is already open on the run's branch before `pull-request`: the
+/// one that team review opened or commented on, or the one of existing work.
+pub(crate) fn open_pull(dir: &Path) -> Option<(u64, String)> {
+    if let Some(pull) = crate::team_review::stored(dir).and_then(|review| review.pull()) {
+        return Some(pull);
+    }
+    let state: Value = serde_json::from_slice(&std::fs::read(dir.join("state.json")).ok()?).ok()?;
+    let pull = &state["existingWork"]["owner"]["pullRequest"];
+    Some((pull["number"].as_u64()?, pull["url"].as_str()?.to_owned()))
+}
+
+/// Publish the visual diff right after the visual check, when a pull request is already open
+/// on the run's branch. The commit may not be on the host yet, so the version is tied to no
+/// commit; `pull-request` publishes it again, tied to the certified commit.
+pub(crate) fn publish_visual_early(top: &Path, dir: &Path, run: &str, eval: bool) {
+    let personal = crate::settings::Settings::load_for_run(eval)
+        .ok()
+        .and_then(|settings| settings.pull_request_artifacts);
+    if !enabled(top, dir, personal, eval).unwrap_or(false) {
+        return;
+    }
+    let Some((number, url)) = open_pull(dir) else {
+        return;
+    };
+    let Some(page) = super::visual_report::VisualPage::read(top, dir, run) else {
+        return;
+    };
+    let Ok(host) = super::GitHubPullRequests::from_env(top) else {
+        return;
+    };
+    publish(
+        dir,
+        &host,
+        (number, &url),
+        super::visual_report::NAME,
+        &page.render(),
+        None,
+    );
 }
 
 /// The artifact records that the run's `pull-request.json` holds.
