@@ -3000,6 +3000,41 @@ fn skip_current_reviews(
     Ok(false)
 }
 
+/// The signals that the file entries of the plan's `scope` raise, each with its entry. A folder entry is left to the diff
+/// check, as a glob is.
+fn scope_hits(top: &Path, planned: &[String], rules: &RepoRules) -> Vec<(String, Signal)> {
+    let files: Vec<String> = planned
+        .iter()
+        .filter(|entry| !top.join(entry).is_dir())
+        .cloned()
+        .collect();
+    adlc_signals::scope_path_signals(&files, rules)
+}
+
+/// The signals that a plan approval records and that the plan's `scope` already raises, each with the entry that
+/// raises it. Empty when the rules cannot be read: the diff check still decides then.
+pub(crate) fn planned_approval_signals(repo: &Repo, st: &RunState) -> Vec<(String, SignalId)> {
+    let planned = crate::human_gates::planned_paths(repo, st);
+    if planned.is_empty() {
+        return vec![];
+    }
+    let rules = (|| -> Result<RepoRules, Refusal> {
+        let base = trusted_run_base(repo, st)?;
+        let current =
+            RepoRules::from_config_json(config(&repo.top).map_err(config_error)?.as_deref())
+                .map_err(config_error)?;
+        Ok(base_rules(&repo.top, base.as_deref())?.union(current))
+    })();
+    let Ok(rules) = rules else {
+        return vec![];
+    };
+    scope_hits(&repo.top, &planned, &rules)
+        .into_iter()
+        .filter(|(_, signal)| adlc_signals::steps::APPROVAL_RECORDED.contains(&signal.id))
+        .map(|(path, signal)| (path, signal.id))
+        .collect()
+}
+
 pub(crate) fn after_with_eval(
     repo: &Repo,
     st: &mut RunState,
@@ -3066,16 +3101,23 @@ pub(crate) fn after_with_eval(
         }
     }
     let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
-    if matches!(step, "plan" | "questions")
-        && let Ok(spec) = std::fs::read_to_string(changes.join("spec.md"))
-    {
+    let spec = std::fs::read_to_string(changes.join("spec.md")).ok();
+    let planned = crate::human_gates::planned_paths(repo, st);
+    if matches!(step, "plan" | "questions") && (spec.is_some() || !planned.is_empty()) {
         let current = config(&repo.top)
             .ok()
             .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
         let unavailable = current.is_none();
         let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
-        let text = adlc_ticket::spec::covered_prefix(&spec).unwrap_or(&spec);
-        added.extend(adlc_signals::spec_path_signals(text, &rules));
+        if let Some(spec) = &spec {
+            let text = adlc_ticket::spec::covered_prefix(spec).unwrap_or(spec);
+            added.extend(adlc_signals::spec_path_signals(text, &rules));
+        }
+        added.extend(
+            scope_hits(&repo.top, &planned, &rules)
+                .into_iter()
+                .map(|(_, signal)| signal),
+        );
         if unavailable {
             added.push(adlc_signals::config_unavailable());
         }

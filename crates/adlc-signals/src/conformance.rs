@@ -101,6 +101,13 @@ pub fn rules_reply(v: &Value) -> Value {
             ),
             undecided: vec![],
         },
+        Some("scope") => RuleOutcome {
+            raised: scope_path_signals(&strings(&v["scope"]), &repo)
+                .into_iter()
+                .map(|(_, signal)| signal)
+                .collect(),
+            undecided: vec![],
+        },
         Some("wide") => {
             let tests = strings(&v["tests"]);
             let paths = strings(&v["manifests"]);
