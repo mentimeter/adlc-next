@@ -548,8 +548,13 @@ fn builder_handback_does_not_spend_a_try() {
         "builder handback spent a try"
     );
     f.ask("s", "next", json!({}));
-    f.ask("s", "turn-ended", json!({}));
-    assert_eq!(f.state()["flail"]["test-first"], 2);
+    let reply = f.ask("s", "turn-ended", json!({}));
+    assert!(reply["nudge"].is_string(), "{reply}");
+    assert_eq!(
+        f.state()["flail"]["test-first"],
+        1,
+        "a turn end spent a try"
+    );
 }
 
 fn hand_back(packet: &Value) {

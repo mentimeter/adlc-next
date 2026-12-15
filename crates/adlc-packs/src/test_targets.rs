@@ -1200,7 +1200,7 @@ mod tests {
             more: vec![],
             uncovered: vec![],
         };
-        let modules = for_test_first(
+        let modules = for_changed_tests(
             &top,
             &two,
             &[

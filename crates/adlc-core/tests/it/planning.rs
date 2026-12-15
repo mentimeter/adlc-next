@@ -1914,6 +1914,71 @@ fn recording_an_owner_answer_records_the_core_ticket_digest() {
     assert_eq!(ticket(&model, run)["decisions"][0]["answer"], "CSV");
 }
 
+/// Each row answers D1 and D2 of [`two_formats`] against a spec that already states both
+/// recommended options. Only recommended answers, as the option text, link without a planner.
+#[test]
+fn a_recommended_answer_that_the_spec_states_needs_no_planner() {
+    let stated = SPEC.replace(
+        "- Rows export as plain text.",
+        "- Rows export as CSV.\n- Add a header row.",
+    );
+    for (label, d1, d2, linked) in [
+        ("planning-stated-number", "1", "Add a header row", true),
+        ("planning-stated-text", "CSV", "Add a header row", true),
+        ("planning-stated-other", "TSV", "Add a header row", false),
+        (
+            "planning-stated-condition",
+            "CSV, with a byte-order mark",
+            "Add a header row",
+            false,
+        ),
+    ] {
+        let (mut model, run) = start(label);
+        valid_files(&mut model, &run);
+        write(&mut model, &run, "spec.md", &stated);
+        write(
+            &mut model,
+            &run,
+            "questions.json",
+            &two_formats().to_string(),
+        );
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
+        assert_eq!(answer(&mut model, "D1", d1)["ok"], true, "{label}");
+        let reply = answer(&mut model, "D2", d2);
+        assert_eq!(reply["step"], "questions", "{label}: {reply}");
+        let decisions = &ticket(&model, &run)["decisions"];
+        if linked {
+            assert!(reply["dispatch"].is_null(), "{label}: {reply}");
+            for decision in decisions.as_array().unwrap() {
+                assert_eq!(decision["specSection"], "Behavior choices", "{label}");
+                assert_eq!(decision["confirms"], true, "{label}");
+            }
+        } else {
+            assert_eq!(reply["dispatch"]["role"], "planner", "{label}: {reply}");
+            // The core links no answer of the round, so the planner links each one.
+            for decision in decisions.as_array().unwrap() {
+                assert!(decision["specSection"].is_null(), "{label}");
+            }
+            // The planner writes the chosen option into the spec and links both answers.
+            let mut value = ticket(&model, &run);
+            for decision in value["decisions"].as_array_mut().unwrap() {
+                decision["specSection"] = json!("Behavior choices");
+            }
+            save_ticket(&mut model, &run, &value);
+            write(
+                &mut model,
+                &run,
+                "spec.md",
+                &stated.replace("- Rows export as CSV.", &format!("- Rows export: {d1}.")),
+            );
+        }
+        support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
+    }
+}
+
 #[test]
 fn dispatch_names_the_configured_planner_model() {
     let mut model = Model::builtin("planning-configured-model");

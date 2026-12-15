@@ -1043,15 +1043,18 @@ fn notification_handover_is_scrubbed_and_stop_is_silent() {
         "request": format!("Export\trows {secret} ``private_example()`` src/private.rs\nfn private_example() {{}}")
     })));
     let run = started["run"].as_str().unwrap();
-    assert_refusal(&model.one(Call::send("done")), "not-ready");
-    model.one(Call::send("turn-ended"));
-    let reply = model.one(Call::send("turn-ended"));
+    for _ in 0..2 {
+        assert_refusal(&model.one(Call::send("done")), "not-ready");
+    }
+    let reply = model.one(Call::send("done"));
     assert!(
-        reply["nudge"]
+        reply["refusal"]["next"]
             .as_str()
             .unwrap()
-            .contains("handover-stub-one")
+            .contains("handover-stub-one"),
+        "{reply}"
     );
+    model.one(Call::send("turn-ended"));
     let text = "Export rows Bearer [redacted] waits for a handover";
     stub.expect(&model.repo, &[text]);
     model.one(Call::send("next"));

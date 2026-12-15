@@ -19,6 +19,14 @@ macro_rules! standard_questions {
 }
 pub(crate) use standard_questions;
 
+/// The first planner brief follows a choice that the request already makes instead of asking
+/// about it (contract §4, "Concerns about the request").
+macro_rules! settled_choice {
+    () => {
+        " Request-settled options: don't ask."
+    };
+}
+
 macro_rules! predict_test_edits {
     () => {
         " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames): - `<test file>`: <reason>. New tests only in {testFiles}."
@@ -55,6 +63,11 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
         }
         QuestionsLevel::EveryChoice => "Ask about each choice the spec makes.",
     };
+    // The owner asked about every choice, including one that the request settles.
+    let brief = match level {
+        QuestionsLevel::EveryChoice => brief.replacen(settled_choice!(), "", 1),
+        _ => brief.to_string(),
+    };
     // The usual instruction to ask for every concern would compete with the
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
@@ -83,8 +96,9 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
             "Plain words above ---,",
             1,
         )
-        // The outside-states line takes the words of the long build route.
-        .replacen(build_route!(), SHORT_BUILD_ROUTE, 1);
+        // The outside-states line takes the words of the long build route and the settled choice.
+        .replacen(build_route!(), SHORT_BUILD_ROUTE, 1)
+        .replacen(settled_choice!(), "", 1);
     format!(
         "{brief}\nOutside dependency? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
     )
@@ -98,6 +112,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
 {ticketShape}
 "#,
     request_check_plan!(),
+    settled_choice!(),
     build_route!(),
     r#"
 Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line. Done-when first lines read alone. {textLimits} Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
@@ -250,9 +265,11 @@ pub(crate) fn brief_with_issue_context(
     if word_count(&shorter) <= MAX_BRIEF_WORDS {
         return shorter;
     }
-    // Last, shorten the test edit text. It keeps the test-file globs and the build route.
+    // Last, shorten the test edit text and drop the settled-choice rule. It keeps the
+    // test-file globs and the build route.
     render(
         &template
+            .replacen(settled_choice!(), "", 1)
             .replacen(
                 predict_test_edits!(),
                 " List expected edits to nearby tests under ## Changed tests after Out of scope: - `<test file>`: <reason>. New tests only in {testFiles}.",
@@ -347,12 +364,12 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
 }
 
 /// The `questions` step instruction, which relays planner questions to the owner.
-pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. When the planner returns, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. When the planner returns, or without a dispatch, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "plan", instruction: "Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. When the planner returns, commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/{run} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
-        Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(planner) },
+        Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(questions_planner) },
         Step { id: "plan-approval", instruction: "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again.", may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
@@ -366,6 +383,40 @@ fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
         effort: None,
         brief: BRIEF,
         input: None,
+    })
+}
+/// At `questions`, the planner links the owner's answers. The core already linked an answer
+/// that the spec states as the recommended option, so when every answer has a confirmed link,
+/// nothing is dispatched (contract §3, `decisions`).
+fn questions_planner(ctx: &CheckCtx) -> Option<Dispatch> {
+    if answers_linked(ctx) {
+        return None;
+    }
+    planner(ctx)
+}
+
+/// Whether the owner answered at least one planner question, each planner answer has a confirmed
+/// link, and the decision checks accept every link.
+pub(crate) fn answers_linked(ctx: &CheckCtx) -> bool {
+    let planner_answers: Vec<_> = ctx
+        .answers
+        .iter()
+        .filter(|a| crate::answer_choice::is_planner_question(&a.question))
+        .collect();
+    if planner_answers.is_empty() {
+        return false;
+    }
+    let answers: Vec<_> = ctx
+        .answers
+        .iter()
+        .map(|a| (a.question.as_str(), a.text.as_str()))
+        .collect();
+    plan::check_plan(ctx.top, ctx.run, &Lookup::from_env(ctx.top)).is_ok_and(|plan| {
+        let decisions = adlc_ticket::ticket::decisions(&plan.ticket);
+        planner_answers
+            .iter()
+            .all(|a| decisions.iter().any(|d| d.id == a.question && d.confirms))
+            && plan::check_decisions(&plan, ctx.state_dir, &answers).is_empty()
     })
 }
 fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {

@@ -100,6 +100,13 @@ published JSON Schema.
 
   - A confirmed link records an answer that the spec already stated, for example when the planner wrote the
     recommended option before the owner chose it. It counts as acted on, apart from a changed link.
+  - The core records a confirmed link itself when it records an owner answer that is the question's `recommended`
+    text, byte for byte. It names the first section above the `---` line that reflects the answer and is unchanged
+    since the answer. Another answer, or an answer with added conditions, gets no link from the core.
+  - The core links the answers that it records together only when it can link each of them. Otherwise the planner
+    links them all.
+  - When each planner answer has a confirmed link that the core accepts, the `questions` packet dispatches no
+    planner.
   - A section reflects an answer when both rules hold after the core normalizes the texts. To normalize, the core
     lowercases the text, removes each `` ` `` and `*`, and makes each run of whitespace one space.
     - The section contains the answer, without one final period, as whole words.
@@ -801,6 +808,10 @@ existing behavior, follow the request as written, or make a smaller change.
 
 The planner recommends existing behavior unless the request explicitly changes it. It never recommends following an
 unsafe request as written. Eval mode takes the recommended option as usual.
+
+When the request already picks an option and the code agrees, the planner follows that option and asks no question
+about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule. It leaves
+the rule out with the personal setting that asks about every choice, and when other rules need its words.
 
 #### The spec of a run for existing work
 
@@ -10517,14 +10528,13 @@ Each step gets at most three end-of-turn nudges, then the handover.
 #### Rules for `done`: turn end with a saved refusal
 
 The core saves the last counted refusal for the open step. The holder may end its turn with that refusal still current.
-If HEAD and the Git-visible working tree are unchanged since the last observation, the turn adds one try.
+A turn end is not a `done` call, so it never adds a try. Only a counted `done` refusal adds one.
 
-- That try has the same message and next action as the saved refusal.
-- If the checkout changed, or the core cannot compare it, the turn only follows the usual nudge rules.
-- In that case the core saves the new observation for the next turn.
-- Below the limit, the core sends a nudge.
-- At the limit, the core opens the same handover question as `done`. It nudges the agent to call `next`, or lets eval
-  settle the question.
+- The turn follows the usual nudge rules, and its handover is the spent-nudges handover below.
+- If HEAD or the Git-visible working tree changed since the last observation, the core saves the new observation for
+  the next turn.
+- A subagent that the holder starts or resumes to fix the refusal is outstanding (see "a dispatched subagent of any
+  role" below). While it works, the holder's turn ends spend no nudge either.
 
 What clears the saved refusal:
 
@@ -10532,12 +10542,7 @@ What clears the saved refusal:
 - An owner answer clears it.
 - A new step clears it.
 
-These turns add no try:
-
-- scheduled wakes, except one that finds the holder's own dispatch record expired (see the running planner or builder
-  rules below);
-- builder turns, even while the builder holds the run;
-- turns from sessions that do not hold the run.
+Builder turns, even while the builder holds the run, make no observation.
 
 Refreshing plan approval with `next` or `done` does not clear a handover.
 
@@ -10590,13 +10595,8 @@ Other rules:
   to dispatch that role again. `stop` ends the run, and the core does not stop a child that is still running. The
   options are still `retry` and `stop`. Without such a record the question separates the stopped step and the choices
   into two paragraphs. The answer rules and the dispatch record stay the same.
-- A handover that a saved counted refusal opens at a turn end (§7.2, turn end with a saved refusal) keeps its usual
-  text. When the same condition holds, a note follows it. The note has short lines. It says that the child may still be
-  running, that a `retry` reply lets the next packet offer to dispatch that role again, and that a `stop` reply ends the
-  run but the core does not stop a child that is still running. The usual text of that handover can have long lines.
-- [`dispatch_in_flight.rs`](../crates/adlc-core/tests/it/dispatch_in_flight.rs) pins both texts, in
-  `expired_wake_with_spent_nudges_opens_only_the_owner_handover` and
-  `a_counted_refusal_handover_warns_only_for_a_matching_expired_record`.
+- [`dispatch_in_flight.rs`](../crates/adlc-core/tests/it/dispatch_in_flight.rs) pins that text, in
+  `expired_wake_with_spent_nudges_opens_only_the_owner_handover`.
 
 A failed away take at an unscheduled turn end with spent nudges opens `handover-<step>` once.
 
@@ -10682,6 +10682,10 @@ The core keeps a wait record apart from run state, in `dispatch-wait.json` in th
 
 - Each packet with a `dispatch` records the offer: the step, the role and the holder. The same offer keeps its record.
 - The holder's first allowed `task` or `subagent` call after the offer issues the dispatch and starts the wait.
+- While a saved counted refusal is open at the step, the holder's allowed `task` or `subagent` call also starts a wait
+  for the open step, with no offer. It starts a new wait unless the holder's wait for the step is still outstanding.
+  So a subagent that the holder starts or resumes to fix the refusal is outstanding. The role is the one of the step's
+  earlier record, or `subagent`.
 - A change of open step clears the record.
 
 The dispatch is outstanding at a turn end of the holder when all of these hold:
