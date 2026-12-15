@@ -561,19 +561,175 @@ fn test_git_ignores_checkout_and_inherited_configuration() {
 #[test]
 fn head_overlay_is_visible_to_git_test_selection() {
     let s = scripted(
-        "printf 'head=%s\\n' \"$(git rev-parse HEAD)\"\nif git ls-files --error-unmatch tests/extra.rs >/dev/null 2>&1; then\n  git diff --cached --name-only | grep -qx tests/extra.rs || exit 0\n  exit 1\nfi\nif git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 && grep -q '{ 1 }' src/lib.rs; then exit 1; fi",
+        r#"set -e
+printf 'head=%s\n' "$(git rev-parse HEAD)"
+packed=$(git rev-parse --verify refs/remotes/upstream/team/branch)
+loose=$(git rev-parse --verify refs/remotes/origin/main)
+remote_head=$(git rev-parse --verify refs/remotes/origin/HEAD)
+remote_head_target=$(git symbolic-ref --no-recurse refs/remotes/origin/HEAD)
+alias_target=$(git symbolic-ref --no-recurse refs/remotes/origin/alias)
+external=$(git rev-parse --verify refs/remotes/upstream/local)
+external_alias=$(git symbolic-ref --no-recurse refs/remotes/upstream/alias-local)
+pseudo=$(git rev-parse --verify refs/remotes/upstream/pseudo)
+if git symbolic-ref -q refs/remotes/upstream/local >/dev/null; then exit 9; fi
+if git symbolic-ref -q refs/remotes/upstream/pseudo >/dev/null; then exit 9; fi
+byte_ref=$(printf 'refs/remotes/origin/odd-\377')
+byte_oid=$(git rev-parse --verify "$byte_ref")
+byte_target=$(git symbolic-ref --no-recurse refs/remotes/origin/byte-alias)
+[ "$byte_target" = "$byte_ref" ] || exit 9
+[ "$(git rev-parse --verify refs/remotes/origin/byte-alias)" = "$byte_oid" ] || exit 9
+refs=$(git for-each-ref --format='%(refname)')
+for reference in $refs; do
+  case "$reference" in
+    refs/remotes/*) ;;
+    *) printf 'unexpected ref: %s\n' "$reference" >&2; exit 9 ;;
+  esac
+done
+printf 'packed=%s\nloose=%s\nremote-head=%s\nremote-head-target=%s\nalias-target=%s\nexternal=%s\nexternal-alias=%s\npseudo=%s\nbyte-oid=%s\n' "$packed" "$loose" "$remote_head" "$remote_head_target" "$alias_target" "$external" "$external_alias" "$pseudo" "$byte_oid"
+changed=$(git diff --cached --name-only refs/remotes/upstream/team/branch)
+git update-ref -d refs/remotes/upstream/team/branch
+git update-ref -d refs/remotes/origin/main
+printf 'refs-checked\n'
+if git ls-files --error-unmatch tests/extra.rs >/dev/null 2>&1; then
+  printf '%s\n' "$changed" | grep -qx tests/extra.rs || exit 0
+  exit 1
+fi
+if git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 && grep -q '{ 1 }' src/lib.rs; then exit 1; fi"#,
     );
     s.change();
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
     support::commit(&s.top);
+
+    for reference in [
+        "refs/remotes/upstream/team/branch",
+        "refs/remotes/origin/main",
+        "refs/heads/fixture-packed",
+        "refs/tags/fixture-packed",
+        "refs/adlc/fixture-packed",
+        "refs/private/fixture-packed",
+        "refs/notes/fixture-packed",
+        "refs/stash",
+    ] {
+        support::git(&s.top, &["update-ref", reference, &s.base]);
+    }
+    support::git(&s.top, &["pack-refs", "--all"]);
+    for reference in [
+        "refs/remotes/origin/main",
+        "refs/heads/fixture-loose",
+        "refs/tags/fixture-loose",
+        "refs/adlc/fixture-loose",
+        "refs/private/fixture-loose",
+        "refs/notes/fixture-loose",
+    ] {
+        support::git(&s.top, &["update-ref", reference, &head]);
+    }
+    support::git(
+        &s.top,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/alias",
+        ],
+    );
+    support::git(
+        &s.top,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/alias",
+            "refs/remotes/origin/main",
+        ],
+    );
+    support::git(
+        &s.top,
+        &[
+            "symbolic-ref",
+            "refs/remotes/upstream/local",
+            "refs/heads/fixture-loose",
+        ],
+    );
+    support::git(
+        &s.top,
+        &[
+            "symbolic-ref",
+            "refs/remotes/upstream/alias-local",
+            "refs/remotes/upstream/local",
+        ],
+    );
+    support::git(&s.top, &["update-ref", "ORIG_HEAD", &head]);
+    support::git(
+        &s.top,
+        &["symbolic-ref", "refs/remotes/upstream/pseudo", "ORIG_HEAD"],
+    );
+    {
+        let path = s.top.join(".git/packed-refs");
+        let mut packed = std::fs::read(&path).unwrap();
+        let before = packed
+            .windows(b"refs/remotes/upstream/team/branch".len())
+            .position(|part| part == b"refs/remotes/upstream/team/branch")
+            .unwrap();
+        let start = packed[..before].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+        let mut entry = format!("{} refs/remotes/origin/odd-", s.base).into_bytes();
+        entry.extend_from_slice(b"\xff\n");
+        packed.splice(start..start, entry);
+        std::fs::write(path, packed).unwrap();
+    }
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let status = adlc_conformance::test_env::git()
+            .args(["symbolic-ref", "refs/remotes/origin/byte-alias"])
+            .arg(std::ffi::OsStr::from_bytes(b"refs/remotes/origin/odd-\xff"))
+            .current_dir(&s.top)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let packed = std::fs::read(s.top.join(".git/packed-refs")).unwrap();
+    let entry = format!("{} refs/remotes/upstream/team/branch", s.base);
+    assert!(
+        packed
+            .windows(entry.len())
+            .any(|part| part == entry.as_bytes())
+    );
+    assert!(s.top.join(".git/refs/remotes/origin/main").is_file());
+
+    // Each command deletes its copies, so the next export must restore them from the checkout.
     let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
+    assert_eq!(proof.evidence()["runA"], 0);
+    assert_eq!(proof.evidence()["runB"], 1);
     assert_eq!(proof.evidence()["runC"], json!({"base":0,"withTests":1}));
-    for run in ["run-c1", "run-c2"] {
+    for (run, commit) in [
+        ("run-a", &s.base),
+        ("run-b", &s.base),
+        ("run-c1", &head),
+        ("run-c2", &head),
+    ] {
         let log =
             std::fs::read_to_string(s.state.join(format!("output/base-proof/{run}.log"))).unwrap();
-        assert!(log.contains(&format!("head={head}")), "{run}: {log}");
+        for line in [
+            format!("head={commit}"),
+            format!("packed={}", s.base),
+            format!("loose={head}"),
+            format!("remote-head={head}"),
+            "remote-head-target=refs/remotes/origin/alias".to_owned(),
+            "alias-target=refs/remotes/origin/main".to_owned(),
+            format!("external={head}"),
+            "external-alias=refs/remotes/upstream/local".to_owned(),
+            format!("pseudo={head}"),
+            format!("byte-oid={}", s.base),
+            "refs-checked".to_owned(),
+        ] {
+            assert!(log.lines().any(|actual| actual == line), "{run}: {log}");
+        }
     }
+    assert_eq!(
+        support::git(&s.top, &["rev-parse", "refs/remotes/upstream/team/branch"]),
+        s.base
+    );
+    assert_eq!(
+        support::git(&s.top, &["rev-parse", "refs/remotes/origin/HEAD"]),
+        head
+    );
 }
 
 #[cfg(unix)]

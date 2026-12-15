@@ -2064,10 +2064,13 @@ follows these rules:
 - Submodules stay empty folders.
 
 Each export has a separate Git folder with a detached `HEAD` at the exported commit and an index from that commit. It
-shares objects with the isolated folder, not the checkout's config, hooks, index or refs. Run B gets a fresh Git folder.
-The index is built without a checkout, so it does not run filters. An overlay updates the index to match the overlaid
-test paths. The test command does not inherit system or global Git config, Git environment config or object-store
-redirections. The command itself is not sandboxed and can change its own environment or Git folder.
+shares objects with the isolated folder. It carries copies of the checkout's resolvable remote-tracking refs, but not
+its other refs, config, hooks or index. A symbolic ref keeps its target when that target is a remote-tracking ref. A
+symbolic ref that points outside `refs/remotes/` becomes a direct ref to the same object. Run B gets a fresh Git folder.
+Changes to the export's refs do not change the checkout's refs. The index is built without a checkout, so it does not
+run filters. An overlay updates the index to match the overlaid test paths. The test command does not inherit system or
+global Git config, Git environment config or object-store redirections. The command itself is not sandboxed and can
+change its own environment or Git folder.
 
 When proof requires tests, the selected test command comes from the current config and the scope of the whole diff
 (§11.1). It runs without a shell in the temporary tree.
