@@ -1340,6 +1340,13 @@ impl Engine {
                 reply: None,
             });
         }
+        if crate::links::is_mcp_question(&question.id) {
+            crate::links::validate_mcp_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: text.trim().to_ascii_lowercase(),
+                reply: None,
+            });
+        }
         crate::answer_choice::resolve(question, text)
     }
 
@@ -1429,7 +1436,8 @@ impl Engine {
         if (id.starts_with("not-run-")
             || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
             || id == "pull-request-merged"
-            || id == crate::named_issue::QUESTION)
+            || id == crate::named_issue::QUESTION
+            || crate::links::is_mcp_question(id))
             && choice == "stop"
         {
             st.status = RunStatus::Stopped;
@@ -1517,8 +1525,7 @@ impl Engine {
         if st.eval {
             return Ok(());
         }
-        let issue_url = st.named_issue.as_ref().and_then(|i| i.url.as_deref());
-        crate::links::save(dir, &st.request, issue_url).map_err(|e| state_io(dir, &e))
+        crate::links::save(dir, &st.request, st.named_issue.as_ref()).map_err(|e| state_io(dir, &e))
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.

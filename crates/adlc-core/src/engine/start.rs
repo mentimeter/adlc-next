@@ -918,6 +918,12 @@ impl Engine {
                     }
                 }
                 st.named_issue = Some(issue);
+            } else if !st.eval
+                && let Some(issue) = crate::named_issue::linear(&st.request)
+            {
+                // The core never reads a Linear issue. links.txt lists it, and the planner
+                // reads it with the Linear MCP tools.
+                st.named_issue = Some(issue);
             }
             // Eval runs stay hermetic: they list no links, so no link rule applies.
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
