@@ -831,7 +831,7 @@ fn changed_and_unchanged_test_paths_are_read() {
 
 #[test]
 fn one_unchanged_line_keeps_several_files() {
-    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `tests/a.rs`, `tests/b.rs` and `tests/c.rs`: They do not set the flag.\n- Unchanged: `tests/d.rs` `tests/e.rs`, and `tests/f.rs`: Same.\n- Unchanged: `tests/g.rs`, `tests/h.rs`\n- Unchanged: tests/i.rs: No backticks.\n- Unchanged: `<test file>`, `tests/j.rs`: Kept.\n### Checks\nCheck 1: `git --version`\n";
+    let text = "# Flag\n\n## Intent\nRemove a flag.\n\n## Done when\nIt is gone.\n\n## Out of scope\n\n---\n\n## Appendix\n### Test plan\n- Unchanged: `tests/a.rs`, `tests/b.rs` and `tests/c.rs`: They do not set the flag.\n- Unchanged: `tests/d.rs` `tests/e.rs`, and `tests/f.rs`: Same.\n- Unchanged: `tests/g.rs`, `tests/h.rs`\n- Unchanged: tests/i.rs: No backticks.\n- Unchanged: `<test file>`, `tests/j.rs`: Kept.\n- Unchanged: They do not set the flag.\n  - `tests/k.rs`\n  - `tests/l.rs` (parser cases)\n- Unchanged:\n  - `tests/m.rs`\n- Unchanged: No nested files.\n- `tests/n.rs`\n### Checks\nCheck 1: `git --version`\n";
     let spec = spec::parse(text).unwrap();
     assert_eq!(
         spec.unchanged_test_paths(),
@@ -842,7 +842,9 @@ fn one_unchanged_line_keeps_several_files() {
             "tests/d.rs",
             "tests/e.rs",
             "tests/f.rs",
-            "tests/j.rs"
+            "tests/j.rs",
+            "tests/k.rs",
+            "tests/l.rs"
         ]
     );
     let unread: Vec<_> = spec
@@ -854,7 +856,9 @@ fn one_unchanged_line_keeps_several_files() {
         unread,
         [
             "- Unchanged: `tests/g.rs`, `tests/h.rs`",
-            "- Unchanged: tests/i.rs: No backticks."
+            "- Unchanged: tests/i.rs: No backticks.",
+            "- Unchanged:",
+            "- Unchanged: No nested files."
         ]
     );
 }

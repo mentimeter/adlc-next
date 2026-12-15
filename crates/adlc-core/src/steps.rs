@@ -114,9 +114,10 @@ pub(crate) fn team_rules_line(path: &Path) -> String {
 pub(crate) const TEXT_LIMITS: &str = "{textLimits}";
 
 /// The most words an instruction may have (contract 6).
-pub const MAX_INSTRUCTION_WORDS: usize = 300;
-// Reserve seven words for the harness mapping's role prompt.
-pub(crate) const MAX_BRIEF_WORDS: usize = MAX_INSTRUCTION_WORDS - 7;
+pub const MAX_INSTRUCTION_WORDS: usize = MAX_BRIEF_WORDS + 7;
+/// The most words a dispatch brief may have. The instruction limit adds seven words for
+/// the harness mapping's role prompt.
+pub(crate) const MAX_BRIEF_WORDS: usize = 450;
 
 /// What a check may look at: the working tree and the run.
 pub struct CheckCtx<'a> {
@@ -896,8 +897,9 @@ mod tests {
     }
 
     #[test]
-    fn table_refuses_an_instruction_over_300_words() {
-        let long: &'static str = Box::leak("word ".repeat(301).into_boxed_str());
+    fn table_refuses_an_instruction_over_the_word_limit() {
+        let long: &'static str =
+            Box::leak("word ".repeat(MAX_INSTRUCTION_WORDS + 1).into_boxed_str());
         let step = Step {
             id: "long",
             instruction: long,
@@ -907,12 +909,15 @@ mod tests {
             dispatch: None,
         };
         let Err(message) = StepTable::new(vec![step]) else {
-            panic!("a 301-word instruction must be refused");
+            panic!("an instruction over the limit must be refused");
         };
         assert!(message.contains("long"), "{message}");
-        assert!(message.contains("300"), "{message}");
+        assert!(
+            message.contains(&MAX_INSTRUCTION_WORDS.to_string()),
+            "{message}"
+        );
 
-        let exact: &'static str = Box::leak("word ".repeat(300).into_boxed_str());
+        let exact: &'static str = Box::leak("word ".repeat(MAX_INSTRUCTION_WORDS).into_boxed_str());
         let ok = Step {
             id: "exact",
             instruction: exact,
@@ -955,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_brief_at_most_300_words() {
+    fn dispatch_brief_within_the_word_limit() {
         let table = builtin();
         let briefs: Vec<_> = table
             .steps()

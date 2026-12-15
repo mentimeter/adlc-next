@@ -392,6 +392,31 @@ fn starts_entry(line: &str) -> bool {
             .any(|start| line.starts_with(start))
 }
 
+/// The reason of an entry that starts with `Unchanged:` and no file in backticks, so its
+/// files can follow as nested list items. The reason may be empty.
+fn nested_reason(text: &str) -> Option<&str> {
+    let rest = text
+        .strip_prefix(['-', '*', '+'])
+        .map_or(text, str::trim_start)
+        .strip_prefix("Unchanged:")?
+        .trim();
+    (!rest.starts_with('`')).then_some(rest)
+}
+
+/// The file of an indented list item that starts with a path in backticks, with any note
+/// after it, as in ``  - `tests/rows.rs` (parser cases)``.
+fn nested_file(line: &str) -> Option<&str> {
+    if !line.starts_with([' ', '\t']) {
+        return None;
+    }
+    let item = line
+        .trim()
+        .strip_prefix(['-', '*', '+'])?
+        .strip_prefix(' ')?
+        .trim_start();
+    item.starts_with('`').then_some(item)
+}
+
 pub(crate) fn changed_test_entry(line: &str) -> Option<(&str, &str)> {
     let (path, reason) = line.strip_prefix("- `")?.split_once('`')?;
     let reason = reason.strip_prefix(':')?.trim();
@@ -633,13 +658,29 @@ impl Spec {
     /// and its whole text with wrapped lines joined by one space. A blank line, a heading,
     /// a list item, a table row, or a line that starts with `Unchanged:` or `Test:` starts
     /// a new entry. Any other line continues the entry above it.
+    ///
+    /// An entry that starts with `Unchanged:` and a reason, not a file, may name its files as
+    /// indented list items below it, one file each. Such an entry reads as
+    /// ``Unchanged: `<a>`, `<b>`: <reason>``.
     fn test_plan_entries(&self) -> Vec<(usize, &str, String)> {
         let mut entries: Vec<(usize, &str, String)> = Vec::new();
+        // The nested files of each entry, in entry order.
+        let mut nested: Vec<Vec<&str>> = Vec::new();
         let mut open = false;
         for (number, line) in self.test_plan_lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 open = false;
+                continue;
+            }
+            if open
+                && let Some(file) = nested_file(line)
+                && entries
+                    .last()
+                    .is_some_and(|(_, _, text)| nested_reason(text).is_some())
+                && let Some(files) = nested.last_mut()
+            {
+                files.push(file);
                 continue;
             }
             if open && !starts_entry(trimmed) {
@@ -650,9 +691,23 @@ impl Spec {
                 continue;
             }
             entries.push((number, line, trimmed.to_string()));
+            nested.push(Vec::new());
             open = true;
         }
         entries
+            .into_iter()
+            .zip(nested)
+            .map(
+                |((number, first, text), files)| match nested_reason(&text) {
+                    Some(reason) if !files.is_empty() => (
+                        number,
+                        first,
+                        format!("Unchanged: {}: {reason}", files.join(", ")),
+                    ),
+                    _ => (number, first, text),
+                },
+            )
+            .collect()
     }
 
     /// The new test files that `### Test plan` names, as ``Test: `<path>` ``, with their lines.

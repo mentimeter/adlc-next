@@ -191,7 +191,7 @@ pub fn run_affected_tests_contract(bin: &Path) {
     let next = refused["refusal"]["next"].as_str().unwrap();
     assert!(next.contains("keep no file"), "{refused}");
     assert!(
-        next.contains("Unchanged: `<a>`, `<b>`: <reason>"),
+        next.contains("- Unchanged: <reason> with one indented - `<test file>` item per file"),
         "{refused}"
     );
 
@@ -340,6 +340,7 @@ fn run_hint_entry_forms(bin: &Path) {
     for unchanged in [
         "- Unchanged: `tests/rows.rs` unit tests: It checks the old helper, which stays.\n",
         "- Unchanged: `tests/rows.rs`\n  unit tests: It checks the old helper,\n  which stays.\n",
+        "- Unchanged: It checks the old helper, which stays.\n  - `tests/rows.rs`\n",
     ] {
         let (repo, mut serve, run, _stub) = start(bin);
         write_spec(&repo, &run, "", unchanged);

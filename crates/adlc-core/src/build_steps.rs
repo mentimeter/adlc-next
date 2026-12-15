@@ -1106,7 +1106,10 @@ mod tests {
         .chain(instructions);
         for text in texts {
             assert!(text.contains(note), "missing the done checks note: {text}");
-            assert!(crate::steps::word_count(text) <= 293, "{text}");
+            assert!(
+                crate::steps::word_count(text) <= crate::steps::MAX_BRIEF_WORDS,
+                "{text}"
+            );
         }
         assert!(!EXISTING_BUILD_BRIEF.contains(note));
     }
@@ -1193,7 +1196,10 @@ mod tests {
             texts.push(text);
         }
         for text in texts {
-            assert!(crate::steps::word_count(&text) <= 293, "{text}");
+            assert!(
+                crate::steps::word_count(&text) <= crate::steps::MAX_BRIEF_WORDS,
+                "{text}"
+            );
             for required in [
                 ".adlc/config.json and ticket.json",
                 "git add -- <paths>",
@@ -1218,7 +1224,7 @@ mod tests {
             assert!(brief.contains("waiting-for-…"));
         }
         assert!(JOINED_TEST_BRIEF.contains("do not dispatch"));
-        assert!(crate::steps::word_count(HAND_BACK) <= 300);
+        assert!(crate::steps::word_count(HAND_BACK) <= crate::steps::MAX_INSTRUCTION_WORDS);
         assert!(HAND_BACK.contains("Do not dispatch and do not answer questions"));
         assert_eq!(
             builder_packet(&ctx, "build", false, Some("test-first"), false, false, ""),

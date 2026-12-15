@@ -2958,7 +2958,10 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(brief.contains("## Outside states"), "{brief}");
     assert!(brief.contains("otherwise omit the section"), "{brief}");
-    assert!(brief.split_whitespace().count() <= 300, "{brief}");
+    assert!(
+        brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{brief}"
+    );
     let why = r.call(&["why", "outside-dependency"]);
     assert_eq!(why["reviewers"], json!(["tests"]), "{why}");
     assert!(
