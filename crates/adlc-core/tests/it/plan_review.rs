@@ -399,9 +399,29 @@ fn team_review_opens_draft_and_requires_latest_eligible_review() {
 fn team_review_comments_on_existing_pull_request() {
     let host = pull_server::Server::new();
     let (mut model, _) = setup(true, &host);
+    // The repository publishes artifacts, so the run report shows the plan on the pull
+    // request too.
+    std::fs::write(
+        model.repo.join(".adlc/config.json"),
+        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":true,"reviewers":["reader","owner"]},"pullRequest":{"artifacts":true}}).to_string(),
+    )
+    .unwrap();
+    support::planning::commit(&model.repo, ".adlc/config.json");
+    const ARTIFACT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
+    host.respond_path(ARTIFACT, 201, json!({"number": 1}));
     host.respond(json!([pull()]));
     let packet = open_approval(&mut model, true);
     waiting(&packet, "waiting");
+    let commit = git(&model.repo, &["rev-parse", "HEAD"]);
+    let put = host
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|body| body["type"] == "embedded_html")
+        .cloned()
+        .expect("the run report on the pull request");
+    assert_eq!(put["commit_oid"], commit.as_str());
     let tail = pull_request_packet(&model, packet["run"].as_str().unwrap());
     assert!(
         tail["instruction"]

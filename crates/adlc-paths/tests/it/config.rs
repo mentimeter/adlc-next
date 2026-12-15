@@ -279,6 +279,37 @@ fn title_pattern_takes_one_line_of_at_most_200_characters() {
 }
 
 #[test]
+fn pull_request_artifacts_takes_a_boolean() {
+    use adlc_paths::config::pull_request_artifacts;
+    use serde_json::json;
+    for (name, config, expected) in [
+        ("absent", json!({}), Ok(None)),
+        ("no key", json!({"pullRequest":{}}), Ok(None)),
+        (
+            "on",
+            json!({"pullRequest":{"artifacts":true}}),
+            Ok(Some(true)),
+        ),
+        (
+            "off",
+            json!({"pullRequest":{"artifacts":false}}),
+            Ok(Some(false)),
+        ),
+        ("text", json!({"pullRequest":{"artifacts":"true"}}), Err(())),
+        ("null", json!({"pullRequest":{"artifacts":null}}), Err(())),
+    ] {
+        let found = pull_request_artifacts(&config);
+        match expected {
+            Ok(value) => assert_eq!(found, Ok(value), "{name}"),
+            Err(()) => assert!(
+                found.unwrap_err().message.contains("pullRequest.artifacts"),
+                "{name}"
+            ),
+        }
+    }
+}
+
+#[test]
 fn screenshots_comment_takes_one_line_without_a_backtick() {
     use adlc_paths::config::screenshots_comment;
     use serde_json::json;

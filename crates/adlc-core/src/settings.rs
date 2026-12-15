@@ -43,6 +43,9 @@ pub struct Settings {
     pub pull_request_draft: bool,
     /// Comment on the named issue where the build differs from it, after the pull request opens.
     pub pull_request_issue_comment: bool,
+    /// The personal `pullRequest.artifacts`, or `None` when the personal file does not set
+    /// it. It wins over the run base's `pullRequest.artifacts`.
+    pub pull_request_artifacts: Option<bool>,
     pub pull_request_title_rule: String,
     pub pull_request_description_rule: String,
     pub branch_name_rule: String,
@@ -67,6 +70,7 @@ impl Default for Settings {
             approval_express: false,
             pull_request_draft: false,
             pull_request_issue_comment: false,
+            pull_request_artifacts: None,
             pull_request_title_rule: String::new(),
             pull_request_description_rule: String::new(),
             branch_name_rule: String::new(),
@@ -267,6 +271,20 @@ fn definitions() -> Vec<Definition> {
                 ),
             ],
         },
+        Definition {
+            key: "pullRequest.artifacts",
+            title: "Pull request artifacts",
+            meaning: "Publish the run report on the pull request's Artifacts tab. Unset, the repository's setting applies.",
+            default: json!(false),
+            options: vec![
+                option(json!(false), "Off", "Publish no pull request artifact."),
+                option(
+                    json!(true),
+                    "Publish",
+                    "Publish the run report as a pull request artifact.",
+                ),
+            ],
+        },
         text(
             "pullRequest.titleRule",
             "Pull request title rule",
@@ -458,7 +476,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, pullRequest.artifacts, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -729,6 +747,13 @@ impl Settings {
                     approval_express: boolean("approval.express")?,
                     pull_request_draft: boolean("pullRequest.draft")?,
                     pull_request_issue_comment: boolean("pullRequest.issueComment")?,
+                    pull_request_artifacts: {
+                        let definition = definitions
+                            .iter()
+                            .find(|d| d.key == "pullRequest.artifacts")
+                            .expect("known setting");
+                        selected(&value, definition, path)?.and_then(|value| value.as_bool())
+                    },
                     pull_request_title_rule: text("pullRequest.titleRule")?,
                     pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     branch_name_rule: text("branch.nameRule")?,
@@ -800,6 +825,38 @@ pub(crate) fn run_autofix(
 pub(crate) fn repository_autofix(value: &Value) -> Result<Option<Autofix>, Refusal> {
     adlc_review::config::autofix(value)
         .map_err(|message| Refusal::new("config", message, "Fix .adlc/config.json, then retry."))
+}
+
+/// The `pullRequest.artifacts` value of a repository config.
+pub(crate) fn repository_artifacts(value: &Value) -> Result<Option<bool>, Refusal> {
+    adlc_paths::config::pull_request_artifacts(value).map_err(|error| {
+        Refusal::new(
+            "config",
+            error.message,
+            "Fix .adlc/config.json, then retry.",
+        )
+    })
+}
+
+/// Whether the run publishes pull request artifacts (contract §6, "`pull-request`:
+/// artifacts"). An eval run never does. Otherwise the personal value wins over the run
+/// base's `pullRequest.artifacts`, and the default is off. The working tree never changes it.
+pub(crate) fn run_artifacts(
+    personal: Option<bool>,
+    eval: bool,
+    base: Option<&Value>,
+) -> Result<bool, Refusal> {
+    if eval {
+        return Ok(false);
+    }
+    if let Some(value) = personal {
+        return Ok(value);
+    }
+    Ok(base
+        .map(repository_artifacts)
+        .transpose()?
+        .flatten()
+        .unwrap_or(false))
 }
 
 pub(crate) fn repository_plan_review(value: &Value) -> Result<PlanReview, Refusal> {
@@ -899,6 +956,7 @@ impl Context {
             .unwrap_or(json!({}));
         let review = repository_plan_review(&config)?;
         let autofix = repository_autofix(&config)?;
+        let artifacts = repository_artifacts(&config)?;
         let repository_gates = repository_human_gates(&config)?;
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
         // This is advice, not the gate's trusted-base policy enforcement.
@@ -970,6 +1028,12 @@ impl Context {
                 && let Some(level) = autofix
             {
                 current = json!(level.as_str());
+                source = "repository";
+            }
+            if definition.key == "pullRequest.artifacts"
+                && let Some(value) = artifacts
+            {
+                current = json!(value);
                 source = "repository";
             }
             if let Some(path) = &file

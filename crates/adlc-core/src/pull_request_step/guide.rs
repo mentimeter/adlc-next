@@ -164,6 +164,36 @@ fn capability_line(value: &str) -> String {
 
 /// The caveats that the run recorded, one plain line each.
 pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&str>) -> Vec<String> {
+    let mut lines = check_caveats(top, dir, run);
+    if let Some(findings) = crate::review_findings::sentence(
+        dir,
+        "Review did not fix these findings. List each one by its id under its group name:",
+    ) {
+        lines.push(findings);
+    }
+    if let Some(explained) = crate::mutation_explanations::sentence(
+        dir,
+        "These mutants survived; the run explained them and did not kill them with a test:",
+    ) {
+        lines.push(explained);
+    }
+    if let Some(caveat) = screenshot(top, dir, run)
+        .ok()
+        .and_then(|screenshot| screenshot.caveat())
+    {
+        lines.push(caveat);
+    }
+    if let Some(items) = without_you {
+        lines.push(format!(
+            "Decided without the owner, by the human gate policy or an away answer: {items}."
+        ));
+    }
+    lines
+}
+
+/// The caveats of the run's checks: steps that passed without proof or did not run, missing
+/// capabilities, and a mutation step or advisory check that checked nothing.
+pub(crate) fn check_caveats(top: &Path, dir: &Path, run: &str) -> Vec<String> {
     let mut lines = Vec::new();
     let mut capabilities: Vec<String> = Vec::new();
     for (_, bytes) in adlc_evidence::read_chain(top, run).unwrap_or_default() {
@@ -208,29 +238,6 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
         && record["checked"].as_array().is_some_and(Vec::is_empty)
     {
         lines.push("The advisory check checked no package.".into());
-    }
-    if let Some(findings) = crate::review_findings::sentence(
-        dir,
-        "Review did not fix these findings. List each one by its id under its group name:",
-    ) {
-        lines.push(findings);
-    }
-    if let Some(explained) = crate::mutation_explanations::sentence(
-        dir,
-        "These mutants survived; the run explained them and did not kill them with a test:",
-    ) {
-        lines.push(explained);
-    }
-    if let Some(caveat) = screenshot(top, dir, run)
-        .ok()
-        .and_then(|screenshot| screenshot.caveat())
-    {
-        lines.push(caveat);
-    }
-    if let Some(items) = without_you {
-        lines.push(format!(
-            "Decided without the owner, by the human gate policy or an away answer: {items}."
-        ));
     }
     lines
 }

@@ -32,7 +32,7 @@ fn settings_lists_all_defaults_and_matching_questions() {
     let (code, reply) = command(&repo, &["settings"]);
     assert_eq!(code, 0, "{reply}");
     let settings = reply["settings"].as_array().unwrap();
-    assert_eq!(settings.len(), 16);
+    assert_eq!(settings.len(), 17);
     assert_eq!(settings[0]["key"], "pullRequest.hold");
     assert_eq!(settings[0]["current"], false);
     assert_eq!(settings[1]["key"], "worktree.mode");
@@ -78,6 +78,13 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "pullRequest.issueComment",
+            json!(false),
+            "true",
+            json!(true),
+            "yes",
+        ),
+        (
+            "pullRequest.artifacts",
             json!(false),
             "true",
             json!(true),

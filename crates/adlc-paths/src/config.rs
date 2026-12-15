@@ -91,6 +91,17 @@ pub fn pull_request_title_pattern(config: &Value) -> Result<Option<String>, Conf
     }
 }
 
+/// `pullRequest.artifacts`: whether the repository publishes the run's pull request
+/// artifacts, or `None` when the config does not say.
+pub fn pull_request_artifacts(config: &Value) -> Result<Option<bool>, ConfigError> {
+    // The section's other keys and its shape are checked with the skip tokens.
+    pull_request_skip_tokens(config)?;
+    Ok(config
+        .get("pullRequest")
+        .and_then(|section| section.get("artifacts"))
+        .and_then(Value::as_bool))
+}
+
 /// The most characters of `screenshots.comment`.
 pub const SCREENSHOTS_COMMENT_MAX: usize = 200;
 
@@ -144,9 +155,17 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
         if key == "feedbackRounds" || key == "titlePattern" {
             continue;
         }
+        if key == "artifacts" {
+            if !value.is_boolean() {
+                return Err(error(format!(
+                    "{FILE}: set pullRequest.artifacts to true or false, or remove it."
+                )));
+            }
+            continue;
+        }
         if key != "skipTokens" {
             return Err(error(format!(
-                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens, feedbackRounds and titlePattern."
+                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens, feedbackRounds, titlePattern and artifacts."
             )));
         }
         let invalid = || {

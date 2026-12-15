@@ -5252,6 +5252,55 @@ Then the agent calls `done` without `text`, and the step passes. A list while th
 found the pull request, refuses `issue-comment`. A later feedback round on the same pull request posts no new comment.
 The tests are in [issue_comment.rs](../crates/adlc-core/src/pull_request_step/issue_comment.rs).
 
+#### `pull-request`: artifacts
+
+A **pull request artifact** is a Markdown or HTML page that GitHub shows on the pull request's Artifacts tab, tied to a
+commit ([GitHub docs](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)). GitHub keeps them in a
+preview that each reader turns on.
+
+A run publishes artifacts only when `pullRequest.artifacts` is on (§12). The personal value wins over the run base's
+`.adlc/config.json`. The default is off. An eval run never publishes one.
+
+The core publishes `adlc-run-report`. The core renders it from run data only, and no model writes any of it:
+
+| Part | Source |
+|---|---|
+| Intent, Done when, Behavior choices, Out of scope, the spec link | `spec.md` at the commit |
+| Files changed, with added and deleted lines | `git diff --numstat` from the run base to the commit |
+| Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
+| Signals and decisions | `ticket.json` at the commit, and the signals that the run found later |
+| Steps | The statements of the certificate chain, with their results |
+| Caveats | The check caveats of the guide file (see "`pull-request`: the guide file") |
+| Review findings and explained mutants | The records that the description lists |
+
+Unplanned files come first, and the totals show how many there are. So growth beyond the plan shows at a glance.
+
+The page is one self-contained HTML document. The core scrubs and escapes every value. The page loads nothing from
+outside: it has no `src` attribute, no stylesheet link and no `url(`.
+
+The core publishes it with `PUT /repos/<repo>/pulls/<number>/artifacts/adlc-run-report`, type `embedded_html`:
+
+- At `pull-request`, after the pull request check passes, tied to the certified commit. Each certified head publishes
+  once. A feedback round has a new head, so it updates the artifact.
+- At `plan-approval`, when team review opens or comments on its pull request, tied to the plan commit.
+
+Publishing is best effort, and a refused call never blocks a step:
+
+1. The core first keeps the page in the run folder, as `artifacts/adlc-run-report.html`.
+2. When GitHub refuses the call, the record names the cause in plain words, such as the preview being off for the
+   token's account. It also names the command that publishes the page by hand:
+   `gh pr-artifact publish <pull request url> --name adlc-run-report --commit <commit> <file>`.
+3. A later `done` on the same head tries again.
+
+`pull-request.json` keeps one record per artifact under `artifacts`: `name`, `commit`, `file`, `status` (`published` or
+`saved`), and `number` and `url`, or `reason` and `command`. The log adds a `pull-request-artifact` event for each
+attempt. The finished reply tells the owner each URL, or each reason and command.
+
+The core never edits the pull request description for an artifact. The tests are in
+[pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs),
+[run_report.rs](../crates/adlc-core/src/pull_request_step/run_report.rs) and
+[plan_review.rs](../crates/adlc-core/tests/it/plan_review.rs).
+
 #### `pull-request`: finishing the run
 
 A passing `pull-request` check writes no statement. It finishes the run, which then waits for the owner. There is no
@@ -20904,8 +20953,17 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - each token on one line, without control characters.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
-working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds` and `titlePattern` refuse `config` with
-the key and its fix.
+working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`, `titlePattern` and `artifacts` refuse
+`config` with the key and its fix.
+
+#### Repository `pullRequest.artifacts`
+
+`.adlc/config.json` may hold `{"pullRequest":{"artifacts":true}}`. It turns on pull request artifacts for the team (§6,
+"`pull-request`: artifacts").
+
+- The value is `true` or `false`. Absent means off. Any other value refuses `config` with its fix.
+- The core reads it from the config of the run base only.
+- A personal `pullRequest.artifacts` wins over it.
 
 #### Repository `pullRequest.titlePattern`
 
@@ -21449,6 +21507,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 |---|---|---|
 | `pullRequest.draft` | boolean | `false` |
 | `pullRequest.issueComment` | boolean | `false` |
+| `pullRequest.artifacts` | boolean | unset |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
 | `branch.nameRule` | text | empty |
@@ -21462,6 +21521,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
 - `pullRequest.issueComment`: `true` makes the `pull-request` step comment on the named issue where the build differs
   from it (§6, "`pull-request`: the issue comment").
+- `pullRequest.artifacts`: `true` publishes the run report as a pull request artifact, and `false` publishes none (§6,
+  "`pull-request`: artifacts"). Unset, the run base's `pullRequest.artifacts` applies, and then off.
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
   cut. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").
@@ -22135,9 +22196,9 @@ does not read it.
 #### Pull request
 
 `pull-request.json` (`adlc.pull-request/1`) records `number`, `url`, `headRef` and `headSha` after the pull-request
-check passes. The log adds a `pull-request` event with the number and the URL. The core appends the log line before it
-writes the file, so a file on disk always has its log line. This file is run state. It is not a
-statement and not a merge authorization.
+check passes, and `artifacts` when the run publishes them (§6, "`pull-request`: artifacts"). The log adds a
+`pull-request` event with the number and the URL. The core appends the log line before it writes the file, so a file on
+disk always has its log line. This file is run state. It is not a statement and not a merge authorization.
 
 #### Timing in the log
 
