@@ -2642,8 +2642,12 @@ pub const SPECS: &[Spec] = &[
         file: "signals/rules.jsonl",
         id_prefix: "signals.",
         fields: &[
-            req("phase", Ty::OneOf(&["request", "plan", "diff", "wide"])),
+            req(
+                "phase",
+                Ty::OneOf(&["request", "plan", "diff", "wide", "scope"]),
+            ),
             opt("request", Ty::Str),
+            opt("scope", Ty::StrList),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
             opt("baseConfigUnreadable", Ty::Bool),

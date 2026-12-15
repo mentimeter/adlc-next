@@ -136,8 +136,68 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
         }
         parts.push(lines.join("\n"));
     }
+    if let Some(line) = planned_signals_line(&crate::signals::planned_approval_signals(repo, st)) {
+        parts.push(line);
+    }
     parts.push(approve::link("See full spec", spec));
     parts.join("\n\n")
+}
+
+/// The most paths that one signal lists in the planned-signals line.
+const LISTED_PLANNED: usize = 3;
+
+/// What a path that raises `id` is, in plain words: the singular and the plural.
+fn plain_kind(id: SignalId) -> (&'static str, &'static str) {
+    match id {
+        SignalId::TrustRootChange => ("a trust-root path", "trust-root paths"),
+        SignalId::OwnershipChange => ("a CODEOWNERS file", "CODEOWNERS files"),
+        SignalId::SensitiveCode => ("a sensitive-code path", "sensitive-code paths"),
+        SignalId::GatePolicyChange => (
+            "a file that sets adlc-next's own rules",
+            "files that set adlc-next's own rules",
+        ),
+        _ => ("a path that needs approval", "paths that need approval"),
+    }
+}
+
+/// One line for the first approval: the planned files that raise a signal which the approval
+/// records. `None` when no planned file does. Approving records those signals, so the build
+/// can edit the files without a second approval.
+fn planned_signals_line(hits: &[(String, SignalId)]) -> Option<String> {
+    let mut groups: Vec<(SignalId, Vec<&str>)> = vec![];
+    for (path, id) in hits {
+        match groups.iter_mut().find(|(seen, _)| seen == id) {
+            Some((_, paths)) if !paths.contains(&path.as_str()) => paths.push(path),
+            Some(_) => {}
+            None => groups.push((*id, vec![path])),
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let phrases: Vec<String> = groups
+        .iter()
+        .map(|(id, paths)| {
+            let listed: Vec<String> = paths
+                .iter()
+                .take(LISTED_PLANNED)
+                .map(|path| format!("`{path}`"))
+                .collect();
+            let more = paths.len().saturating_sub(LISTED_PLANNED);
+            let (one, many) = plain_kind(*id);
+            let kind = if paths.len() == 1 { one } else { many };
+            let extra = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            format!("{}{extra}, {kind}", listed.join(", "))
+        })
+        .collect();
+    Some(format!(
+        "This plan edits {}. Approving covers that.",
+        phrases.join("; ")
+    ))
 }
 
 /// Why a signal asks a person again, in plain words.
@@ -535,5 +595,40 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains(" line 300\n"), "{text}");
+    }
+
+    #[test]
+    fn the_planned_signals_line_groups_paths_by_signal() {
+        use SignalId::{OwnershipChange, TrustRootChange};
+        let hit = |path: &str, id| (path.to_string(), id);
+        let cases = [
+            (vec![], None::<&str>),
+            (
+                vec![hit("AGENTS.md", TrustRootChange)],
+                Some("This plan edits `AGENTS.md`, a trust-root path. Approving covers that."),
+            ),
+            (
+                vec![
+                    hit("AGENTS.md", TrustRootChange),
+                    hit("AGENTS.md", TrustRootChange),
+                    hit("a/AGENTS.md", TrustRootChange),
+                    hit(".github/CODEOWNERS", OwnershipChange),
+                ],
+                Some(
+                    "This plan edits `AGENTS.md`, `a/AGENTS.md`, trust-root paths; `.github/CODEOWNERS`, a CODEOWNERS file. Approving covers that.",
+                ),
+            ),
+            (
+                (0..5)
+                    .map(|n| hit(&format!("d{n}/AGENTS.md"), TrustRootChange))
+                    .collect(),
+                Some(
+                    "This plan edits `d0/AGENTS.md`, `d1/AGENTS.md`, `d2/AGENTS.md` and 2 more, trust-root paths. Approving covers that.",
+                ),
+            ),
+        ];
+        for (hits, expected) in cases {
+            assert_eq!(planned_signals_line(&hits).as_deref(), expected, "{hits:?}");
+        }
     }
 }

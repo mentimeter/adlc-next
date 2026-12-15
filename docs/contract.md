@@ -911,6 +911,7 @@ Signals are computed at these points:
 - from the request, at the start;
 - from the covered part of the plan's `spec.md`, at `plan` and `questions`. The covered part is the text above the
   divider that the spec parser recognizes.
+- from the file entries of the plan's `scope`, at `plan` and `questions`.
 - from the diff, after the build;
 - by CI, on the trusted base.
 
@@ -919,6 +920,20 @@ Rules for the spec scan:
 - If the spec cannot be parsed or has no divider, the core scans the whole text.
 - The scan uses only request path rules, without a judge. It ignores paths under `.adlc/changes/`.
 - Path matches record `from: request`.
+
+Rules for the scope scan:
+
+- The scan runs the request path rules, without a judge, over each `scope` entry of `ticket.json` that names one file.
+  So a plan that lists `AGENTS.md` raises `trust-root-change` at `plan`. The first plan approval then records it, and a
+  build that edits that file does not reopen the approval.
+- The scan skips an entry that is empty, `.`, absolute, or has a `..` part. It skips an entry that ends in `/`, that
+  names a folder in the working tree, that holds a glob character (`*`, `?`, `[` or `{`), or that is under
+  `.adlc/changes/`. The diff check keeps all of those: it decides when the build changes a file under them.
+- Path matches record `from: request`, as for the spec scan. The scan adds a signal and never removes one, so a planned
+  file that the build leaves alone keeps its signal.
+- An approval covers a signal, not a path (§9.3). A trust-root file that is not in `scope` still reopens the approval
+  when the run has no recorded `trust-root-change`.
+- The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "scope"` pin these rules.
 
 General rules:
 
@@ -10847,7 +10862,11 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
   1. `Approve this plan?` and the ticket title.
   2. The first paragraph of the spec's `Intent`, cut at 300 characters.
   3. `Done when:` and up to four checks, each cut at 140 characters, with a last bullet that counts the rest.
-  4. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+  4. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
+     records one. It names the planned files and says what each is, such as
+     ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a
+     signal, then counts the rest.
+  5. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
 - The question of a repeat approval has a plain paragraph, bullets and links. It starts with
   `Approve again?`, then `The plan did not change.` when the covered digest equals the digest of the latest passing
   plan approval, or `The plan changed since the last approval.`, then one sentence that says why it reopened, such as

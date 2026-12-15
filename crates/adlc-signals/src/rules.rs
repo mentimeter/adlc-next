@@ -331,16 +331,44 @@ fn text_path_signals<'a>(
     raised
 }
 
+/// Whether `path` is the run folder or under it. The spec and scope scans leave it out.
+fn under_run_folder(path: &str) -> bool {
+    const RUN_DATA: &str = ".adlc/changes/";
+    let path = path.trim_start_matches("./");
+    path.eq_ignore_ascii_case(".adlc/changes")
+        || path
+            .get(..RUN_DATA.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RUN_DATA))
+}
+
 /// Apply path rules to the spec text selected by the caller.
 pub fn spec_path_signals(text: &str, repo: &RepoRules) -> Vec<Signal> {
-    text_path_signals(text.split_whitespace(), repo, |path| {
-        const RUN_DATA: &str = ".adlc/changes/";
-        let path = path.trim_start_matches("./");
-        path.eq_ignore_ascii_case(".adlc/changes")
-            || path
-                .get(..RUN_DATA.len())
-                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RUN_DATA))
-    })
+    text_path_signals(text.split_whitespace(), repo, under_run_folder)
+}
+
+/// Apply path rules to the entries of the plan's `scope` that name one file. Each result holds the entry and the signal
+/// that it raised. An entry is skipped when it is empty, `.`, absolute, has a `..` part, ends in `/`, holds a glob
+/// character or is under the run folder. The caller skips the entries that name a folder. The diff check keeps all of
+/// those.
+pub fn scope_path_signals(entries: &[String], repo: &RepoRules) -> Vec<(String, Signal)> {
+    entries
+        .iter()
+        .map(String::as_str)
+        .filter(|path| {
+            !(path.is_empty()
+                || *path == "."
+                || path.starts_with('/')
+                || path.ends_with('/')
+                || path.contains(['*', '?', '[', '{'])
+                || path.split('/').any(|part| part == "..")
+                || under_run_folder(path))
+        })
+        .flat_map(|path| {
+            path_rules(path, repo, true, false)
+                .into_iter()
+                .map(move |signal| (path.to_string(), signal))
+        })
+        .collect()
 }
 
 pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
