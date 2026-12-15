@@ -3174,6 +3174,86 @@ mod linked_material {
         assert_passes(&mut model, &reply);
     }
 
+    const LINEAR: &str = "https://linear.app/acme/issue/ABC-123/blue-button";
+
+    fn start_linear(label: &str) -> (Model, String) {
+        let mut model = Model::builtin(label);
+        let reply = model.one(Call::send_with(
+            "start",
+            json!({"request": format!("Build {LINEAR}")}),
+        ));
+        (model, reply["run"].as_str().unwrap().to_owned())
+    }
+
+    fn no_mcp(note: &str) -> String {
+        format!("### Links\n- `{LINEAR}`: no-mcp, {note}.\n\n")
+    }
+
+    #[test]
+    fn a_linear_issue_is_a_source_that_the_planner_reads_with_the_linear_mcp() {
+        let (mut model, run) = start_linear("links-linear");
+        let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
+        let listed = std::fs::read_to_string(dir.join("links.txt")).unwrap();
+        assert!(listed.contains("Linear MCP"), "{listed}");
+        assert!(listed.ends_with(&format!("\n{LINEAR}\n")), "{listed}");
+        assert!(!dir.join("issue.md").exists());
+        let state: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap())
+                .unwrap();
+        assert_eq!(state["namedIssue"]["ref"], "ABC-123", "{state}");
+        assert_eq!(state["namedIssue"]["linear"], true, "{state}");
+        let brief = model.one(Call::send("next"))["dispatch"]["brief"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!brief.contains("issue.md"), "{brief}");
+        assert!(brief.contains("links.txt"), "{brief}");
+    }
+
+    #[test]
+    fn a_source_without_its_mcp_server_stops_planning_before_any_other_rule() {
+        let (mut model, run) = start_linear("links-no-mcp");
+        // Only the Links part: the planner stopped at once, before the rest of the spec.
+        write(&mut model, &run, "spec.md", &no_mcp("no Linear tool"));
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["waitingFor"], "owner", "{reply}");
+        let question = &reply["questions"][0];
+        let id = question["id"].as_str().unwrap().to_owned();
+        assert!(id.starts_with("mcp-"), "{reply}");
+        assert_eq!(question["options"], json!(["retry", "stop"]));
+        assert!(question.get("recommended").is_none(), "{reply}");
+        assert_refusal(&answer(&mut model, &id, "continue"), "not-an-answer");
+        assert_refusal(
+            &answer(&mut model, &id, "here is the text"),
+            "not-an-answer",
+        );
+
+        // Retry with the same line refuses; a read line lets the plan go on.
+        answer(&mut model, &id, "retry");
+        let same = plan(&mut model, &run, &no_mcp("no Linear tool"));
+        assert_refusal(&same, "not-ready");
+        assert!(
+            same.to_string().contains("Never plan from a guess"),
+            "{same}"
+        );
+        let reply = plan(
+            &mut model,
+            &run,
+            &format!("### Links\n- `{LINEAR}`: read\n\n"),
+        );
+        assert_passes(&mut model, &reply);
+    }
+
+    #[test]
+    fn stop_ends_a_run_whose_source_has_no_mcp_server() {
+        let (mut model, run) = start_linear("links-no-mcp-stop");
+        write(&mut model, &run, "spec.md", &no_mcp("no Linear tool"));
+        let reply = model.one(Call::send("done"));
+        let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
+        let stopped = answer(&mut model, &id, "stop");
+        assert_eq!(stopped["status"], "stopped", "{stopped}");
+    }
+
     #[test]
     fn continue_plans_without_the_link() {
         let (mut model, run) = start("links-continue");

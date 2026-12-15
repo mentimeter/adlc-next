@@ -244,6 +244,8 @@ fn test_first_check(
     base: Option<(&str, bool)>,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
     test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    // Only the test command of this check names the tests that failed before the change.
+    crate::test_failure::clear_before(ctx.run_dir)?;
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
     config::static_checks(ctx.top, config::At::Run(ctx.run_dir), manifest::builtin()?)?;
     let files = changed(ctx)?;
@@ -285,7 +287,7 @@ fn test_first_check(
             // A later escalation can still have work left for build. If the
             // base is red, the ordinary failure at HEAD can prove that work.
             Err(mut error) if advanced && error.cause == Some("base-proof-base-red") => {
-                match test_first_at_head(ctx, &at_head, &tests) {
+                match test_first_at_head(ctx, &at_head, &selected, &tests) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
                         error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into();
@@ -296,7 +298,7 @@ fn test_first_check(
             }
             result => result.map(Some),
         },
-        None => test_first_at_head(ctx, &at_head, &tests).map(|()| None),
+        None => test_first_at_head(ctx, &at_head, &selected, &tests).map(|()| None),
     };
     frozen.unchanged(ctx.top, "the test command")?;
     let proof = proof?;
@@ -420,20 +422,28 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
 }
 
 /// The selected commands count as one: the first command that fails is the proof.
+/// `configured` holds the commands before Cargo was limited to the changed tests: the
+/// failed tests are read with them.
 fn test_first_at_head(
     ctx: &Ctx,
     selected: &config::SelectedTest,
+    configured: &config::SelectedTest,
     tests: &[String],
 ) -> Result<(), PackError> {
     let run = setup::RunTests::read(ctx.top, tests);
-    removing_check_outputs(ctx, || run_test_first_at_head(ctx, selected, &run))
+    removing_check_outputs(ctx, || {
+        run_test_first_at_head(ctx, selected, configured, &run, tests)
+    })
 }
 
 fn run_test_first_at_head(
     ctx: &Ctx,
     selected: &config::SelectedTest,
+    configured: &config::SelectedTest,
     run: &setup::RunTests,
+    tests: &[String],
 ) -> Result<(), PackError> {
+    let configured = configured.commands();
     for (index, command) in selected.commands().into_iter().enumerate() {
         let id = command_id("test", index);
         let limits = limits(ctx, "test-first", &id)?;
@@ -449,7 +459,25 @@ fn run_test_first_at_head(
         )?;
         match ran.exit {
             Exit::Code(0) => {}
-            Exit::Code(_) => return Ok(()),
+            Exit::Code(_) => {
+                let output = limits
+                    .log
+                    .as_deref()
+                    .and_then(|log| std::fs::read(log).ok())
+                    .filter(|bytes| bytes.len() < command::LOG_BYTES)
+                    .map_or_else(
+                        || ran.tail.clone(),
+                        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+                    );
+                // The limit to the changed tests adds target and filter words that the
+                // reader of failed tests does not take; the output has the same shape.
+                let read_as = configured.get(index).copied().unwrap_or(command);
+                crate::test_failure::save_before(
+                    ctx.run_dir,
+                    &failed_before_change(ctx.top, read_as, &output, tests),
+                )?;
+                return Ok(());
+            }
             _ => {
                 return Err(PackError::new(
                     format!(
@@ -469,6 +497,49 @@ fn run_test_first_at_head(
         "Change the test so it fails for the missing behaviour, then call done.",
     )
     .with_cause("test-passed"))
+}
+
+/// The failed tests in the `test-first` output of `command` that are not tests of
+/// `test-first` (contract §6, "Tests that failed before the change"). A test counts as one
+/// of the run's tests as at `build`: an integration test by its target, a unit test by a
+/// function of its name in a test of `test-first`. When such a test is a Rust file under a
+/// `tests/` folder that is no target of its own, any target can use it, so none counts.
+fn failed_before_change(
+    top: &Path,
+    command: &str,
+    output: &str,
+    tests: &[String],
+) -> crate::test_failure::BeforeChange {
+    let mut before = crate::test_failure::BeforeChange::default();
+    let unsure = tests.iter().any(|path| {
+        Path::new(path).extension().is_some_and(|ext| ext == "rs")
+            && (path.starts_with("tests/") || path.contains("/tests/"))
+            && crate::test_targets::cargo_target_of(path).is_none()
+    });
+    let Some(found) = crate::test_targets::cargo_failed_tests(command, output) else {
+        return before;
+    };
+    if unsure {
+        return before;
+    }
+    let targets: BTreeSet<String> = tests
+        .iter()
+        .filter_map(|path| crate::test_targets::cargo_target_of(path))
+        .collect();
+    for test in &found.tests {
+        let own = match test.integration_target() {
+            Some(target) => targets.contains(target),
+            None => defines_function(
+                top,
+                tests,
+                test.name.rsplit("::").next().unwrap_or(&test.name),
+            ),
+        };
+        if !own {
+            before.add(test);
+        }
+    }
+    before
 }
 
 /// The log id of a selected command: `id` for the first, `{id}-{n}` after.
@@ -1135,6 +1206,8 @@ struct Reruns {
     unsure: bool,
     /// The failed test targets of test commands that did not pass, by kind.
     failed: crate::test_failure::TestFailure,
+    /// The tests that failed at `test-first` outside the run's own tests.
+    before: Option<crate::test_failure::BeforeChange>,
 }
 
 enum Rerun {
@@ -1174,7 +1247,40 @@ impl Reruns {
             flaky: Vec::new(),
             unsure,
             failed: crate::test_failure::TestFailure::default(),
+            before: crate::test_failure::before_change(ctx.run_dir),
         })
+    }
+
+    /// The failed tests of `check` when every one of them failed at `test-first` and none
+    /// is a test that the run wrote or changed (contract §6, "Tests that failed before the
+    /// change"). `None` when the pack cannot name every failed test, or any other test
+    /// failed.
+    fn failed_before(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+        check: &CheckCommand,
+        ran: &command::Ran,
+    ) -> Option<Vec<String>> {
+        let before = self.before.as_ref()?;
+        if self.unsure
+            || !matches!(check.source, CheckSource::Test { .. })
+            || !matches!(ran.exit, Exit::Code(_))
+        {
+            return None;
+        }
+        let output = full_output(ctx, step, check, ran);
+        let found = crate::test_targets::cargo_failed_tests(&check.command, &output)?;
+        let mut names = Vec::new();
+        for test in &found.tests {
+            if self.kind_of(ctx, test) != (false, false) || !before.has(test) {
+                return None;
+            }
+            if !names.contains(&test.name) {
+                names.push(test.name.clone());
+            }
+        }
+        Some(names)
     }
 
     /// Records the failed test targets and test names of a test command that did not pass.
@@ -1518,6 +1624,10 @@ fn run_checks_with(
     let mut real_failure = false;
     // The result of each done-when check, for a refusal at the time limit.
     let mut check_results = Vec::new();
+    // The failed tests that failed at `test-first` too, and whether every failed command
+    // failed only in such tests (contract §6, "Tests that failed before the change").
+    let mut before_change: Vec<String> = Vec::new();
+    let mut only_before = true;
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
         let appendix = matches!(check.source, CheckSource::Appendix);
@@ -1565,6 +1675,20 @@ fn run_checks_with(
                     .as_deref_mut()
                     .map(|reruns| reruns.note_failure(ctx, step, &check, &ran))
                     .unwrap_or_default();
+                match reruns
+                    .as_deref()
+                    .filter(|_| step == "build")
+                    .and_then(|reruns| reruns.failed_before(ctx, step, &check, &ran))
+                {
+                    Some(names) => {
+                        for name in names {
+                            if !before_change.contains(&name) {
+                                before_change.push(name);
+                            }
+                        }
+                    }
+                    None => only_before = false,
+                }
                 // A test command stopped at its time limit is no fault of the change
                 // unless a test failed before the stop (contract §6, "`build`: a test
                 // command stopped at its time limit").
@@ -1655,6 +1779,7 @@ fn run_checks_with(
                 }
             }
             Err(e) => {
+                only_before = false;
                 if let Some(cause) = e.cause {
                     crate::trace::cause(cause);
                 }
@@ -1712,6 +1837,20 @@ fn run_checks_with(
     }
     if failures.is_empty() {
         setup_error.map_or(Ok(()), Err)
+    } else if only_before
+        && !before_change.is_empty()
+        && timed_out.is_empty()
+        && skipped.is_empty()
+        && setup_error.is_none()
+    {
+        // The builder cannot fix a test that failed before the change, so the core asks
+        // the owner at once and spends no try. The check still fails.
+        crate::trace::cause(BEFORE_CHANGE_CAUSE);
+        failures.push(format!(
+            "The failed tests {} also failed at test-first, before the change. They are not tests of test-first, and the run did not change them.",
+            backticked(&before_change)
+        ));
+        Err(PackError::new(failures.join("\n"), BEFORE_CHANGE_NEXT).with_cause(BEFORE_CHANGE_CAUSE))
     } else {
         let mut next = if step == "static-checks" {
             "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
@@ -1741,6 +1880,12 @@ fn run_checks_with(
 pub const TIMED_OUT_CAUSE: &str = "test-command-timed-out";
 const TIMED_OUT_CAUSE_TEXT: &str = "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit. The change has nothing to fix for this.";
 const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
+
+/// The trace cause of a `build` refusal whose only failures are tests that failed at
+/// `test-first` too and that are not the run's own (contract §6, "Tests that failed before
+/// the change"). The core then asks the owner at once and adds no try.
+pub const BEFORE_CHANGE_CAUSE: &str = "test-failed-before-change";
+const BEFORE_CHANGE_NEXT: &str = "Do not change code or those tests for this. Fix the tests on the base branch in a separate pull request, or fix this machine or its setup when that is the cause. No answer skips a check: build passes only when its test command and every done-when check pass.";
 
 /// The next action for a failure in a test that the run did not write or change
 /// (contract §6, "A test outside the change fails").

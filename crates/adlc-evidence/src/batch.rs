@@ -21,23 +21,41 @@ fn failure(reason: impl std::fmt::Display) -> Error {
 fn utf8_output(repo: &Path) -> Result<bool, Error> {
     // Git's log output override falls back to commitEncoding, then UTF-8.
     // A present empty value is not an unset key: let Git handle it too.
-    for key in ["i18n.logOutputEncoding", "i18n.commitEncoding"] {
-        let out = crate::git_read_command(repo)?
-            .args(["config", "--null", "--get", key])
-            .output()
-            .map_err(failure)?;
-        if out.status.success() {
-            let value = out
-                .stdout
-                .strip_suffix(&[0])
-                .ok_or_else(|| failure("invalid commit output encoding configuration response"))?;
-            return Ok(value.eq_ignore_ascii_case(b"utf-8") || value.eq_ignore_ascii_case(b"utf8"));
-        }
-        if out.status.code() != Some(1) {
-            return Err(failure("cannot read commit output encoding"));
+    // One git process reads both keys. Like `git config --get`, the last value of a
+    // key wins.
+    let out = crate::git_read_command(repo)?
+        .args([
+            "config",
+            "--null",
+            "--get-regexp",
+            "^i18n\\.(logoutputencoding|commitencoding)$",
+        ])
+        .output()
+        .map_err(failure)?;
+    if out.status.code() == Some(1) {
+        return Ok(true);
+    }
+    if !out.status.success() {
+        return Err(failure("cannot read commit output encoding"));
+    }
+    let invalid = || failure("invalid commit output encoding configuration response");
+    let mut log = None;
+    let mut commit = None;
+    let entries = out.stdout.strip_suffix(&[0]).ok_or_else(invalid)?;
+    for entry in entries.split(|b| *b == 0) {
+        let (name, value) = match entry.iter().position(|b| *b == b'\n') {
+            Some(newline) => (&entry[..newline], &entry[newline + 1..]),
+            // A key without `=` has no value line. Git's formatted read handles it.
+            None => (entry, b"".as_slice()),
+        };
+        match name {
+            b"i18n.logoutputencoding" => log = Some(value),
+            b"i18n.commitencoding" => commit = Some(value),
+            _ => return Err(invalid()),
         }
     }
-    Ok(true)
+    let value = log.or(commit).ok_or_else(invalid)?;
+    Ok(value.eq_ignore_ascii_case(b"utf-8") || value.eq_ignore_ascii_case(b"utf8"))
 }
 
 #[cfg(test)]
@@ -57,19 +75,15 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    pub(crate) fn new(repo: &Path, objects: Objects) -> Result<Self, Error> {
-        let format = crate::git_read_command(repo)?
-            .args(["rev-parse", "--show-object-format"])
-            .output()
-            .map_err(failure)?;
-        let oid_width = match (
-            format.status.success(),
-            String::from_utf8_lossy(&format.stdout).trim(),
-        ) {
-            (true, "sha1") => 40,
-            (true, "sha256") => 64,
-            _ => return Err(failure("cannot determine repository object format")),
-        };
+    /// Opens the batch. `oid_width` is the full object id width of `repo`, as
+    /// [`crate::memo::full_width`] reads it; `None` refuses.
+    pub(crate) fn new(
+        repo: &Path,
+        objects: Objects,
+        oid_width: Option<usize>,
+    ) -> Result<Self, Error> {
+        let oid_width =
+            oid_width.ok_or_else(|| failure("cannot determine repository object format"))?;
         let mut child = crate::git_read_command(repo)?
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
@@ -304,7 +318,12 @@ mod tests {
         let bytes = vec![b'x'; 1024 * 1024];
         let oid = fixtures::git_bytes(&repo.0, &["hash-object", "-w", "--stdin"], &bytes);
         let oid = String::from_utf8(oid).unwrap();
-        let mut batch = Batch::new(&repo.0, Objects::default()).unwrap();
+        let mut batch = Batch::new(
+            &repo.0,
+            Objects::default(),
+            crate::memo::full_width(&repo.0),
+        )
+        .unwrap();
         writeln!(batch.input.as_mut().unwrap(), "{}", oid.trim()).unwrap();
         batch.input.as_mut().unwrap().flush().unwrap();
         GRACEFUL_CLOSES.set(0);
@@ -421,7 +440,12 @@ mod tests {
     fn dead_child_returns_an_error_and_unwinding_closes_the_scope() {
         let repo = Repo::new();
         let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
-        let mut batch = Batch::new(&repo.0, Objects::default()).unwrap();
+        let mut batch = Batch::new(
+            &repo.0,
+            Objects::default(),
+            crate::memo::full_width(&repo.0),
+        )
+        .unwrap();
         batch.child.kill().unwrap();
         batch.child.wait().unwrap();
         assert!(batch.read(&head, "commit").is_err());
