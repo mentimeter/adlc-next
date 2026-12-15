@@ -1435,7 +1435,8 @@ that the branch adds counts only after it merges.
 - A generated path raises no `behavior-change`, `outside-dependency` or `lint-ignore` by itself. Path rules, such as
   trust roots, still apply.
 - The core does not mutate a generated path (§6).
-- A review packet shows a stub instead of a diff of at least 16 KiB.
+- A review packet shows a stub in place of the diff of each generated path, whatever its size. The stub names the
+  file and the size of its diff.
 
 #### Binary files
 

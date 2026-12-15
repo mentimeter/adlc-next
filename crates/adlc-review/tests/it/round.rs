@@ -1432,11 +1432,18 @@ fn snapshot_supports_a_repository_without_head() {
 mod lint_packet;
 
 #[test]
-fn large_generated_diffs_become_a_stub_next_to_their_source() {
+fn generated_diffs_of_any_size_become_a_stub_next_to_their_source() {
+    // (path, new content): each generated diff becomes a stub, whatever its size.
+    let cases = [
+        ("dist/big.js", "x".repeat(16 * 1024)),
+        ("dist/small.js", "x".repeat(1024)),
+        ("dist/tiny.js", "new".to_string()),
+    ];
     let repo = Repo::default();
     repo.write(".gitattributes", "dist/** linguist-generated\n");
-    repo.write("dist/big.js", "old\n");
-    repo.write("dist/small.js", "old\n");
+    for (path, _) in &cases {
+        repo.write(path, "old\n");
+    }
     support::git(&repo.top, &["add", "."]);
     support::git(
         &repo.top,
@@ -1449,9 +1456,9 @@ fn large_generated_diffs_become_a_stub_next_to_their_source() {
         ],
     );
     let base = support::git(&repo.top, &["rev-parse", "HEAD"]);
-    let big = "x".repeat(adlc_review::packet::GENERATED_STUB_BYTES);
-    repo.write("dist/big.js", &format!("{big}\n"));
-    repo.write("dist/small.js", "new\n");
+    for (path, content) in &cases {
+        repo.write(path, &format!("{content}\n"));
+    }
     let diff = |packet: &Packet, path: &str| {
         packet
             .files
@@ -1463,12 +1470,18 @@ fn large_generated_diffs_become_a_stub_next_to_their_source() {
     };
     // A generated-only change may be a hand edit, so it stays in full.
     let alone = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
-    assert!(diff(&alone, "dist/big.js").contains(&big));
+    for (path, content) in &cases {
+        assert!(
+            diff(&alone, path).contains(&format!("+{content}")),
+            "{path}"
+        );
+    }
     repo.write("src/a.rs", "source change\n");
     let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
-    let stub = diff(&packet, "dist/big.js");
-    assert!(stub.contains("linguist-generated"), "{stub}");
-    assert!(!stub.contains(&big));
-    assert!(diff(&packet, "dist/small.js").contains("+new"));
+    for (path, content) in &cases {
+        let stub = diff(&packet, path);
+        assert!(stub.contains("linguist-generated"), "{path}: {stub}");
+        assert!(!stub.contains(&format!("+{content}")), "{path}: {stub}");
+    }
     assert!(diff(&packet, "src/a.rs").contains("+source change"));
 }

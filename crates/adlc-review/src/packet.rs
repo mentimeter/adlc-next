@@ -13,8 +13,6 @@ use std::{
 
 pub const MAX_PACKET_BYTES: usize = 512 * 1024;
 pub const MAX_EARLIER_DIFF_BYTES: usize = 128 * 1024;
-/// A generated file's diff of at least this size is shown as a stub.
-pub const GENERATED_STUB_BYTES: usize = 16 * 1024;
 /// The review marker that replaces a gateway key value (`AI_GATEWAY_API_KEY` or
 /// `ADLC_JUDGE_API_KEY`).
 const GATEWAY_KEY_MARKER: &str = "<redacted:gateway-key>";
@@ -902,7 +900,7 @@ impl Packet {
             // binary stub in its place.
             let mut lint_lines = changed_lines(&String::from_utf8_lossy(&raw))?;
             let mut diff = reviewed_diff(builtin, &path, raw)?;
-            if generated.contains(&path) && diff.len() >= GENERATED_STUB_BYTES {
+            if generated.contains(&path) {
                 diff = format!(
                     "The run's base marks {path} linguist-generated, and the diff of {} bytes is left out. Review the source that generates it.\n",
                     diff.len()
