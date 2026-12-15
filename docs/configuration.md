@@ -271,6 +271,7 @@ each change.
 | `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes a planning question's recommended answer after this wait. It never approves a plan. |
 | `pullRequest.hold` | `true`, `false` | `false` | Stops after the certificate, without opening a pull request. |
 | `pullRequest.draft` | `true`, `false` | `false` | Opens the pull request as a draft. |
+| `pullRequest.issueComment` | `true`, `false` | `false` | After the pull request opens, comments on the named GitHub or Linear issue where the build differs from what the issue states. See [the issue comment](contract.md#pull-request-the-issue-comment). |
 | `pullRequest.titleRule` | text | empty | A rule for pull request titles, for example "Start the summary with a verb". Commit subjects keep the form `type(scope): summary`. |
 | `pullRequest.descriptionRule` | text | empty | A rule for pull request descriptions, for example "Lead with the user". It never removes a heading of the repository's template. |
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The label in the session title. The title also shows the phase, such as `#242 · P4 Build · Export rows`. An empty value turns title updates off. See [session titles](contract.md#session-titles-1). |

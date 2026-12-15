@@ -1084,6 +1084,12 @@ fn done_with_text_checks_the_description_and_saves_the_body_file() {
         "{message}"
     );
     assert!(!body.exists());
+    // A JSON object with `items` is the issue comment's list, never a description. With the
+    // owner's setting off, it refuses and saves nothing.
+    let list = done(r#"{"items":[]}"#);
+    assert_eq!(list["refusal"]["code"], "issue-comment", "{list}");
+    assert!(!body.exists());
+    assert!(!dir.join("issue-comment.json").exists());
     let long = format!(
         "## Why\n\nSynthetic change for a reader.\n\n{}\n\n## Unknowns\n\n- None known.\n",
         (0..30)
