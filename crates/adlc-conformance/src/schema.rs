@@ -498,6 +498,9 @@ pub const SPECS: &[Spec] = &[
                         // Runs with a log, and those that finished.
                         req("runs", Ty::Count),
                         req("finished", Ty::Count),
+                        // Runs that a `stop` stopped, and runs neither finished nor stopped.
+                        req("stopped", Ty::Count),
+                        req("open", Ty::Count),
                         // Over the finished runs with a known time, or null without one.
                         req("p50Ms", Ty::CountOrNull),
                         req("p90Ms", Ty::CountOrNull),
