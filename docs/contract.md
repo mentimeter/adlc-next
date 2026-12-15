@@ -14543,9 +14543,9 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 - `for NAME in WORDS; do LIST; done`, with a separator before `do`;
 - `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
 - read redirects, here-strings, descriptor copies such as `2>&1`, and writes to `/dev/null`, `/dev/stdout` or
-  `/dev/stderr`. A read redirect needs a literal path that is not a network device, such as `/dev/tcp/…`, or a
-  process substitution. A target with an expansion is refused, such as `cat < $f`: its value can name a network
-  device.
+  `/dev/stderr`. A read redirect that opens a file needs a literal path that is not a network device, such as
+  `/dev/tcp/…`, or a process substitution. A target with an expansion is refused, such as `cat < $f`: its value can
+  name a network device. A here-string opens no file, so its value may hold an expansion, such as `grep x <<< "$v"`.
 
 The same rules apply to the commands inside each substitution and loop body. The proof also has these limits:
 
@@ -14579,7 +14579,8 @@ accepts these forms:
   such as `5`, `0.5` or `1m`.
 - a subshell `( LIST )` whose commands the proof accepts, such as `(ls src; cat Cargo.toml) | head`.
 - a wait loop `while LIST; do LIST; done` or `until LIST; do LIST; done`. The proof must accept the condition and the
-  body, and the condition holds at least one command, also when newlines split it from `do`. So `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
+  body, and the condition holds at least one command, also when newlines split it from `do`. So
+  `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
   After `done`, only a redirect that writes no file may follow, such as `2>/dev/null` or `2>&1`.
 - `!` before a pipeline, such as `while ! test -s out.log; do sleep 1; done`. It only inverts the exit status.
 - a `jq` read form ("Read forms") whose file operands may be globs, such as `jq -r .status output/*.json`. The text
